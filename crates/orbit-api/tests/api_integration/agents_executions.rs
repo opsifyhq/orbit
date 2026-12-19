@@ -1447,6 +1447,60 @@ async fn occurrence_recovery_reuses_runs_and_drains_a_crashed_batch() {
     assert_eq!(rows, ["started", "started", "skipped"]);
 }
 
+/// The shared preflight checks access before the agent's state: an archived agent the
+/// identity cannot see answers like a missing one (404), not with "archived" (400),
+/// which would tell the caller it exists.
+#[tokio::test]
+async fn preflight_hides_an_archived_agent_the_identity_cannot_see() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let org = app.org_id;
+    let outsider = app
+        .store
+        .ensure_user(
+            org,
+            &format!("outsider-{}@test.local", Uuid::now_v7()),
+            "Outsider",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_resource_visibility(org, "agents", app.agent_id, "private", None)
+        .await
+        .unwrap();
+    app.store
+        .set_agent_status(org, app.agent_id, orbit_domain::AgentStatus::Archived)
+        .await
+        .unwrap();
+    let agent = app.store.get_agent(org, app.agent_id).await.unwrap();
+    let version = app.store.get_current_version(org, &agent).await.unwrap();
+    let spec: orbit_domain::AgentSpec = serde_json::from_value(version.spec).unwrap();
+    let preflight = |access| orbit_api::preflight::Preflight {
+        state: &app.state,
+        org_id: org,
+        access,
+        agent: &agent,
+        spec: &spec,
+        harness: orbit_domain::HarnessKind::Mock,
+        extra_connection_ids: &[],
+    };
+    let hidden = orbit_api::access::AccessScope::load_for_user(&app.state, org, outsider.id)
+        .await
+        .unwrap();
+    let error = preflight(&hidden).authorize_access().await.unwrap_err();
+    assert_eq!(error.status, StatusCode::NOT_FOUND, "{error}");
+    // The owner sees the agent and is told why it cannot run.
+    let owner = owner_user(&app).await;
+    let visible = orbit_api::access::AccessScope::load_for_user(&app.state, org, owner.id)
+        .await
+        .unwrap();
+    let error = preflight(&visible).authorize_access().await.unwrap_err();
+    assert_eq!(error.status, StatusCode::BAD_REQUEST, "{error}");
+    assert!(error.message.contains("archived"), "{error}");
+}
+
 /// The Agents list filters on the server (search terms, team, visibility, attention),
 /// counts per status under the other filters, and reports what each agent is doing.
 #[tokio::test]

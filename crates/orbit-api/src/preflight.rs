@@ -4,7 +4,7 @@
 //! in this module so they cannot drift apart: manual execute, rerun, runtime start and
 //! ticks, scheduled triggers, team runs/steps and queue starts. The checks are:
 //!
-//! 1. the agent is not archived and the identity can **use** it,
+//! 1. the identity can **use** the agent and it is not archived,
 //! 2. the identity can **use** every connection bound in the spec (plus any extra
 //!    connection ids, e.g. a team's shared connections) and the platform-managed model
 //!    provider,
@@ -373,15 +373,16 @@ pub struct Preflight<'a> {
 impl Preflight<'_> {
     /// Agent state + use, spec connections/provider use, extra connections use.
     pub async fn authorize_access(&self) -> Result<(), ApiError> {
-        if self.agent.status == "archived" {
-            return Err(ApiError::bad_request("archived agents cannot be executed"));
-        }
+        // Access first: an agent the identity cannot see answers 404 whatever its state.
         self.access.require_use(
             "agent",
             self.agent.owner_user_id,
             self.agent.owner_team_id,
             &self.agent.visibility,
         )?;
+        if self.agent.status == "archived" {
+            return Err(ApiError::bad_request("archived agents cannot be executed"));
+        }
         require_spec_references_use(self.state, self.org_id, self.access, self.spec).await?;
         for (idx, connection_id) in self.extra_connection_ids.iter().enumerate() {
             require_connection_use(
