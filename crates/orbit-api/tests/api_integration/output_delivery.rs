@@ -363,6 +363,12 @@ async fn smtp_output_credential_can_be_rotated_with_a_patch() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
     let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let old_reference = app
+        .store
+        .get_output(app.org_id, id)
+        .await
+        .unwrap()
+        .secret_ref;
     let (status, body) = send(
         &app.router,
         patch_json(
@@ -383,6 +389,14 @@ async fn smtp_output_credential_can_be_rotated_with_a_patch() {
         .unwrap()
         .unwrap();
     assert!(stored.expose().contains("rotated"));
+    // The replaced credential is not left behind.
+    assert_ne!(output.secret_ref, old_reference);
+    assert!(app
+        .store
+        .get_secret_value(&old_reference)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// The stored SMTP username and password are sent to the configured server with SMTP
