@@ -256,6 +256,10 @@ impl Store {
         Ok(())
     }
 
+    /// Triggers the caller may see. A trigger is listed only when the caller can see
+    /// both the trigger and what it runs: a spec-managed trigger carries no access of
+    /// its own, so a private agent's or team's schedule (and its task) would otherwise
+    /// list to everybody in the organization.
     pub async fn list_triggers(
         &self,
         org_id: Uuid,
@@ -265,14 +269,27 @@ impl Store {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         Ok(sqlx::query_as::<_, Trigger>(
             r#"
-            SELECT * FROM triggers
-            WHERE org_id = $1 AND ($2::uuid IS NULL OR agent_id = $2)
-              AND ($3::bool OR owner_user_id = $4
-                   OR CASE WHEN $6::bool AND owner_team_id IS NOT NULL
-                        THEN owner_team_id = ANY($5)
-                        ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($5)) END)
-            ORDER BY created_at DESC
+            SELECT t.* FROM triggers t
+            LEFT JOIN agents a ON a.org_id = t.org_id AND a.id = t.agent_id
+            LEFT JOIN agent_teams g ON g.org_id = t.org_id AND g.id = t.agent_team_id
+            WHERE t.org_id = $1 AND ($2::uuid IS NULL OR t.agent_id = $2)
+              AND ($3::bool OR (
+                   (t.owner_user_id = $4
+                    OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
+                         THEN t.owner_team_id = ANY($5)
+                         ELSE t.visibility = 'org'
+                              OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) END)
+                   AND (t.agent_id IS NULL OR a.owner_user_id = $4
+                    OR CASE WHEN $6::bool AND a.owner_team_id IS NOT NULL
+                         THEN a.owner_team_id = ANY($5)
+                         ELSE a.visibility = 'org'
+                              OR (a.visibility = 'team' AND a.owner_team_id = ANY($5)) END)
+                   AND (t.agent_team_id IS NULL OR g.owner_user_id = $4
+                    OR CASE WHEN $6::bool AND g.owner_team_id IS NOT NULL
+                         THEN g.owner_team_id = ANY($5)
+                         ELSE g.visibility = 'org'
+                              OR (g.visibility = 'team' AND g.owner_team_id = ANY($5)) END)))
+            ORDER BY t.created_at DESC
             "#,
         )
         .bind(org_id)
@@ -285,6 +302,8 @@ impl Store {
         .await?)
     }
 
+    /// A team's triggers the caller may see: like [`Self::list_triggers`], the caller
+    /// must be able to see the team as well as the trigger.
     pub async fn list_team_triggers(
         &self,
         org_id: Uuid,
@@ -294,14 +313,21 @@ impl Store {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         Ok(sqlx::query_as::<_, Trigger>(
             r#"
-            SELECT * FROM triggers
-            WHERE org_id = $1 AND agent_team_id = $2
-              AND ($3::bool OR owner_user_id = $4
-                   OR CASE WHEN $6::bool AND owner_team_id IS NOT NULL
-                        THEN owner_team_id = ANY($5)
-                        ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($5)) END)
-            ORDER BY created_at DESC
+            SELECT t.* FROM triggers t
+            JOIN agent_teams g ON g.org_id = t.org_id AND g.id = t.agent_team_id
+            WHERE t.org_id = $1 AND t.agent_team_id = $2
+              AND ($3::bool OR (
+                   (t.owner_user_id = $4
+                    OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
+                         THEN t.owner_team_id = ANY($5)
+                         ELSE t.visibility = 'org'
+                              OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) END)
+                   AND (g.owner_user_id = $4
+                    OR CASE WHEN $6::bool AND g.owner_team_id IS NOT NULL
+                         THEN g.owner_team_id = ANY($5)
+                         ELSE g.visibility = 'org'
+                              OR (g.visibility = 'team' AND g.owner_team_id = ANY($5)) END)))
+            ORDER BY t.created_at DESC
             "#,
         )
         .bind(org_id)

@@ -7224,3 +7224,104 @@ fn used_by(body: &Value) -> Vec<String> {
         .filter_map(|detail| detail["message"].as_str().map(str::to_owned))
         .collect()
 }
+
+/// A trigger lists only to a caller who can see what it runs. A spec-managed schedule
+/// carries no access of its own, so a private agent's schedule, with its task, was
+/// listed to every member of the organization; a team trigger created through the
+/// API likewise kept the organization's visibility after its team went private.
+#[tokio::test]
+async fn triggers_of_a_private_agent_or_team_are_hidden_from_other_users() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@test.local", Uuid::now_v7())).await;
+    let bob = operator(&app, &format!("bob-{}@test.local", Uuid::now_v7())).await;
+    let mut spec = definition();
+    spec["spec"]["triggers"] = json!([
+        { "type": "schedule", "cron": "0 * * * *", "task": "Alice's private schedule task" }
+    ]);
+    let spec: orbit_domain::AgentDefinition = serde_json::from_value(spec).unwrap();
+    let (agent, _) = app
+        .store
+        .create_agent(app.org_id, Some(alice.id), &spec)
+        .await
+        .unwrap();
+    let managed = app
+        .store
+        .list_triggers(app.org_id, Some(agent.id), None)
+        .await
+        .unwrap();
+    assert_eq!(managed.len(), 1);
+    let schedule = managed[0].id;
+    let webhook = app
+        .store
+        .create_trigger(app.org_id, agent.id, "webhook", None, json!({}), true)
+        .await
+        .unwrap()
+        .id;
+    app.store
+        .assign_resource_owner(app.org_id, "triggers", webhook, alice.id)
+        .await
+        .unwrap();
+    let team = make_team(&app, vec![agent.id], json!({})).await;
+    let team_schedule = app
+        .store
+        .create_team_trigger(
+            app.org_id,
+            team,
+            "schedule",
+            json!({ "cron": "0 * * * *", "task": "Alice's team task" }),
+            true,
+        )
+        .await
+        .unwrap()
+        .id;
+    app.store
+        .assign_resource_owner(app.org_id, "triggers", team_schedule, alice.id)
+        .await
+        .unwrap();
+    let alice_token = token_for(&app.store, app.org_id, alice.id, "alice").await;
+    let bob_token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let listed = |token: String, query: String| {
+        let router = app.router.clone();
+        async move {
+            let (status, body) =
+                send(&router, auth_get(&format!("/api/v1/triggers{query}"), &token)).await;
+            assert_eq!(status, StatusCode::OK, "{query}: {body}");
+            body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+                .collect::<Vec<_>>()
+        }
+    };
+    let views = [
+        (String::new(), vec![schedule, webhook, team_schedule]),
+        (format!("?agentId={}", agent.id), vec![schedule, webhook]),
+        (format!("?teamId={team}"), vec![team_schedule]),
+    ];
+    // Shared with the organization, everybody sees them.
+    for (query, triggers) in &views {
+        let seen = listed(bob_token.clone(), query.clone()).await;
+        assert!(
+            triggers.iter().all(|id| seen.contains(id)),
+            "{query}: {seen:?}"
+        );
+    }
+
+    make_private(&app.store, app.org_id, "agents", agent.id, alice.id).await;
+    make_private(&app.store, app.org_id, "agent_teams", team, alice.id).await;
+    for (query, triggers) in &views {
+        let seen = listed(bob_token.clone(), query.clone()).await;
+        assert!(
+            triggers.iter().all(|id| !seen.contains(id)),
+            "{query}: another user's private triggers are listed: {seen:?}"
+        );
+        let seen = listed(alice_token.clone(), query.clone()).await;
+        assert!(
+            triggers.iter().all(|id| seen.contains(id)),
+            "{query}: the owner no longer sees her triggers: {seen:?}"
+        );
+    }
+}
