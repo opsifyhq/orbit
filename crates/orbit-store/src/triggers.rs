@@ -567,6 +567,14 @@ impl Store {
     }
 }
 
+/// How long a settled schedule occurrence is kept. Nothing reads one once it is
+/// settled. Its key only prevents the same trigger and instant from being claimed
+/// twice, and a claim always moves the trigger's `next_run_at` past the present.
+pub const SCHEDULE_OCCURRENCE_RETENTION_DAYS: i64 = 30;
+/// Rows per delete, and deletes per retention pass.
+const SCHEDULE_OCCURRENCE_PRUNE_BATCH: i64 = 5_000;
+const SCHEDULE_OCCURRENCE_PRUNE_BATCHES: usize = 50;
+
 #[derive(Debug, PartialEq)]
 pub enum FireOutcome {
     Started(Uuid),
@@ -604,6 +612,48 @@ impl Store {
                 team_id,
             },
         ))
+    }
+
+    /// Delete settled schedule occurrences older than
+    /// [`SCHEDULE_OCCURRENCE_RETENTION_DAYS`], in bounded batches. Returns how many
+    /// were deleted. Called by the API's retention loop.
+    pub async fn prune_schedule_occurrences(&self) -> StoreResult<u64> {
+        let cutoff = Utc::now() - chrono::Duration::days(SCHEDULE_OCCURRENCE_RETENTION_DAYS);
+        let mut pruned = 0;
+        for _ in 0..SCHEDULE_OCCURRENCE_PRUNE_BATCHES {
+            let count = self
+                .prune_schedule_occurrences_before(cutoff, SCHEDULE_OCCURRENCE_PRUNE_BATCH)
+                .await?;
+            pruned += count;
+            if count < SCHEDULE_OCCURRENCE_PRUNE_BATCH as u64 {
+                break;
+            }
+        }
+        Ok(pruned)
+    }
+
+    /// Delete up to `limit` settled schedule occurrences that finished before `cutoff`.
+    /// A pending occurrence is never deleted, whatever its age: it is work not done yet.
+    pub async fn prune_schedule_occurrences_before(
+        &self,
+        cutoff: DateTime<Utc>,
+        limit: i64,
+    ) -> StoreResult<u64> {
+        let result = sqlx::query(
+            "WITH doomed AS (
+                SELECT trigger_id, scheduled_at FROM schedule_occurrences
+                WHERE outcome IS NOT NULL AND finished_at < $1
+                LIMIT $2
+                FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM schedule_occurrences o USING doomed
+            WHERE o.trigger_id = doomed.trigger_id AND o.scheduled_at = doomed.scheduled_at",
+        )
+        .bind(cutoff)
+        .bind(limit)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
     }
 
     /// Commit the terminal record and its failure streak or skip audit together.

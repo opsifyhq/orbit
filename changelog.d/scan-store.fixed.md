@@ -18,3 +18,5 @@
 - The team-run loop no longer stops for up to 20 seconds at each run whose outcome
   another caller is applying. It moves on and applies the outcome on a later pass
   if it is still open. Only an operator's cancel still waits.
+- Settled schedule occurrences are deleted after 30 days. Every scheduled firing
+  added one, and none was ever removed.

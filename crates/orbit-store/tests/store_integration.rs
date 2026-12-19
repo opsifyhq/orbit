@@ -12619,3 +12619,70 @@ async fn a_stale_outcome_lease_holder_cannot_release_the_new_one() {
         .unwrap()
         .is_some());
 }
+
+/// Settled schedule occurrences are deleted once old, in bounded batches. A pending
+/// occurrence stays whatever its age.
+#[tokio::test]
+async fn old_settled_schedule_occurrences_are_pruned() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _) = seed_org(&store).await;
+    let trigger = uuid::Uuid::now_v7();
+    let insert = |scheduled: &'static str, finished: Option<&'static str>| {
+        let store = &store;
+        async move {
+            sqlx::query(
+                "INSERT INTO schedule_occurrences
+                     (org_id, trigger_id, scheduled_at, agent_id, outcome, reason, finished_at)
+                 VALUES ($1, $2, $3::timestamptz, $4, $5, $6, $7::timestamptz)",
+            )
+            .bind(org)
+            .bind(trigger)
+            .bind(scheduled)
+            .bind(uuid::Uuid::now_v7())
+            .bind(finished.map(|_| "skipped"))
+            .bind(finished.map(|_| "agent_inactive"))
+            .bind(finished)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        }
+    };
+    // Settled long ago (two), settled recently, and pending since long ago.
+    insert("2000-01-01T00:00:00Z", Some("2000-01-01T00:00:01Z")).await;
+    insert("2000-01-02T00:00:00Z", Some("2000-01-02T00:00:01Z")).await;
+    insert("2000-03-01T00:00:00Z", Some("2000-03-01T00:00:01Z")).await;
+    insert("2000-01-03T00:00:00Z", None).await;
+    let cutoff = "2000-02-01T00:00:00Z".parse().unwrap();
+    assert_eq!(
+        store
+            .prune_schedule_occurrences_before(cutoff, 1)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .prune_schedule_occurrences_before(cutoff, 10)
+            .await
+            .unwrap(),
+        1
+    );
+    let left: Vec<(chrono::DateTime<chrono::Utc>, Option<String>)> = sqlx::query_as(
+        "SELECT scheduled_at, outcome FROM schedule_occurrences
+         WHERE trigger_id = $1 ORDER BY scheduled_at",
+    )
+    .bind(trigger)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    let at = |value: &str| value.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    assert_eq!(
+        left,
+        vec![
+            (at("2000-01-03T00:00:00Z"), None),
+            (at("2000-03-01T00:00:00Z"), Some("skipped".into())),
+        ]
+    );
+}

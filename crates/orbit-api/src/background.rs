@@ -237,6 +237,9 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
             loop {
                 ticker.tick().await;
                 archive_old_runs(&retention_state).await;
+                if let Err(error) = retention_state.store.prune_schedule_occurrences().await {
+                    tracing::warn!(%error, "schedule occurrence pruning failed");
+                }
             }
         },
     ));
