@@ -3604,6 +3604,194 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
     }
 }
 
+/// A connection's credential is handed out only while the run's principal may use the
+/// connection, and only until the run ends or is asked to stop: through the broker's
+/// connection lease and through the GH_TOKEN of the run's context alike.
+#[tokio::test]
+async fn worker_credentials_follow_the_principals_access_and_the_runs_end() {
+    let Some(app) = test_app(false).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let member = operator(&app, "lease-member@test.local").await;
+    let github = app
+        .store
+        .get_connector_by_slug(app.org_id, "github")
+        .await
+        .unwrap()
+        .expect("github connector");
+    let reference = orbit_security::new_secret_ref("connection");
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new("gh-lease-token"),
+            "test github connection",
+        )
+        .await
+        .unwrap();
+    let connection = app
+        .store
+        .create_connection(
+            app.org_id,
+            github.id,
+            &format!("Leased GitHub {}", Uuid::now_v7()),
+            &json!({ "defaultRepository": "example/repo" }),
+            &["repo.checkout".to_string()],
+            Some(&reference),
+            Some(owner.id),
+        )
+        .await
+        .unwrap();
+    let mut definition: orbit_domain::AgentDefinition =
+        serde_json::from_value(definition()).unwrap();
+    definition.spec.connectors = vec![orbit_domain::ConnectorBinding {
+        connector: "github".into(),
+        connection_id: Some(connection.id),
+        capabilities: vec!["repo.checkout".into()],
+    }];
+    let (agent, version) = app
+        .store
+        .create_agent(app.org_id, Some(member.id), &definition)
+        .await
+        .unwrap();
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("lease worker {}", Uuid::now_v7()),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "0.1.0",
+            "selected",
+            &[agent.id],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            true,
+            true,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            Some(profile.id),
+            "lease-worker",
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let execution = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": "lease" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: Some(member.id),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    app.store
+        .claim_execution(execution.id, "lease-worker")
+        .await
+        .unwrap()
+        .expect("queued");
+    app.store
+        .bind_execution_worker_token(execution.id, token.id)
+        .await
+        .unwrap();
+    let lease = || {
+        worker_request(
+            "GET",
+            &format!(
+                "/api/v1/worker/connections/{}?executionId={}",
+                connection.id, execution.id
+            ),
+            &issued.token,
+            None,
+        )
+    };
+    let context = || {
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{}/context", execution.id),
+            &issued.token,
+            None,
+        )
+    };
+    let (status, body) = send(&app.router, lease()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["credential"]["value"], "gh-lease-token");
+
+    // The member loses access to the connection.
+    make_private(
+        &app.store,
+        app.org_id,
+        "connections",
+        connection.id,
+        owner.id,
+    )
+    .await;
+    let (status, body) = send(&app.router, lease()).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert!(!body.to_string().contains("gh-lease-token"), "{body}");
+    let (status, body) = send(&app.router, context()).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert!(!body.to_string().contains("gh-lease-token"), "{body}");
+
+    // Access returns; then the run is asked to stop, and ends.
+    share_org(&app, "connections", connection.id).await;
+    let (status, body) = send(&app.router, lease()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    app.store
+        .request_execution_cancel(app.org_id, execution.id)
+        .await
+        .unwrap();
+    for request in [lease(), context()] {
+        let (status, body) = send(&app.router, request).await;
+        assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+        assert!(!body.to_string().contains("gh-lease-token"), "{body}");
+    }
+    app.store
+        .finish_execution(
+            execution.id,
+            orbit_domain::ExecutionStatus::Cancelled,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, lease()).await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+}
+
 #[tokio::test]
 async fn worker_memory_honours_the_agents_retention_days() {
     let Some(app) = test_app(true).await else {

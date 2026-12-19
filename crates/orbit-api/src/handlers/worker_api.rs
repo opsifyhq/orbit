@@ -650,6 +650,7 @@ pub async fn context(
     headers: axum::http::HeaderMap,
 ) -> Result<Json<WorkerExecutionContext>, ApiError> {
     let mut execution = ensure_execution(&state, &auth, execution_id).await?;
+    refuse_ended_run(&state, &execution).await?;
     let profile = active_profile(&state, &auth).await?;
     // Whoever fetches the context of a run under a policy declares, each time (#703).
     // A worker started for this one execution never sent a claim, so the claim's
@@ -737,25 +738,9 @@ async fn build_context(
         }
     }
     // Defence in depth (#193): the credential is only handed out when the execution's
-    // principal can use the provider. The principal is the requester; background runs
-    // (triggers, system) have none, so the agent's owner stands in, the same
-    // stored-identity approach as the #140 preflight. Legacy unowned agents keep
-    // platform authority. Re-evaluated on every context build, so lost access fails
-    // the run closed instead of leaking the credential.
-    let principal_id = match execution.requested_by {
-        Some(user_id) => Some(user_id),
-        None => {
-            state
-                .store
-                .get_agent(org_id, execution.agent_id)
-                .await?
-                .owner_user_id
-        }
-    };
-    let access = match principal_id {
-        Some(user_id) => Some(AccessScope::load_for_user(state, org_id, user_id).await?),
-        None => None,
-    };
+    // principal can use the provider. Re-evaluated on every context build, so lost
+    // access fails the run closed instead of leaking the credential.
+    let access = run_principal_access(state, org_id, execution).await?;
     // A team step runs the model its team configured, not only the agent's own (#305).
     // Applied before resolution, so the provider access check covers the model used.
     if let Some(override_model) = execution.input.get("team").and_then(model_override_in) {
@@ -895,6 +880,68 @@ async fn build_context(
         .map_err(|_| ApiError::internal("could not fingerprint dispatch"))?;
     state.store.record_dispatch(execution, &snapshot).await?;
     Ok(context)
+}
+
+/// The access of the identity a run acts for. The principal is the requester; background
+/// runs (triggers, system) have none, so the agent's owner stands in, the same
+/// stored-identity approach as the #140 preflight. Legacy unowned agents keep platform
+/// authority (`None`).
+async fn run_principal_access(
+    state: &AppState,
+    org_id: Uuid,
+    execution: &ExecutionRecord,
+) -> Result<Option<AccessScope>, ApiError> {
+    let principal_id = match execution.requested_by {
+        Some(user_id) => Some(user_id),
+        None => {
+            state
+                .store
+                .get_agent(org_id, execution.agent_id)
+                .await?
+                .owner_user_id
+        }
+    };
+    match principal_id {
+        Some(user_id) => Ok(Some(
+            AccessScope::load_for_user(state, org_id, user_id).await?,
+        )),
+        None => Ok(None),
+    }
+}
+
+/// A run that has ended, or was asked to stop, is handed no more credentials.
+async fn refuse_ended_run(state: &AppState, execution: &ExecutionRecord) -> Result<(), ApiError> {
+    let ended =
+        ExecutionStatus::parse(&execution.status).is_some_and(|status| status.is_terminal());
+    if ended || state.store.is_cancel_requested(execution.id).await? {
+        return Err(ApiError::conflict(
+            "the execution has ended or was asked to stop; it gets no more credentials",
+        ));
+    }
+    Ok(())
+}
+
+/// The run's principal must still be able to use a connection whose credential it gets
+/// (#322): access removed since the run started fails it closed.
+fn require_principal_can_use_connection(
+    access: Option<&AccessScope>,
+    connection: &orbit_store::Connection,
+) -> Result<(), ApiError> {
+    match access {
+        Some(access)
+            if !access.can_use(
+                connection.owner_user_id,
+                connection.owner_team_id,
+                &connection.visibility,
+            ) =>
+        {
+            Err(ApiError::forbidden(format!(
+                "the run's principal cannot use connection '{}'",
+                connection.name
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The frozen policy of the run an execution belongs to (#703).
@@ -1207,6 +1254,7 @@ async fn resolve_team_env(
             let Some(reference) = row.connection.credential_ref.as_deref() else {
                 continue;
             };
+            require_principal_can_use_connection(access, &row.connection)?;
             let Ok(Some(secret)) = store.get_secret_value_for_org(org_id, reference).await else {
                 continue;
             };
@@ -2220,6 +2268,9 @@ pub async fn connection(
         .store
         .get_connection_with_connector(auth.org_id, connection_id)
         .await?;
+    refuse_ended_run(&state, &execution).await?;
+    let access = run_principal_access(&state, auth.org_id, &execution).await?;
+    require_principal_can_use_connection(access.as_ref(), &connection.connection)?;
     let connector = state
         .store
         .get_connector_by_slug(auth.org_id, &connection.connector_slug)
