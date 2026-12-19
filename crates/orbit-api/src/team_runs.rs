@@ -524,7 +524,8 @@ pub(crate) async fn auto_launch_step(
     step: &TeamStep,
     auth: Option<&AuthContext>,
 ) -> Result<(), ApiError> {
-    if !definition.auto_launch {
+    // A step stopped because its run ended while it started (#393) needs no worker.
+    if !definition.auto_launch || step.status != "running" {
         return Ok(());
     }
     let (Some(profile_id), Some(execution_id)) = (definition.worker_profile_id, step.execution_id)
@@ -1140,8 +1141,8 @@ pub(crate) async fn start_step_with(
             }
         }
     }
-    if let Some(step) = &workflow {
-        return Ok(state
+    let created = if let Some(step) = &workflow {
+        state
             .store
             .create_workflow_step(orbit_store::agent_teams::NewWorkflowStep {
                 run_id: run.id,
@@ -1157,23 +1158,42 @@ pub(crate) async fn start_step_with(
                 attempt: step.attempt as i32,
                 activated_by: &step.activated_by,
             })
-            .await?);
-    }
-    let created = state
+            .await?
+    } else {
+        state
+            .store
+            .create_team_step(
+                run.id,
+                run.org_id,
+                step_index as i32,
+                &agent.name,
+                agent.id,
+                version.id,
+                &definition.skills,
+                &execution.input,
+                Some(execution.id),
+            )
+            .await?
+    };
+    // The run may have been cancelled (or the team deleted) while this step was being
+    // created; the cancel's sweep can have missed the new execution, so stop it here
+    // (#393). The returned step is then `cancelled` and is not launched.
+    match state
         .store
-        .create_team_step(
-            run.id,
-            run.org_id,
-            step_index as i32,
-            &agent.name,
-            agent.id,
-            version.id,
-            &definition.skills,
-            &execution.input,
-            Some(execution.id),
-        )
-        .await?;
-    Ok(created)
+        .settle_step_of_ended_run(run.org_id, run.id, created.id, execution.id)
+        .await?
+    {
+        None => Ok(created),
+        Some(settled) => {
+            tracing::info!(run_id = %run.id, execution_id = %execution.id, "team run ended while its step started; step stopped");
+            if let Some(execution) = &settled.execution {
+                announce_cancel(state, run.org_id, std::slice::from_ref(execution)).await;
+            }
+            settled
+                .step
+                .ok_or_else(|| ApiError::conflict("the team run ended while its step started"))
+        }
+    }
 }
 
 /// How long a replica may hold the per-run advance lease before another may take over.
