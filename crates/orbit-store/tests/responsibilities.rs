@@ -919,3 +919,63 @@ async fn an_edit_moves_the_schedule_and_a_duty_keeps_its_actor_from_being_delete
         .unwrap()
         .is_empty());
 }
+
+/// The dispatcher reads the state without a lock and then finishes the occurrence it
+/// holds. A pause that commits in between passes over the held occurrence, so the
+/// finish must see the pause and admit nothing.
+#[tokio::test]
+async fn a_pause_after_the_dispatcher_decided_admits_no_work() {
+    use orbit_contracts::work::WorkKey;
+    use orbit_contracts::work_contract::{SourceRef, SubjectRef};
+    let Some(world) = world().await else {
+        return;
+    };
+    let duty = world.create("Paused mid-dispatch", "0 * * * *", None).await;
+    let at = a_moment_ago();
+    world.due_at(&duty, at).await;
+    world.claim().await;
+    let pending = world
+        .store
+        .next_pending_occurrence(Some(world.org))
+        .await
+        .unwrap()
+        .expect("the occurrence waits");
+    // The dispatcher has read `active` and decided to start work. The pause commits.
+    assert_eq!(
+        world.change(&duty, ResponsibilityChange::Pause).await,
+        ("paused".into(), 0),
+        "the held occurrence is left to the dispatcher"
+    );
+    let source = SourceRef::Cadence {
+        responsibility: duty.id,
+        occurrence: at.to_rfc3339(),
+    };
+    let subject = SubjectRef::None {};
+    let work = orbit_store::responsibilities::OccurrenceWork {
+        key: WorkKey::of(world.org, &source, &subject, None).unwrap(),
+        source_ref: serde_json::to_value(&source).unwrap(),
+        subject: serde_json::to_value(&subject).unwrap(),
+        title: duty.name.clone(),
+        owner_user_id: world.user,
+        attempts: Some(1),
+    };
+    let finished = world
+        .store
+        .finish_occurrence(pending, "work_contracts_not_run", &[work])
+        .await
+        .unwrap();
+    assert_eq!(finished.stopped, Some("responsibility_paused"));
+    assert!(finished.work_ids.is_empty());
+    let ended = &world.occurrences(&duty).await[0];
+    assert_eq!(
+        (ended.outcome.as_deref(), ended.reason.as_deref()),
+        (Some("skipped"), Some("responsibility_paused"))
+    );
+    let admitted: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM work_items WHERE responsibility_id = $1")
+            .bind(duty.id)
+            .fetch_one(world.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(admitted, 0);
+}

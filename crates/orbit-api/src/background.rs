@@ -543,10 +543,13 @@ pub async fn dispatch_occurrence(
         }
     };
     let started = work.iter().any(|piece| piece.attempts.is_some());
-    state
+    let finished = state
         .store
         .finish_occurrence(pending, reason, &work)
         .await?;
+    if let Some(stopped) = finished.stopped {
+        return Ok(stopped);
+    }
     Ok(if started { "work_admitted" } else { reason })
 }
 
