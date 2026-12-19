@@ -13,3 +13,6 @@
   `1.5Gi`, `1Pi` and `1e3` are accepted, `512K` (which Kubernetes refuses) is not, and a
   CPU size below a millicore rounds up to `1m` instead of becoming `0`, which Docker
   reads as no limit.
+- A schedule trigger's task (20,000) and a harness provider name (120) are limited in
+  characters, as the messages and the web form say, not in bytes, so non-ASCII text
+  the form accepts is no longer refused by the API.

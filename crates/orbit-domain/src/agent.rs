@@ -495,7 +495,7 @@ impl AgentSpec {
                     .model
                     .provider
                     .as_deref()
-                    .is_some_and(|p| p.len() > 120)
+                    .is_some_and(|p| p.chars().count() > 120)
                 {
                     report.push("spec.model.provider", "provider name is too long");
                 }
@@ -568,7 +568,10 @@ impl AgentSpec {
                     timezone,
                     task,
                 } => {
-                    if task.as_deref().is_some_and(|task| task.len() > 20_000) {
+                    if task
+                        .as_deref()
+                        .is_some_and(|task| task.chars().count() > 20_000)
+                    {
                         report.push(
                             format!("spec.triggers[{idx}].task"),
                             "task is too long (max 20000 characters)",
@@ -773,6 +776,28 @@ spec:
             .issues
             .iter()
             .any(|issue| issue.path == "spec.harness.config"));
+    }
+
+    #[test]
+    fn text_limits_count_characters_not_bytes() {
+        let mut spec = minimal_spec();
+        spec.triggers.push(TriggerSpec::Schedule {
+            cron: "0 9 * * *".into(),
+            timezone: None,
+            task: Some("é".repeat(15_000)),
+        });
+        spec.model.provider = Some("é".repeat(100));
+        let report = spec.validate();
+        assert!(report.is_valid(), "{report:?}");
+        spec.triggers[0] = TriggerSpec::Schedule {
+            cron: "0 9 * * *".into(),
+            timezone: None,
+            task: Some("é".repeat(20_001)),
+        };
+        spec.model.provider = Some("é".repeat(121));
+        let paths: Vec<String> = spec.validate().issues.into_iter().map(|i| i.path).collect();
+        assert!(paths.contains(&"spec.triggers[0].task".to_string()), "{paths:?}");
+        assert!(paths.contains(&"spec.model.provider".to_string()), "{paths:?}");
     }
 
     #[test]
