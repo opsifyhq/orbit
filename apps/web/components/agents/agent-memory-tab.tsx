@@ -179,8 +179,10 @@ export function AgentMemoryTab({ agentId }: { agentId: string }) {
                 if (
                   await confirm({
                     title: "Clear all memory?",
-                    description: `Delete all ${items.length} memory entries for this agent. This cannot be undone.`,
+                    // The list shows at most one page; the server deletes every entry.
+                    description: "Delete every memory entry of this agent. This cannot be undone.",
                     confirmLabel: "Clear memory",
+                    destructive: true,
                   })
                 ) {
                   clear.mutate();
@@ -328,8 +330,9 @@ export function AgentMemoryTab({ agentId }: { agentId: string }) {
                                 if (
                                   await confirm({
                                     title: "Delete memory entry?",
-                                    description: "The agent will no longer retrieve this memory.",
+                                    description: "The agent will no longer retrieve this memory. This cannot be undone.",
                                     confirmLabel: "Delete",
+                                    destructive: true,
                                   })
                                 ) {
                                   remove.mutate(entry.id);
