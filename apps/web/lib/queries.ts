@@ -177,27 +177,29 @@ export function useAgents(
  */
 const ALL_AGENTS_MAX_PAGES = 10;
 
+export async function fetchAllAgents(status?: string): Promise<AgentPage> {
+  const items: AgentPage["items"] = [];
+  let cursor: string | undefined;
+  let total = 0;
+  for (let page = 0; page < ALL_AGENTS_MAX_PAGES; page += 1) {
+    const result = unwrap(
+      await api.GET("/api/v1/agents", { params: { query: { limit: 100, cursor, status } } }),
+    );
+    items.push(...result.items);
+    total = result.total;
+    cursor = result.nextCursor ?? undefined;
+    if (!cursor || result.items.length === 0 || items.length >= total) break;
+  }
+  return { items, total, nextCursor: cursor ?? null } as AgentPage;
+}
+
 export function useAllAgents(options: { status?: string; enabled?: boolean } = {}) {
   const { status, enabled = true } = options;
   return useQuery<AgentPage>({
     // Under the "agents" prefix, so every agent mutation refreshes it too.
     queryKey: queryKeys.agents(status ? { all: true, status } : { all: true }),
     enabled,
-    queryFn: async () => {
-      const items: AgentPage["items"] = [];
-      let cursor: string | undefined;
-      let total = 0;
-      for (let page = 0; page < ALL_AGENTS_MAX_PAGES; page += 1) {
-        const result = unwrap(
-          await api.GET("/api/v1/agents", { params: { query: { limit: 100, cursor, status } } }),
-        );
-        items.push(...result.items);
-        total = result.total;
-        cursor = result.nextCursor ?? undefined;
-        if (!cursor || result.items.length === 0 || items.length >= total) break;
-      }
-      return { items, total, nextCursor: cursor ?? null } as AgentPage;
-    },
+    queryFn: () => fetchAllAgents(status),
     placeholderData: (previous) => previous,
   });
 }
