@@ -307,7 +307,10 @@ fn the_policy_request_never_goes_through_a_proxy() {
         .write_all(BASH.as_bytes())
         .expect("write hook input");
     let output = child.wait_with_output().expect("hook output");
-    assert!(proxied.try_recv().is_err(), "the proxy saw the policy request");
+    assert!(
+        proxied.try_recv().is_err(),
+        "the proxy saw the policy request"
+    );
     assert_eq!(
         decision(&output),
         Some(("allow".into(), "allowed by rule".into())),

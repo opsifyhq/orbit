@@ -906,7 +906,11 @@ mod tests {
         let same = request("key-1", "sub-1");
         assert_eq!(same, request("key-1", "sub-1"));
         assert_ne!(same, request("key-2", "sub-1"), "rotated model credential");
-        assert_ne!(same, request("key-1", "sub-2"), "rotated subagent credential");
+        assert_ne!(
+            same,
+            request("key-1", "sub-2"),
+            "rotated subagent credential"
+        );
         assert!(!same.contains("key-1"));
     }
 

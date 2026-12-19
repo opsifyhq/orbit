@@ -257,10 +257,7 @@ mod tests {
             "https://ghe.example.test/acme/app/issues/7",
             "http://127.0.0.1:8080/acme/app/issues/7",
         ] {
-            assert!(
-                matches_github(&issue(url), "acme", "app", &number),
-                "{url}"
-            );
+            assert!(matches_github(&issue(url), "acme", "app", &number), "{url}");
         }
         for url in [
             "https://github.com/acme/app/pull/7",

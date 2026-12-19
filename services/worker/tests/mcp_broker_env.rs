@@ -131,11 +131,11 @@ fn mcp_broker_never_sends_broker_requests_through_a_proxy() {
         .expect("read response");
     drop(stdin);
     let _ = child.wait();
-    assert!(proxied.try_recv().is_err(), "the proxy saw a broker request");
+    assert!(
+        proxied.try_recv().is_err(),
+        "the proxy saw a broker request"
+    );
     let response: serde_json::Value = serde_json::from_str(&line).expect("JSON-RPC response");
     assert_eq!(response["result"]["tools"], serde_json::json!([]), "{line}");
-    assert_eq!(
-        seen.recv().unwrap().as_deref(),
-        Some("Bearer bridge-token")
-    );
+    assert_eq!(seen.recv().unwrap().as_deref(), Some("Bearer bridge-token"));
 }

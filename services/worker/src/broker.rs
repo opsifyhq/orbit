@@ -5247,8 +5247,7 @@ mod tests {
                 {"connectionId": other_id, "repository": repository}
             ]}});
             let (handle, api, github, _) =
-                start_github_broker_with(workspace.path(), input, vec![(other_id, other)], 4)
-                    .await;
+                start_github_broker_with(workspace.path(), input, vec![(other_id, other)], 4).await;
             let pushed = broker_call(
                 &handle,
                 "github_repo_push",
@@ -5256,7 +5255,11 @@ mod tests {
             )
             .await;
             assert_eq!(pushed["isError"], true, "{slug}: {pushed}");
-            assert_eq!(reached.load(SeqCst), 0, "{slug}: the other host was contacted");
+            assert_eq!(
+                reached.load(SeqCst),
+                0,
+                "{slug}: the other host was contacted"
+            );
             assert_eq!(
                 github.git_requests.load(SeqCst),
                 0,

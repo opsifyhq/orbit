@@ -815,7 +815,13 @@ mod sanitize_tests {
         let id = uuid::Uuid::nil();
         client.list_memory(id, id, Some("a\u{0}b")).await.unwrap();
         client
-            .store_memory(id, id, "summary", "c\u{0}d", &serde_json::json!({"e": "f\u{0}g"}))
+            .store_memory(
+                id,
+                id,
+                "summary",
+                "c\u{0}d",
+                &serde_json::json!({"e": "f\u{0}g"}),
+            )
             .await
             .unwrap();
         let bodies = bodies.lock().unwrap();

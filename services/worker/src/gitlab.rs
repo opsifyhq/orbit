@@ -233,10 +233,12 @@ async fn call(
     if !status.is_success() {
         return Err(ReviewError::Refused(status));
     }
-    crate::body::json(response).await.map_err(|error| match error {
-        crate::body::BodyError::TooLarge => ReviewError::Other(format!("GitLab: {error}")),
-        _ => ReviewError::Other("unreadable GitLab response".into()),
-    })
+    crate::body::json(response)
+        .await
+        .map_err(|error| match error {
+            crate::body::BodyError::TooLarge => ReviewError::Other(format!("GitLab: {error}")),
+            _ => ReviewError::Other("unreadable GitLab response".into()),
+        })
 }
 
 /// The project a path or id names on this instance: its id and its canonical path.
@@ -716,9 +718,7 @@ pub async fn invoke(
             "count": body.as_array().map(Vec::len).unwrap_or(0),
             "mergeRequests": body.as_array().map(|items| items.iter().map(summarize_mr).collect::<Vec<_>>()).unwrap_or_default(),
         }),
-        "merge_requests.get" | "merge_requests.merge" => {
-            summarize_mr(&body)
-        }
+        "merge_requests.get" | "merge_requests.merge" => summarize_mr(&body),
         "merge_requests.approve" | "merge_requests.comment" => body,
         "pipelines.status" => {
             let latest = body
@@ -869,9 +869,14 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let http = reqwest::Client::new();
         let config = connection(json!({ "baseUrl": format!("{url}/api/v4") }));
-        let error = invoke(&http, &config, "issues.list", &json!({"project": "group/app"}))
-            .await
-            .unwrap_err();
+        let error = invoke(
+            &http,
+            &config,
+            "issues.list",
+            &json!({"project": "group/app"}),
+        )
+        .await
+        .unwrap_err();
         assert!(error.contains("larger than"), "{error}");
         let github = crate::github::GitHubClientConfig::from_connection(
             &json!({ "baseUrl": url }),

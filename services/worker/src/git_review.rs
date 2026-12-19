@@ -94,7 +94,12 @@ pub(crate) async fn default_base(root: &Path, cancel: &CancellationToken) -> Str
         ensure_safe_repo_config(root, cancel).await.ok()?;
         let name = inspect(
             root,
-            &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+            &[
+                "symbolic-ref",
+                "--quiet",
+                "--short",
+                "refs/remotes/origin/HEAD",
+            ],
             cancel,
         )
         .await
@@ -227,7 +232,10 @@ impl CatFile {
             .stderr(Stdio::null())
             .kill_on_drop(true);
         let mut child = cmd.spawn()?;
-        let stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("no stdin"))?;
         let stdout = child
             .stdout
             .take()
