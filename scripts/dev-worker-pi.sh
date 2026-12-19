@@ -4,10 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# The worker talks only to the API (ORBIT_API_URL, default http://localhost:8080) with
+# ORBIT_WORKER_TOKEN, exported or from .env; it never reads the database, NATS or the
+# master key. See "Host workers need their own token" in docs/development/local.md.
+
 export ORBIT_ENV="${ORBIT_ENV:-development}"
-export ORBIT_DATABASE_URL="${ORBIT_DATABASE_URL:-postgres://orbit:orbit@localhost:5432/orbit}"
-export ORBIT_NATS_URL="${ORBIT_NATS_URL:-nats://localhost:4222}"
-export ORBIT_MASTER_KEY="${ORBIT_MASTER_KEY:-b3JiaXQtZGV2LW1hc3Rlci1rZXktMzItYnl0ZXMhISE=}"
 export ORBIT_WORKER_HARNESSES="${ORBIT_WORKER_HARNESSES:-pi}"
 export ORBIT_WORKER_TARGET="${ORBIT_WORKER_TARGET:-local}"
 export ORBIT_WORKER_POLL_MS="${ORBIT_WORKER_POLL_MS:-300}"

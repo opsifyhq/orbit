@@ -70,12 +70,6 @@ spec:
               value: "/tmp/orbit-workspaces"
             - name: ORBIT_LOG_FORMAT
               value: {{ .Values.platform.logFormat | quote }}
-            {{- if eq .Values.auth.mode "oidc" }}
-            - name: ORBIT_OIDC_ISSUER
-              value: {{ .Values.auth.oidc.issuer | quote }}
-            - name: ORBIT_OIDC_AUDIENCE
-              value: {{ .Values.auth.oidc.audience | quote }}
-            {{- end }}
             {{- if .Values.extraEnv }}
             {{- toYaml .Values.extraEnv | nindent 12 }}
             {{- end }}
