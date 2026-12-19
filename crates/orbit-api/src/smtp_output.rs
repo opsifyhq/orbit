@@ -508,9 +508,19 @@ mod tests {
             vetted_addresses("169.254.169.254", 25, &loopback).await,
             Err(OutboundError::Blocked)
         ));
+        // A name is resolved here, and each of its addresses is checked.
         assert!(matches!(
-            vetted_addresses("smtp.invalid", 25, &loopback).await,
-            Err(OutboundError::Dns)
+            vetted_addresses("localhost", 25, &strict).await,
+            Err(OutboundError::Blocked)
         ));
+        let listed = OutboundPolicy::new(false, "localhost");
+        let addresses = vetted_addresses("localhost", 2525, &listed).await.unwrap();
+        assert!(!addresses.is_empty());
+        assert!(
+            addresses
+                .iter()
+                .all(|address| address.ip().is_loopback() && address.port() == 2525),
+            "{addresses:?}"
+        );
     }
 }
