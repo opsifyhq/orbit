@@ -13,6 +13,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { queryKeys, useAgentTeam } from "@/lib/queries";
 import { updateAgentTeam, type TeamInput } from "@/lib/teams";
+import type { AgentTeam } from "@/lib/types";
 import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
 
@@ -68,6 +69,10 @@ function EditAgentTeamEditor({ teamId }: { teamId: string }) {
         queryClient.invalidateQueries({ queryKey: queryKeys.agentTeams }),
         queryClient.invalidateQueries({ queryKey: queryKeys.agentTeam(teamId) }),
       ]);
+      // Saving access also moves updatedAt. If the page stays open (access failed), a
+      // retry must start from the team as this save left it, not get a 409 from itself.
+      startedFrom.current =
+        queryClient.getQueryData<AgentTeam>(queryKeys.agentTeam(teamId))?.updatedAt ?? startedFrom.current;
       const outcome = resourceSaveOutcome({
         mode: "edit",
         saved: "Agent team saved",
