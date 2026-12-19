@@ -42,3 +42,10 @@
   timeout. An empty box means the 5-minute default, and an out-of-range value says so.
 - Agent Studio stops at 50 constraints and 20 triggers and checks an event subject's
   characters and length, with the error next to the field, instead of failing on save.
+- Team Studio checks the timeout and the work source's max items, max attempts and poll
+  interval against the API's ranges, and an emptied box is an error next to it instead
+  of a 0. Ready labels can be typed with commas and spaces again.
+- Team and connection forms show what the API refused in the section that holds the
+  field, as the agent, skill, output and provider forms do, instead of only in a toast.
+- Saving an agent team that someone else changed while it was open is refused instead of
+  overwriting their change.
