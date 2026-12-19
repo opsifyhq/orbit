@@ -7440,7 +7440,7 @@
         "tags": [
           "providers"
         ],
-        "summary": "The agents, agent teams and worker profiles that use the provider: what disabling it\nstops and what refuses its delete. Needs the rights to manage the provider, because the\nlabels name records the caller may not otherwise see.",
+        "summary": "The agents, agent teams and worker profiles that use the provider: what disabling it\nstops. Its delete also refuses while a mapping names its stored credential, which this\nlist leaves out. Needs the rights to manage the provider, because the labels name\nrecords the caller may not otherwise see.",
         "operationId": "provider_usage",
         "parameters": [
           {

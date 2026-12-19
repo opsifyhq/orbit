@@ -57,7 +57,9 @@ Each provider has a page with **Test connection**, **Edit**, and **Disable**, **
 YAML** and **Delete** under ⋯. **Used by** lists the agents, agent teams and worker profiles
 that name the provider. Disabling one that is in use asks first and names them, because their
 runs fail until it is enabled again. A provider that is still in use cannot be deleted (the
-API answers `409` with the users in `details`, path `usedBy`).
+API answers `409` with the users in `details`, path `usedBy`); the delete also lists
+environment mappings and worker profiles that name its stored credential, which **Used by**
+leaves out because disabling the provider does not affect them.
 
 **Add provider** and **Edit** open Provider Studio, one section at a time:
 

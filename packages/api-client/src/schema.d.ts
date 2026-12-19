@@ -1765,8 +1765,9 @@ export interface paths {
         };
         /**
          * The agents, agent teams and worker profiles that use the provider: what disabling it
-         *     stops and what refuses its delete. Needs the rights to manage the provider, because the
-         *     labels name records the caller may not otherwise see.
+         *     stops. Its delete also refuses while a mapping names its stored credential, which this
+         *     list leaves out. Needs the rights to manage the provider, because the labels name
+         *     records the caller may not otherwise see.
          */
         get: operations["provider_usage"];
         put?: never;
