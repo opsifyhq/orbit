@@ -2,7 +2,7 @@
 
 ## Images
 
-Releases publish six images to `ghcr.io/opsifyhq/orbit` for `linux/amd64`. Each release
+Releases publish eight images to `ghcr.io/opsifyhq/orbit` for `linux/amd64`. Each release
 also attaches the Helm chart (`orbit-<version>.tgz`) and the worker binary
 (`orbit-worker-linux-amd64`) to the GitHub release.
 
@@ -10,15 +10,16 @@ also attaches the Helm chart (`orbit-<version>.tgz`) and the worker binary
 |---|---|---|
 | `orbit-api` | `deploy/docker/api.Dockerfile` | Control plane. Multi-stage, non-root, embedded migrations |
 | `orbit-web` | `deploy/docker/web.Dockerfile` | Next.js standalone output, non-root |
-| `orbit-worker` | `deploy/docker/worker.Dockerfile` | Execution plane with the mock harness; base for the two images below |
+| `orbit-worker` | `deploy/docker/worker.Dockerfile` | Execution plane with the mock harness; base for the three harness images below |
 | `orbit-worker-opencode` | `deploy/docker/worker-opencode.Dockerfile` | `orbit-worker` plus the OpenCode CLI |
 | `orbit-worker-pi` | `deploy/docker/worker-pi.Dockerfile` | `orbit-worker` plus Node and the Pi CLI |
 | `orbit-worker-claude` | `deploy/docker/worker-claude.Dockerfile` | `orbit-worker` plus Node and Claude Code 2.1.337 |
 | `orbit-launcher` | `deploy/docker/launcher.Dockerfile` | Starts worker pods, Jobs or containers for the API |
+| `orbit-worker-tools` | `deploy/docker/worker-tools.Dockerfile` | Catalog tools the launcher copies into workers (`launcher.tools.image`) |
 
 Tags are `X.Y.Z`, `X.Y`, `latest` and the full commit SHA; there is no `vX.Y.Z` image
 tag (see [releasing.md](releasing.md)). Build locally with `scripts/build-images.sh`,
-which builds all six; the two harness images need the base worker image first.
+which builds all eight; the three harness images need the base worker image first.
 
 ```bash
 docker build -f deploy/docker/api.Dockerfile -t orbit-api:dev .
@@ -36,9 +37,9 @@ stack needs `--env-file .env` and an `ORBIT_WORKER_TOKEN`.
 
 ## Helm
 
-The default values assume a private registry and an nginx ingress:
+The default values pull the release images from GHCR and assume an nginx ingress:
 
-- `imageRegistry` points at your own registry (set it to your registry host)
+- `imageRegistry` is `ghcr.io/opsifyhq/orbit`; set it to your own registry for a mirror
 - images are built for `linux/amd64`
 - default namespace `orbit`, ingress class `nginx`, ingress host `orbit.example.com`
   (override with `--set ingress.host=…`)
@@ -120,9 +121,10 @@ them after node maintenance or eviction); single-execution launches run as a Job
 TTL for cleanup. Harness auth is mounted from a Secret when configured, and the Secret's
 name must match the `launcher.authSecrets` allowlist.
 
-Ingress routes: `/docs`, `/healthz`, `/readyz` → `orbit-api`; `/api` → `orbit-web`
+Ingress routes: `/a2a`, `/docs`, `/healthz`, `/readyz` → `orbit-api`; `/api` → `orbit-web`
 (the web container proxies `/api/*` to the API at runtime, injecting the dev token
 server-side when dev auth is enabled and forwarding OIDC/API bearer headers otherwise);
+`/mcp` → the control-plane MCP server when `mcp.enabled` and `mcp.ingress` are set;
 `/` → `orbit-web`.
 The chart sets SSE-friendly nginx annotations (`proxy-buffering: off`, long
 read/send timeouts). Point `orbit.example.com` at the ingress address (or add an
@@ -189,7 +191,8 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `ingress.*` | enabled, `nginx`, host `orbit.example.com` | Annotations keep SSE buffering disabled. `ingress.tls.enabled` with `ingress.tls.secretName` turns on TLS |
 | `vault.*` | disabled | Sets `VAULT_ADDR` only; no component reads it yet |
 
-The chart requires no cluster-admin permissions and creates a namespaced ServiceAccount.
+Apart from the launcher's admission policies, which are cluster-scoped, the chart creates
+namespaced resources only; see [Bundled vs external dependencies](#bundled-vs-external-dependencies).
 
 ## Harness workers (OpenCode and Pi)
 
@@ -197,6 +200,9 @@ OpenCode and Pi run in separate execution-plane images
 (`deploy/docker/worker-opencode.Dockerfile` and `deploy/docker/worker-pi.Dockerfile`) so
 the control plane and base worker do not bundle harness frameworks. The fixed workers
 below claim only their own executions (`ORBIT_WORKER_HARNESSES=opencode` or `pi`).
+Claude Code has its own image (`deploy/docker/worker-claude.Dockerfile`, which sets
+`ORBIT_WORKER_HARNESSES=claude_code`) but no fixed worker in the chart; start it from a
+worker profile.
 
 The default path needs no fixed worker and no token: create a worker profile with the
 harness and its auth Secret (see [worker profiles](../guide/worker-profiles.md)), then
@@ -291,9 +297,13 @@ Image tags default to the chart `appVersion`, so `--version <version>` pulls `or
 `--set api.tag=…`, `worker.tag`, `web.tag`, `launcher.tag`, `opencodeWorker.tag` or
 `piWorker.tag`.
 
-The chart requires no cluster-admin permissions. It creates namespaced resources only: a
-ServiceAccount with token automounting disabled for the API, web and workers, and a
-separate ServiceAccount with a Role for the launcher.
+The chart creates a ServiceAccount with token automounting disabled for the API, web and
+workers, and a separate ServiceAccount with a Role for the launcher. These are namespaced.
+With `launcher.admissionPolicy.enabled=true` (the default) it also creates
+ValidatingAdmissionPolicies and their bindings, which are cluster-scoped, so the installer
+needs cluster rights for them. Without cluster rights, apply
+`deploy/helm/orbit/values-namespace.yaml` last and use fixed workers (see
+[kubernetes-launcher.md](kubernetes-launcher.md#namespace-only-installation)).
 Vault integration is env wiring only (`VAULT_ADDR`); the Vault secret backend lands in a
 later phase.
 
@@ -351,7 +361,7 @@ ENTRYPOINT ["/usr/local/bin/orbit-worker"]
 |---|---|---|
 | `ORBIT_API_URL` | yes | Control plane URL (e.g. `http://orbit-api:8080`) |
 | `ORBIT_WORKER_TOKEN` | yes | Worker auth token. Platform workers get one per launch; custom workers use `POST /api/v1/worker-tokens` or a profile bootstrap manifest. |
-| `ORBIT_WORKER_HARNESSES` | no | Comma-separated harness kinds this worker claims (`mock`, `opencode`, `pi`). Default: `mock,opencode,pi` (the available adapters); set it explicitly |
+| `ORBIT_WORKER_HARNESSES` | no | Comma-separated harness kinds this worker claims (`mock`, `opencode`, `pi`, `claude_code`). Default: `mock,opencode,pi`; the Claude Code image sets `claude_code`. Set it explicitly |
 | `ORBIT_WORKER_TARGET` | no | `local` (default), `docker`, or `kubernetes` (must match agent placement) |
 | `ORBIT_WORKSPACE_ROOT` | no | Writable scratch dir (default `/tmp/orbit-workspaces`) |
 | `ORBIT_WORKER_POLL_MS` | no | Poll interval in ms (default `1000`) |
@@ -429,8 +439,8 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_CORS_ORIGINS` | `http://localhost:3000` | Comma-separated allowed origins |
 | `ORBIT_PUBLIC_BASE_URL` | `http://localhost:8080` | Externally visible URL |
 | `ORBIT_BODY_LIMIT_BYTES` | `2097152` | Maximum request body. A worker's intake batch may be 16 MiB whatever this is |
-<
-| `ORBIT_ANON_RATE_LIMIT_PER_MINUTE` | `120` | Per-source-IP budget per 60-second window on public/unauthenticated routes (health, metrics, meta, OIDC helpers, OpenAPI/Swagger). Excess requests get `429 rate_limited` with `Retry-After`; authenticated and worker routes are unaffected. Behind an L7 proxy the peer is the proxy, so keep proxy-side client-IP limits too |
+| `ORBIT_ANON_RATE_LIMIT_PER_MINUTE` | `120` | Per-client budget per 60-second window on public/unauthenticated routes (health, metrics, meta, OIDC helpers, OpenAPI/Swagger). Excess requests get `429 rate_limited` with `Retry-After`; authenticated and worker routes are unaffected |
+| `ORBIT_TRUSTED_PROXIES` | empty (chart: private ranges; Compose: `172.16.0.0/12`) | Comma-separated CIDRs or addresses of proxies whose `X-Forwarded-For` the rate limit believes. For a request from one of them, the client is the right-most forwarded hop that is not itself a trusted proxy. Without it, all traffic through the web proxy shares one budget. Only list proxies that append the real client address |
 | `ORBIT_METRICS_ADDR` | _(unset)_ | Dedicated listener for `/metrics` and `/healthz`, e.g. `0.0.0.0:9090`. When set, the API port stops serving `/metrics`. See [Observability](observability.md) |
 | `ORBIT_METRICS_TOKEN` | _(unset)_ | Bearer token a Prometheus scraper must send to read `/metrics`. Unset leaves the endpoint open; set but empty stops the API at startup |
 | `ORBIT_SEED_DEMO` | `true` | Seed demo data |
