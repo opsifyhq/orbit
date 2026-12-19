@@ -52,3 +52,7 @@
 - Jumping from one model provider, connection, output or environment edit page to
   another through the command palette starts a fresh editor instead of carrying over
   the previous form.
+- A new output starts on specific agents, and "Every agent" is offered only to owners and
+  admins, who are the only roles the API lets manage an organization-wide output.
+- Replacing an output's stored SMTP or S3 credential requires both parts. Typing only
+  one of them no longer sends an incomplete credential.
