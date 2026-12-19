@@ -709,6 +709,28 @@ async fn new_output_does_not_backfill_old_runs() {
     assert_eq!(hook.count(), 1);
 }
 
+/// A webhook named by host resolves under the app's own outbound policy (AGENTS.md,
+/// connector rule 3), the one its URL was checked against, and not under a policy
+/// read from the environment.
+#[tokio::test]
+async fn webhook_host_names_resolve_under_the_injected_outbound_policy() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    app.state.outbound = orbit_security::OutboundPolicy::new(false, "localhost");
+    app.router = build_router(app.state.clone());
+    let hook = start_hook().await;
+    let named = Hook {
+        url: hook.url.replace("127.0.0.1", "localhost"),
+        ..hook.clone()
+    };
+    let output = make_output(&app, &named, "webhook").await;
+    orbit_api::output_delivery::deliver(&app.state, &output, "done", None, None)
+        .await
+        .expect("the host the policy exempts is reached");
+    assert_eq!(hook.count(), 1);
+}
+
 #[tokio::test]
 async fn client_errors_are_permanent_and_server_errors_retry() {
     let Some(app) = delivery_app().await else {
