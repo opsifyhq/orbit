@@ -65,11 +65,27 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Canonical JSON hash used for agent version checksums.
+/// Canonical JSON hash used for agent version checksums: [`sha256_hex`] of the compact
+/// JSON. The types hashed here (string-keyed maps and structs) always serialize; a value
+/// that could not would hash like empty input.
 pub fn canonical_checksum<T: serde::Serialize>(value: &T) -> String {
-    let canonical = serde_json::to_vec(value).unwrap_or_default();
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(&canonical);
-    hex::encode(hasher.finalize())
+    sha256_hex(&serde_json::to_vec(value).unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_checksum_is_the_sha256_of_compact_json() {
+        // These digests are stored (agent versions, approvals): they must not change.
+        assert_eq!(
+            canonical_checksum(&serde_json::json!({ "a": 1 })),
+            "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862"
+        );
+        assert_eq!(
+            sha256_hex(b""),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+    }
 }
