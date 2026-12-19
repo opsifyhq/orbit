@@ -31,3 +31,8 @@
   resources the caller cannot see (a page could come back short or empty), and the
   self-learning, memory and change proposal lists answer an out-of-range `limit` with a
   400 instead of clamping it.
+- `GITLAB_HOST` for a worker's `glab` CLI follows the shared code host rules: a GitLab
+  base written with `:443` or an upper-case host gives the same URL as the plain one.
+- A JSON request without a JSON content type answers 415 with the code
+  `unsupported_media_type` (it said `bad_request`), and other rejected bodies keep the
+  code of their status.
