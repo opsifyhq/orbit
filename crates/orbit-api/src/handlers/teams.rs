@@ -1732,10 +1732,18 @@ pub async fn create_run(
     validate_requested_repositories(&definition, &body.payload)?;
     // The run's harness is parsed when its steps start, after the run is stored and
     // audited. An unknown or unavailable one is refused before, as for an execution.
+    // Checked in the order step creation picks it: the run payload's `harnessOverride`
+    // (set below from `harness`, or sent by older clients in the payload), then the
+    // team's harness.
+    let payload_override = body
+        .payload
+        .get("harnessOverride")
+        .and_then(serde_json::Value::as_str);
     if let Some(harness) = body
         .harness
         .as_deref()
         .or(body.harness_override.as_deref())
+        .or(payload_override)
         .or(definition.harness.as_deref())
     {
         let kind = crate::preflight::parse_harness("harness", harness)?;

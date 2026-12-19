@@ -51,3 +51,7 @@
   provider as a storage error, not as a 422 "provider not found".
 - An execution idempotency key longer than 200 bytes is refused (422) instead of being
   ignored, which let a retry start a second execution.
+- Starting a team run checks the harness its steps will use, including a
+  `harnessOverride` in the run payload: an unknown one is refused before the run is
+  stored, and a usable one is no longer refused because the team's own harness is
+  disabled.

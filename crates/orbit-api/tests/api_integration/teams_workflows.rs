@@ -3,6 +3,66 @@
 use super::*;
 
 /// #438: team validation names only the fields that are wrong, with the step's index.
+/// A team run's harness is checked as its steps will choose it: a `harnessOverride` in
+/// the run payload (the key step creation reads) wins over the team's harness. A bogus
+/// one is refused at the start, and a usable one is not refused because the team's own
+/// harness is disabled.
+#[tokio::test]
+async fn team_runs_check_the_harness_their_steps_will_use() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO harnesses (id, org_id, kind, name, description, enabled, \
+         implementation_status, capabilities, config) \
+         VALUES ($1, $2, 'opencode', 'OpenCode', '', false, 'available', '{}', '{}')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(app.org_id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let plain = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{plain}/runs"),
+            json!({ "task": "go", "payload": { "harnessOverride": "nonsense" } }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM team_runs WHERE team_id = $1")
+        .bind(plain)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, 0, "the refused run is not stored");
+    let team = make_team(&app, vec![app.agent_id], json!({ "harness": "opencode" })).await;
+    let path = format!("/api/v1/agent-teams/{team}/runs");
+    let (status, body) = send(&app.router, post(&path, json!({ "task": "go" }))).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    let (status, body) = send(
+        &app.router,
+        post(
+            &path,
+            json!({ "task": "go", "payload": { "harnessOverride": "mock" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
 #[tokio::test]
 async fn team_validation_points_at_the_right_field() {
     let Some(app) = test_app(true).await else {
