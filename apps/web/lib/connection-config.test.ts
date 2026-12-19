@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyUrl, setConfigField, urlFromConfig } from "./connection-config.ts";
+import { applyUrl, connectionSectionOfPath, setConfigField, urlFromConfig } from "./connection-config.ts";
 
 test("sets only the changed key and coerces by schema type", () => {
   const text = JSON.stringify({ url: "https://example.com", retries: 1, enabled: false }, null, 2);
@@ -84,4 +84,23 @@ test("the webhook URL field writes url only when edited", () => {
     url: "https://hooks.example.test/new",
     secretHeader: "x",
   });
+});
+
+test("server paths open the connection section that shows the field", () => {
+  for (const [path, section] of [
+    ["name", "account"],
+    ["credential", "account"],
+    ["baseUrl", "account"],
+    ["url", "account"],
+    ["apiServer", "account"],
+    ["namespaces", "account"],
+    ["defaultNamespace", "account"],
+    ["cloneBaseUrl", "advanced"],
+    ["allowedResources", "advanced"],
+    ["config", "advanced"],
+    ["scopes", "capabilities"],
+    ["connectorSlug", "service"],
+  ] as const) {
+    assert.equal(connectionSectionOfPath(path), section, path);
+  }
 });

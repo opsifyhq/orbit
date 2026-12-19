@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { LoadFailure } from "@/components/load-failure";
 import { updateConnection, useConnection, type ConnectionInput } from "@/lib/connections";
 import { queryKeys, useConnectors } from "@/lib/queries";
+import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
 
 export default function EditConnectionPage() {
@@ -23,6 +24,7 @@ export default function EditConnectionPage() {
   const connection = useConnection(connectionId);
   const connectors = useConnectors();
   const [submitting, setSubmitting] = useState(false);
+  const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
 
   if (connection.isLoading || connectors.isLoading) {
     return (
@@ -48,6 +50,7 @@ export default function EditConnectionPage() {
 
   async function handleSubmit(input: ConnectionInput, commitAccess: CommitAccess) {
     setSubmitting(true);
+    setServerIssues([]);
     try {
       await updateConnection(connectionId, input);
       const accessSaved = await commitAccess();
@@ -61,7 +64,9 @@ export default function EditConnectionPage() {
       toast[outcome.tone](outcome.message);
       if (outcome.href) router.push(outcome.href);
     } catch (error) {
-      toast.error(errorMessage(error));
+      const details = validationDetails(error);
+      setServerIssues(details);
+      toast.error(details.length > 1 ? "Fix the highlighted sections" : errorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -81,6 +86,7 @@ export default function EditConnectionPage() {
         submitting={submitting}
         onSubmit={handleSubmit}
         cancelHref={`/connections/${connectionId}`}
+        serverIssues={serverIssues}
       />
     </div>
   );

@@ -92,3 +92,18 @@ export function applyUrl(
   if (slug === "webhook") return { ...config, url: clean };
   return config;
 }
+
+export type ConnectionSection = "service" | "account" | "capabilities" | "advanced";
+
+/**
+ * The Connection Studio section an API validation path belongs to. The API names config
+ * fields bare (`baseUrl`, `namespaces`); the URL and Kubernetes fields sit under Account,
+ * while a clone host and resource overrides are only edited in Advanced config.
+ */
+export function connectionSectionOfPath(path: string): ConnectionSection {
+  const key = path.replace(/^config\./, "").split(/[.[]/)[0];
+  if (key === "connectorSlug" || key === "connector") return "service";
+  if (key === "scopes" || key === "capabilities") return "capabilities";
+  if (key === "config" || key === "cloneBaseUrl" || key === "allowedResources") return "advanced";
+  return "account";
+}
