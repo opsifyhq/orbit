@@ -14,3 +14,6 @@ ed25519-dalek.workspace = true
 rand_core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -15,3 +15,6 @@
   given, not one read from the environment again, and an NTLM call pins curl to the
   addresses that passed the check, so a second DNS answer cannot move it to another
   host.
+- `orbit-license-cli keygen` no longer replaces an existing key file, and it creates the
+  file readable by its owner only from the start. It used to truncate an existing signing
+  key and create the new file world-readable before narrowing its mode.
