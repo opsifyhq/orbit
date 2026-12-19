@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentDefinitionSchema, emptyAgentDefinition, MAX_AGENT_CONSTRAINTS, MAX_AGENT_TRIGGERS } from "@orbit/contracts";
+import {
+  agentDefinitionSchema,
+  agentSpecSchema,
+  emptyAgentDefinition,
+  MAX_AGENT_CONSTRAINTS,
+  MAX_AGENT_TRIGGERS,
+} from "@orbit/contracts";
 
 import { formatValidationPath } from "./connector-validation.ts";
 
@@ -39,4 +45,12 @@ test("an event subject uses the API's characters and length", () => {
     agent.spec.triggers = [{ type: "event", subject }];
     assert.deepEqual(pathsOf(agent), ["spec.triggers[0].subject"], subject);
   }
+});
+
+test("a stored spec over a cap still loads, so Studio can repair it", () => {
+  const agent = validAgent();
+  agent.spec.instructions.constraints = Array.from({ length: 51 }, (_, i) => `rule ${i}`);
+  agent.spec.triggers = [{ type: "event", subject: "has space" }];
+  assert.ok(agentSpecSchema.safeParse(agent.spec).success);
+  assert.notDeepEqual(pathsOf(agent), []);
 });

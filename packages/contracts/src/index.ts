@@ -12,9 +12,10 @@ const executionModeSchema = z.enum(["on_demand", "long_running"]);
 const placementTargetSchema = z.enum(["auto", "local", "docker", "kubernetes"]);
 const modelManagementSchema = z.enum(["harness", "platform"]);
 
-/** Caps `AgentSpec::validate` (orbit-domain) has always enforced. */
+/** Caps `AgentSpec::validate` (orbit-domain) enforces; checked on save, not on read. */
 export const MAX_AGENT_CONSTRAINTS = 50;
 export const MAX_AGENT_TRIGGERS = 20;
+const EVENT_SUBJECT = /^[A-Za-z0-9._>*-]{1,200}$/;
 
 const cronSchema = z
   .string()
@@ -41,14 +42,7 @@ const triggerSchema = z.discriminatedUnion("type", [
   }),
   // Wire name is snake_case (`secret_ref`): `TriggerSpec` only renames its variants.
   z.object({ type: z.literal("webhook"), secret_ref: z.string().nullish() }),
-  z.object({
-    type: z.literal("event"),
-    subject: z
-      .string()
-      .min(1, "event subject is required")
-      .max(200, "event subject must be at most 200 characters")
-      .regex(/^[A-Za-z0-9._>*-]+$/, "use only letters, digits and . _ - > * in the event subject"),
-  }),
+  z.object({ type: z.literal("event"), subject: z.string().min(1, "event subject is required") }),
   z.object({ type: z.literal("manual") }),
 ]);
 
@@ -101,16 +95,13 @@ export const agentSpecSchema = z.object({
   harnessConfig: z.record(z.string(), z.unknown()).default({}),
   instructions: z.object({
     system: z.string().min(1, "system instructions are required").max(200_000),
-    constraints: z
-      .array(z.string())
-      .max(MAX_AGENT_CONSTRAINTS, `at most ${MAX_AGENT_CONSTRAINTS} constraints`)
-      .default([]),
+    constraints: z.array(z.string()).default([]),
   }),
   connectors: z.array(connectorBindingSchema).default([]),
   skills: z.array(z.string()).default([]),
   /** Command-line tools a worker must have to run this agent (ADR 0018). */
   requiredTools: z.array(z.string()).max(16).default([]),
-  triggers: z.array(triggerSchema).max(MAX_AGENT_TRIGGERS, `at most ${MAX_AGENT_TRIGGERS} triggers per agent`).default([]),
+  triggers: z.array(triggerSchema).default([]),
   autonomy: autonomySchema.default({ level: 2, approvalMode: "auto" }),
   resources: resourceLimitsSchema.default({
     timeoutSeconds: 300,
@@ -144,6 +135,26 @@ export const agentDefinitionSchema = z.object({
   }).refine((spec) => !hasUnsupportedNetwork(spec.resources.network), {
     path: ["resources", "network"],
     message: "Enforce isolation on the worker network before removing unsupported egress restrictions.",
+  }).superRefine((spec, ctx) => {
+    if (spec.instructions.constraints.length > MAX_AGENT_CONSTRAINTS) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["instructions", "constraints"],
+        message: `at most ${MAX_AGENT_CONSTRAINTS} constraints`,
+      });
+    }
+    if (spec.triggers.length > MAX_AGENT_TRIGGERS) {
+      ctx.addIssue({ code: "custom", path: ["triggers"], message: `at most ${MAX_AGENT_TRIGGERS} triggers per agent` });
+    }
+    spec.triggers.forEach((trigger, index) => {
+      if (trigger.type === "event" && trigger.subject && !EVENT_SUBJECT.test(trigger.subject)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["triggers", index, "subject"],
+          message: "use at most 200 letters, digits and . _ - > * in the event subject",
+        });
+      }
+    });
   }),
 });
 export type AgentDefinition = z.infer<typeof agentDefinitionSchema>;
