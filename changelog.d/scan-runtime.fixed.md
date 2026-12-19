@@ -33,4 +33,9 @@
 - A schedule occurrence whose start keeps failing with a temporary storage error no
   longer holds back the other due schedules: the scheduler steps past it for the
   rest of the tick and retries it on the next one. Before, every other due schedule
-  waited behind it, tick after tick.
+  waited behind it, tick after tick. A second such occurrence in the same tick still
+  ends the tick.
+- The execution preflight checks that the identity may use the agent before it
+  checks whether the agent is archived. Re-running an execution of an archived
+  agent the caller may see but not use answers 403 instead of 400, and a background
+  start for an owner who lost the agent is refused as not found.
