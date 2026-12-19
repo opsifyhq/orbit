@@ -1181,12 +1181,20 @@ impl WorkSourceConnection {
             .ok_or_else(|| anyhow::anyhow!("work source has no connection"))?;
         let connection =
             crate::work_sources::work_source_connection(state, team, connection_id).await?;
+        // A credential the connection names but the secret store no longer has stops
+        // the poll: sent without it, a request reads as an anonymous caller's.
         let token = match &connection.credential_ref {
-            Some(reference) => state
-                .store
-                .get_secret_value(reference)
-                .await?
-                .map(|secret| secret.expose().to_string()),
+            Some(reference) => Some(
+                state
+                    .store
+                    .get_secret_value(reference)
+                    .await?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("the work source connection's credential is missing")
+                    })?
+                    .expose()
+                    .to_string(),
+            ),
             None => None,
         };
         let base_url = match source.provider.as_str() {

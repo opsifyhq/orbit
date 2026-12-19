@@ -39,3 +39,7 @@
   checks whether the agent is archived. Re-running an execution of an archived
   agent the caller may see but not use answers 403 instead of 400, and a background
   start for an owner who lost the agent is refused as not found.
+- A work source whose connection names a credential that is no longer in the secret
+  store is not polled, and the team shows "the work source connection's credential
+  is missing". Before, GitHub and GitLab were asked without a credential. The
+  overlap check when a team is saved no longer asks without it either.
