@@ -1773,7 +1773,18 @@ async fn custom_roles_round_trip() {
     let Some(store) = test_store().await else {
         return;
     };
-    let (org, user) = seed_org(&store).await;
+    let (org, _owner) = seed_org(&store).await;
+    // The seeded owner is the only active owner and keeps the role.
+    let user = store
+        .ensure_user(
+            org,
+            "release-manager@test.local",
+            "Release Manager",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap()
+        .id;
     let role = store
         .create_custom_role(
             org,
@@ -5327,6 +5338,16 @@ async fn hard_deleting_an_agent_removes_its_history_but_not_team_run_history() {
         .await
         .unwrap();
     let execution = queued_execution(&store, org, user, &agent, &version).await;
+    // A queued execution is still active: the delete waits until it settles.
+    assert!(matches!(
+        store.check_delete_agent(org, agent.id).await,
+        Err(orbit_store::StoreError::InUse { .. })
+    ));
+    sqlx::query("UPDATE executions SET status = 'succeeded', finished_at = now() WHERE id = $1")
+        .bind(execution.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
     let secret_ref = format!("output/{}", uuid::Uuid::now_v7());
     store
         .put_secret(
