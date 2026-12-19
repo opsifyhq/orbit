@@ -2039,8 +2039,8 @@ async fn policy_check(
                 outcome.rule_name = Some("auto_mode".into());
                 outcome.reason = Some(reason);
             }
+            // Recorded once, with the final decision below.
             DecisionOutcome::Deny => {
-                record_denied(&state, &call.tool, None, &reason).await;
                 outcome.decision = PolicyDecision::Deny;
                 outcome.reason = Some(reason);
             }
@@ -4006,6 +4006,17 @@ mod tests {
         quick: std::sync::atomic::AtomicBool,
         /// Runs once while an approval is pending, before the decision is given.
         while_pending: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// The auto-mode classifier's answer. `None`: unavailable, which asks a person.
+        decision: std::sync::Mutex<Option<Value>>,
+    }
+
+    async fn control_plane_decision(
+        State(api): State<Arc<MockControlPlane>>,
+    ) -> axum::response::Response {
+        match api.decision.lock().unwrap().clone() {
+            Some(answer) => Json(answer).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
     }
 
     fn approval_json(id: Uuid, execution_id: Value, action: Value, status: &str) -> Value {
@@ -4179,6 +4190,10 @@ mod tests {
             .route(
                 "/api/v1/worker/executions/{id}/review-evidence",
                 post(control_plane_review_evidence),
+            )
+            .route(
+                "/api/v1/worker/executions/{id}/decision",
+                post(control_plane_decision),
             )
             .with_state(api.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4488,6 +4503,59 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// A native call the auto-mode classifier denies is recorded as denied once: one
+    /// event and one audit row, not one from the classifier branch and one more from
+    /// the final decision.
+    #[tokio::test]
+    async fn an_auto_mode_denial_is_recorded_once() {
+        let (client, api) = spawn_control_plane(json!({})).await;
+        *api.decision.lock().unwrap() =
+            Some(json!({ "decision": "deny", "reason": "destructive command" }));
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "autonomy": { "level": 3, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let mut execution = broker_execution();
+        execution.harness_kind = "opencode".into();
+        let handle = start_with_http(
+            client,
+            &spec,
+            &execution,
+            workspace.path(),
+            &[],
+            BrokerRuntime {
+                http: reqwest::Client::new(),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("policy endpoint");
+        assert_eq!(
+            policy_status(&handle, "bash", json!({ "command": "rm -rf x" })).await,
+            403
+        );
+        let denied_events = api
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event["data"]["decision"] == "deny")
+            .count();
+        let denied_audits = api
+            .audits
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|row| row["action"] == "tool.call.denied")
+            .count();
+        assert_eq!((denied_events, denied_audits), (1, 1));
     }
 
     /// #303: ORBIT's own MCP tools pass the native policy hook under their MCP names; the

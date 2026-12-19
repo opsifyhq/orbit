@@ -15,3 +15,5 @@
 - The Start work issue lookup works with GitHub Enterprise connections. It required
   the issue's web address to be on `github.com` and refused every issue of another
   instance.
+- A native tool call that auto mode denies is recorded once in the run's events and
+  the audit log, not twice.
