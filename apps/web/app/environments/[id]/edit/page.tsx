@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -9,10 +8,9 @@ import { toast } from "sonner";
 import { type CommitAccess } from "@/components/resource-access-fields";
 import { resourceSaveOutcome } from "@/lib/resource-save";
 import { EnvironmentForm, type EnvironmentInput } from "@/components/environments/environment-form";
-import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LoadFailure } from "@/components/load-failure";
 import { updateEnvMapping, useEnvMapping } from "@/lib/env-mappings";
 import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
@@ -36,14 +34,14 @@ export default function EditEnvironmentPage() {
   }
   if (!mapping.data) {
     return (
-      <EmptyState
-        title="Environment not found"
-        description={mapping.error ? errorMessage(mapping.error) : "It may have been deleted, or you cannot see it."}
-        action={
-          <Button asChild>
-            <Link href="/environments">Back to environments</Link>
-          </Button>
-        }
+      <LoadFailure
+        noun="environment"
+        error={mapping.error}
+        // The list loaded without it: deleted, or not visible to this caller.
+        status={mapping.isSuccess ? 404 : undefined}
+        back={{ href: "/environments", label: "Back to environments" }}
+        onRetry={() => void mapping.refetch()}
+        retrying={mapping.isFetching}
       />
     );
   }
