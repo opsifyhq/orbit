@@ -79,7 +79,8 @@ pub struct ChangeProposal {
     pub resource_id: Uuid,
     /// The version the proposal was written against.
     pub base_version: i32,
-    /// Agent: the proposed `AgentDefinition`. Skill: `{ name, description, content, files }`.
+    /// Agent: the proposed `AgentDefinition`. Skill:
+    /// `{ name, description, content, files, requiredTools }`.
     pub proposed: serde_json::Value,
     pub reason: String,
     /// `edit` or `restore`.

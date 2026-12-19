@@ -962,7 +962,8 @@ pub struct WorkerProfile {
 }
 
 /// Stored tool policy rule. `matcher` is JSON so the domain type is the single source of
-/// truth for matching fields; invalid rows are skipped when building execution context.
+/// truth for matching fields; a row whose action or matcher cannot be read becomes a
+/// `deny` rule when execution context is built, never a dropped one.
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolPolicy {
