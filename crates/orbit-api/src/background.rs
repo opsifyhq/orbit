@@ -556,6 +556,11 @@ async fn scheduler_tick(state: &AppState) -> anyhow::Result<()> {
         Ok(count) => tracing::warn!(count, "repaired schedule triggers with no next run"),
         Err(error) => tracing::warn!(%error, "schedule trigger repair failed"),
     }
+    // An occurrence whose dispatch failed and stayed pending (a temporary storage
+    // failure, or an outcome that could not be stored) is the oldest again and would
+    // be picked at once. It waits for the next tick instead of being retried in a
+    // tight loop.
+    let mut failed = None;
     for _ in 0..MAX_TRIGGER_BATCHES_PER_TICK {
         state.store.claim_due_triggers(TRIGGER_CLAIM_SIZE).await?;
         // Drain even on a tick with no new claims. A previous replica may have
@@ -567,8 +572,13 @@ async fn scheduler_tick(state: &AppState) -> anyhow::Result<()> {
             let Some(pending) = state.store.next_pending_fire(None).await? else {
                 return Ok(());
             };
+            let occurrence = (pending.trigger_id, pending.scheduled_at);
+            if failed == Some(occurrence) {
+                return Ok(());
+            }
             if let Err(error) = dispatch_pending(state, pending).await {
-                tracing::warn!(%error,"scheduled trigger failed");
+                tracing::warn!(%error, "scheduled trigger failed");
+                failed = Some(occurrence);
             }
         }
     }
