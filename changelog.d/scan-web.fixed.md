@@ -28,3 +28,6 @@
   its harness or the installation default.
 - A worker profile stored with "Selected agents" and no agent opens with the problem
   shown at the agent list, so it can be fixed before saving.
+- Saving a GitLab or webhook connection no longer rewrites its URL fields when the URL was
+  not changed. A GitLab connection with a separate clone host keeps it, one without
+  `cloneBaseUrl` does not gain one, and a rename no longer asks for the credential again.

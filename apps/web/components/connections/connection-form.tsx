@@ -27,15 +27,13 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { setConfigField } from "@/lib/connection-config";
+import { applyUrl, setConfigField, urlFromConfig } from "@/lib/connection-config";
 import {
   EFFECT_GROUPS,
   URL_CONNECTORS,
-  applyUrl,
   defaultConfig,
   allowedKubernetesResources,
   urlError,
-  urlFromConfig,
   type Capability,
   type ConfigSchema,
   type ConnectionInput,
@@ -186,6 +184,8 @@ export function ConnectionForm({
   const [configText, setConfigText] = useState(JSON.stringify(startConfig, null, 2));
   const [configError, setConfigError] = useState<string | null>(null);
   const [url, setUrl] = useState(urlFromConfig(firstSlug, startConfig));
+  // What the URL field was filled with: Save writes it into the config only once it changed.
+  const [startUrl, setStartUrl] = useState(url);
   // Access is stored separately; keep pending access edits in the unsaved state too.
   const [accessDirty, setAccessDirty] = useState(false);
   const accessRef = useRef<ResourceAccessHandle>(null);
@@ -257,7 +257,8 @@ export function ConnectionForm({
     const config = defaultConfig(slug);
     setConfigText(JSON.stringify(config, null, 2));
     setConfigError(null);
-    setUrl(slug === "gitlab" ? "https://gitlab.com" : "");
+    setUrl(urlFromConfig(slug, config));
+    setStartUrl(urlFromConfig(slug, config));
   }
 
   function setSchemaField(key: string, value: string) {
@@ -340,7 +341,7 @@ export function ConnectionForm({
       return;
     }
     const commitAccess = async (id?: string) => (await accessRef.current?.save(id)) ?? true;
-    const config = usesUrl ? applyUrl(connectorSlug, parsedConfig ?? {}, url) : { ...(parsedConfig ?? {}) };
+    const config = usesUrl ? applyUrl(connectorSlug, parsedConfig ?? {}, url, startUrl) : { ...(parsedConfig ?? {}) };
     if (isKubernetes) {
       config.namespaces = splitNamespaces(namespaceText);
       // Derived from the selected capabilities on every save, unless Advanced config holds
@@ -480,7 +481,7 @@ export function ConnectionForm({
                 error={showIssues ? badUrl : undefined}
                 hint={
                   connectorSlug === "gitlab"
-                    ? "The base URL. ORBIT adds /api/v4 for API calls and uses the same host for git clone and push."
+                    ? "The base URL. ORBIT adds /api/v4 for API calls. Git clone and push use the same host unless Advanced config sets cloneBaseUrl."
                     : "The endpoint ORBIT sends signed JSON to."
                 }
               >

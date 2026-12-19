@@ -51,27 +51,6 @@ export function defaultConfig(slug: string): Record<string, unknown> {
   return {};
 }
 
-/** The URL field's value for a stored config. */
-export function urlFromConfig(slug: string, config: Record<string, unknown>): string {
-  if (slug === "gitlab") {
-    return String(config.cloneBaseUrl ?? "") || String(config.baseUrl ?? "").replace(/\/api\/v4$/, "");
-  }
-  if (slug === "webhook") return String(config.url ?? "");
-  return "";
-}
-
-/** Write the URL field into the config the connector expects. */
-export function applyUrl(slug: string, config: Record<string, unknown>, url: string): Record<string, unknown> {
-  const clean = url.trim().replace(/\/+$/, "");
-  if (!clean) return config;
-  if (slug === "gitlab") {
-    const root = clean.replace(/\/api\/v4$/, "");
-    return { ...config, baseUrl: `${root}/api/v4`, cloneBaseUrl: root };
-  }
-  if (slug === "webhook") return { ...config, url: clean };
-  return config;
-}
-
 export function urlError(url: string): string | null {
   const clean = url.trim();
   if (!clean) return null;
