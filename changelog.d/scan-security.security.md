@@ -18,3 +18,7 @@
 - `orbit-license-cli keygen` no longer replaces an existing key file, and it creates the
   file readable by its owner only from the start. It used to truncate an existing signing
   key and create the new file world-readable before narrowing its mode.
+- The worker launcher compares its bearer token in constant time and refuses to start
+  when `ORBIT_LAUNCHER_TOKEN` is empty. With an empty token it used to accept any request
+  that sent an empty bearer. **Upgrade:** set a non-empty `ORBIT_LAUNCHER_TOKEN` on the
+  launcher and the API.

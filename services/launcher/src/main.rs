@@ -160,8 +160,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let state = AppState {
-        token: std::env::var("ORBIT_LAUNCHER_TOKEN")
-            .map_err(|_| anyhow::anyhow!("ORBIT_LAUNCHER_TOKEN is required"))?,
+        token: launcher_token(std::env::var("ORBIT_LAUNCHER_TOKEN").ok())?,
         docker_network: std::env::var("ORBIT_LAUNCHER_DOCKER_NETWORK")
             .ok()
             .filter(|v| !v.trim().is_empty()),
@@ -214,13 +213,32 @@ async fn healthz() -> impl IntoResponse {
     StatusCode::OK
 }
 
+/// `ORBIT_LAUNCHER_TOKEN`, which must be set and not blank: the launcher starts workloads
+/// for whoever presents it.
+fn launcher_token(value: Option<String>) -> anyhow::Result<String> {
+    value
+        .filter(|token| !token.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("ORBIT_LAUNCHER_TOKEN is required and must not be empty"))
+}
+
+/// Whether the request carries the launcher's bearer token. The bytes are compared in
+/// constant time; the length is not hidden. An empty token admits nobody.
 fn authorized(headers: &HeaderMap, token: &str) -> bool {
-    headers
+    let Some(sent) = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .map(|value| value == token)
-        .unwrap_or(false)
+    else {
+        return false;
+    };
+    let (sent, token) = (sent.as_bytes(), token.as_bytes());
+    !token.is_empty()
+        && sent.len() == token.len()
+        && sent
+            .iter()
+            .zip(token)
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
 }
 
 /// Workload name for a launch: `orbit-worker-` plus the full UUID without hyphens
@@ -1632,6 +1650,31 @@ mod tests {
         // Deployment pods append `-<10 char hash>-<5 char suffix>`.
         assert!(name.len() + 17 <= 63, "{name}");
         assert!(dns_label_safe(&legacy_pod_name(Uuid::now_v7())));
+    }
+
+    /// Only the exact bearer token passes, and an empty launcher token admits nobody,
+    /// not even a request that sends an empty bearer.
+    #[test]
+    fn bearer_must_match_a_configured_token() {
+        let headers = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(axum::http::header::AUTHORIZATION, value.parse().unwrap());
+            headers
+        };
+        assert!(authorized(&headers("Bearer secret-token"), "secret-token"));
+        for sent in [
+            "Bearer secret-toke",
+            "Bearer secret-tokenx",
+            "Bearer ",
+            "secret-token",
+        ] {
+            assert!(!authorized(&headers(sent), "secret-token"), "{sent}");
+        }
+        assert!(!authorized(&HeaderMap::new(), "secret-token"));
+        assert!(!authorized(&headers("Bearer "), ""));
+        assert!(launcher_token(Some("  ".into())).is_err());
+        assert!(launcher_token(None).is_err());
+        assert_eq!(launcher_token(Some("t1".into())).unwrap(), "t1");
     }
 
     #[test]
