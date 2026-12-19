@@ -1782,6 +1782,161 @@ async fn team_output_enqueue_uses_the_partial_unique_index() {
     assert_eq!(deliveries, 1);
 }
 
+/// Archiving a finished run touches its `updated_at`. Once its delivery has been pruned,
+/// that must not put the run back in front of its outputs: it was delivered already.
+#[tokio::test]
+async fn archiving_a_delivered_run_does_not_deliver_it_again() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Archived Delivery Agent"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(
+            org,
+            &format!("Team {}", uuid::Uuid::now_v7()),
+            "archived delivery",
+            &serde_json::json!({ "steps": [] }),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let output = |name: &'static str, agent: Option<uuid::Uuid>, team: Option<uuid::Uuid>| {
+        let store = &store;
+        async move {
+            store
+                .create_output(
+                    org,
+                    &format!("{name}-{}", uuid::Uuid::now_v7()),
+                    "webhook",
+                    agent,
+                    team,
+                    &["succeeded".to_string()],
+                    "secret://output/archived",
+                    None,
+                    None,
+                    None,
+                    true,
+                    &serde_json::json!({}),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let agent_output = output("agent", Some(agent.id), None).await;
+    let team_output = output("team", None, Some(team.id)).await;
+
+    let execution = store
+        .create_execution(NewExecution {
+            org_id: org,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: HarnessKind::Mock,
+            trigger_source: TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: serde_json::json!({ "task": "archived" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 300,
+            requested_by: Some(user),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    store
+        .claim_execution(execution.id, "worker-archived")
+        .await
+        .unwrap();
+    store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap();
+    store
+        .finish_execution(
+            execution.id,
+            ExecutionStatus::Succeeded,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &serde_json::json!({ "task": "t" }), Some(user))
+        .await
+        .unwrap();
+    store
+        .finish_team_run(run.id, "succeeded", None, None)
+        .await
+        .unwrap();
+
+    // Enqueueing is global: count only this test's outputs.
+    let count = |output: uuid::Uuid| {
+        let store = &store;
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM output_deliveries WHERE output_id = $1",
+            )
+            .bind(output)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+    store.enqueue_output_deliveries().await.unwrap();
+    store.enqueue_team_output_deliveries().await.unwrap();
+    assert_eq!(count(agent_output.id).await, 1);
+    assert_eq!(count(team_output.id).await, 1);
+
+    // Both were delivered, and the retention pass has pruned the records since.
+    sqlx::query("DELETE FROM output_deliveries WHERE output_id = ANY($1)")
+        .bind(vec![agent_output.id, team_output.id])
+        .execute(store.pool())
+        .await
+        .unwrap();
+    // Archive these two runs only, with the statements the retention pass runs: the
+    // archive is installation-wide and would reach other tests' runs.
+    let archived = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{} AND id = $2",
+        orbit_store::executions::ARCHIVE_EXECUTIONS_SQL
+    )))
+    .bind(chrono::Utc::now() + chrono::Duration::seconds(5))
+    .bind(execution.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(archived.rows_affected(), 1);
+    sqlx::query(
+        "UPDATE team_runs SET archived_at = now(), updated_at = now() \
+         WHERE id = $1 AND archived_at IS NULL",
+    )
+    .bind(run.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+
+    store.enqueue_output_deliveries().await.unwrap();
+    store.enqueue_team_output_deliveries().await.unwrap();
+    assert_eq!(
+        count(agent_output.id).await,
+        0,
+        "an archived execution was queued for delivery again"
+    );
+    assert_eq!(
+        count(team_output.id).await,
+        0,
+        "an archived team run was queued for delivery again"
+    );
+}
+
 #[tokio::test]
 async fn output_delivery_history_lists_newest_first_with_the_run_task() {
     let Some(store) = test_store().await else {
