@@ -49,10 +49,13 @@ Config documents use camelCase keys and reject unknown fields (`deny_unknown_fie
 }
 ```
 
-`headers` refuses every credential-like header name (the names exports redact, such as
+`headers` refuses credential header names (the names exports redact, such as
 `Authorization`, `X-Api-Key`, `api-key`, `Proxy-Authorization`, `Cookie` or
-`X-Auth-Token`) and any value that looks like a key; configure the key as the provider's
-credential instead. For `openai_compatible` and `anthropic`, `baseUrl` must be an
+`X-Auth-Token`, and names ending in `key` or `auth`, such as `Ocp-Apim-Subscription-Key`
+or `Helicone-Auth`) and any value that looks like a key. `requestParams` refuses, at any
+depth, a parameter whose name exports redact and whose value holds text (numbers and
+flags such as `max_tokens` or `skip_special_tokens` pass), and any value that looks like
+a key. Configure the key as the provider's credential instead. For `openai_compatible` and `anthropic`, `baseUrl` must be an
 `http(s)` URL with a host and without `user:key@`, a query string or a fragment.
 
 ### `anthropic` configuration
