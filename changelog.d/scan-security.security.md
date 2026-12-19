@@ -25,8 +25,11 @@
 - Boolean auth settings (`ORBIT_OIDC_REQUIRE_VERIFIED_EMAIL`, `ORBIT_ALLOW_API_TOKENS`,
   `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS` and the other OIDC switches) are read in any case,
   and also accept `on`/`off`. A value such as `True` used to read as `false`, which
-  switched verified-email checking off. A blank value keeps the default. **Upgrade:**
-  the API refuses to start when one of them holds anything else.
+  switched verified-email checking off. **Upgrade:** the API refuses to start, naming
+  the variable, when one of them holds anything else, and also when one is set but
+  empty: a blank value used to read as `false` (so `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS=`
+  required the dev token and `ORBIT_ALLOW_API_TOKENS=` turned API tokens off). Set such
+  a variable to `false` or remove it to use its default.
 - The outbound address policy judges a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`)
   address as the IPv4 address it carries, as it already did for IPv4-mapped addresses.
   `64:ff9b::7f00:1` (loopback) or the metadata address in such a form used to pass.

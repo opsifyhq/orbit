@@ -311,12 +311,20 @@ fn env_bool(key: &str, default: bool) -> Result<bool, SecurityError> {
 }
 
 /// A boolean setting in any case (`true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`); unset
-/// or blank keeps the default. Anything else stops startup, as an unknown auth mode does:
-/// read as `false`, a value such as `True` switched verified-email checking off.
+/// keeps the default. Anything else stops startup, as an unknown auth mode does: read as
+/// `false`, a value such as `True` switched verified-email checking off. A blank value is
+/// refused too: older releases read it as `false`, so keeping the default would turn
+/// `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS=` into anonymous access and `ORBIT_ALLOW_API_TOKENS=`
+/// back into accepting API tokens.
 fn parse_env_bool(key: &str, value: Option<&str>, default: bool) -> Result<bool, SecurityError> {
-    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+    let Some(value) = value.map(str::trim) else {
         return Ok(default);
     };
+    if value.is_empty() {
+        return Err(SecurityError::Config(format!(
+            "{key} is set but empty; set it to true or false, or unset it for the default"
+        )));
+    }
     match value.to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(true),
         "0" | "false" | "no" | "off" => Ok(false),
@@ -787,7 +795,9 @@ mod tests {
     }
 
     /// Booleans read the same in any case: `True` must not switch verified-email checking
-    /// off. Unset or blank keeps the default, and a value that is not a boolean is refused.
+    /// off. Unset keeps the default. A blank value is refused like any other value that is
+    /// not a boolean: releases before read `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS=` as `false`,
+    /// and keeping the default (`true`) would have allowed anonymous access.
     #[test]
     fn env_booleans_ignore_case_and_refuse_other_values() {
         for value in ["1", "true", "True", "TRUE", "yes", "Yes", "on", " true "] {
@@ -797,7 +807,15 @@ mod tests {
             assert!(!parse_env_bool("K", Some(value), true).unwrap(), "{value}");
         }
         assert!(parse_env_bool("K", None, true).unwrap());
-        assert!(!parse_env_bool("K", Some(" "), false).unwrap());
+        for value in ["", " "] {
+            let error = parse_env_bool("ORBIT_DEV_AUTH_ALLOW_ANONYMOUS", Some(value), true)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("ORBIT_DEV_AUTH_ALLOW_ANONYMOUS is set but empty"),
+                "{error}"
+            );
+        }
         for value in ["maybe", "ture", "enabled"] {
             let error = parse_env_bool("ORBIT_X", Some(value), true).unwrap_err();
             assert!(error.to_string().contains("ORBIT_X must be true or false"));
