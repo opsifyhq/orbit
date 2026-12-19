@@ -231,13 +231,17 @@ pub async fn create_trigger(
 }
 
 /// A trigger the caller may change. As in the trigger list, the caller must see the
-/// trigger and the agent or team it runs, or the trigger is not found. Changing it takes
-/// manage rights on the trigger or on what it runs: a spec-managed trigger has no owner
-/// of its own, so the agent's or team's owner manages it.
+/// trigger and the agent or team it runs, or the trigger is not found.
+///
+/// A trigger a user owns fires as that user, so changing it takes manage rights on the
+/// trigger itself. A spec-managed trigger has no owner of its own: the agent's or team's
+/// manager manages it. A trigger's owner who no longer sees what it runs may still stop
+/// it (`stops`: disable or delete), but not turn it on again.
 async fn require_trigger_manage(
     state: &AppState,
     auth: &AuthContext,
     trigger_id: Uuid,
+    stops: bool,
 ) -> Result<Trigger, ApiError> {
     let trigger = state.store.get_trigger(auth.org_id, trigger_id).await?;
     let access = crate::access::AccessScope::load(state, auth).await?;
@@ -252,22 +256,28 @@ async fn require_trigger_manage(
         }
         (None, None) => None,
     };
+    if !access.can_view(
+        trigger.owner_user_id,
+        trigger.owner_team_id,
+        &trigger.visibility,
+    ) {
+        return Err(ApiError::not_found("trigger"));
+    }
     let sees_target = target
         .as_ref()
         .is_none_or(|(user, team, visibility)| access.can_view(*user, *team, visibility));
-    if !sees_target
-        || !access.can_view(
-            trigger.owner_user_id,
-            trigger.owner_team_id,
-            &trigger.visibility,
-        )
-    {
+    if !sees_target {
+        if stops && trigger.owner_user_id == Some(auth.user_id) {
+            return Ok(trigger);
+        }
         return Err(ApiError::not_found("trigger"));
     }
-    let manages_target = target
-        .as_ref()
-        .is_some_and(|(user, team, _)| access.can_manage(*user, *team));
-    if !manages_target && !access.can_manage(trigger.owner_user_id, trigger.owner_team_id) {
+    let manages_trigger = access.can_manage(trigger.owner_user_id, trigger.owner_team_id);
+    let manages_target = trigger.owner_user_id.is_none()
+        && target
+            .as_ref()
+            .is_some_and(|(user, team, _)| access.can_manage(*user, *team));
+    if !manages_trigger && !manages_target {
         return Err(ApiError::forbidden("you cannot manage this trigger"));
     }
     Ok(trigger)
@@ -281,7 +291,8 @@ pub async fn update_trigger(
     crate::extract::ApiJson(body): crate::extract::ApiJson<UpdateTriggerRequest>,
 ) -> Result<Json<Trigger>, ApiError> {
     auth.require(Permission::TriggersWrite)?;
-    let trigger = require_trigger_manage(&state, &auth, trigger_id).await?;
+    let trigger =
+        require_trigger_manage(&state, &auth, trigger_id, body.enabled != Some(true)).await?;
     // Enabling a trigger that names a harness applies the create rule again: the
     // harness may have been disabled since.
     if body.enabled == Some(true) {
@@ -318,7 +329,7 @@ pub async fn delete_trigger(
     Path(trigger_id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::TriggersWrite)?;
-    require_trigger_manage(&state, &auth, trigger_id).await?;
+    require_trigger_manage(&state, &auth, trigger_id, true).await?;
     state.store.delete_trigger(auth.org_id, trigger_id).await?;
     audit::record(
         &state,
