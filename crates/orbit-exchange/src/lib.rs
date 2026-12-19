@@ -90,6 +90,21 @@ pub enum ExchangeError {
     Transport(String),
     #[error("{0}")]
     Ews(String),
+    /// The answer was larger than the limit, in bytes, set for the call.
+    #[error("EWS response is larger than {0} bytes")]
+    TooLarge(usize),
+}
+
+/// Largest EWS answer read for a call other than an attachment download.
+const MAX_EWS_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
+/// Largest answer read for one attachment: its base64 at `max_attachment_bytes`, plus
+/// room for the envelope and the attachment's other fields.
+fn attachment_response_limit(max_attachment_bytes: usize) -> usize {
+    max_attachment_bytes
+        .div_ceil(3)
+        .saturating_mul(4)
+        .saturating_add(64 * 1024)
 }
 
 #[derive(Clone)]
@@ -217,9 +232,13 @@ impl ExchangeClient {
     }
 
     pub async fn test(&self) -> Result<(), ExchangeError> {
-        self.call(&find_item_body("inbox", None, 1, false, None))
+        let xml = self
+            .call(&find_item_body("inbox", None, 1, false, None))
             .await?;
-        Ok(())
+        match response_error(&xml) {
+            Some(error) => Err(ExchangeError::Ews(error)),
+            None => Ok(()),
+        }
     }
 
     pub async fn invoke(&self, capability: &str, args: &Value) -> Result<Value, String> {
@@ -295,20 +314,27 @@ impl ExchangeClient {
             .filter(|value| !value.is_empty())
             .ok_or_else(|| ExchangeError::Config("original message has no sender".into()))?;
         let mut to = vec![sender.to_string()];
+        let mut cc: Vec<String> = Vec::new();
         if args
             .get("replyAll")
             .and_then(Value::as_bool)
             .unwrap_or(false)
         {
-            for address in original["to"].as_array().into_iter().flatten() {
-                if let Some(address) = address.as_str() {
-                    if !address.eq_ignore_ascii_case(sender)
-                        && !to.iter().any(|item| item.eq_ignore_ascii_case(address))
-                    {
-                        to.push(address.to_string());
+            // The original's To recipients join the sender; its Cc recipients stay on Cc.
+            for (field, list) in [("to", &mut to), ("cc", &mut cc)] {
+                for address in original[field].as_array().into_iter().flatten() {
+                    let Some(address) = address.as_str() else {
+                        continue;
+                    };
+                    let known = |items: &[String]| {
+                        items.iter().any(|item| item.eq_ignore_ascii_case(address))
+                    };
+                    if !address.eq_ignore_ascii_case(sender) && !known(list) {
+                        list.push(address.to_string());
                     }
                 }
             }
+            cc.retain(|address| !to.iter().any(|item| item.eq_ignore_ascii_case(address)));
         }
         let subject = original["subject"].as_str().unwrap_or("").trim();
         let subject = if subject.to_ascii_lowercase().starts_with("re:") {
@@ -316,7 +342,7 @@ impl ExchangeClient {
         } else {
             format!("Re: {subject}")
         };
-        self.send(&json!({ "to": to, "subject": subject, "body": body }))
+        self.send(&json!({ "to": to, "cc": cc, "subject": subject, "body": body }))
             .await
     }
 
@@ -337,6 +363,17 @@ impl ExchangeClient {
                     original["body"].as_str().unwrap_or("")
                 )
             });
+        // The sizes GetItem reported are checked before anything is downloaded.
+        for attachment in original["attachments"].as_array().into_iter().flatten() {
+            let size = attachment["size"].as_u64().unwrap_or(0);
+            if size > self.config.max_attachment_bytes as u64 {
+                return Err(ExchangeError::Config(format!(
+                    "attachment '{}' is {size} bytes; maxAttachmentBytes is {}",
+                    attachment["name"].as_str().unwrap_or(""),
+                    self.config.max_attachment_bytes
+                )));
+            }
+        }
         let mut attachments = Vec::new();
         for attachment in original["attachments"].as_array().into_iter().flatten() {
             let Some(id) = attachment["id"].as_str().filter(|id| !id.is_empty()) else {
@@ -439,7 +476,7 @@ impl ExchangeClient {
                 received_after,
             ))
             .await?;
-        Ok(parse_find_items(&xml, limit))
+        parse_find_items(&xml, limit)
     }
 
     /// Read a message in an allowed folder. `mail.reply` and `mail.forward` read the
@@ -474,19 +511,18 @@ impl ExchangeClient {
         }
     }
 
-    /// The allowed folders as EWS ids, resolved once per client. Each well-known name
-    /// (`inbox`, ...) is looked up with its own GetFolder, so a folder the mailbox or the
-    /// server version lacks is left out without failing the others. A transport error is
+    /// The allowed folders as EWS ids, resolved once per client. Each allowed folder, a
+    /// well-known name (`inbox`, ...) or a configured id, is looked up with its own
+    /// GetFolder, and the ids EWS returns are compared: a configured id may be in another
+    /// form than the `ParentFolderId` EWS reports. A folder the mailbox or the server
+    /// version lacks is left out without failing the others. A transport error is
     /// returned and the lookup is tried again on the next call.
     async fn allowed_folder_ids(&self) -> Result<&Vec<String>, ExchangeError> {
         self.folder_ids
             .get_or_try_init(|| async {
-                let (names, mut ids): (Vec<String>, Vec<String>) = self
-                    .allowed_folders()
-                    .into_iter()
-                    .partition(|folder| DISTINGUISHED_FOLDERS.contains(&folder.as_str()));
+                let mut ids = Vec::new();
                 let mut last_error = None;
-                for name in &names {
+                for name in &self.allowed_folders() {
                     let xml = self.call(&get_folder_body(name)).await?;
                     let resolved = parse_folder_ids(&xml);
                     if resolved.is_empty() {
@@ -504,26 +540,59 @@ impl ExchangeClient {
             .await
     }
 
+    /// Download one attachment. The answer read is capped near `maxAttachmentBytes`, and
+    /// the size EWS declares (or the length of the content) is checked before decoding.
     async fn attachment(&self, args: &Value) -> Result<Value, ExchangeError> {
         let attachment_id = required(args, "attachmentId")?;
-        let xml = self.call(&get_attachment_body(attachment_id)).await?;
+        let max = self.config.max_attachment_bytes;
+        let too_large = |size: String| {
+            ExchangeError::Config(format!(
+                "attachment is {size} bytes; maxAttachmentBytes is {max}"
+            ))
+        };
+        let xml = match self
+            .call_limited(
+                &get_attachment_body(attachment_id),
+                attachment_response_limit(max),
+            )
+            .await
+        {
+            Err(ExchangeError::TooLarge(_)) => return Err(too_large("more than".into())),
+            other => other?,
+        };
+        if let Some(error) = response_error(&xml) {
+            return Err(ExchangeError::Ews(error));
+        }
         let attachment = parse_attachment(&xml)?;
-        let size = attachment.content.len();
-        if size > self.config.max_attachment_bytes {
-            return Err(ExchangeError::Config(format!(
-                "attachment is {size} bytes; maxAttachmentBytes is {}",
-                self.config.max_attachment_bytes
-            )));
+        if let Some(declared) = attachment.size.filter(|size| *size > max as u64) {
+            return Err(too_large(declared.to_string()));
+        }
+        // Base64 decodes to at most three bytes per four characters.
+        if attachment.content_base64.len() / 4 * 3 > max.saturating_add(3) {
+            return Err(too_large("more than".into()));
+        }
+        let content = base64::engine::general_purpose::STANDARD
+            .decode(attachment.content_base64.trim())
+            .map_err(|_| ExchangeError::Ews("EWS attachment content is not valid base64".into()))?;
+        let size = content.len();
+        if size > max {
+            return Err(too_large(size.to_string()));
         }
         Ok(json!({
             "name": attachment.name,
             "contentType": attachment.content_type,
             "size": size,
-            "contentBase64": base64::engine::general_purpose::STANDARD.encode(attachment.content),
+            "contentBase64": base64::engine::general_purpose::STANDARD.encode(content),
         }))
     }
 
     async fn call(&self, body: &str) -> Result<String, ExchangeError> {
+        self.call_limited(body, MAX_EWS_RESPONSE_BYTES).await
+    }
+
+    /// One EWS call whose answer is read up to `limit` bytes ([`ExchangeError::TooLarge`]
+    /// past that).
+    async fn call_limited(&self, body: &str, limit: usize) -> Result<String, ExchangeError> {
         let vetted = orbit_security::resolve_outbound_url(&self.config.ews_url, &self.policy)
             .await
             .map_err(|error| ExchangeError::Config(format!("EWS URL refused: {error}")))?;
@@ -536,7 +605,7 @@ impl ExchangeClient {
         };
         let envelope = soap_envelope(body, &impersonation);
         if self.config.auth_mode == AuthMode::Ntlm {
-            return self.call_ntlm(&envelope, vetted).await;
+            return self.call_ntlm(&envelope, vetted, limit).await;
         }
         let mut request = self
             .http
@@ -554,7 +623,11 @@ impl ExchangeClient {
             ExchangeError::Transport(orbit_security::describe_request_error(&error))
         })?;
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
+        let text = if status.is_success() {
+            String::from_utf8_lossy(&read_capped(response, limit).await?).into_owned()
+        } else {
+            String::new()
+        };
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             return Err(ExchangeError::Auth(
                 "EWS authentication failed; check the domain, username and password (Basic auth must be enabled)"
@@ -574,6 +647,7 @@ impl ExchangeClient {
         &self,
         envelope: &str,
         pinned: Vec<std::net::SocketAddr>,
+        limit: usize,
     ) -> Result<String, ExchangeError> {
         use std::io::Write;
         let envelope = envelope.to_string();
@@ -590,6 +664,7 @@ impl ExchangeClient {
             .or_else(|_| std::env::var("NODE_EXTRA_CA_CERTS"))
             .ok()
             .filter(|path| !path.trim().is_empty());
+        let binary = std::env::var_os("ORBIT_CURL_BIN").unwrap_or_else(|| "curl".into());
         tokio::task::spawn_blocking(move || {
             let mut file = tempfile::NamedTempFile::new().map_err(|error| {
                 ExchangeError::Transport(format!("could not create curl config: {error}"))
@@ -606,45 +681,10 @@ impl ExchangeClient {
             file.write_all(config.as_bytes()).map_err(|error| {
                 ExchangeError::Transport(format!("could not write curl config: {error}"))
             })?;
-            let mut child = std::process::Command::new(
-                std::env::var("ORBIT_CURL_BIN").unwrap_or_else(|_| "curl".into()),
-            )
-            .arg("--config")
-            .arg(file.path())
-            .arg("--silent")
-            .arg("--show-error")
-            .arg("--connect-timeout")
-            .arg("10")
-            .arg("--max-time")
-            .arg("30")
-            .arg("--write-out")
-            .arg("\n%{http_code}")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|error| ExchangeError::Transport(format!("could not start curl: {error}")))?;
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(envelope.as_bytes()).map_err(|error| {
-                    ExchangeError::Transport(format!("could not write EWS request: {error}"))
-                })?;
-            }
-            let output = child.wait_with_output().map_err(|error| {
-                ExchangeError::Transport(format!("could not run curl: {error}"))
-            })?;
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let (body, status) = stdout.rsplit_once('\n').unwrap_or((stdout.as_ref(), ""));
-            let status = status.trim().parse::<u16>().unwrap_or(0);
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(ExchangeError::Transport(format!(
-                    "curl failed ({}): {}",
-                    output.status.code().unwrap_or(-1),
-                    stderr.trim()
-                )));
-            }
+            let (body, status) =
+                run_curl(ntlm_curl_command(&binary, file.path()), &envelope, limit)?;
             match status {
-                200..=299 => Ok(body.to_string()),
+                200..=299 => Ok(body),
                 401 | 403 => Err(ExchangeError::Auth(
                     "EWS NTLM authentication failed; check the domain, username and password"
                         .into(),
@@ -657,6 +697,128 @@ impl ExchangeClient {
         .await
         .map_err(|error| ExchangeError::Transport(format!("NTLM task failed: {error}")))?
     }
+}
+
+/// Reads a response body up to `limit` bytes; [`ExchangeError::TooLarge`] past that.
+async fn read_capped(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, ExchangeError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(ExchangeError::TooLarge(limit));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| ExchangeError::Transport(orbit_security::describe_request_error(&error)))?
+    {
+        if body.len() + chunk.len() > limit {
+            return Err(ExchangeError::TooLarge(limit));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// Variables curl may see: the search path and the CA bundle settings it reads itself.
+const CURL_ENVIRONMENT: [&str; 4] = ["PATH", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"];
+
+/// The curl command for one NTLM call with the config at `config`. `-q` comes first so
+/// curl reads no `~/.curlrc`, no proxy is used for any host, and the environment holds
+/// only [`CURL_ENVIRONMENT`]: a curlrc or a proxy variable (`HTTPS_PROXY`, `ALL_PROXY`)
+/// could otherwise route the call around the pinned addresses.
+fn ntlm_curl_command(binary: &std::ffi::OsStr, config: &std::path::Path) -> std::process::Command {
+    let mut command = std::process::Command::new(binary);
+    command
+        .arg("-q")
+        .arg("--config")
+        .arg(config)
+        .arg("--noproxy")
+        .arg("*")
+        .arg("--silent")
+        .arg("--show-error")
+        .arg("--connect-timeout")
+        .arg("10")
+        .arg("--max-time")
+        .arg("30")
+        .arg("--write-out")
+        .arg("\n%{http_code}")
+        .env_clear()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    for name in CURL_ENVIRONMENT {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command
+}
+
+/// Runs curl with `envelope` on stdin and returns the body and the HTTP status it wrote.
+/// At most `limit` bytes of body are read: past that curl is killed and the call fails
+/// with [`ExchangeError::TooLarge`].
+fn run_curl(
+    mut command: std::process::Command,
+    envelope: &str,
+    limit: usize,
+) -> Result<(String, u16), ExchangeError> {
+    use std::io::{Read, Write};
+    /// `--write-out` appends a newline and the three-digit status.
+    const STATUS_BYTES: usize = 8;
+    const STDERR_KEPT: u64 = 16 * 1024;
+    let mut child = command
+        .spawn()
+        .map_err(|error| ExchangeError::Transport(format!("could not start curl: {error}")))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(envelope.as_bytes()).map_err(|error| {
+            ExchangeError::Transport(format!("could not write EWS request: {error}"))
+        })?;
+    }
+    // stderr is drained on its own thread so a chatty curl cannot block on it.
+    let stderr = child.stderr.take().map(|stderr| {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let mut limited = stderr.take(STDERR_KEPT);
+            let _ = limited.read_to_end(&mut kept);
+            let _ = std::io::copy(&mut limited.into_inner(), &mut std::io::sink());
+            kept
+        })
+    });
+    let mut stdout = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        out.take((limit + STATUS_BYTES + 1) as u64)
+            .read_to_end(&mut stdout)
+            .map_err(|error| ExchangeError::Transport(format!("could not read curl: {error}")))?;
+    }
+    if stdout.len() > limit + STATUS_BYTES {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(ExchangeError::TooLarge(limit));
+    }
+    let status = child
+        .wait()
+        .map_err(|error| ExchangeError::Transport(format!("could not run curl: {error}")))?;
+    let stderr = stderr
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    if !status.success() {
+        return Err(ExchangeError::Transport(format!(
+            "curl failed ({}): {}",
+            status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&stderr).trim()
+        )));
+    }
+    let stdout = String::from_utf8_lossy(&stdout);
+    let (body, code) = stdout.rsplit_once('\n').unwrap_or((stdout.as_ref(), ""));
+    if body.len() > limit {
+        return Err(ExchangeError::TooLarge(limit));
+    }
+    Ok((body.to_string(), code.trim().parse::<u16>().unwrap_or(0)))
 }
 
 fn soap_envelope(body: &str, impersonation: &str) -> String {
@@ -951,23 +1113,29 @@ fn move_item_body(item_id: &str, folder: &str) -> String {
     )
 }
 
-/// The ResponseClass on the `CreateItemResponseMessage`. Exchange does not always
-/// include an item id after `SendAndSaveCopy`; a successful ResponseClass is the
-/// authoritative confirmation.
+/// The ResponseClass on the first `...ResponseMessage` (`CreateItemResponseMessage`,
+/// `FindItemResponseMessage`, ...). EWS reports a failed operation with HTTP 200 and
+/// `Error` here. Exchange does not always include an item id after `SendAndSaveCopy`; a
+/// successful ResponseClass is the authoritative confirmation.
 fn parse_response_class(xml: &str) -> Option<String> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
     loop {
         match reader.read_event() {
             Ok(Event::Start(event)) | Ok(Event::Empty(event)) => {
-                if local(&event) == "CreateItemResponseMessage" {
+                if local(&event).ends_with("ResponseMessage") {
                     return attribute(&event, "ResponseClass");
                 }
             }
-            Ok(Event::Eof) => return None,
+            Ok(Event::Eof) | Err(_) => return None,
             _ => {}
         }
     }
+}
+
+/// The error of a response whose ResponseClass is `Error`.
+fn response_error(xml: &str) -> Option<String> {
+    (parse_response_class(xml).as_deref() == Some("Error"))
+        .then(|| parse_ews_error(xml).unwrap_or_else(|| "EWS returned ResponseClass=Error".into()))
 }
 
 /// The first ItemId anywhere in the response. Some Exchange versions put it directly
@@ -1044,8 +1212,6 @@ fn find_item_body(
     received_after: Option<&str>,
 ) -> String {
     let folder_id = folder_id_xml(folder);
-    // The mailbox is filled by the caller's config; this function is called with a body
-    // template and replaced below to keep XML escaping in one place.
     let mut restriction_parts = Vec::new();
     if let Some(query) = query {
         restriction_parts.push(format!(
@@ -1152,6 +1318,7 @@ struct Message {
     preview: String,
     body: String,
     to: Vec<String>,
+    cc: Vec<String>,
     attachments: Vec<AttachmentSummary>,
 }
 
@@ -1167,11 +1334,17 @@ struct AttachmentSummary {
 struct ParsedAttachment {
     name: String,
     content_type: String,
-    content: Vec<u8>,
+    /// The size EWS declares, when it does.
+    size: Option<u64>,
+    /// Still encoded: the size is checked before it is decoded.
+    content_base64: String,
 }
 
-fn parse_find_items(xml: &str, limit: usize) -> Value {
-    let messages = parse_messages(xml, false);
+fn parse_find_items(xml: &str, limit: usize) -> Result<Value, ExchangeError> {
+    if let Some(error) = response_error(xml) {
+        return Err(ExchangeError::Ews(error));
+    }
+    let messages = parse_messages(xml);
     let items: Vec<Value> = messages
         .into_iter()
         .take(limit)
@@ -1185,11 +1358,15 @@ fn parse_find_items(xml: &str, limit: usize) -> Value {
             })
         })
         .collect();
-    json!({ "items": items, "count": items.len() })
+    Ok(json!({ "items": items, "count": items.len() }))
 }
 
+/// The first message of a GetItem response, whether or not it has body text.
 fn parse_get_item(xml: &str) -> Result<Value, ExchangeError> {
-    let message = parse_messages(xml, true)
+    if let Some(error) = response_error(xml) {
+        return Err(ExchangeError::Ews(error));
+    }
+    let message = parse_messages(xml)
         .into_iter()
         .next()
         .ok_or_else(|| ExchangeError::Ews("EWS returned no message".into()))?;
@@ -1199,6 +1376,7 @@ fn parse_get_item(xml: &str) -> Result<Value, ExchangeError> {
         "receivedAt": message.received,
         "from": { "name": message.from_name, "address": message.from_address },
         "to": message.to,
+        "cc": message.cc,
         "body": message.body,
         "attachments": message.attachments.iter().map(|a| json!({
             "id": a.id, "name": a.name, "contentType": a.content_type, "size": a.size
@@ -1210,7 +1388,6 @@ fn parse_attachment(xml: &str) -> Result<ParsedAttachment, ExchangeError> {
     let mut reader = Reader::from_str(xml);
     let mut text = String::new();
     let mut attachment = ParsedAttachment::default();
-    let mut content = String::new();
     loop {
         match reader.read_event() {
             Ok(Event::Start(_)) => text.clear(),
@@ -1222,7 +1399,8 @@ fn parse_attachment(xml: &str) -> Result<ParsedAttachment, ExchangeError> {
                 match local_end(&event).as_str() {
                     "Name" => attachment.name = value.to_string(),
                     "ContentType" => attachment.content_type = value.to_string(),
-                    "Content" => content.push_str(value),
+                    "Size" => attachment.size = value.parse().ok(),
+                    "Content" => attachment.content_base64.push_str(value),
                     _ => {}
                 }
                 text.clear();
@@ -1232,13 +1410,10 @@ fn parse_attachment(xml: &str) -> Result<ParsedAttachment, ExchangeError> {
             _ => {}
         }
     }
-    attachment.content = base64::engine::general_purpose::STANDARD
-        .decode(content.trim())
-        .map_err(|_| ExchangeError::Ews("EWS attachment content is not valid base64".into()))?;
     Ok(attachment)
 }
 
-fn parse_messages(xml: &str, full: bool) -> Vec<Message> {
+fn parse_messages(xml: &str) -> Vec<Message> {
     let mut reader = Reader::from_str(xml);
     let mut messages = Vec::new();
     let mut message: Option<Message> = None;
@@ -1247,6 +1422,9 @@ fn parse_messages(xml: &str, full: bool) -> Vec<Message> {
     let mut in_attachment = false;
     let mut attachment: Option<AttachmentSummary> = None;
     let mut in_from = false;
+    // `ToRecipients` or `CcRecipients` while one is open. Other addresses (Sender,
+    // ReplyTo, Bcc) are not reported as recipients.
+    let mut recipients: Option<String> = None;
     loop {
         match reader.read_event() {
             Ok(Event::Start(event)) => {
@@ -1259,6 +1437,8 @@ fn parse_messages(xml: &str, full: bool) -> Vec<Message> {
                     attachment = Some(AttachmentSummary::default());
                 } else if name == "From" && message.is_some() {
                     in_from = true;
+                } else if name == "ToRecipients" || name == "CcRecipients" {
+                    recipients = Some(name.clone());
                 }
                 if name == "ItemId" || name == "AttachmentId" {
                     if let Some(value) = attribute(&event, "Id") {
@@ -1308,7 +1488,11 @@ fn parse_messages(xml: &str, full: bool) -> Vec<Message> {
                             "EmailAddress" if in_from => message.from_address = value,
                             "Name" if in_from => message.from_name = value,
                             "Body" => message.body = value,
-                            "EmailAddress" => message.to.push(value),
+                            "EmailAddress" => match recipients.as_deref() {
+                                Some("ToRecipients") => message.to.push(value),
+                                Some("CcRecipients") => message.cc.push(value),
+                                _ => {}
+                            },
                             _ => {}
                         }
                     }
@@ -1316,6 +1500,9 @@ fn parse_messages(xml: &str, full: bool) -> Vec<Message> {
                 text.clear();
                 if name == "From" {
                     in_from = false;
+                }
+                if name == "ToRecipients" || name == "CcRecipients" {
+                    recipients = None;
                 }
                 if name == "FileAttachment" && in_attachment {
                     if let (Some(message), Some(attachment)) = (message.as_mut(), attachment.take())
@@ -1326,9 +1513,7 @@ fn parse_messages(xml: &str, full: bool) -> Vec<Message> {
                 }
                 if name == "Message" {
                     if let Some(message) = message.take() {
-                        if !full || !message.body.is_empty() {
-                            messages.push(message);
-                        }
+                        messages.push(message);
                     }
                 }
             }
@@ -1467,7 +1652,7 @@ mod tests {
     #[test]
     fn parses_find_item_ids_and_previews() {
         let xml = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:FindItemResponse><m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success"><m:RootFolder><t:Items><t:Message><t:ItemId Id="AAMk="/><t:Subject>Hello</t:Subject><t:DateTimeReceived>2026-01-01T10:00:00Z</t:DateTimeReceived><t:From><t:Mailbox><t:Name>Sender</t:Name><t:EmailAddress>s@example.com</t:EmailAddress></t:Mailbox></t:From><t:Preview>Preview text</t:Preview></t:Message></t:Items></m:RootFolder></m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse></s:Body></s:Envelope>"#;
-        let result = parse_find_items(xml, 25);
+        let result = parse_find_items(xml, 25).unwrap();
         assert_eq!(result["items"][0]["id"], "AAMk=");
         assert_eq!(result["items"][0]["subject"], "Hello");
         assert_eq!(result["items"][0]["from"]["address"], "s@example.com");
@@ -1501,7 +1686,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
         let attachment = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:GetAttachmentResponse><m:ResponseMessages><m:GetAttachmentResponseMessage ResponseClass="Success"><m:Attachments><t:FileAttachment><t:Name>Q &amp; A &#8211; notes.txt</t:Name><t:ContentType>text/plain</t:ContentType><t:Content>aGVs&#x62;G8=</t:Content></t:FileAttachment></m:Attachments></m:GetAttachmentResponseMessage></m:ResponseMessages></m:GetAttachmentResponse></s:Body></s:Envelope>"#;
         let parsed = parse_attachment(attachment).unwrap();
         assert_eq!(parsed.name, "Q & A \u{2013} notes.txt");
-        assert_eq!(parsed.content, b"hello");
+        assert_eq!(parsed.content_base64, "aGVsbG8=");
 
         let error = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:GetItemResponse><m:ResponseMessages><m:GetItemResponseMessage ResponseClass="Error"><m:MessageText>Folder &quot;Q &amp; A&quot; was not found &#40;id&#41;.</m:MessageText></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>"#;
         assert_eq!(
@@ -1515,7 +1700,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
         let xml = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:GetAttachmentResponse><m:ResponseMessages><m:GetAttachmentResponseMessage ResponseClass="Success"><m:Attachments><t:FileAttachment><t:Name>a.txt</t:Name><t:ContentType>text/plain</t:ContentType><t:Content>aGVsbG8=</t:Content></t:FileAttachment></m:Attachments></m:GetAttachmentResponseMessage></m:ResponseMessages></m:GetAttachmentResponse></s:Body></s:Envelope>"#;
         let result = parse_attachment(xml).unwrap();
         assert_eq!(result.name, "a.txt");
-        assert_eq!(result.content, b"hello");
+        assert_eq!(result.content_base64, "aGVsbG8=");
     }
 
     #[test]
@@ -1769,15 +1954,69 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
         assert!(rendered.contains("svc"), "{rendered}");
     }
 
-    /// A loopback stand-in for EWS over plain HTTP: answers GetFolder, GetItem,
-    /// UpdateItem and MoveItem from fixed data and records the operations it saw.
-    /// Messages `ITEM-INBOX` and `ITEM-OTHER` live in `FOLDER-INBOX` and `FOLDER-OTHER`;
-    /// the mailbox has no archive folder.
-    async fn fake_ews() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    /// What [`fake_ews`] saw: the operation of each request, and each request body.
+    #[derive(Clone, Default)]
+    struct FakeLog {
+        ops: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        bodies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl FakeLog {
+        fn ops(&self) -> Vec<String> {
+            self.ops.lock().unwrap().clone()
+        }
+        fn bodies(&self) -> Vec<String> {
+            self.bodies.lock().unwrap().clone()
+        }
+    }
+
+    /// The fake's answer to one request, by operation and the ids it names.
+    fn fake_ews_answer(op: &str, text: &str) -> String {
+        let named = |id: &str| text.contains(&format!(r#"Id="{id}""#));
+        let message = |parent: &str, rest: &str| {
+            format!(
+                r#"<m:GetItemResponse><m:ResponseMessages><m:GetItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id="ITEM" ChangeKey="c"/><t:ParentFolderId Id="{parent}" ChangeKey="p"/>{rest}</t:Message></m:Items></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>"#
+            )
+        };
+        let attachment = |rest: &str| {
+            format!(
+                r#"<m:GetAttachmentResponse><m:ResponseMessages><m:GetAttachmentResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Attachments><t:FileAttachment><t:AttachmentId Id="A"/><t:Name>a.txt</t:Name><t:ContentType>text/plain</t:ContentType>{rest}</t:FileAttachment></m:Attachments></m:GetAttachmentResponseMessage></m:ResponseMessages></m:GetAttachmentResponse>"#
+            )
+        };
+        let error = |op: &str, text: &str, code: &str| {
+            format!(
+                r#"<m:{op}Response><m:ResponseMessages><m:{op}ResponseMessage ResponseClass="Error"><m:MessageText>{text}</m:MessageText><m:ResponseCode>{code}</m:ResponseCode></m:{op}ResponseMessage></m:ResponseMessages></m:{op}Response>"#
+            )
+        };
+        let hello = "<t:Subject>Hello</t:Subject><t:From><t:Mailbox><t:Name>Sender</t:Name><t:EmailAddress>s@example.test</t:EmailAddress></t:Mailbox></t:From>";
+        match op {
+            "GetFolder" if named("inbox") || named("RAW-FORM") => r#"<m:GetFolderResponse><m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Folders><t:Folder><t:FolderId Id="FOLDER-INBOX" ChangeKey="k"/></t:Folder></m:Folders></m:GetFolderResponseMessage></m:ResponseMessages></m:GetFolderResponse>"#.to_string(),
+            "GetFolder" => error(op, "The specified folder could not be found in the store.", "ErrorFolderNotFound"),
+            "FindItem" if named("GONE") => error(op, "The specified folder could not be found in the store.", "ErrorFolderNotFound"),
+            "FindItem" => r#"<m:FindItemResponse><m:ResponseMessages><m:FindItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:RootFolder><t:Items><t:Message><t:ItemId Id="ITEM-INBOX"/><t:Subject>Hello</t:Subject></t:Message></t:Items></m:RootFolder></m:FindItemResponseMessage></m:ResponseMessages></m:FindItemResponse>"#.to_string(),
+            "GetItem" if named("ITEM-OTHER") => message("FOLDER-OTHER", &format!(r#"{hello}<t:Body BodyType="Text">Text</t:Body>"#)),
+            "GetItem" if named("ITEM-ATTACH-ONLY") => message("FOLDER-INBOX", r#"<t:Subject>Files</t:Subject><t:Attachments><t:FileAttachment><t:AttachmentId Id="ATT"/><t:Name>a.txt</t:Name><t:Size>5</t:Size></t:FileAttachment></t:Attachments>"#),
+            "GetItem" if named("ITEM-BIG-ATT") => message("FOLDER-INBOX", &format!(r#"{hello}<t:Body BodyType="Text">Text</t:Body><t:Attachments><t:FileAttachment><t:AttachmentId Id="ATT"/><t:Name>big.bin</t:Name><t:Size>5000</t:Size></t:FileAttachment></t:Attachments>"#)),
+            "GetItem" if named("ITEM-CC") => message("FOLDER-INBOX", r#"<t:Subject>Plans</t:Subject><t:Sender><t:Mailbox><t:EmailAddress>assistant@example.test</t:EmailAddress></t:Mailbox></t:Sender><t:ToRecipients><t:Mailbox><t:Name>To</t:Name><t:EmailAddress>to@example.test</t:EmailAddress></t:Mailbox></t:ToRecipients><t:CcRecipients><t:Mailbox><t:EmailAddress>cc@example.test</t:EmailAddress></t:Mailbox></t:CcRecipients><t:From><t:Mailbox><t:EmailAddress>s@example.test</t:EmailAddress></t:Mailbox></t:From><t:ReplyTo><t:Mailbox><t:EmailAddress>replies@example.test</t:EmailAddress></t:Mailbox></t:ReplyTo><t:Body BodyType="Text">Text</t:Body>"#),
+            "GetItem" => message("FOLDER-INBOX", &format!(r#"{hello}<t:Body BodyType="Text">Text</t:Body>"#)),
+            "GetAttachment" if named("ATT-GONE") => error(op, "The specified object was not found in the store.", "ErrorItemNotFound"),
+            "GetAttachment" if named("ATT-SIZE") => attachment("<t:Size>5000</t:Size><t:Content>aGVsbG8=</t:Content>"),
+            "GetAttachment" if named("ATT-BIG") => attachment(&format!("<t:Content>{}</t:Content>", "A".repeat(200_000))),
+            "GetAttachment" => attachment("<t:Size>5</t:Size><t:Content>aGVsbG8=</t:Content>"),
+            "CreateItem" => r#"<m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id="SENT"/></t:Message></m:Items></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse>"#.to_string(),
+            _ => format!(r#"<m:{op}Response><m:ResponseMessages><m:{op}ResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode></m:{op}ResponseMessage></m:ResponseMessages></m:{op}Response>"#),
+        }
+    }
+
+    /// A loopback stand-in for EWS over plain HTTP: answers from fixed data (see
+    /// [`fake_ews_answer`]) and records what it saw. Messages `ITEM-INBOX` and `ITEM-OTHER`
+    /// live in `FOLDER-INBOX` and `FOLDER-OTHER`; `inbox` and the configured id `RAW-FORM`
+    /// both resolve to `FOLDER-INBOX`, and the mailbox has no archive folder.
+    async fn fake_ews() -> (u16, FakeLog) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = FakeLog::default();
         let log = seen.clone();
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
@@ -1807,25 +2046,23 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
                         }
                     }
                     let text = String::from_utf8_lossy(&request).to_string();
-                    let op = ["GetFolder", "GetItem", "UpdateItem", "MoveItem"]
-                        .into_iter()
-                        .find(|op| {
-                            text.contains(&format!("<m:{op}>"))
-                                || text.contains(&format!("<m:{op} "))
-                        })
-                        .unwrap_or("unknown");
-                    log.lock().unwrap().push(op.to_string());
-                    let parent = if text.contains(r#"Id="ITEM-OTHER""#) {
-                        "FOLDER-OTHER"
-                    } else {
-                        "FOLDER-INBOX"
-                    };
-                    let body = match op {
-                        "GetFolder" if text.contains(r#"Id="inbox""#) => r#"<m:GetFolderResponse><m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Folders><t:Folder><t:FolderId Id="FOLDER-INBOX" ChangeKey="k"/></t:Folder></m:Folders></m:GetFolderResponseMessage></m:ResponseMessages></m:GetFolderResponse>"#.to_string(),
-                        "GetFolder" => r#"<m:GetFolderResponse><m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Error"><m:MessageText>The specified folder could not be found in the store.</m:MessageText><m:ResponseCode>ErrorFolderNotFound</m:ResponseCode></m:GetFolderResponseMessage></m:ResponseMessages></m:GetFolderResponse>"#.to_string(),
-                        "GetItem" => format!(r#"<m:GetItemResponse><m:ResponseMessages><m:GetItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id="ITEM" ChangeKey="c"/><t:ParentFolderId Id="{parent}" ChangeKey="p"/><t:Subject>Hello</t:Subject><t:Body BodyType="Text">Text</t:Body></t:Message></m:Items></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>"#),
-                        _ => format!(r#"<m:{op}Response><m:ResponseMessages><m:{op}ResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode></m:{op}ResponseMessage></m:ResponseMessages></m:{op}Response>"#),
-                    };
+                    let op = [
+                        "GetFolder",
+                        "GetItem",
+                        "UpdateItem",
+                        "MoveItem",
+                        "FindItem",
+                        "GetAttachment",
+                        "CreateItem",
+                    ]
+                    .into_iter()
+                    .find(|op| {
+                        text.contains(&format!("<m:{op}>")) || text.contains(&format!("<m:{op} "))
+                    })
+                    .unwrap_or("unknown");
+                    log.ops.lock().unwrap().push(op.to_string());
+                    log.bodies.lock().unwrap().push(text.clone());
+                    let body = fake_ews_answer(op, &text);
                     let envelope = format!(
                         r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="{SOAP_NS}" xmlns:t="{TYPES_NS}" xmlns:m="{MESSAGES_NS}"><s:Body>{body}</s:Body></s:Envelope>"#
                     );
@@ -1838,6 +2075,21 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             }
         });
         (port, seen)
+    }
+
+    /// A client for [`fake_ews`] with the given connection settings.
+    fn fake_client(port: u16, mut config: Value) -> ExchangeClient {
+        config["ewsUrl"] = json!("https://exchange.example.test/EWS/Exchange.asmx");
+        config["mailbox"] = json!("a@example.test");
+        let mut client = ExchangeClient::from_connection_with_policy(
+            &config,
+            Some(r#"{"username":"u","password":"p"}"#.into()),
+            orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+        )
+        .unwrap();
+        // The fake speaks plain HTTP; the HTTPS rule is checked at parse time.
+        client.config.ews_url = format!("http://127.0.0.1:{port}/EWS/Exchange.asmx");
+        client
     }
 
     /// Reading, marking and moving act only on messages in an allowed folder: an item id
@@ -1887,8 +2139,8 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             .invoke("mail.mark_read", &json!({ "itemId": "ITEM-INBOX" }))
             .await
             .unwrap();
-        let seen = seen.lock().unwrap().clone();
-        // One lookup per well-known name, once per client.
+        let seen = seen.ops();
+        // One lookup per allowed folder, once per client.
         assert_eq!(
             seen.iter().filter(|op| *op == "GetFolder").count(),
             2,
@@ -1900,6 +2152,223 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             "{seen:?}"
         );
         assert!(!seen.iter().any(|op| op == "MoveItem"), "{seen:?}");
+    }
+
+    /// A message with attachments and no body text can be read (and so forwarded).
+    #[tokio::test]
+    async fn a_message_without_body_text_can_be_read() {
+        let (port, _seen) = fake_ews().await;
+        let client = fake_client(port, json!({}));
+        let message = client
+            .invoke("mail.get", &json!({ "itemId": "ITEM-ATTACH-ONLY" }))
+            .await
+            .unwrap();
+        assert_eq!(message["subject"], "Files");
+        assert_eq!(message["body"], "");
+        assert_eq!(message["attachments"][0]["name"], "a.txt");
+    }
+
+    /// EWS answers a failed operation with HTTP 200 and `ResponseClass="Error"`. A search
+    /// of a configured folder that no longer exists, an attachment that is gone and a
+    /// connection test that EWS refuses are errors, not empty results.
+    #[tokio::test]
+    async fn a_response_class_error_is_an_error() {
+        let (port, _seen) = fake_ews().await;
+        let client = fake_client(port, json!({ "allowedFolders": ["inbox", "GONE"] }));
+        let found = client
+            .invoke("mail.search", &json!({ "folder": "inbox" }))
+            .await
+            .unwrap();
+        assert_eq!(found["count"], 1);
+        let error = client
+            .invoke("mail.search", &json!({ "folder": "GONE" }))
+            .await
+            .unwrap_err();
+        assert!(error.contains("could not be found"), "{error}");
+        let error = client
+            .invoke(
+                "mail.attachments.get",
+                &json!({ "attachmentId": "ATT-GONE" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.contains("not found"), "{error}");
+        assert!(parse_find_items(
+            r#"<m:FindItemResponseMessage xmlns:m="m" ResponseClass="Error"><m:MessageText>No access</m:MessageText></m:FindItemResponseMessage>"#,
+            10
+        )
+        .is_err());
+    }
+
+    /// Only To and Cc recipients are reported, separately; Sender and ReplyTo are not
+    /// recipients. A reply to all goes to the sender and the To recipients, with the Cc
+    /// recipients on Cc.
+    #[tokio::test]
+    async fn recipients_are_read_as_to_and_cc_and_reply_all_keeps_them_apart() {
+        let (port, seen) = fake_ews().await;
+        let client = fake_client(port, json!({ "allowedRecipients": ["*"] }));
+        let message = client
+            .invoke("mail.get", &json!({ "itemId": "ITEM-CC" }))
+            .await
+            .unwrap();
+        assert_eq!(message["from"]["address"], "s@example.test");
+        assert_eq!(message["to"], json!(["to@example.test"]));
+        assert_eq!(message["cc"], json!(["cc@example.test"]));
+
+        let sent = client
+            .invoke(
+                "mail.reply",
+                &json!({ "itemId": "ITEM-CC", "body": "Agreed", "replyAll": true }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent["to"], json!(["s@example.test", "to@example.test"]));
+        assert_eq!(sent["cc"], json!(["cc@example.test"]));
+        let create = seen
+            .bodies()
+            .into_iter()
+            .find(|body| body.contains("<m:CreateItem "))
+            .unwrap();
+        assert!(!create.contains("assistant@example.test"), "{create}");
+        assert!(!create.contains("replies@example.test"), "{create}");
+        assert!(
+            create.contains("<t:CcRecipients><t:Mailbox><t:EmailAddress>cc@example.test"),
+            "{create}"
+        );
+    }
+
+    /// An attachment over `maxAttachmentBytes` is refused by its declared size before
+    /// it is decoded, a forward refuses one before downloading it, and the answer read
+    /// for an attachment is capped near that size.
+    #[tokio::test]
+    async fn oversized_attachments_are_refused_before_they_are_read() {
+        let (port, seen) = fake_ews().await;
+        let client = fake_client(
+            port,
+            json!({ "allowedRecipients": ["*"], "maxAttachmentBytes": 1000 }),
+        );
+        let small = client
+            .invoke("mail.attachments.get", &json!({ "attachmentId": "ATT" }))
+            .await
+            .unwrap();
+        assert_eq!(small["contentBase64"], "aGVsbG8=");
+        for id in ["ATT-SIZE", "ATT-BIG"] {
+            let error = client
+                .invoke("mail.attachments.get", &json!({ "attachmentId": id }))
+                .await
+                .unwrap_err();
+            assert!(error.contains("maxAttachmentBytes"), "{id}: {error}");
+        }
+        let before = seen.ops().len();
+        let error = client
+            .invoke(
+                "mail.forward",
+                &json!({ "itemId": "ITEM-BIG-ATT", "to": "ops@example.test" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.contains("maxAttachmentBytes"), "{error}");
+        let after = seen.ops()[before..].to_vec();
+        assert!(
+            !after
+                .iter()
+                .any(|op| op == "GetAttachment" || op == "CreateItem"),
+            "{after:?}"
+        );
+        assert!(attachment_response_limit(1000) < 200_000);
+    }
+
+    /// Configured folder ids are resolved through GetFolder as well, so a message is
+    /// matched by the id form EWS returns, not the form that was configured.
+    #[tokio::test]
+    async fn configured_folder_ids_are_resolved_through_get_folder() {
+        let (port, seen) = fake_ews().await;
+        let client = fake_client(port, json!({ "allowedFolders": ["RAW-FORM"] }));
+        let message = client
+            .invoke("mail.get", &json!({ "itemId": "ITEM-INBOX" }))
+            .await
+            .unwrap();
+        assert_eq!(message["subject"], "Hello");
+        let error = client
+            .invoke("mail.get", &json!({ "itemId": "ITEM-OTHER" }))
+            .await
+            .unwrap_err();
+        assert!(error.contains("not in an allowed folder"), "{error}");
+        assert_eq!(seen.ops().iter().filter(|op| *op == "GetFolder").count(), 1);
+    }
+
+    /// curl runs with `-q` first (no `~/.curlrc`), without any proxy, and with only the
+    /// variables it needs: a curlrc or a proxy variable could route the call around the
+    /// pinned addresses.
+    #[cfg(unix)]
+    #[test]
+    fn ntlm_curl_runs_without_curlrc_proxy_or_inherited_environment() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("curl");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{dir}/args'\nenv > '{dir}/env'\ncat > /dev/null\nprintf 'body\\n200'\n",
+                dir = dir.path().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = dir.path().join("config");
+        std::fs::write(&config, "").unwrap();
+        let (body, status) = run_curl(
+            ntlm_curl_command(script.as_os_str(), &config),
+            "<envelope/>",
+            1024,
+        )
+        .unwrap();
+        assert_eq!((body.as_str(), status), ("body", 200));
+        let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
+        let args: Vec<&str> = args.lines().collect();
+        assert_eq!(args[0], "-q", "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["--noproxy", "*"]), "{args:?}");
+        let env = std::fs::read_to_string(dir.path().join("env")).unwrap();
+        for line in env.lines() {
+            let name = line.split('=').next().unwrap_or_default();
+            assert!(
+                [
+                    "PATH",
+                    "SSL_CERT_FILE",
+                    "SSL_CERT_DIR",
+                    "CURL_CA_BUNDLE",
+                    "PWD",
+                    "SHLVL",
+                    "_"
+                ]
+                .contains(&name),
+                "{name} reached curl"
+            );
+        }
+    }
+
+    /// A curl answer larger than the cap is refused, and curl is stopped.
+    #[cfg(unix)]
+    #[test]
+    fn ntlm_curl_output_is_capped() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("curl");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat > /dev/null\nwhile :; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; done\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let config = dir.path().join("config");
+        std::fs::write(&config, "").unwrap();
+        let error = run_curl(
+            ntlm_curl_command(script.as_os_str(), &config),
+            "<envelope/>",
+            4096,
+        )
+        .unwrap_err();
+        assert!(matches!(error, ExchangeError::TooLarge(4096)), "{error}");
     }
 
     #[test]

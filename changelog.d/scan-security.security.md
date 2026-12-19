@@ -48,3 +48,12 @@
   harness settings could hold `--auto` as its OpenCode agent, which the CLI read as its
   own flag and so turned on auto-approval at an autonomy level that must not have it.
   Saving such settings now reports the field.
+- The Exchange connector refuses an attachment over `maxAttachmentBytes` by the size EWS
+  reports before it downloads or decodes it (`mail.forward` checks every attachment
+  first), and it reads at most about that much of an attachment answer and at most
+  32 MiB of any other answer. It used to read and decode the whole answer first.
+- An NTLM call runs curl with `-q` (no `~/.curlrc`), without a proxy, and with only
+  `PATH` and the CA bundle variables in its environment. A curlrc or a proxy variable
+  such as `HTTPS_PROXY` could send the call around the addresses the outbound policy
+  checked. **Upgrade:** NTLM connections no longer go through a proxy set in the
+  environment.
