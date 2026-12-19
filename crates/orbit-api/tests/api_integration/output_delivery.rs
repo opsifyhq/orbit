@@ -346,6 +346,45 @@ async fn smtp_output_created_like_the_web_form_sends_a_test_message() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }
 
+/// The web form sends `smtpCredential` in a PATCH when the password is rotated or an
+/// output switches to SMTP; it is a write-only key, not an unknown field.
+#[tokio::test]
+async fn smtp_output_credential_can_be_rotated_with_a_patch() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/outputs",
+            smtp_form_body(&format!("smtp-rotate-{}", Uuid::now_v7()), 2525),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/outputs/{id}"),
+            json!({
+                "smtpCredential": json!({ "username": "orbit", "password": "rotated" }).to_string()
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("rotated"), "{body}");
+    let output = app.store.get_output(app.org_id, id).await.unwrap();
+    let stored = app
+        .store
+        .get_secret_value(&output.secret_ref)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored.expose().contains("rotated"));
+}
+
 #[tokio::test]
 async fn s3_output_created_like_the_web_form_delivers() {
     let Some(app) = delivery_app().await else {

@@ -547,7 +547,7 @@ pub async fn update(
     let mut merged = merge_patch(
         stored_output_request(&existing),
         patch,
-        &["webhookUrl", "botToken", "s3Credential"],
+        &["webhookUrl", "botToken", "s3Credential", "smtpCredential"],
     )?;
     if let Some(object) = merged.as_object_mut() {
         if patch_sets_agent_ids {
