@@ -26,3 +26,6 @@
 - A worker profile with `agentScope: selected` and no agents on its list no longer
   serves every agent: saving or importing one is refused, and a profile stored that way
   claims nothing.
+- Changing or deleting a trigger follows the agent or team it runs: someone who cannot
+  see that agent or team gets 404 (it was 403), and the owner of an agent or team may
+  disable or delete its spec-managed triggers, which have no owner of their own.

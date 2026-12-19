@@ -1810,3 +1810,44 @@ async fn trigger_patch_refuses_fields_it_cannot_change() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["enabled"], false);
 }
+
+/// A spec-managed trigger has no owner of its own: who may change it follows the agent it
+/// runs. The agent's owner may disable and delete it; someone who cannot see the agent
+/// gets 404, as in the trigger list, and someone who sees it but cannot manage it 403.
+#[tokio::test]
+async fn spec_triggers_follow_the_access_of_the_agent_they_run() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let bob = operator(&app, &format!("bob-{}@example.test", Uuid::now_v7())).await;
+    let agent_id = create_demo_agent(&app.store, app.org_id, alice.id).await;
+    let trigger = app
+        .store
+        .list_triggers(app.org_id, Some(agent_id), None)
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the definition's schedule trigger");
+    assert!(trigger.owner_user_id.is_none());
+    let alice_token = token_for(&app.store, app.org_id, alice.id, "alice").await;
+    let bob_token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let path = format!("/api/v1/triggers/{}", trigger.id);
+    let disable = json!({ "enabled": false });
+
+    let (status, body) = send(&app.router, auth_patch(&path, &bob_token, disable.clone())).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+
+    make_private(&app.store, app.org_id, "agents", agent_id, alice.id).await;
+    let (status, body) = send(&app.router, auth_patch(&path, &bob_token, disable.clone())).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let (status, body) = send(&app.router, auth_delete(&path, &bob_token)).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+
+    let (status, body) = send(&app.router, auth_patch(&path, &alice_token, disable)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+    let (status, body) = send(&app.router, auth_delete(&path, &alice_token)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
