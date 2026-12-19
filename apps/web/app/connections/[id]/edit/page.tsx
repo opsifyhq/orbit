@@ -18,7 +18,13 @@ import { errorMessage } from "@orbit/api-client";
 
 export default function EditConnectionPage() {
   const params = useParams<{ id: string }>();
-  const connectionId = params.id;
+  // Keyed by id: moving from one edit page to another (the command palette does this
+  // without a full navigation) must start a fresh editor, never carry the previous
+  // object's form state or starting version into a save on this one.
+  return <EditConnectionEditor key={params.id} connectionId={params.id} />;
+}
+
+function EditConnectionEditor({ connectionId }: { connectionId: string }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const connection = useConnection(connectionId);

@@ -16,7 +16,13 @@ import { errorMessage } from "@orbit/api-client";
 
 export default function EditOutputPage() {
   const params = useParams<{ id: string }>();
-  const outputId = params.id;
+  // Keyed by id: moving from one edit page to another (the command palette does this
+  // without a full navigation) must start a fresh editor, never carry the previous
+  // object's form state or starting version into a save on this one.
+  return <EditOutputEditor key={params.id} outputId={params.id} />;
+}
+
+function EditOutputEditor({ outputId }: { outputId: string }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const outputs = useOutputs();

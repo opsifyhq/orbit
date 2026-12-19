@@ -49,3 +49,6 @@
   field, as the agent, skill, output and provider forms do, instead of only in a toast.
 - Saving an agent team that someone else changed while it was open is refused instead of
   overwriting their change.
+- Jumping from one model provider, connection, output or environment edit page to
+  another through the command palette starts a fresh editor instead of carrying over
+  the previous form.

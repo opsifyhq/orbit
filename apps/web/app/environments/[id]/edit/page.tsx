@@ -17,7 +17,13 @@ import { errorMessage } from "@orbit/api-client";
 
 export default function EditEnvironmentPage() {
   const params = useParams<{ id: string }>();
-  const id = params.id;
+  // Keyed by id: moving from one edit page to another (the command palette does this
+  // without a full navigation) must start a fresh editor, never carry the previous
+  // object's form state or starting version into a save on this one.
+  return <EditEnvironmentEditor key={params.id} id={params.id} />;
+}
+
+function EditEnvironmentEditor({ id }: { id: string }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const mapping = useEnvMapping(id);
