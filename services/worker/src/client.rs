@@ -729,21 +729,15 @@ impl WorkerClient {
         agent_id: uuid::Uuid,
         query: Option<&str>,
     ) -> anyhow::Result<Vec<WorkerMemoryEntry>> {
-        let response = self
-            .http
-            .post(format!("{}/api/v1/worker/memory/list", self.base_url))
-            .bearer_auth(&self.token)
-            .json(&serde_json::json!({
+        self.post_json(
+            "/api/v1/worker/memory/list",
+            &serde_json::json!({
                 "executionId": execution_id,
                 "agentId": agent_id,
                 "query": query,
-            }))
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            return Err(Self::error(response).await);
-        }
-        Ok(response.json().await?)
+            }),
+        )
+        .await
     }
 
     pub async fn store_memory(
@@ -754,23 +748,17 @@ impl WorkerClient {
         content: &str,
         metadata: &serde_json::Value,
     ) -> anyhow::Result<()> {
-        let response = self
-            .http
-            .post(format!("{}/api/v1/worker/memory/store", self.base_url))
-            .bearer_auth(&self.token)
-            .json(&serde_json::json!({
+        self.post_empty(
+            "/api/v1/worker/memory/store",
+            &serde_json::json!({
                 "executionId": execution_id,
                 "agentId": agent_id,
                 "kind": kind,
                 "content": content,
                 "metadata": metadata,
-            }))
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            return Err(Self::error(response).await);
-        }
-        Ok(())
+            }),
+        )
+        .await
     }
 }
 
@@ -811,6 +799,38 @@ mod redaction_tests {
 #[cfg(test)]
 mod sanitize_tests {
     use super::sanitize_nul;
+
+    /// Memory content comes from the harness's summary and the task, which can hold a
+    /// NUL. The API refuses one; the memory calls replace it like every other request.
+    #[tokio::test]
+    async fn memory_requests_replace_nul() {
+        use std::sync::{Arc, Mutex};
+        let bodies: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = bodies.clone();
+        let app = axum::Router::new().fallback(move |body: String| {
+            let seen = seen.clone();
+            async move {
+                seen.lock().unwrap().push(body);
+                axum::Json(serde_json::json!([]))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = super::WorkerClient::new(url, "worker-token").unwrap();
+        let id = uuid::Uuid::nil();
+        client.list_memory(id, id, Some("a\u{0}b")).await.unwrap();
+        client
+            .store_memory(id, id, "summary", "c\u{0}d", &serde_json::json!({"e": "f\u{0}g"}))
+            .await
+            .unwrap();
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        for body in bodies.iter() {
+            assert!(!body.contains("\\u0000"), "{body}");
+            assert!(body.contains('\u{FFFD}'), "{body}");
+        }
+    }
 
     #[test]
     fn nul_is_replaced_recursively() {

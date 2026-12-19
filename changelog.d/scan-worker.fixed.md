@@ -17,3 +17,6 @@
   instance.
 - A native tool call that auto mode denies is recorded once in the run's events and
   the audit log, not twice.
+- Agent memory is read and stored when the task or the run's summary contains a NUL
+  character; the worker replaces it as in every other request, instead of the API
+  refusing the request.
