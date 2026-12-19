@@ -9,6 +9,8 @@ pub mod subjects {
     pub const EXECUTION_UPDATED: &str = "orbit.execution.updated";
     pub const EXECUTION_EVENT: &str = "orbit.execution.event";
     pub const EXECUTION_CANCEL: &str = "orbit.execution.cancel";
+    // Reserved, like EXECUTION_DISPATCHED: defined for the contract, but nothing
+    // publishes these yet (docs/architecture/events.md).
     pub const TRIGGER_FIRED: &str = "orbit.trigger.fired";
     pub const CONNECTOR_EVENT: &str = "orbit.connector.event";
     pub const AGENT_EVENT: &str = "orbit.agent.event";
