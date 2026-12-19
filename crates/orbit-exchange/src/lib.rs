@@ -166,7 +166,7 @@ impl ExchangeClient {
             .config
             .allowed_folders
             .iter()
-            .map(|folder| folder.trim().to_ascii_lowercase())
+            .map(|folder| folder_name(folder))
             .filter(|folder| !folder.is_empty())
             .collect();
         if folders.is_empty() {
@@ -368,8 +368,8 @@ impl ExchangeClient {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .ok_or_else(|| ExchangeError::Config("folder is required".into()))?
-            .to_ascii_lowercase();
+            .map(folder_name)
+            .ok_or_else(|| ExchangeError::Config("folder is required".into()))?;
         if !self.allowed_folders().contains(&folder) {
             return Err(ExchangeError::Config(format!(
                 "folder '{folder}' is not in allowedFolders"
@@ -386,8 +386,8 @@ impl ExchangeClient {
         let folder = args
             .get("folder")
             .and_then(Value::as_str)
-            .unwrap_or("inbox")
-            .to_ascii_lowercase();
+            .map(folder_name)
+            .unwrap_or_else(|| "inbox".into());
         if !self.allowed_folders().contains(&folder) {
             return Err(ExchangeError::Config(format!(
                 "folder '{folder}' is not in allowedFolders"
@@ -836,13 +836,39 @@ fn update_read_body(item_id: &str, read: bool) -> String {
     )
 }
 
+/// Well-known folders, addressed by `DistinguishedFolderId`.
+const DISTINGUISHED_FOLDERS: [&str; 6] = [
+    "inbox",
+    "sentitems",
+    "drafts",
+    "deleteditems",
+    "archive",
+    "outbox",
+];
+
+/// A folder as configured or requested: a well-known name in lower case, or an EWS folder
+/// id as it is (ids are case-sensitive base64).
+fn folder_name(folder: &str) -> String {
+    let folder = folder.trim();
+    let lower = folder.to_ascii_lowercase();
+    if DISTINGUISHED_FOLDERS.contains(&lower.as_str()) {
+        lower
+    } else {
+        folder.to_string()
+    }
+}
+
+/// The folder element for a [`folder_name`], escaped for the XML it goes into.
+fn folder_id_xml(folder: &str) -> String {
+    if DISTINGUISHED_FOLDERS.contains(&folder) {
+        format!(r#"<t:DistinguishedFolderId Id="{folder}"/>"#)
+    } else {
+        format!(r#"<t:FolderId Id="{}"/>"#, xml_escape(folder))
+    }
+}
+
 fn move_item_body(item_id: &str, folder: &str) -> String {
-    let folder_id = match folder {
-        "inbox" | "sentitems" | "drafts" | "deleteditems" | "archive" | "outbox" => {
-            format!(r#"<t:DistinguishedFolderId Id="{folder}"/>"#)
-        }
-        _ => format!(r#"<t:FolderId Id="{}"/>"#, xml_escape(folder)),
-    };
+    let folder_id = folder_id_xml(folder);
     format!(
         r#"<m:MoveItem><m:ToFolderId>{folder_id}</m:ToFolderId><m:ItemIds><t:ItemId Id="{}"/></m:ItemIds></m:MoveItem>"#,
         xml_escape(item_id)
@@ -935,12 +961,7 @@ fn find_item_body(
     unread_only: bool,
     received_after: Option<&str>,
 ) -> String {
-    let folder_id = match folder {
-        "inbox" | "sentitems" | "drafts" | "deleteditems" | "archive" | "outbox" => {
-            format!(r#"<t:DistinguishedFolderId Id="{folder}"/>"#)
-        }
-        _ => format!(r#"<t:FolderId Id="{folder}"/>"#),
-    };
+    let folder_id = folder_id_xml(folder);
     // The mailbox is filled by the caller's config; this function is called with a body
     // template and replaced below to keep XML escaping in one place.
     let mut restriction_parts = Vec::new();
@@ -1369,6 +1390,33 @@ mod tests {
         assert!(xml.contains("message:IsRead"));
         assert!(xml.contains("item:DateTimeReceived"));
         assert!(xml.contains("2026-01-01T00:00:00Z"));
+    }
+
+    /// EWS folder ids are case-sensitive base64: only the well-known folder names are
+    /// matched in any case, and every folder is escaped where it goes into the XML.
+    #[test]
+    fn folder_ids_keep_their_case_and_are_escaped() {
+        let client = ExchangeClient::from_connection(
+            &json!({
+                "ewsUrl": "https://exchange.example.test/EWS/Exchange.asmx",
+                "mailbox": "a@example.test",
+                "allowedFolders": [" Inbox ", "AAMkADq+/Z="]
+            }),
+            Some(r#"{"username":"u","password":"p"}"#.into()),
+        )
+        .unwrap();
+        assert_eq!(client.allowed_folders(), vec!["inbox", "AAMkADq+/Z="]);
+        assert_eq!(folder_name("INBOX"), "inbox");
+        assert_eq!(folder_name(" AAMkADq+/Z= "), "AAMkADq+/Z=");
+        let xml = find_item_body("AAMkADq+/Z=", None, 10, false, None);
+        assert!(xml.contains(r#"<t:FolderId Id="AAMkADq+/Z="/>"#), "{xml}");
+        let xml = find_item_body(r#"a"/><x y=""#, None, 10, false, None);
+        assert!(
+            xml.contains(r#"<t:FolderId Id="a&quot;/&gt;&lt;x y=&quot;"/>"#),
+            "{xml}"
+        );
+        let xml = move_item_body("ID", "AAMkADq+/Z=");
+        assert!(xml.contains(r#"<t:FolderId Id="AAMkADq+/Z="/>"#), "{xml}");
     }
 
     #[test]
