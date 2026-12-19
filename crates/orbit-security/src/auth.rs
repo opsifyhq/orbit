@@ -632,12 +632,23 @@ pub fn generate_api_token() -> (String, String) {
 }
 
 /// One-time token material returned on creation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssuedApiToken {
     pub token: String,
     pub hash: String,
     pub prefix: String,
+}
+
+/// Shows the prefix and hash, never the token.
+impl std::fmt::Debug for IssuedApiToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IssuedApiToken")
+            .field("token", &"[redacted]")
+            .field("hash", &self.hash)
+            .field("prefix", &self.prefix)
+            .finish()
+    }
 }
 
 pub fn issue_api_token() -> IssuedApiToken {
@@ -728,6 +739,16 @@ fn parse_team_groups(value: &str) -> Result<Vec<(String, String, String)>, Secur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Debug output of a newly issued token shows its prefix, never the token.
+    #[test]
+    fn issued_token_debug_redacts_the_token() {
+        for issued in [issue_api_token(), issue_worker_token()] {
+            let rendered = format!("{issued:?}");
+            assert!(!rendered.contains(&issued.token), "{rendered}");
+            assert!(rendered.contains(&issued.prefix), "{rendered}");
+        }
+    }
 
     /// Debug output of the auth configuration never carries the dev token or the OIDC
     /// client secret.

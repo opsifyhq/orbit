@@ -68,7 +68,7 @@ impl AppState {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LaunchRequest {
     launch_id: Uuid,
@@ -100,6 +100,39 @@ struct LaunchRequest {
     /// Catalog tool slugs to copy into the worker (ADR 0018).
     #[serde(default)]
     tools: Vec<String>,
+}
+
+/// Names the worker-profile env variables and shows that a token is present, never the
+/// values: either may carry a credential.
+impl std::fmt::Debug for LaunchRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env_names: Vec<&str> = self
+            .env
+            .as_object()
+            .map(|env| env.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        f.debug_struct("LaunchRequest")
+            .field("launch_id", &self.launch_id)
+            .field("profile_id", &self.profile_id)
+            .field("name", &self.name)
+            .field("harness_kind", &self.harness_kind)
+            .field("target", &self.target)
+            .field("execution_driver", &self.execution_driver)
+            .field("image", &self.image)
+            .field("image_tag", &self.image_tag)
+            .field("auth_secret_name", &self.auth_secret_name)
+            .field("env", &env_names)
+            .field("resources", &self.resources)
+            .field("api_url", &self.api_url)
+            .field("worker_token", &"[redacted]")
+            .field("worker_id", &self.worker_id)
+            .field("ca_secret_name", &self.ca_secret_name)
+            .field("ca_secret_key", &self.ca_secret_key)
+            .field("single_execution_id", &self.single_execution_id)
+            .field("timeout_seconds", &self.timeout_seconds)
+            .field("tools", &self.tools)
+            .finish()
+    }
 }
 
 /// Deadline for single-execution Jobs whose request carries no timeout (older API).
@@ -1758,6 +1791,18 @@ mod credential_tests {
         assert!(EnvFile::write(bad_value.launch_id, &env).is_err());
         let bad_name = request(json!({ "A B": "x" }), None);
         assert!(docker_secret_env(&bad_name, &[]).is_err());
+    }
+
+    /// Debug output of a launch request names the profile env variables and shows that a
+    /// worker token is present, never the values.
+    #[test]
+    fn launch_request_debug_redacts_token_and_env_values() {
+        let req = request(json!({ "OPENAI_API_KEY": "sk-profile-secret" }), None);
+        let rendered = format!("{req:?}");
+        assert!(!rendered.contains("orbit_wk_supersecret"), "{rendered}");
+        assert!(!rendered.contains("sk-profile-secret"), "{rendered}");
+        assert!(rendered.contains("OPENAI_API_KEY"), "{rendered}");
+        assert!(rendered.contains("http://api:8080"), "{rendered}");
     }
 
     /// A profile may not set a variable the launcher sets for the worker: one that
