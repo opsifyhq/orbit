@@ -9,12 +9,13 @@
 #   - the team step and team run are terminal and the step was not rerun,
 #   - a `worker.oom_killed` audit entry exists.
 #
-# Requires a deployment with a configured launcher and a Kubernetes worker target
-# (kind, microk8s or the mkd.local cluster). It creates one agent, one worker profile and
-# one team and leaves them behind; delete them afterwards on a shared cluster.
+# Requires a deployment with a configured launcher and a Kubernetes worker target (for
+# example kind or a test cluster you are authorized to use). It creates one agent, one
+# worker profile and one team and leaves them behind; delete them afterwards on a shared
+# cluster.
 #
 # Usage:
-#   API_URL=http://orbit.mdk.local ORBIT_API_TOKEN=... ./scripts/smoke-worker-termination.sh
+#   API_URL=http://orbit.example.test ORBIT_API_TOKEN=... ./scripts/smoke-worker-termination.sh
 #   MEMORY_LIMIT=8Mi ./scripts/smoke-worker-termination.sh
 #
 # MEMORY_LIMIT must be low enough that the worker is OOM-killed. If the run ends with
@@ -42,7 +43,8 @@ print(value if isinstance(value, (str, int, float, bool)) or value is None else 
 }
 
 echo "==> Health"
-api "${API_URL}/healthz" >/dev/null || fail "health endpoint"
+# -f: the health check must fail on an HTTP error status, not only on a lost connection.
+api -f "${API_URL}/healthz" >/dev/null || fail "health endpoint"
 api "${API_URL}/readyz" | grep -q '"status":"ready"' || fail "not ready"
 
 echo "==> Create mock agent"

@@ -8,7 +8,8 @@ set -euo pipefail
 API_URL="${API_URL:-http://localhost:8080}"
 TOKEN="${ORBIT_API_TOKEN:-orbit-dev-token}"
 
-api() { curl -sS -H "Authorization: Bearer ${TOKEN}" -H "content-type: application/json" "$@"; }
+# --fail-with-body: an HTTP error status stops the script (set -e) instead of passing on.
+api() { curl -sS --fail-with-body -H "Authorization: Bearer ${TOKEN}" -H "content-type: application/json" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 echo "==> Health"
