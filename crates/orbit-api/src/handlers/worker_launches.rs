@@ -41,27 +41,55 @@ fn launch_visible(
     }
 }
 
-async fn load_visible_launch(
+/// The launch, if the caller sees it, with the caller's access and the launch's profile
+/// (`None` when the profile is gone). Reads the one profile, not every profile of the
+/// organization.
+async fn visible_launch(
     state: &AppState,
     auth: &AuthContext,
     launch_id: Uuid,
-) -> Result<WorkerLaunch, ApiError> {
+) -> Result<
+    (
+        WorkerLaunch,
+        crate::access::AccessScope,
+        Option<orbit_store::WorkerProfile>,
+    ),
+    ApiError,
+> {
     let launch = state
         .store
         .get_worker_launch(auth.org_id, launch_id)
         .await?;
     let access = crate::access::AccessScope::load(state, auth).await?;
-    let profiles = state
+    let profile = match state
         .store
-        .list_worker_profiles(auth.org_id, None)
-        .await?
-        .into_iter()
-        .map(|profile| (profile.id, profile))
-        .collect();
-    if !launch_visible(&access, &profiles, &launch) {
+        .get_worker_profile(auth.org_id, launch.profile_id)
+        .await
+    {
+        Ok(profile) => Some(profile),
+        Err(orbit_store::StoreError::NotFound(_)) => None,
+        Err(error) => return Err(error.into()),
+    };
+    let visible = match &profile {
+        Some(profile) => access.can_view(
+            profile.owner_user_id,
+            profile.owner_team_id,
+            &profile.visibility,
+        ),
+        None => access.is_privileged(),
+    };
+    if !visible {
         return Err(ApiError::not_found("worker launch"));
     }
-    Ok(launch)
+    Ok((launch, access, profile))
+}
+
+async fn load_visible_launch(
+    state: &AppState,
+    auth: &AuthContext,
+    launch_id: Uuid,
+) -> Result<WorkerLaunch, ApiError> {
+    Ok(visible_launch(state, auth, launch_id).await?.0)
 }
 
 /// Like [`load_visible_launch`], but the caller must also be allowed to manage the
@@ -71,17 +99,14 @@ async fn load_managed_launch(
     auth: &AuthContext,
     launch_id: Uuid,
 ) -> Result<WorkerLaunch, ApiError> {
-    let launch = load_visible_launch(state, auth, launch_id).await?;
-    let access = crate::access::AccessScope::load(state, auth).await?;
+    let (launch, access, profile) = visible_launch(state, auth, launch_id).await?;
     if access.is_privileged() {
         return Ok(launch);
     }
-    // `load_visible_launch` already hid launches whose profile is gone from non-privileged
-    // callers, so the profile exists here.
-    let profile = state
-        .store
-        .get_worker_profile(auth.org_id, launch.profile_id)
-        .await?;
+    // `visible_launch` hides launches whose profile is gone from non-privileged callers.
+    let Some(profile) = profile else {
+        return Err(ApiError::not_found("worker launch"));
+    };
     access.require_manage(
         "worker launch",
         profile.owner_user_id,

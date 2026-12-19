@@ -895,7 +895,7 @@ pub async fn update_team(
     auth.require(Permission::SettingsWrite)?;
     let stored = require_team_manage(&state, &auth, team_id).await?;
     let (body, expected_updated_at) = merge_team_patch(&stored, patch)?;
-    replace_team(&state, &auth, team_id, body, expected_updated_at)
+    replace_managed_team(&state, &auth, stored, body, expected_updated_at)
         .await
         .map(Json)
 }
@@ -906,11 +906,24 @@ pub(crate) async fn replace_team(
     state: &AppState,
     auth: &AuthContext,
     team_id: Uuid,
-    mut body: CreateTeamRequest,
+    body: CreateTeamRequest,
     expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<AgentTeam, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let stored = require_team_manage(state, auth, team_id).await?;
+    replace_managed_team(state, auth, stored, body, expected_updated_at).await
+}
+
+/// [`replace_team`] for a team the caller was already checked to manage (`stored`), so
+/// PATCH does not read the team and the access scope a second time.
+async fn replace_managed_team(
+    state: &AppState,
+    auth: &AuthContext,
+    stored: AgentTeam,
+    mut body: CreateTeamRequest,
+    expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<AgentTeam, ApiError> {
+    let team_id = stored.id;
     let expected_updated_at = expected_updated_at.or(body.expected_updated_at);
     let ValidatedTeam {
         definition,
