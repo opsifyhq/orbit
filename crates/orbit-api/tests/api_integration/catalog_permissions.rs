@@ -7627,6 +7627,101 @@ async fn a_probe_does_not_revert_an_edit_made_while_it_ran() {
     assert!(after["config"]["settings"]["models"].is_null(), "{after}");
 }
 
+/// Launching a worker from a profile starts a process with the profile's credentials, so
+/// the direct launch needs manage rights on the profile, like stopping or archiving its
+/// launches: seeing the profile is not enough.
+#[tokio::test]
+async fn launching_a_worker_profile_needs_manage_on_it() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let writer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("launcher-{}@example.test", Uuid::now_v7()),
+            "Writer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Launcher {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &[
+                "settings:read".to_string(),
+                "settings:write".to_string(),
+                "harnesses:read".to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, writer.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, writer.id, "launcher").await;
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("alice's worker {}", Uuid::now_v7()),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "0.1.0",
+            "all",
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            true,
+            true,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    make_private(
+        &app.store,
+        app.org_id,
+        "worker_profiles",
+        profile.id,
+        alice.id,
+    )
+    .await;
+    let path = format!("/api/v1/worker-profiles/{}/launch", profile.id);
+    let (status, body) = send(&app.router, auth_post(&path, &token, json!({}))).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    share_org(&app, "worker_profiles", profile.id).await;
+    let (status, body) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/worker-profiles/{}", profile.id), &token),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the writer sees the profile: {body}"
+    );
+    let (status, body) = send(&app.router, auth_post(&path, &token, json!({}))).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert!(app
+        .store
+        .find_live_launch_for_profile(app.org_id, profile.id)
+        .await
+        .unwrap()
+        .is_none());
+}
+
 /// A user with a custom role that can create teams (settings:write) and read agents, but
 /// manages no agent.
 async fn team_author_without_manage(app: &TestApp) -> String {

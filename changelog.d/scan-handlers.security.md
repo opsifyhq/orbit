@@ -43,3 +43,6 @@
 - Turning auto mode on, changing which model decides while it is on, reviewing fewer
   changes or dropping the different-reviewer rule of change review need every
   permission (an Owner), like the other approval settings, not just `settings:write`.
+- Launching a worker from a profile by hand
+  (`POST /api/v1/worker-profiles/{profile_id}/launch`) needs manage rights on the
+  profile, as the access matrix says, not only sight of it.

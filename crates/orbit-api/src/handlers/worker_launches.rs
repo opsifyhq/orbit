@@ -183,6 +183,22 @@ pub async fn launch_profile(
     Path(profile_id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<WorkerLaunch>), ApiError> {
     auth.require(Permission::SettingsWrite)?;
+    // Starting a worker by hand takes manage rights on its profile, like stopping or
+    // archiving its launches. `launch_profile_internal` itself checks view only: a team
+    // run's single-execution launch and the dispatcher's auto-launch use profiles their
+    // run may see.
+    let profile = state
+        .store
+        .get_worker_profile(auth.org_id, profile_id)
+        .await?;
+    crate::access::AccessScope::load(&state, &auth)
+        .await?
+        .require_manage(
+            "worker profile",
+            profile.owner_user_id,
+            profile.owner_team_id,
+            &profile.visibility,
+        )?;
     Ok((
         StatusCode::CREATED,
         Json(launch_profile_internal(&state, &auth, profile_id, None).await?),
