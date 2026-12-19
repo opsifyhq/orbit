@@ -18,8 +18,9 @@ Teams (workflows); see [agent-teams.md](agent-teams.md).
 - Org owners and admins see and manage every team's resources. Team Managers manage the
   resources their team owns.
 - Creating, renaming and deleting teams need the `settings:write` permission
-  (`POST/PATCH/DELETE /api/v1/teams`). Changing members needs `members:read` plus being the
-  team's Manager or an organization owner/admin (`/api/v1/teams/{id}/members`). The built-in
+  (`POST /api/v1/teams`, `PATCH` and `DELETE /api/v1/teams/{id}`). Changing members needs
+  `members:read` plus being the team's Manager or an organization owner/admin
+  (`/api/v1/teams/{id}/members`). The built-in
   Admin role has the owner/admin bypass; a team Manager gets membership management from the
   team role without `settings:write`. See [roles](rbac.md).
 - Team management is an enterprise feature (`teams`). Community installs keep the single

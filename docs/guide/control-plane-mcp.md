@@ -123,8 +123,10 @@ shape as Claude Desktop. VS Code reads `.vscode/mcp.json`:
 
 ## Run it as a service (Streamable HTTP)
 
-`orbit-mcp http` serves the MCP Streamable HTTP transport at `/mcp`. It is stateless: no
-sessions and no server-to-client stream. It reads no token from its environment; every
+`orbit-mcp http` serves the MCP Streamable HTTP transport at `/mcp`. Without an argument
+the transport comes from `ORBIT_MCP_TRANSPORT` (`stdio` or `http`, default `stdio`); an
+argument wins over the variable. The server is stateless: no sessions and no
+server-to-client stream. It reads no token from its environment; every
 request must carry the caller's own `Authorization: Bearer orbit_sk_...` header, which is
 forwarded to the API and never logged. Requests without one get `401`.
 
