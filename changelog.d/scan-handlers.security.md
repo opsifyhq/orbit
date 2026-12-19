@@ -49,3 +49,7 @@
 - Changing an SMTP output's host, port or transport security needs `smtpCredential`
   again in the same save, so the stored username and password are not sent to a new
   server.
+- A provider or connection whose credential reference points at a secret that is gone
+  is no longer called without it: testing it is refused (409), a worker's connection
+  lease is refused (409), the auto mode test reports the missing credential, and an
+  auto mode decision takes the fail-closed fallback.

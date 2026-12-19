@@ -2340,17 +2340,24 @@ pub async fn connection(
         .get_connector_by_slug(auth.org_id, &connection.connector_slug)
         .await?
         .ok_or_else(|| ApiError::not_found("connector"))?;
+    // A reference whose secret is gone is refused like a provider's (below): the broker
+    // must not call the connector without its credential.
     let credential = match &connection.connection.credential_ref {
-        Some(reference) => {
-            state
+        Some(reference) => Some(WorkerSecret {
+            secret_ref: reference.clone(),
+            value: state
                 .store
                 .get_secret_value(reference)
                 .await?
-                .map(|value| WorkerSecret {
-                    secret_ref: reference.clone(),
-                    value: value.expose().to_string(),
-                })
-        }
+                .ok_or_else(|| {
+                    ApiError::conflict(format!(
+                        "credential for connection '{}' is missing from the secret store",
+                        connection.connection.name
+                    ))
+                })?
+                .expose()
+                .to_string(),
+        }),
         None => None,
     };
     Ok(Json(WorkerConnection {
@@ -2588,11 +2595,31 @@ pub async fn decision(
         ));
     }
     let credential = match &provider.secret_ref {
-        Some(reference) => state
-            .store
-            .get_secret_value(reference)
-            .await?
-            .map(|value| value.expose().to_string()),
+        Some(reference) => match state.store.get_secret_value(reference).await? {
+            Some(value) => Some(value.expose().to_string()),
+            // The reviewer is not asked without its credential: the call takes the
+            // fail-closed fallback, like a disabled provider.
+            None => {
+                return Ok(Json(
+                    record_decision_response(
+                        &state,
+                        &auth,
+                        &execution,
+                        fallback_outcome,
+                        "fallback",
+                        "auto mode provider credential is missing from the secret store".into(),
+                        None,
+                        Some(model),
+                        None,
+                        0,
+                        0,
+                        Some(provider_id),
+                        protocol,
+                    )
+                    .await?,
+                ));
+            }
+        },
         None => None,
     };
     let base_url = provider

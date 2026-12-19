@@ -336,7 +336,23 @@ pub async fn test_auto_mode(
                 "provider not found",
             )])
         })?;
-    let response = if !provider.enabled {
+    let credential = match &provider.secret_ref {
+        Some(reference) => state
+            .store
+            .get_secret_value(reference)
+            .await?
+            .map(|value| Some(value.expose().to_string())),
+        None => Some(None),
+    };
+    // A credential whose secret is gone is reported, not left out of the request.
+    let unusable = if !provider.enabled {
+        Some("provider is disabled")
+    } else if credential.is_none() {
+        Some("provider credential is missing from the secret store")
+    } else {
+        None
+    };
+    let response = if let Some(error) = unusable {
         AutoModeTestResponse {
             ok: false,
             decision: None,
@@ -349,17 +365,10 @@ pub async fn test_auto_mode(
             latency_ms: 0,
             tokens: 0,
             fallback: Some(settings.fallback),
-            error: Some("provider is disabled".into()),
+            error: Some(error.into()),
         }
     } else {
-        let credential = match &provider.secret_ref {
-            Some(reference) => state
-                .store
-                .get_secret_value(reference)
-                .await?
-                .map(|value| value.expose().to_string()),
-            None => None,
-        };
+        let credential = credential.flatten();
         let base_url = provider
             .config
             .get("baseUrl")

@@ -7722,6 +7722,60 @@ async fn launching_a_worker_profile_needs_manage_on_it() {
         .is_none());
 }
 
+/// A provider whose credential reference points at a secret that is gone is not probed
+/// without it: the test is refused and the endpoint is never called.
+#[tokio::test]
+async fn a_provider_with_a_missing_credential_is_not_probed() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let counted = hits.clone();
+    let models = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { axum::Json(json!({ "data": [{ "id": "m1" }] })) }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, models).await.unwrap() });
+    let reference = orbit_security::new_secret_ref("provider");
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new("provider-key"),
+            "test provider",
+        )
+        .await
+        .unwrap();
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("missing-key-{}", Uuid::now_v7()),
+            "openai_compatible",
+            &json!({ "baseUrl": format!("http://{address}/v1") }),
+            Some(&reference),
+            true,
+        )
+        .await
+        .unwrap();
+    app.store.delete_secret(&reference).await.unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/providers/{}/test", provider.id),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
 /// A user with a custom role that can create teams (settings:write) and read agents, but
 /// manages no agent.
 async fn team_author_without_manage(app: &TestApp) -> String {

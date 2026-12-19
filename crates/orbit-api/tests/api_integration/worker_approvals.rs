@@ -3917,6 +3917,13 @@ async fn a_triggered_run_gets_credentials_for_the_triggers_owner() {
     let (status, body) = send(&app.router, lease()).await;
     assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
     assert!(!body.to_string().contains("gh-trigger-token"), "{body}");
+
+    // A credential reference whose secret is gone is refused, not leased as no
+    // credential (the broker would call GitHub unauthenticated).
+    set_trigger_owner(owner.id).await;
+    app.store.delete_secret(&reference).await.unwrap();
+    let (status, body) = send(&app.router, lease()).await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
 }
 
 /// A connection's credential is handed out only while the run's principal may use the

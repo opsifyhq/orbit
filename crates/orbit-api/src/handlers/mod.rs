@@ -61,6 +61,24 @@ pub(crate) fn parse_spec(version: &AgentVersion) -> Result<AgentSpec, ApiError> 
 
 /// Existing keyed-list endpoints use the same limit range as `PageQuery`: an
 /// out-of-range `limit` is a bad request, never silently clamped (#443).
+/// Read a stored credential that a request is about to send. A reference whose secret
+/// is gone is an error, not a reason to send the request without its credential.
+pub(crate) async fn stored_credential(
+    state: &AppState,
+    reference: Option<&str>,
+    what: &str,
+) -> Result<Option<String>, ApiError> {
+    let Some(reference) = reference else {
+        return Ok(None);
+    };
+    match state.store.get_secret_value(reference).await? {
+        Some(value) => Ok(Some(value.expose().to_string())),
+        None => Err(ApiError::conflict(format!(
+            "the credential of {what} is missing from the secret store; enter it again"
+        ))),
+    }
+}
+
 pub(crate) fn limit(value: Option<u32>) -> Result<i64, ApiError> {
     let limit = value.unwrap_or(25);
     if !(1..=crate::paging::MAX_PAGE_LIMIT as u32).contains(&limit) {

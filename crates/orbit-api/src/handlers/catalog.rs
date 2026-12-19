@@ -453,14 +453,12 @@ pub async fn probe_provider(
             "harness-managed providers are authenticated and probed by their harness",
         ));
     }
-    let credential = match &provider.secret_ref {
-        Some(reference) => state
-            .store
-            .get_secret_value(reference)
-            .await?
-            .map(|value| value.expose().to_string()),
-        None => None,
-    };
+    let credential = super::stored_credential(
+        &state,
+        provider.secret_ref.as_deref(),
+        &format!("provider '{}'", provider.name),
+    )
+    .await?;
     let result = probe_endpoint(
         kind,
         &provider.config,
@@ -1286,14 +1284,12 @@ pub async fn test_connection(
         row.connection.owner_team_id,
         &row.connection.visibility,
     )?;
-    let credential = match &row.connection.credential_ref {
-        Some(reference) => state
-            .store
-            .get_secret_value(reference)
-            .await?
-            .map(|value| value.expose().to_string()),
-        None => None,
-    };
+    let credential = super::stored_credential(
+        &state,
+        row.connection.credential_ref.as_deref(),
+        &format!("connection '{}'", row.connection.name),
+    )
+    .await?;
     let started = std::time::Instant::now();
     let Some((ok, status, message)) = probe_connection(
         &row.connector_slug,
