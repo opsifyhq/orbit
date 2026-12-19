@@ -223,6 +223,27 @@ impl Store {
         .await?)
     }
 
+    /// The SHA-256 digest (lowercase hex, as `orbit_contracts::artifact::digest_of`
+    /// writes it) of the content each artifact of one execution still holds, computed
+    /// by the database so the content is not read: what a check that the content is
+    /// intact needs. An artifact without content is not in it.
+    pub async fn execution_artifact_content_digests(
+        &self,
+        org_id: Uuid,
+        execution_id: Uuid,
+    ) -> StoreResult<std::collections::HashMap<Uuid, String>> {
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT a.id, encode(sha256(convert_to(c.content, 'UTF8')), 'hex') \
+             FROM artifacts a JOIN artifact_contents c ON c.artifact_id = a.id \
+             WHERE a.org_id = $1 AND a.execution_id = $2",
+        )
+        .bind(org_id)
+        .bind(execution_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
     /// The artifacts one execution stored, oldest first.
     pub async fn list_execution_artifacts(
         &self,

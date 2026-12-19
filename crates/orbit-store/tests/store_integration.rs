@@ -12702,3 +12702,85 @@ async fn old_settled_schedule_occurrences_are_pruned() {
         ]
     );
 }
+
+/// The database digests an artifact's content as the API does, also for text that is
+/// not ASCII, so an intact artifact is found intact without reading its content.
+#[tokio::test]
+async fn artifact_content_digests_match_the_digest_the_api_writes() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Digest Agent"))
+        .await
+        .unwrap();
+    let execution = store
+        .create_execution(NewExecution {
+            org_id: org,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: HarnessKind::Mock,
+            trigger_source: TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: serde_json::json!({ "task": "digest" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 300,
+            requested_by: Some(user),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    store
+        .claim_execution(execution.id, "worker-digest")
+        .await
+        .unwrap();
+    store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap();
+    let mut stored = Vec::new();
+    for (name, content) in [
+        ("ascii", "plain report"),
+        ("unicode", "Bericht: Größe 5 µm, 東京 ✓\n"),
+    ] {
+        let digest = orbit_contracts::artifact::digest_of(content);
+        let written = store
+            .store_artifact(&orbit_store::artifacts::NewArtifact {
+                org_id: org,
+                execution_id: execution.id,
+                agent_id: agent.id,
+                team_run_id: None,
+                step_node: None,
+                step_attempt: None,
+                work: None,
+                name,
+                kind: "report",
+                version: 1,
+                digest: &digest,
+                content,
+            })
+            .await
+            .unwrap();
+        let orbit_store::artifacts::ArtifactWrite::Stored(artifact) = written else {
+            panic!("{name} was not stored: {written:?}");
+        };
+        stored.push((artifact.id, digest));
+    }
+    let digests = store
+        .execution_artifact_content_digests(org, execution.id)
+        .await
+        .unwrap();
+    assert_eq!(digests, stored.into_iter().collect());
+    let (other, _) = seed_org(&store).await;
+    assert!(store
+        .execution_artifact_content_digests(other, execution.id)
+        .await
+        .unwrap()
+        .is_empty());
+}
