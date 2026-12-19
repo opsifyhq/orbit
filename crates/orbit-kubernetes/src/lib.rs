@@ -10,7 +10,7 @@ pub mod observation;
 use base64::Engine;
 use serde_json::{json, Value};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct KubernetesClientConfig {
     api_server: String,
     token: Option<String>,
@@ -23,6 +23,27 @@ pub struct KubernetesClientConfig {
     timeout: std::time::Duration,
     /// The outbound policy, read from the environment when the connection is parsed.
     policy: orbit_security::OutboundPolicy,
+}
+
+/// Names the credentials it holds, never their values.
+impl std::fmt::Debug for KubernetesClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KubernetesClientConfig")
+            .field("api_server", &self.api_server)
+            .field("token", &self.token.as_ref().map(|_| "[redacted]"))
+            .field("ca_pem", &self.ca_pem.as_ref().map(|_| "[present]"))
+            .field(
+                "identity_pem",
+                &self.identity_pem.as_ref().map(|_| "[redacted]"),
+            )
+            .field("namespaces", &self.namespaces)
+            .field("default_namespace", &self.default_namespace)
+            .field("allowed_resources", &self.allowed_resources)
+            .field("max_log_bytes", &self.max_log_bytes)
+            .field("timeout", &self.timeout)
+            .field("policy", &self.policy)
+            .finish()
+    }
 }
 
 impl KubernetesClientConfig {
@@ -977,6 +998,20 @@ users:
         )
         .expect("client-cert kubeconfig is accepted");
         assert!(parsed.identity_pem.is_some());
+        let key = format!("{:?}", parsed.identity_pem.as_ref().unwrap());
+        assert!(!format!("{parsed:?}").contains(&key));
+    }
+
+    /// Debug output names the credentials it holds, never their values.
+    #[test]
+    fn debug_output_redacts_the_token() {
+        let config = json!({ "authMode": "service_account", "apiServer": "https://cluster" });
+        let client =
+            KubernetesClientConfig::from_connection(&config, Some("sa-token-value".into()))
+                .unwrap();
+        let rendered = format!("{client:?}");
+        assert!(!rendered.contains("sa-token-value"), "{rendered}");
+        assert!(rendered.contains("https://cluster"), "{rendered}");
     }
 
     #[test]

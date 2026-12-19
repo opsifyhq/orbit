@@ -28,7 +28,7 @@ impl AuthMode {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DevAuthConfig {
     pub email: String,
     pub display_name: String,
@@ -38,6 +38,20 @@ pub struct DevAuthConfig {
     pub allow_anonymous: bool,
     /// Convenience bearer token accepted in dev mode (`orbit-dev-token` by default).
     pub dev_token: String,
+}
+
+impl std::fmt::Debug for DevAuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DevAuthConfig")
+            .field("email", &self.email)
+            .field("display_name", &self.display_name)
+            .field("org_slug", &self.org_slug)
+            .field("org_name", &self.org_name)
+            .field("role", &self.role)
+            .field("allow_anonymous", &self.allow_anonymous)
+            .field("dev_token", &"[redacted]")
+            .finish()
+    }
 }
 
 impl Default for DevAuthConfig {
@@ -54,7 +68,7 @@ impl Default for DevAuthConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OidcConfig {
     pub issuer: String,
     pub audience: String,
@@ -88,6 +102,34 @@ pub struct OidcConfig {
     /// An explicit `email_verified: false` always blocks linking, regardless of this flag.
     pub require_verified_email: bool,
     pub clock_skew_seconds: u64,
+}
+
+impl std::fmt::Debug for OidcConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcConfig")
+            .field("issuer", &self.issuer)
+            .field("audience", &self.audience)
+            .field("jwks_url", &self.jwks_url)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[redacted]"),
+            )
+            .field("redirect_uri", &self.redirect_uri)
+            .field("scopes", &self.scopes)
+            .field("auto_provision", &self.auto_provision)
+            .field("default_role", &self.default_role)
+            .field("role_claim", &self.role_claim)
+            .field("email_claim", &self.email_claim)
+            .field("group_roles", &self.group_roles)
+            .field("team_groups", &self.team_groups)
+            .field("auto_create_teams", &self.auto_create_teams)
+            .field("require_mapped_group", &self.require_mapped_group)
+            .field("sync_roles", &self.sync_roles)
+            .field("require_verified_email", &self.require_verified_email)
+            .field("clock_skew_seconds", &self.clock_skew_seconds)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -686,6 +728,42 @@ fn parse_team_groups(value: &str) -> Result<Vec<(String, String, String)>, Secur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Debug output of the auth configuration never carries the dev token or the OIDC
+    /// client secret.
+    #[test]
+    fn auth_config_debug_redacts_secrets() {
+        let dev = DevAuthConfig {
+            dev_token: "dev-token-value".into(),
+            ..Default::default()
+        };
+        let rendered = format!("{dev:?}");
+        assert!(!rendered.contains("dev-token-value"), "{rendered}");
+        assert!(rendered.contains("dev@orbit.local"), "{rendered}");
+        let oidc = OidcConfig {
+            issuer: "https://idp.example.test".into(),
+            audience: "orbit".into(),
+            jwks_url: "https://idp.example.test/jwks".into(),
+            client_id: "orbit".into(),
+            client_secret: Some("client-secret-value".into()),
+            redirect_uri: String::new(),
+            scopes: Vec::new(),
+            auto_provision: true,
+            default_role: UserRole::Viewer,
+            role_claim: "groups".into(),
+            email_claim: "email".into(),
+            group_roles: Vec::new(),
+            team_groups: Vec::new(),
+            auto_create_teams: false,
+            require_mapped_group: false,
+            sync_roles: false,
+            require_verified_email: true,
+            clock_skew_seconds: 60,
+        };
+        let rendered = format!("{oidc:?}");
+        assert!(!rendered.contains("client-secret-value"), "{rendered}");
+        assert!(rendered.contains("https://idp.example.test"), "{rendered}");
+    }
 
     /// Booleans read the same in any case: `True` must not switch verified-email checking
     /// off. Unset or blank keeps the default, and a value that is not a boolean is refused.

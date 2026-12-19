@@ -60,13 +60,23 @@ fn default_max_attachment_bytes() -> usize {
     10 * 1024 * 1024
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Credentials {
     pub username: String,
     pub password: String,
     #[serde(default)]
     pub domain: Option<String>,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("username", &self.username)
+            .field("password", &"[redacted]")
+            .field("domain", &self.domain)
+            .finish()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1573,6 +1583,16 @@ mod tests {
             pinned: &[],
         });
         assert!(!literal.contains("resolve"), "{literal}");
+    }
+
+    /// Debug output never carries the password.
+    #[test]
+    fn credentials_debug_redacts_the_password() {
+        let credentials: Credentials =
+            serde_json::from_str(r#"{"username":"svc","password":"hunter2-pass"}"#).unwrap();
+        let rendered = format!("{credentials:?}");
+        assert!(!rendered.contains("hunter2-pass"), "{rendered}");
+        assert!(rendered.contains("svc"), "{rendered}");
     }
 
     #[test]
