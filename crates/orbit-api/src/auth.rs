@@ -114,11 +114,19 @@ async fn resolve_api_token(state: &AppState, token: &str) -> Result<AuthContext,
         }
         bounded
     };
-    let store = state.store.clone();
-    let token_id = record.id;
-    tokio::spawn(async move {
-        let _ = store.touch_api_token(token_id).await;
-    });
+    // Only when the stored time is stale, as for worker tokens (`worker_auth.rs`): the
+    // store throttles the write too, but this also saves a task and a query on most
+    // requests (#447).
+    let stale = record
+        .last_used_at
+        .is_none_or(|used| chrono::Utc::now() - used > chrono::Duration::seconds(60));
+    if stale {
+        let store = state.store.clone();
+        let token_id = record.id;
+        tokio::spawn(async move {
+            let _ = store.touch_api_token(token_id).await;
+        });
+    }
     Ok(AuthContext {
         user_id: user.id,
         org_id: user.org_id,
