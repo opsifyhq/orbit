@@ -2752,7 +2752,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "description": "Client-generated key for this execution. Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422.",
+            "description": "Client-generated key for this execution, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422.",
             "required": false,
             "schema": {
               "type": [
@@ -17788,7 +17788,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "Client-generated key for this execution, at most 200 bytes (a longer key is a\n422). The `Idempotency-Key` header takes precedence."
           },
           "name": {
             "type": [

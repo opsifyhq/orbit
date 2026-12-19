@@ -4569,6 +4569,10 @@ export interface components {
             /** @description Harness for this execution. `harnessOverride` is accepted as a legacy alias. */
             harness?: string | null;
             harnessOverride?: string | null;
+            /**
+             * @description Client-generated key for this execution, at most 200 bytes (a longer key is a
+             *     422). The `Idempotency-Key` header takes precedence.
+             */
             idempotencyKey?: string | null;
             name?: string | null;
             payload?: unknown;
@@ -10148,7 +10152,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Client-generated key for this execution. Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422. */
+                /** @description Client-generated key for this execution, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422. */
                 "Idempotency-Key"?: string | null;
             };
             path: {

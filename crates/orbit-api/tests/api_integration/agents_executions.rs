@@ -1960,3 +1960,40 @@ async fn running_a_hidden_archived_agent_is_not_found() {
     .await;
     assert_envelope(status, &body, StatusCode::BAD_REQUEST, "bad_request");
 }
+
+/// An idempotency key longer than 200 bytes is refused instead of being dropped, which
+/// let a retry create a second execution.
+#[tokio::test]
+async fn an_overlong_idempotency_key_is_refused() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let path = format!("/api/v1/agents/{}/executions", app.agent_id);
+    let key = "k".repeat(201);
+    let (status, body) = send(
+        &app.router,
+        post(&path, json!({ "task": "run", "idempotencyKey": key })),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(body["error"]["details"][0]["path"], "idempotencyKey");
+    let request = Request::builder()
+        .method("POST")
+        .uri(&path)
+        .header("content-type", "application/json")
+        .header("idempotency-key", &key)
+        .body(Body::from(json!({ "task": "run" }).to_string()))
+        .unwrap();
+    let (status, body) = send(&app.router, request).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+}

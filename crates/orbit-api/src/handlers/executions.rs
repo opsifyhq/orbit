@@ -235,7 +235,7 @@ pub async fn list_agent_executions(
 
 /// Manually start an execution. Returns 202 with the queued execution.
 #[utoipa::path(post, path = "/api/v1/agents/{agent_id}/executions", tag = "executions",
-    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this execution. Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422.")),
+    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this execution, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422.")),
     request_body = CreateExecutionRequest,
     responses((status = 202, body = ExecutionRecord, description = "The execution was queued, or an execution with this idempotency key already exists and is replayed"), (status = 429, description = "Concurrency or rate limit reached"))
 )]
@@ -344,7 +344,19 @@ pub async fn execute_agent(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string)
         .or(body.idempotency_key.clone())
-        .filter(|key| !key.trim().is_empty() && key.len() <= 200);
+        .filter(|key| !key.trim().is_empty());
+    // A longer key was dropped silently before, so a retry created a second execution.
+    if idempotency_key
+        .as_ref()
+        .is_some_and(|key| key.len() > MAX_IDEMPOTENCY_KEY_BYTES)
+    {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new(
+                "idempotencyKey",
+                format!("an idempotency key is at most {MAX_IDEMPOTENCY_KEY_BYTES} bytes"),
+            ),
+        ]));
+    }
 
     // Keys the platform generates for its own executions share the per-organization
     // namespace. A caller must not be able to claim one, which would both replay another
@@ -476,6 +488,9 @@ pub async fn execute_agent(
 
     Ok((StatusCode::ACCEPTED, Json(execution)))
 }
+
+/// The longest idempotency key a client may send.
+const MAX_IDEMPOTENCY_KEY_BYTES: usize = 200;
 
 /// Prefixes of idempotency keys the platform generates (team steps, scheduled triggers,
 /// continuous runtimes, reruns and work runs).

@@ -49,3 +49,5 @@
   launches however many others exist, and `total` counts the visible launches.
 - The self-learning and auto mode settings answer a storage failure while loading their
   provider as a storage error, not as a 422 "provider not found".
+- An execution idempotency key longer than 200 bytes is refused (422) instead of being
+  ignored, which let a retry start a second execution.

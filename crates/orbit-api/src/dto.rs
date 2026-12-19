@@ -381,6 +381,8 @@ pub struct CreateExecutionRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub payload: serde_json::Value,
+    /// Client-generated key for this execution, at most 200 bytes (a longer key is a
+    /// 422). The `Idempotency-Key` header takes precedence.
     #[serde(default)]
     pub idempotency_key: Option<String>,
     /// Skills to materialize for this execution, in addition to the agent spec.
