@@ -681,13 +681,19 @@ fn write_open_code_provider_config(
         );
         environment.push((name, cred.expose().to_string()));
     }
+    // Headers are their own option: as top-level options they were not sent, and one
+    // named like an option (`baseURL`) replaced it.
+    let mut headers = serde_json::Map::new();
     for (header_index, (key, value)) in endpoint.headers.iter().enumerate() {
         let name = format!("ORBIT_PROVIDER_HEADER_{environment_index}_{header_index}");
-        options.insert(
+        headers.insert(
             key.clone(),
             serde_json::json!(open_code_environment_reference(&name)),
         );
         environment.push((name, value.clone()));
+    }
+    if !headers.is_empty() {
+        options.insert("headers".into(), serde_json::Value::Object(headers));
     }
     provider.insert("options".into(), serde_json::Value::Object(options));
 
@@ -2087,10 +2093,11 @@ mod config_tests {
                 base_url: "http://llm.internal/v1".into(),
                 model: "internal-model".into(),
                 protocol: Default::default(),
-                headers: std::collections::BTreeMap::from([(
-                    "Authorization".into(),
-                    "Bearer header-secret-value".into(),
-                )]),
+                // A header named like a provider option stays a header.
+                headers: std::collections::BTreeMap::from([
+                    ("Authorization".into(), "Bearer header-secret-value".into()),
+                    ("baseURL".into(), "header-not-an-option".into()),
+                ]),
                 request_params: serde_json::json!({}),
                 compat: Default::default(),
                 context_window: None,
@@ -2115,10 +2122,22 @@ mod config_tests {
             merged["provider"]["corp"]["options"]["apiKey"],
             "{env:ORBIT_PROVIDER_API_KEY_0}"
         );
+        // Headers go under `options.headers`; `baseURL` stays the endpoint.
         assert_eq!(
-            merged["provider"]["corp"]["options"]["Authorization"],
+            merged["provider"]["corp"]["options"]["headers"]["Authorization"],
             "{env:ORBIT_PROVIDER_HEADER_0_0}"
         );
+        assert_eq!(
+            merged["provider"]["corp"]["options"]["headers"]["baseURL"],
+            "{env:ORBIT_PROVIDER_HEADER_0_1}"
+        );
+        assert_eq!(
+            merged["provider"]["corp"]["options"]["baseURL"],
+            "http://llm.internal/v1"
+        );
+        assert!(merged["provider"]["corp"]["options"]
+            .get("Authorization")
+            .is_none());
         assert_workspace_has_no_secrets(
             &dir,
             &[
@@ -2137,6 +2156,10 @@ mod config_tests {
                 (
                     "ORBIT_PROVIDER_HEADER_0_0".into(),
                     "Bearer header-secret-value".into()
+                ),
+                (
+                    "ORBIT_PROVIDER_HEADER_0_1".into(),
+                    "header-not-an-option".into()
                 )
             ]
         );

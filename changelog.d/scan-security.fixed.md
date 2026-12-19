@@ -10,3 +10,7 @@
   used to drop all of that profile's env without a word. **Upgrade:** a profile saved
   before #203 with such env now fails to launch; save it again with string values (an
   update no longer keeps a stored value that is not a string).
+- The OpenCode adapter writes a platform provider's headers under `options.headers` in
+  `opencode.json`. They used to be written as top-level provider options, which OpenCode
+  does not send as headers, and a header named like an option (`baseURL`) replaced that
+  option.
