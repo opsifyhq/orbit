@@ -58,3 +58,5 @@
 - Recovery refresh and resolution errors no longer return the text of a failed code
   host or storage read; storage errors keep their status, anything else is logged and
   answered generically.
+- The execution event stream's `error` event carries the error envelope's message, not
+  the storage error's text.

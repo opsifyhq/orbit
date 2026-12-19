@@ -553,8 +553,9 @@ pub async fn stream_execution_events(
             let execution = match store.get_execution(org_id, execution_id).await {
                 Ok(execution) => execution,
                 Err(err) => {
+                    // The envelope's message: a storage error's own text is not sent.
                     yield Ok(Event::default().event("error").data(
-                        serde_json::json!({ "message": err.to_string() }).to_string(),
+                        serde_json::json!({ "message": ApiError::from(err).message }).to_string(),
                     ));
                     break;
                 }
@@ -582,8 +583,9 @@ pub async fn stream_execution_events(
                 }
                 Ok(_) => {}
                 Err(err) => {
+                    // The envelope's message: a storage error's own text is not sent.
                     yield Ok(Event::default().event("error").data(
-                        serde_json::json!({ "message": err.to_string() }).to_string(),
+                        serde_json::json!({ "message": ApiError::from(err).message }).to_string(),
                     ));
                     break;
                 }
