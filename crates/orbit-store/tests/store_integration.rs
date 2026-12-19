@@ -6824,6 +6824,25 @@ async fn provider_rename_updates_current_agent_and_team_references() {
         )
         .await
         .unwrap();
+    let workflow = store
+        .create_agent_team(
+            org,
+            "Provider workflow",
+            "",
+            &serde_json::json!({
+                "mode": "workflow",
+                "workflow": {
+                    "nodes": [
+                        { "id": "first", "agentId": agent.id, "model": { "provider": provider.name } },
+                        { "id": "second", "agentId": agent.id, "model": { "provider": "Other" } }
+                    ],
+                    "edges": []
+                }
+            }),
+            Some(user),
+        )
+        .await
+        .unwrap();
 
     store
         .update_provider(org, provider.id, Some("Renamed Gateway"), None, None, None)
@@ -6846,6 +6865,15 @@ async fn provider_rename_updates_current_agent_and_team_references() {
         stored_team.definition["steps"][0]["model"]["provider"],
         "Renamed Gateway"
     );
+    // A workflow node names its provider too, and in-use checks count it.
+    let nodes = store
+        .get_agent_team(org, workflow.id)
+        .await
+        .unwrap()
+        .definition["workflow"]["nodes"]
+        .clone();
+    assert_eq!(nodes[0]["model"]["provider"], "Renamed Gateway");
+    assert_eq!(nodes[1]["model"]["provider"], "Other");
 }
 
 #[tokio::test]

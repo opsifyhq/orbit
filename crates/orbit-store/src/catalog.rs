@@ -748,6 +748,20 @@ async fn rename_provider_references(
                 }
             }
         }
+        if let Some(nodes) = definition
+            .get_mut("workflow")
+            .and_then(|workflow| workflow.get_mut("nodes"))
+            .and_then(Value::as_array_mut)
+        {
+            for node in nodes {
+                if let Some(model) = node.get_mut("model").and_then(Value::as_object_mut) {
+                    if model.get("provider").and_then(Value::as_str) == Some(old_name) {
+                        model.insert("provider".into(), Value::String(new_name.into()));
+                        changed = true;
+                    }
+                }
+            }
+        }
         if changed {
             sqlx::query("UPDATE agent_teams SET definition = $2, updated_at = now() WHERE id = $1")
                 .bind(team_id)
