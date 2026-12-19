@@ -31,7 +31,9 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::paths;
-use crate::process::{emit, truncate, truncate_json, Ending, Next, SupervisedChild};
+use crate::process::{
+    checked_session_ref, emit, truncate, truncate_json, Ending, Next, SupervisedChild,
+};
 use crate::process_env::child_environment;
 use crate::prompt::build_run_prompt;
 use crate::stream::MAX_EVENT_DATA_BYTES;
@@ -150,7 +152,6 @@ fn require_supported_cli(output: &str) -> Result<(), HarnessError> {
     }
 }
 const MAX_ARG_CHARS: usize = 256;
-const MAX_SESSION_REF_CHARS: usize = 128;
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -375,7 +376,10 @@ impl ClaudeSettings {
             // One argument: `--resume` takes an optional value, so the CLI reads a
             // separate value that starts with `-` as a flag of its own (checked on
             // 2.1.346: `claude --resume --version` prints the version).
-            args.push(format!("--resume={}", checked_session_ref(session)?));
+            args.push(format!(
+                "--resume={}",
+                checked_session_ref(session, "Claude Code")?
+            ));
         }
         if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
             args.push("--model".into());
@@ -400,30 +404,6 @@ impl ClaudeSettings {
         args.push("--".into());
         args.push(prompt.to_string());
         Ok(args)
-    }
-}
-
-/// A session to resume, as Claude Code names one: an id of letters, digits, `-` and `_`
-/// that starts with a letter or digit. The value can come from the caller of the API
-/// (`sessionRef` on a new execution), so anything that could be read as a flag or split
-/// into arguments is refused.
-fn checked_session_ref(session: &str) -> Result<&str, HarnessError> {
-    let session = session.trim();
-    let valid = session.len() <= MAX_SESSION_REF_CHARS
-        && session
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric())
-        && session
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if valid {
-        Ok(session)
-    } else {
-        Err(HarnessError::new(
-            HarnessErrorKind::InvalidConfig,
-            "the session to resume is not a Claude Code session id (letters, digits, '-' and '_', starting with a letter or digit)",
-        ))
     }
 }
 
@@ -999,6 +979,7 @@ fn shell_quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::MAX_SESSION_REF_CHARS;
 
     fn value_after<'a>(args: &'a [String], flag: &str) -> &'a str {
         let index = args

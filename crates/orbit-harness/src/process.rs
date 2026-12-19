@@ -22,6 +22,35 @@ use tokio_util::sync::CancellationToken;
 
 use crate::stream;
 
+/// Longest session id a CLI adapter passes on to resume.
+pub(crate) const MAX_SESSION_REF_CHARS: usize = 128;
+
+/// The session id to resume, checked before it goes into argv: letters, digits, `-` and
+/// `_`, starting with a letter or digit, so a CLI can never read it as a flag of its own
+/// (`--session --auto`). The caller supplies it. Surrounding blanks are dropped.
+pub(crate) fn checked_session_ref<'a>(
+    session: &'a str,
+    harness: &str,
+) -> Result<&'a str, HarnessError> {
+    let session = session.trim();
+    let valid = session.len() <= MAX_SESSION_REF_CHARS
+        && session
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if valid {
+        Ok(session)
+    } else {
+        Err(HarnessError::new(
+            HarnessErrorKind::InvalidConfig,
+            format!("the session to resume is not a {harness} session id (letters, digits, '-' and '_', starting with a letter or digit)"),
+        ))
+    }
+}
+
 /// SIGTERM grace before the group is SIGKILLed.
 const TERM_GRACE: Duration = Duration::from_secs(3);
 /// How long a harness may take to exit after closing stdout.

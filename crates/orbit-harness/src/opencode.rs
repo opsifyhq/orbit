@@ -7,7 +7,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::process::Command;
 
-use crate::process::{emit, truncate, truncate_json, Ending, Next, SupervisedChild};
+use crate::process::{
+    checked_session_ref, emit, truncate, truncate_json, Ending, Next, SupervisedChild,
+};
 use crate::process_env::child_environment;
 use crate::prompt::build_run_prompt;
 use crate::stream::{MAX_EVENT_DATA_BYTES, MAX_PROMPT_ARG_BYTES};
@@ -149,13 +151,15 @@ impl OpenCodeSettings {
         }
     }
 
+    /// Fails when the session to resume is not an id (`checked_session_ref`): it is a
+    /// separate argument, so a value such as `--auto` would be read as a flag.
     pub fn cli_args(
         &self,
         prompt: &str,
         session_ref: Option<&str>,
         model: Option<&str>,
         autonomy: AutonomyLevel,
-    ) -> Vec<String> {
+    ) -> Result<Vec<String>, HarnessError> {
         let mut args = vec!["run".to_string()];
         if self.standalone() {
             args.push("--standalone".to_string());
@@ -173,13 +177,13 @@ impl OpenCodeSettings {
             args.push("--model".to_string());
             args.push(model.to_string());
         }
-        if let Some(session) = session_ref {
+        if let Some(session) = session_ref.filter(|value| !value.trim().is_empty()) {
             args.push("--session".to_string());
-            args.push(session.to_string());
+            args.push(checked_session_ref(session, "OpenCode")?.to_string());
         }
         args.extend(self.extra_args.iter().cloned());
         args.push(prompt.to_string());
-        args
+        Ok(args)
     }
 }
 
@@ -1290,7 +1294,7 @@ impl OpenCodeHarnessAdapter {
             session_ref.as_deref(),
             model.as_deref(),
             request.autonomy,
-        );
+        )?;
 
         let environment =
             open_code_environment(&settings, &request.extra_env, &provider_environment);
@@ -1654,12 +1658,14 @@ mod tests {
             auto_approve: Some(true),
             ..Default::default()
         };
-        let args = settings.cli_args(
-            "do the thing",
-            Some("ses_123"),
-            Some("any-provider/any-model"),
-            AutonomyLevel::PREPARE,
-        );
+        let args = settings
+            .cli_args(
+                "do the thing",
+                Some("ses_123"),
+                Some("any-provider/any-model"),
+                AutonomyLevel::PREPARE,
+            )
+            .unwrap();
         assert!(args.contains(&"any-provider/any-model".to_string()));
         assert!(args.contains(&"--auto".to_string()));
         assert!(args.contains(&"--standalone".to_string()));
@@ -2154,7 +2160,7 @@ mod config_tests {
                 auto_approve: Some(true),
                 ..Default::default()
             };
-            let args = settings.cli_args("task", None, None, level);
+            let args = settings.cli_args("task", None, None, level).unwrap();
             assert!(
                 !args.contains(&"--auto".to_string()),
                 "no --auto at {level:?}"
@@ -2167,8 +2173,46 @@ mod config_tests {
         let config = permissions_for(AutonomyLevel::PREPARE, &[]);
         assert!(config["permission"].get("bash").is_none());
         assert!(config["tools"].get("bash").is_none());
-        let args = OpenCodeSettings::default().cli_args("task", None, None, AutonomyLevel::PREPARE);
+        let args = OpenCodeSettings::default()
+            .cli_args("task", None, None, AutonomyLevel::PREPARE)
+            .unwrap();
         assert!(args.contains(&"--auto".to_string()));
+    }
+
+    /// The caller of the API supplies the session to resume. It stays a separate argument
+    /// after `--session`, so a value that could be read as a flag (`--auto` turns on
+    /// auto-approval at an autonomy level that must not have it) is refused.
+    #[test]
+    fn a_session_ref_cannot_be_read_as_a_flag() {
+        let settings = OpenCodeSettings::default();
+        let level = AutonomyLevel::RECOMMEND;
+        let args = settings
+            .cli_args(
+                "task",
+                Some(" ses_d99acb9c0ffeZh8KX1Lrmmn5ga "),
+                None,
+                level,
+            )
+            .unwrap();
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--session" && w[1] == "ses_d99acb9c0ffeZh8KX1Lrmmn5ga"));
+        for session in [
+            "--auto",
+            "-c",
+            "a b",
+            "a=b",
+            "../x",
+            "_leading",
+            &"a".repeat(crate::process::MAX_SESSION_REF_CHARS + 1),
+        ] {
+            let error = settings
+                .cli_args("task", Some(session), None, level)
+                .unwrap_err();
+            assert_eq!(error.kind, HarnessErrorKind::InvalidConfig, "{session}");
+        }
+        let args = settings.cli_args("task", Some("  "), None, level).unwrap();
+        assert!(!args.contains(&"--session".to_string()));
     }
 
     #[test]

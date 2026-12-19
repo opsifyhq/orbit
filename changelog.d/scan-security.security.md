@@ -6,3 +6,8 @@
   launcher's entries now follow the profile's. **Upgrade:** a stored profile that sets
   one of these names (also `HOME` or `ORBIT_WORKSPACE_ROOT`) fails to launch until the
   variable is removed from it.
+- The OpenCode and Pi adapters refuse a session to resume that is not a session id
+  (letters, digits, `-` and `_`, starting with a letter or digit), as the Claude Code
+  adapter already did. The caller of the API supplies it, and the CLI read a value such
+  as `--auto` as a flag of its own, which turned on OpenCode's auto-approval at an
+  autonomy level that must not have it.
