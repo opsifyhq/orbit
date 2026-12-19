@@ -13,7 +13,8 @@
 //! - **Every transition is a row** in `work_transitions`, written in the transaction
 //!   that makes it.
 //!
-//! Nothing in this build claims work outside tests: no attempt is started yet.
+//! The API's work-run loop (`orbit_api::work_runs`) claims work, starts its attempts
+//! and follows them to their end with these functions.
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;

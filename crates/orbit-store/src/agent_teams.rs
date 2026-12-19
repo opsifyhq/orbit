@@ -561,7 +561,6 @@ impl Store {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Move a `running` run to a terminal status. `None` when it was no longer running.
     /// Request cancellation of every live execution of one team run. Queued executions
     /// are cancelled outright (no worker has them); claimed ones get `cancel_requested`
     /// and are stopped by their worker. Returns the executions that were changed.
@@ -693,8 +692,9 @@ impl Store {
         .await?)
     }
 
-    /// End a running team run. Steps still `running` are closed in the same statement
-    /// (#431): a finished run must never show a live step, whichever path ended it.
+    /// Move a `running` run to a terminal status. `None` when it was no longer running.
+    /// Steps still `running` are closed in the same statement (#431): a finished run
+    /// must never show a live step, whichever path ended it.
     pub async fn finish_team_run(
         &self,
         run_id: Uuid,

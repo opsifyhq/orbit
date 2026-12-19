@@ -125,8 +125,8 @@ pub(crate) async fn sync_agent_triggers(
 }
 
 /// Reconcile the spec-managed triggers for an agent team, mirroring agent spec sync.
-/// Team triggers currently use only schedules; the row carries the team's access fields
-/// so trigger listings do not expose a private team's schedule.
+/// Every kind is stored, as for an agent, but only schedules fire. The row carries the
+/// team's access fields so trigger listings do not expose a private team's schedule.
 pub(crate) async fn sync_team_triggers_tx(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
@@ -162,7 +162,8 @@ pub(crate) async fn sync_team_triggers_tx(
                     None => json!({ "cron": cron, "timezone": timezone }),
                 },
             ),
-            // Team triggers are schedule-only until webhook/event delivery exists.
+            // Stored as for an agent. Nothing fires webhook or event triggers yet, for a
+            // team or an agent: only the scheduler starts runs.
             TriggerSpec::Webhook { secret_ref } => ("webhook", json!({ "secretRef": secret_ref })),
             TriggerSpec::Event { subject } => ("event", json!({ "subject": subject })),
             TriggerSpec::Manual => continue,
