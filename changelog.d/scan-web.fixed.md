@@ -1,0 +1,24 @@
+- The execution page shows every event of a run with more than 500 events: it reads the
+  history page by page, and the live stream resumes after the last loaded event instead of
+  replaying the whole run on every connect.
+- People whose role or API token holds the `*` permission see every control the API allows
+  them (settings, tokens, stop, retry, archive and delete).
+- Auto mode and self-learning settings are read-only for people without `settings:write`.
+  The self-learning form shows load errors instead of a skeleton, checks its numbers
+  against the API's limits next to each field, and asks for a model once an analysis
+  provider is chosen.
+- Approving a self-learning proposal refreshes the agent or skill, its versions, change
+  proposals and the dashboard, and only the clicked proposal shows a spinner.
+- Connection, environment and output pages say "not found" only when the object is
+  missing, "no access" for a 403, and offer Retry when loading failed.
+- Adding items to a team's queue counts only new items and says how many were already
+  queued.
+- Starting a team run sends an idempotency key, so a double click or a retried request
+  starts one run.
+- An API error without a response body keeps its status, so an expired session goes to
+  sign-in and pages can tell "no access" from "not found".
+- A published agent or team shows its Agent Card path after a reload.
+- Deleting agent memory asks with a destructive confirmation, and "Clear all" no longer
+  states a count taken from a capped list.
+- The worker bootstrap dialog no longer asks for a database, NATS or master key, which
+  workers do not use.
