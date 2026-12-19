@@ -32,7 +32,12 @@ export function SelfLearningProposals({ resourceType, resourceId }: { resourceTy
     onSuccess: (_, { action }) => {
       // Approving applies a new version through change review: the resource, its versions
       // and lists, the linked change proposal and the dashboard's counts all change.
-      const keys: (readonly unknown[])[] = [["self-learning"], changeKeys.lists, queryKeys.dashboard];
+      const keys: (readonly unknown[])[] = [
+        ["self-learning"],
+        changeKeys.lists,
+        changeKeys.details,
+        queryKeys.dashboard,
+      ];
       if (resourceType === "agent") keys.push(queryKeys.agent(resourceId), ["agents"]);
       else keys.push(queryKeys.skills);
       for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
