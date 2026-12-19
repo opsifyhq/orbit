@@ -209,33 +209,133 @@ enum Side {
     Module,
 }
 
-async fn side(
-    root: &Path,
-    mode: &str,
-    id: &str,
+/// One interactive `git cat-file` process of a checkout: an object id in, its answer
+/// out. Ended with the value (`kill_on_drop`).
+struct CatFile {
+    _child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    stdout: tokio::io::BufReader<tokio::process::ChildStdout>,
+}
+
+impl CatFile {
+    fn start(root: &Path, mode: &str) -> anyhow::Result<Self> {
+        let mut cmd = git_command(root);
+        cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
+            .args(["cat-file", mode])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn()?;
+        let stdin = child.stdin.take().ok_or_else(|| anyhow::anyhow!("no stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("no stdout"))?;
+        Ok(Self {
+            _child: child,
+            stdin,
+            stdout: tokio::io::BufReader::new(stdout),
+        })
+    }
+
+    /// Ask for blob `id`. Git answers `<id> blob <size>` (a missing object or another
+    /// type is an error); `--batch` then sends the content.
+    async fn ask(&mut self, id: &str) -> anyhow::Result<u64> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+        self.stdin.write_all(format!("{id}\n").as_bytes()).await?;
+        self.stdin.flush().await?;
+        let mut line = String::new();
+        (&mut self.stdout).take(256).read_line(&mut line).await?;
+        let fields: Vec<&str> = line.trim_end_matches('\n').split(' ').collect();
+        match fields.as_slice() {
+            [oid, "blob", size] if *oid == id => Ok(size.parse()?),
+            _ => anyhow::bail!("Git change cannot be read completely"),
+        }
+    }
+}
+
+/// The blobs of one review, read through one `--batch-check` process for sizes and one
+/// `--batch` process for contents, instead of two git processes per side of every file.
+struct Blobs<'a> {
+    root: &'a Path,
+    cancel: &'a CancellationToken,
+    sizes: Option<CatFile>,
+    contents: Option<CatFile>,
+}
+
+impl<'a> Blobs<'a> {
+    fn new(root: &'a Path, cancel: &'a CancellationToken) -> Self {
+        Self {
+            root,
+            cancel,
+            sizes: None,
+            contents: None,
+        }
+    }
+
+    /// One side of a changed file, read from the object store and classified by its bytes.
+    async fn side(&mut self, mode: &str, id: &str) -> anyhow::Result<(Side, Option<u64>)> {
+        use orbit_contracts::review::MAX_BLOB_BYTES;
+        use tokio::io::AsyncReadExt;
+        if mode == "000000" {
+            return Ok((Side::Absent, None));
+        }
+        if mode == "160000" {
+            return Ok((Side::Module, None));
+        }
+        anyhow::ensure!(valid_oid(id), "unsupported object identity");
+        let (root, cancel) = (self.root, self.cancel);
+        let sizes = match &mut self.sizes {
+            Some(process) => process,
+            empty => empty.insert(CatFile::start(root, "--batch-check")?),
+        };
+        let size = bounded(cancel, sizes.ask(id)).await?;
+        if size > MAX_BLOB_BYTES {
+            return Ok((Side::Large, Some(size)));
+        }
+        let contents = match &mut self.contents {
+            Some(process) => process,
+            empty => empty.insert(CatFile::start(root, "--batch")?),
+        };
+        let bytes = bounded(cancel, async {
+            anyhow::ensure!(
+                contents.ask(id).await? == size,
+                "Git change cannot be read completely"
+            );
+            // The content and the newline that ends every answer.
+            let mut bytes = vec![0; size as usize + 1];
+            contents.stdout.read_exact(&mut bytes).await?;
+            anyhow::ensure!(
+                bytes.pop() == Some(b'\n'),
+                "Git change cannot be read completely"
+            );
+            Ok(bytes)
+        })
+        .await?;
+        // The content decides, not `.gitattributes`: the agent can write that file.
+        let content = match String::from_utf8(bytes) {
+            Ok(text) if !text.contains('\0') => Side::Text(text),
+            _ => Side::Binary,
+        };
+        Ok((content, Some(size)))
+    }
+}
+
+/// `work` bounded like any local git call: by the local timeout and the run's
+/// cancellation.
+async fn bounded<T>(
     cancel: &CancellationToken,
-) -> anyhow::Result<(Side, Option<u64>)> {
-    use orbit_contracts::review::MAX_BLOB_BYTES;
-    if mode == "000000" {
-        return Ok((Side::Absent, None));
+    work: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(GitAbort::Cancelled.into()),
+        result = tokio::time::timeout(GIT_LOCAL_TIMEOUT, work) => match result {
+            Ok(result) => result,
+            Err(_) => Err(GitAbort::TimedOut { op: "review", seconds: GIT_LOCAL_TIMEOUT.as_secs() }.into()),
+        },
     }
-    if mode == "160000" {
-        return Ok((Side::Module, None));
-    }
-    anyhow::ensure!(valid_oid(id), "unsupported object identity");
-    let size: u64 = inspect(root, &["cat-file", "-s", id], cancel)
-        .await?
-        .parse()?;
-    if size > MAX_BLOB_BYTES {
-        return Ok((Side::Large, Some(size)));
-    }
-    let bytes = raw(root, &["cat-file", "blob", id], MAX_BLOB_BYTES, cancel).await?;
-    // The content decides, not `.gitattributes`: the agent can write that file.
-    let content = match String::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => Side::Text(text),
-        _ => Side::Binary,
-    };
-    Ok((content, Some(size)))
 }
 
 /// What a reviewer is shown for `p`: every changed file between the two objects the
@@ -299,9 +399,10 @@ pub(crate) async fn evidence<P: Reviewed>(
         .collect();
     let mut total = 0usize;
     let mut files = Vec::with_capacity(entries.len());
+    let mut blobs = Blobs::new(root, cancel);
     for (old_mode, new_mode, old_id, new_id, path) in entries {
-        let (old, old_bytes) = side(root, &old_mode, &old_id, cancel).await?;
-        let (new, new_bytes) = side(root, &new_mode, &new_id, cancel).await?;
+        let (old, old_bytes) = blobs.side(&old_mode, &old_id).await?;
+        let (new, new_bytes) = blobs.side(&new_mode, &new_id).await?;
         let change = match (&old, &new) {
             (Side::Absent, _) => FileChange::Added,
             (_, Side::Absent) => FileChange::Deleted,
@@ -527,6 +628,42 @@ mod tests {
         );
         std::fs::remove_dir_all(root).unwrap();
     }
+    /// Blobs come from two long-lived `cat-file` processes, in any order and any number
+    /// of times. A missing object or one that is not a blob is an error, and nothing
+    /// after it is misread.
+    #[tokio::test]
+    async fn blobs_are_read_by_id_and_anything_else_is_refused() {
+        let root = committed_repo("blobs");
+        let cancel = CancellationToken::new();
+        std::fs::write(root.join("a.txt"), "alpha\n").unwrap();
+        std::fs::write(root.join("b.bin"), [0u8, 1, 2]).unwrap();
+        git(&root, &["add", "-A"]);
+        let text = |output: std::process::Output| {
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        let id = |path: &str| text(git(&root, &["rev-parse", &format!(":{path}")]));
+        let (a, b) = (id("a.txt"), id("b.bin"));
+        let mut blobs = Blobs::new(&root, &cancel);
+        for _ in 0..2 {
+            let (side, size) = blobs.side("100644", &a).await.unwrap();
+            assert!(matches!(side, Side::Text(ref text) if text == "alpha\n"));
+            assert_eq!(size, Some(6));
+            let (side, size) = blobs.side("100644", &b).await.unwrap();
+            assert!(matches!(side, Side::Binary));
+            assert_eq!(size, Some(3));
+        }
+        let tree = text(git(&root, &["write-tree"]));
+        assert!(blobs.side("100644", &tree).await.is_err());
+        let mut blobs = Blobs::new(&root, &cancel);
+        assert!(blobs.side("100644", &"0".repeat(39)).await.is_err());
+        assert!(blobs.side("100644", &"1".repeat(40)).await.is_err());
+        assert!(matches!(
+            blobs.side("000000", &"0".repeat(40)).await.unwrap(),
+            (Side::Absent, None)
+        ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// #659: the reviewer's diff comes from the reviewed objects themselves. Attributes
     /// the agent can write must not hide a file, and a credential must not travel in it.
     #[tokio::test]
