@@ -250,8 +250,8 @@ destinations and "More", which lists every page. `⌘K` / `Ctrl+K` opens the com
 palette (pages, actions, and agents, agent teams, skills, connections, model providers and outputs by name).
 
 The Admin group holds **Access** (people, access teams, roles and the access policy),
-**Settings** (installation-only: sign-in, policies, licence, audit log) and
-**Documentation**. Things about the signed-in person are in the user menu at the bottom of
+**Settings** (installation-only: general policies, sign-in, licence), **Logs** (the audit
+log) and **Documentation**. Things about the signed-in person are in the user menu at the bottom of
 the sidebar: **Your account** (`/account`: details, API tokens, sign out) and the theme.
 
 Adding a page: add it to `NAV_GROUPS` with `keywords` for the palette. Do not add a

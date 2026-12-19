@@ -41,7 +41,7 @@ start workers for a harness ([Workers and profiles](worker-profiles.md)).
 The harness is chosen per run, not stored as the agent's identity. See
 [Agents](agents.md#harness-and-placement) for the order: the harness sent with the run,
 then a trigger's or an older agent version's harness, then the installation default from
-**Settings → Policies → Default harness**.
+**Settings → General → Default harness**.
 
 ## API
 

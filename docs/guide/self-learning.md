@@ -8,7 +8,7 @@ provider for a short advisory note. Harness-managed providers are not used.
 
 ## Settings
 
-Configure under **Settings → Policies → Self-learning** or
+Configure under **Settings → General → Self-learning** (`/settings/self-learning`) or
 `GET/PUT /api/v1/settings/self-learning`: `enabled`, `mode` (`propose` default or
 `auto_apply_instructions`), eligible resources (`agent`, `skill`), `minToolCalls`,
 `minTokens`, `maxProposalsPerDay`, optional provider/model and output/timeout bounds.

@@ -69,8 +69,8 @@ require approval at L3/Auto and are denied for writes at L1/L2. Add an explicit
 
 ## Auto mode (Layer 5 decision model)
 
-Auto mode is optional and configured by an owner/admin under **Settings → Platform →
-Auto mode** (`GET/PUT /api/v1/settings/auto-mode`). It runs a decision model in the control
+Auto mode is optional and configured by an owner (`settings:write`) under **Settings →
+General → Auto mode** (`/settings/auto-mode`, `GET/PUT /api/v1/settings/auto-mode`). It runs a decision model in the control
 plane for tool calls that reached the **default-ask band**: the deterministic platform and
 tool-policy evaluation returned `require_approval` with no matching rule. Calls denied by
 autonomy, capability grants or an explicit rule, and calls with an explicit
