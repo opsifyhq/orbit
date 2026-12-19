@@ -144,8 +144,9 @@ built-in connectors are served by the worker's tool broker.
    `builtin_manifests()` in `crates/orbit-api/src/connectors.rs`; bootstrap seeds it into
    PostgreSQL.
 2. Extend `services/worker/src/broker.rs`: add the slug to `BROKER_CONNECTORS`
-   (`crates/orbit-contracts/src/worker.rs`), a tool-spec match arm and a `ConnectorClient` match arm, and implement the client in
-   `services/worker/src/<name>.rs` using the connection config and leased credential.
+   (`crates/orbit-contracts/src/worker.rs`), a tool-spec match arm and a `ConnectorClient`
+   match arm, and implement the client in `services/worker/src/<name>.rs` using the
+   connection config and leased credential.
 3. Check URL-typed config fields in `validate_connection_config` (add the field to
    `CONNECTION_URL_FIELDS`) and, when a probe exists, `probe_connection`
    (`crates/orbit-api/src/handlers/catalog.rs`); use
