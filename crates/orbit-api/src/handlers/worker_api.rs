@@ -907,10 +907,18 @@ async fn build_context(
     Ok(context)
 }
 
-/// The access of the identity a run acts for. The principal is the requester; background
-/// runs (triggers, system) have none, so the agent's owner stands in, the same
-/// stored-identity approach as the #140 preflight. Legacy unowned agents keep platform
-/// authority (`None`).
+/// The access of the identity a run acts for, chosen as the #140 preflight that let the
+/// run start chose it, so a run is not refused later what its start was allowed:
+///
+/// - the requester, when the run has one (manual runs, reruns, runtime ticks, team runs
+///   and work somebody asked for, whose contract owner is that requester);
+/// - otherwise the owner of the work contract the run carries (responsibility work and
+///   its team steps);
+/// - otherwise, for a team step, the team's owner;
+/// - otherwise, for a triggered run, the trigger's owner, then the agent's owner;
+/// - otherwise the agent's owner.
+///
+/// Legacy unowned resources keep platform authority (`None`).
 async fn run_principal_access(
     state: &AppState,
     org_id: Uuid,
@@ -918,13 +926,7 @@ async fn run_principal_access(
 ) -> Result<Option<AccessScope>, ApiError> {
     let principal_id = match execution.requested_by {
         Some(user_id) => Some(user_id),
-        None => {
-            state
-                .store
-                .get_agent(org_id, execution.agent_id)
-                .await?
-                .owner_user_id
-        }
+        None => background_principal(state, org_id, execution).await?,
     };
     match principal_id {
         Some(user_id) => Ok(Some(
@@ -932,6 +934,37 @@ async fn run_principal_access(
         )),
         None => Ok(None),
     }
+}
+
+/// The owner a run without a requester acts for; see [`run_principal_access`].
+async fn background_principal(
+    state: &AppState,
+    org_id: Uuid,
+    execution: &ExecutionRecord,
+) -> Result<Option<Uuid>, ApiError> {
+    use orbit_contracts::work_contract::{admit, Support, NOT_RUN, RUN_INPUT_KEY};
+    if let Some(value) = execution.input.get(RUN_INPUT_KEY) {
+        let contract = admit(value, &Support::of_this_build())
+            .map_err(|refusal| ApiError::conflict(format!("{NOT_RUN}: {refusal}")))?;
+        return Ok(Some(contract.authority.owner));
+    }
+    if let Some(run_id) = execution.team_run_id {
+        let run = state.store.get_team_run(org_id, run_id).await?;
+        let team = state.store.get_agent_team(org_id, run.team_id).await?;
+        return Ok(team.owner_user_id);
+    }
+    if let Some(trigger_id) = execution.trigger_id {
+        match state.store.get_trigger(org_id, trigger_id).await {
+            Ok(trigger) if trigger.owner_user_id.is_some() => return Ok(trigger.owner_user_id),
+            Ok(_) | Err(orbit_store::StoreError::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(state
+        .store
+        .get_agent(org_id, execution.agent_id)
+        .await?
+        .owner_user_id)
 }
 
 /// A run that has ended, or was asked to stop, is handed no more credentials.

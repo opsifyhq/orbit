@@ -13,6 +13,9 @@
 - Workers get a connection's credential (the broker's connection lease and the GH_TOKEN
   or GITLAB_TOKEN of a run's context) only while the run's principal may still use the
   connection, and no credentials at all once the run has ended or was asked to stop.
+  The principal is the identity the run's start was checked for: the requester, or for
+  background runs the work contract's owner, the team's owner, the trigger's owner or
+  the agent's owner.
 - Cancelling a team queue item needs `executions:cancel`, like cancelling the team run
   it stops.
 - Rerunning a team run and verifying its delivery check the caller's use of the team
