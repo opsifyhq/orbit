@@ -3,3 +3,6 @@
   its checkout with a clear message instead of using the first clone for both.
 - A long-running harness instance is replaced when the credential of its model or of
   a subagent model is rotated, instead of keeping the old one until it restarts.
+- Audit rows of a tool call name the connection of the binding that served it. With
+  GitHub and GitLab both bound, a GitLab call was recorded under the GitHub
+  connection because both serve capabilities of the same name.

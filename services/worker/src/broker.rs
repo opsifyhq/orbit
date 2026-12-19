@@ -121,14 +121,6 @@ impl BrokerState {
         &self.bindings[tool.binding]
     }
 
-    /// The connection a tool (by MCP name or capability) acts through, for audit rows.
-    fn connection_for(&self, name: &str) -> Option<&Connection> {
-        self.tools
-            .iter()
-            .find(|tool| tool.name == name || tool.capability == name)
-            .map(|tool| &self.binding(tool).connection)
-    }
-
     /// The workspace directory, connection and repository a repo tool acts on. The
     /// repository is `None` for a single-repository workspace without a team manifest;
     /// `git::push` then uses the execution input or the connection default, as the clone
@@ -215,7 +207,7 @@ impl BrokerHandle {
                     "effect":native_tool_effect("bash").as_str(),"reason":outcome.reason,"rule":outcome.rule_name}),
                     &call.arguments,
                 );
-                request_approval_action(state, "bash", action, &call.arguments)
+                request_approval_action(state, "bash", None, action, &call.arguments)
                     .await
                     .is_ok()
             }
@@ -1168,7 +1160,7 @@ async fn call_tool(
         return read_artifact(&state, &call.arguments).await;
     }
     let Some(tool) = state.tools.iter().find(|tool| tool.name == call.name) else {
-        record_denied(&state, &call.name, "unknown or not allowed tool").await;
+        record_denied(&state, &call.name, None, "unknown or not allowed tool").await;
         return (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": format!("tool '{}' is not allowed", call.name) })),
@@ -1217,7 +1209,7 @@ async fn call_tool(
         match decision {
             DecisionOutcome::Allow => policy.decision = PolicyDecision::Allow,
             DecisionOutcome::Deny => {
-                record_denied(&state, &tool.capability, &reason).await;
+                record_denied(&state, &tool.capability, Some(connection.id), &reason).await;
                 return (
                     StatusCode::FORBIDDEN,
                     Json(json!({ "error": format!("auto mode denied capability '{}': {reason}", tool.capability) })),
@@ -1234,6 +1226,7 @@ async fn call_tool(
         record_denied(
             &state,
             &tool.capability,
+            Some(connection.id),
             policy
                 .reason
                 .as_deref()
@@ -1667,6 +1660,7 @@ async fn call_tool(
             record_audit(
                 &state,
                 "tool.call.executed",
+                Some(connection.id),
                 json!({
                     "capability": tool.capability,
                     "decision": decision.as_str(),
@@ -1947,7 +1941,7 @@ async fn policy_check(
     }
     let args_hash = arguments_hash(&request.tool, &request.arguments);
     if let Err(reason) = verify_presented_hash(request.arguments_hash.as_deref(), &args_hash) {
-        record_denied(&state, &request.tool, reason).await;
+        record_denied(&state, &request.tool, None, reason).await;
         return (
             StatusCode::FORBIDDEN,
             Json(json!({
@@ -2046,7 +2040,7 @@ async fn policy_check(
                 outcome.reason = Some(reason);
             }
             DecisionOutcome::Deny => {
-                record_denied(&state, &call.tool, &reason).await;
+                record_denied(&state, &call.tool, None, &reason).await;
                 outcome.decision = PolicyDecision::Deny;
                 outcome.reason = Some(reason);
             }
@@ -2070,6 +2064,7 @@ async fn policy_check(
             record_denied(
                 &state,
                 &call.tool,
+                None,
                 outcome
                     .reason
                     .as_deref()
@@ -2093,7 +2088,7 @@ async fn policy_check(
                 "source": "tool_policy",
             });
             let action = with_approval_arguments(action, &call.arguments);
-            match request_approval_action(&state, &call.tool, action, &call.arguments).await {
+            match request_approval_action(&state, &call.tool, None, action, &call.arguments).await {
                 Ok(_) => respond(StatusCode::OK, &outcome),
                 Err(error) => (
                     StatusCode::FORBIDDEN,
@@ -2173,6 +2168,7 @@ async fn artifact_refused(
     record_audit(
         state,
         "tool.call.failed",
+        None,
         json!({ "tool": tool, "error": recorded }),
     )
     .await;
@@ -2351,6 +2347,7 @@ async fn store_artifact(state: &BrokerState, arguments: &Value) -> axum::respons
                 record_audit(
                     state,
                     "tool.call.executed",
+                    None,
                     json!({ "tool": STORE_TOOL, "artifact": reference }),
                 )
                 .await;
@@ -2432,6 +2429,7 @@ async fn read_artifact(state: &BrokerState, arguments: &Value) -> axum::response
             record_audit(
                 state,
                 "tool.call.executed",
+                None,
                 json!({ "tool": READ_TOOL, "artifact": reference }),
             )
             .await;
@@ -2491,6 +2489,7 @@ async fn report_refused(
     record_audit(
         state,
         "tool.call.failed",
+        None,
         json!({ "tool": tool, "error": truncate(&message, 500) }),
     )
     .await;
@@ -2594,6 +2593,7 @@ async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::respons
                 record_audit(
                     state,
                     "tool.call.executed",
+                    None,
                     with_data(json!({ "tool": REPORT_TOOL, "outcome": recorded.outcome })),
                 )
                 .await;
@@ -2653,6 +2653,7 @@ async fn tool_error(
     record_audit(
         state,
         "tool.call.failed",
+        Some(state.binding(tool).connection.id),
         json!({ "capability": tool.capability, "error": truncate(message, 500) }),
     )
     .await;
@@ -2714,12 +2715,20 @@ async fn request_approval(
         action["proposal"] = p.to_value();
         action["proposalDigest"] = json!(p.digest());
     }
-    request_approval_action(state, &tool.capability, action, arguments).await
+    request_approval_action(
+        state,
+        &tool.capability,
+        Some(binding.connection.id),
+        action,
+        arguments,
+    )
+    .await
 }
 
 async fn request_approval_action(
     state: &BrokerState,
     capability: &str,
+    connection: Option<Uuid>,
     action: Value,
     arguments: &Value,
 ) -> anyhow::Result<Approval> {
@@ -2793,6 +2802,7 @@ async fn request_approval_action(
     record_audit(
         state,
         "tool.call.approval_requested",
+        connection,
         json!({ "capability": capability, "approvalId": approval.id }),
     )
     .await;
@@ -2841,6 +2851,7 @@ async fn request_approval_action(
     record_audit(
         state,
         "tool.call.approved",
+        connection,
         json!({ "capability": capability, "approvalId": decided.id }),
     )
     .await;
@@ -2892,7 +2903,12 @@ fn action_fingerprint(capability: &str, arguments: &Value) -> String {
     format!("{capability}\u{1f}{}", canonical(arguments))
 }
 
-async fn record_denied(state: &BrokerState, capability: &str, reason: &str) {
+async fn record_denied(
+    state: &BrokerState,
+    capability: &str,
+    connection: Option<Uuid>,
+    reason: &str,
+) {
     record_event(
         state,
         "tool_call",
@@ -2904,6 +2920,7 @@ async fn record_denied(state: &BrokerState, capability: &str, reason: &str) {
     record_audit(
         state,
         "tool.call.denied",
+        connection,
         json!({ "capability": capability, "reason": reason }),
     )
     .await;
@@ -2930,13 +2947,14 @@ async fn record_event(
         .await;
 }
 
-async fn record_audit(state: &BrokerState, action: &str, metadata: Value) {
-    // The connection of the tool the row is about (by capability or tool name).
-    let connection_id = metadata
-        .get("capability")
-        .and_then(Value::as_str)
-        .and_then(|name| state.connection_for(name))
-        .map(|connection| connection.id);
+/// `connection` is the connection of the binding whose tool the row is about; `None`
+/// for native and platform tools. Two bindings can serve a capability of one name.
+async fn record_audit(
+    state: &BrokerState,
+    action: &str,
+    connection_id: Option<Uuid>,
+    metadata: Value,
+) {
     if let Err(error) = state
         .client
         .audit(state.execution.id, action, connection_id, metadata)
@@ -4653,6 +4671,70 @@ mod tests {
             names.contains(&"gitlab_merge_requests_comment".to_string()),
             "{names:?}"
         );
+    }
+
+    /// GitHub and GitLab both serve `issues.list`. An audit row names the connection
+    /// of the tool that ran, not the first binding with a capability of that name.
+    #[tokio::test]
+    async fn audit_rows_name_the_connection_of_the_tool_that_ran() {
+        let capabilities = json!([{ "id": "issues.list", "effect": "read" }]);
+        let (github_id, github) = connection_record(
+            "github",
+            json!({ "baseUrl": "http://127.0.0.1:9" }),
+            capabilities.clone(),
+        );
+        let (gitlab_id, gitlab) = connection_record(
+            "gitlab",
+            json!({ "baseUrl": "http://127.0.0.1:9/api/v4" }),
+            capabilities,
+        );
+        let (client, api) = spawn_control_plane(github).await;
+        api.connections.lock().unwrap().insert(gitlab_id, gitlab);
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [
+                { "connector": "github", "connectionId": github_id, "capabilities": ["issues.list"] },
+                { "connector": "gitlab", "connectionId": gitlab_id, "capabilities": ["issues.list"] }
+            ],
+            "autonomy": { "level": 4, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let handle = start_with_http(
+            client,
+            &spec,
+            &broker_execution(),
+            workspace.path(),
+            &[],
+            BrokerRuntime {
+                http: orbit_security::guarded_client_with_policy(
+                    Duration::from_secs(5),
+                    orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+                ),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("broker");
+        for (tool, id) in [
+            ("gitlab_issues_list", gitlab_id),
+            ("github_issues_list", github_id),
+        ] {
+            broker_call(
+                &handle,
+                tool,
+                json!({ "repository": "acme/app", "project": "acme/app" }),
+            )
+            .await;
+            let audits = std::mem::take(&mut *api.audits.lock().unwrap());
+            assert!(!audits.is_empty(), "{tool}: no audit row");
+            for row in audits {
+                assert_eq!(row["connectionId"], json!(id), "{tool}: {row}");
+            }
+        }
     }
 
     async fn broker_call(handle: &BrokerHandle, name: &str, arguments: Value) -> Value {
