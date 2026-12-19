@@ -92,7 +92,8 @@ pub struct CreateTeamRequest {
     /// Schedule triggers for automatic team runs. Team triggers are schedule-only.
     #[serde(default)]
     pub triggers: Vec<TriggerSpec>,
-    /// Per-step wall-clock timeout; defaults to 1 hour for team runs.
+    /// Per-step wall-clock timeout in seconds. When omitted, each step uses its agent's
+    /// own timeout, but at least 3600 seconds.
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
     /// Team-wide autonomy policy. Omitted/follow_primary keeps each step agent's own level.

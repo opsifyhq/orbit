@@ -4664,7 +4664,8 @@ export interface components {
             steps?: components["schemas"]["TeamStepInput"][];
             /**
              * Format: int64
-             * @description Per-step wall-clock timeout; defaults to 1 hour for team runs.
+             * @description Per-step wall-clock timeout in seconds. When omitted, each step uses its agent's
+             *     own timeout, but at least 3600 seconds.
              */
             timeoutSeconds?: number | null;
             /** @description Schedule triggers for automatic team runs. Team triggers are schedule-only. */
@@ -9211,7 +9212,8 @@ export interface operations {
                     steps?: components["schemas"]["TeamStepInput"][];
                     /**
                      * Format: int64
-                     * @description Per-step wall-clock timeout; defaults to 1 hour for team runs.
+                     * @description Per-step wall-clock timeout in seconds. When omitted, each step uses its agent's
+                     *     own timeout, but at least 3600 seconds.
                      */
                     timeoutSeconds?: number | null;
                     /** @description Schedule triggers for automatic team runs. Team triggers are schedule-only. */

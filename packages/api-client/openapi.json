@@ -889,7 +889,7 @@
                       "null"
                     ],
                     "format": "int64",
-                    "description": "Per-step wall-clock timeout; defaults to 1 hour for team runs.",
+                    "description": "Per-step wall-clock timeout in seconds. When omitted, each step uses its agent's\nown timeout, but at least 3600 seconds.",
                     "minimum": 0
                   },
                   "triggers": {
@@ -18029,7 +18029,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Per-step wall-clock timeout; defaults to 1 hour for team runs.",
+            "description": "Per-step wall-clock timeout in seconds. When omitted, each step uses its agent's\nown timeout, but at least 3600 seconds.",
             "minimum": 0
           },
           "triggers": {
