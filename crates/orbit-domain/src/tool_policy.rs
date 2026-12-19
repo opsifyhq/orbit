@@ -56,8 +56,9 @@ pub struct ToolPolicyMatcher {
     /// Glob against the connection name/slug.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
-    /// Glob against path-like arguments (`path`, `file_path`, `paths`, …). Deny and
-    /// require-approval rules also match when no path can be extracted (fail closed).
+    /// Glob against path-like arguments (`path`, `file_path`, `paths`, `cwd`, …). Deny and
+    /// require-approval rules match when any path matches, or when no path can be
+    /// extracted (fail closed); allow rules only when every path matches.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_glob: Option<String>,
     /// Regular expression against shell commands (`command`, `cmd`). Best-effort, not a
@@ -341,12 +342,16 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
     }
     if let Some(pattern) = &matcher.path_glob {
         let paths = argument_paths(&call.tool, &call.arguments, fail_closed);
+        let inside = |path: &String| path_matches(pattern, path, call.cwd.as_deref(), fail_closed);
         let hit = if paths.is_empty() {
             fail_closed
+        } else if fail_closed {
+            // Restrictive rules apply when any path is inside.
+            paths.iter().any(inside)
         } else {
-            paths
-                .iter()
-                .any(|path| path_matches(pattern, path, call.cwd.as_deref(), fail_closed))
+            // An allow rule covers the call only when every path is inside, so a path
+            // outside cannot ride along with one inside.
+            paths.iter().all(inside)
         };
         if !hit {
             return false;
@@ -939,6 +944,38 @@ mod tests {
             &call("Read", serde_json::json!({ "weird": 1 }))
         ));
         assert!(!matches(&allow, &call("Read", serde_json::json!({}))));
+    }
+
+    #[test]
+    fn allow_path_glob_needs_every_path_inside() {
+        let allow = path_rule(ToolPolicyAction::Allow, "/work/**");
+        assert!(matches(
+            &allow,
+            &call("Edit", serde_json::json!({ "paths": ["/work/a", "/work/b"] }))
+        ));
+        // One path outside the glob must not ride along with one inside.
+        assert!(!matches(
+            &allow,
+            &call("Edit", serde_json::json!({ "paths": ["/work/a", "/etc/passwd"] }))
+        ));
+        assert!(!matches(
+            &allow,
+            &call(
+                "Move",
+                serde_json::json!({ "source": "/work/a", "destination": "/etc/cron.d/x" })
+            )
+        ));
+        // A working directory outside the glob counts as a path too.
+        assert!(!matches(
+            &allow,
+            &call("Read", serde_json::json!({ "path": "/work/a", "cwd": "/tmp" }))
+        ));
+        // Deny still matches when any path is inside.
+        let deny = path_rule(ToolPolicyAction::Deny, "/etc/**");
+        assert!(matches(
+            &deny,
+            &call("Edit", serde_json::json!({ "paths": ["/work/a", "/etc/passwd"] }))
+        ));
     }
 
     #[test]

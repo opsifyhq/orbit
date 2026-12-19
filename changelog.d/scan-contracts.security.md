@@ -10,3 +10,6 @@
   next edit; move the key into the provider's credential.
 - Creating, updating or importing a tool policy refuses unknown matcher keys, so a
   misspelled key such as `comandRegex` no longer saves a rule that matches every call.
+- An allow tool policy with `pathGlob` covers a call only when every path in it
+  matches (working directories included); a path outside the glob could ride along
+  with one inside.
