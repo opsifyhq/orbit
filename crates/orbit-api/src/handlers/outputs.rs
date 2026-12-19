@@ -530,6 +530,22 @@ fn stored_output_request(output: &Output) -> serde_json::Value {
     })
 }
 
+/// Where an SMTP output's stored credential is sent: host (case-insensitive), port and
+/// transport security. `None` when the config does not parse.
+fn smtp_endpoint(
+    config: &serde_json::Value,
+) -> Option<(String, u16, crate::smtp_output::Security)> {
+    crate::smtp_output::Settings::parse(config)
+        .ok()
+        .map(|settings| {
+            (
+                settings.host.to_ascii_lowercase(),
+                settings.port,
+                settings.security,
+            )
+        })
+}
+
 #[utoipa::path(patch, path = "/api/v1/outputs/{output_id}", tag = "outputs", request_body = OutputRequest, responses((status = 200, body = OutputView)))]
 pub async fn update(
     State(state): State<AppState>,
@@ -583,6 +599,17 @@ pub async fn update(
         crate::smtp_output::validate_config(&config).map_err(|message| {
             ApiError::validation(vec![ValidationIssue::new("config", message)])
         })?;
+        // The stored username and password go to the configured server with SMTP AUTH:
+        // another host, port or transport security needs them again (like #321).
+        if existing.kind == kind.as_str()
+            && credential(&body, kind).is_none()
+            && smtp_endpoint(&existing.config) != smtp_endpoint(&config)
+        {
+            return Err(ApiError::validation(vec![ValidationIssue::new(
+                "smtpCredential",
+                "smtpCredential is required when the host, port or security changes",
+            )]));
+        }
     }
     let secret_ref = if let Some(value) = credential(&body, kind) {
         guard_credential(kind, value, &state.outbound).await?;

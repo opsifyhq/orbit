@@ -46,3 +46,6 @@
 - Launching a worker from a profile by hand
   (`POST /api/v1/worker-profiles/{profile_id}/launch`) needs manage rights on the
   profile, as the access matrix says, not only sight of it.
+- Changing an SMTP output's host, port or transport security needs `smtpCredential`
+  again in the same save, so the stored username and password are not sent to a new
+  server.

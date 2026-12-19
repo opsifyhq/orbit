@@ -385,6 +385,61 @@ async fn smtp_output_credential_can_be_rotated_with_a_patch() {
     assert!(stored.expose().contains("rotated"));
 }
 
+/// The stored SMTP username and password are sent to the configured server with SMTP
+/// AUTH, so pointing an output at another host, port or transport security needs the
+/// credential again in the same save (like connection URLs, #321).
+#[tokio::test]
+async fn smtp_output_endpoint_changes_need_the_credential_again() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/outputs",
+            smtp_form_body(&format!("smtp-move-{}", Uuid::now_v7()), 2525),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let path = format!("/api/v1/outputs/{id}");
+    let config = body["config"].clone();
+    let with = |field: &str, value: Value| {
+        let mut config = config.clone();
+        config[field] = value;
+        json!({ "config": config })
+    };
+    for (field, value) in [
+        ("host", json!("smtp.example.test")),
+        ("port", json!(587)),
+        ("security", json!("starttls")),
+    ] {
+        let (status, body) = send(&app.router, patch_json(&path, with(field, value))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}: {body}");
+        assert_eq!(
+            body["error"]["details"][0]["path"], "smtpCredential",
+            "{body}"
+        );
+    }
+    let stored = app.store.get_output(app.org_id, id).await.unwrap();
+    assert_eq!(stored.config["host"], "127.0.0.1");
+
+    // Other settings keep the stored credential; a new endpoint with one is saved.
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, with("subject", json!("Renamed"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut moved = with("host", json!("smtp.example.test"));
+    moved["smtpCredential"] =
+        json!(json!({ "username": "orbit", "password": "moved" }).to_string());
+    let (status, body) = send(&app.router, patch_json(&path, moved)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["config"]["host"], "smtp.example.test");
+}
+
 #[tokio::test]
 async fn s3_output_created_like_the_web_form_delivers() {
     let Some(app) = delivery_app().await else {
