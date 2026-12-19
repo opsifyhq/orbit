@@ -39,3 +39,7 @@
   query instead of being read whole. An error page that is not JSON is reported by its
   HTTP status, for a tool and for the connection test; it used to read as "invalid
   Kubernetes response".
+- A Claude Code run reports every block of a stream message: text before a tool call and
+  every tool call of a message, and every tool result of a message, each with the id of
+  its call (`toolUseId`). Only the last tool call or result of a message used to be
+  reported, and its text was dropped from the events.

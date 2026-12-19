@@ -649,8 +649,7 @@ impl ClaudeCodeHarnessAdapter {
                     {
                         session = Some(found.to_string());
                     }
-                    let event = map_event(&value, &mut usage, &mut text);
-                    if let Some(event) = event {
+                    for event in map_event(&value, &mut usage, &mut text) {
                         if event.kind == orbit_contracts::HarnessEventKind::Error {
                             error = Some(event.message.clone());
                         } else if event.kind == orbit_contracts::HarnessEventKind::OutputDelta {
@@ -794,21 +793,22 @@ impl HarnessAdapter for ClaudeCodeHarnessAdapter {
     }
 }
 
-fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<HarnessEvent> {
+/// The events of one stream line, one per block of a message in their order: a message
+/// can hold text and several tool calls, or several tool results.
+fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Vec<HarnessEvent> {
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     match kind {
-        "system" | "stream_event" => None,
+        "system" | "stream_event" => Vec::new(),
         "assistant" => {
             let content = value.pointer("/message/content").and_then(Value::as_array);
-            let mut text_event = None;
-            let mut tool_event = None;
+            let mut events = Vec::new();
             for block in content.into_iter().flatten() {
                 match block.get("type").and_then(Value::as_str) {
                     Some("text") => {
                         if let Some(body) = block.get("text").and_then(Value::as_str) {
                             text.push_str(body);
                             text.push('\n');
-                            text_event = Some(HarnessEvent::new(
+                            events.push(HarnessEvent::new(
                                 orbit_contracts::HarnessEventKind::OutputDelta,
                                 LogLevel::Debug,
                                 truncate(body, 8_000),
@@ -817,7 +817,7 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                     }
                     Some("tool_use") => {
                         let tool = block.get("name").and_then(Value::as_str).unwrap_or("tool");
-                        tool_event = Some(
+                        events.push(
                             HarnessEvent::new(
                                 orbit_contracts::HarnessEventKind::ToolCall,
                                 LogLevel::Info,
@@ -825,6 +825,7 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                             )
                             .with_data(json!({
                                 "tool": tool,
+                                "toolUseId": block.get("id").and_then(Value::as_str),
                                 "status": "requested",
                                 "input": truncate_json(
                                     block.get("input").unwrap_or(&Value::Null),
@@ -836,11 +837,11 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                     _ => {}
                 }
             }
-            tool_event.or(text_event)
+            events
         }
         "user" => {
             let content = value.pointer("/message/content").and_then(Value::as_array);
-            let mut found = None;
+            let mut found = Vec::new();
             for block in content.into_iter().flatten() {
                 if block.get("type").and_then(Value::as_str) == Some("tool_result") {
                     let id = block
@@ -848,13 +849,14 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     if let Some(body) = block.get("content") {
-                        found = Some(
+                        found.push(
                             HarnessEvent::new(
                                 orbit_contracts::HarnessEventKind::ToolCall,
                                 LogLevel::Debug,
                                 format!("tool result {id}"),
                             )
                             .with_data(json!({
+                                "toolUseId": id,
                                 "status": "completed",
                                 "output": truncate_json(body, MAX_EVENT_DATA_BYTES),
                             })),
@@ -914,15 +916,15 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                     })
                     .unwrap_or_else(|| "Claude Code reported an error".to_string());
                 let reported = missing_credentials_message(&reported).unwrap_or(reported);
-                return Some(HarnessEvent::new(
+                return vec![HarnessEvent::new(
                     orbit_contracts::HarnessEventKind::Error,
                     LogLevel::Error,
                     truncate(&reported, 1500),
-                ));
+                )];
             }
-            None
+            Vec::new()
         }
-        "error" => Some(HarnessEvent::new(
+        "error" => vec![HarnessEvent::new(
             orbit_contracts::HarnessEventKind::Error,
             LogLevel::Error,
             value
@@ -930,8 +932,8 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                 .and_then(Value::as_str)
                 .unwrap_or("Claude Code reported an error")
                 .to_string(),
-        )),
-        _ => None,
+        )],
+        _ => Vec::new(),
     }
 }
 
@@ -1250,7 +1252,7 @@ mod tests {
             "session_id": "s1",
             "message": { "content": [{ "type": "text", "text": "Working" }] }
         });
-        let event = map_event(&assistant, &mut usage, &mut text).unwrap();
+        let event = map_event(&assistant, &mut usage, &mut text).remove(0);
         assert_eq!(event.kind, orbit_contracts::HarnessEventKind::OutputDelta);
         let result = json!({
             "type": "result",
@@ -1274,7 +1276,7 @@ mod tests {
             "is_error": true,
             "result": "Not logged in · Please run /login"
         });
-        let event = map_event(&logged_out, &mut Usage::default(), &mut String::new()).unwrap();
+        let event = map_event(&logged_out, &mut Usage::default(), &mut String::new()).remove(0);
         assert_eq!(event.kind, orbit_contracts::HarnessEventKind::Error);
         assert!(
             event.message.contains("ANTHROPIC_API_KEY") && !event.message.contains("/login"),
@@ -1283,7 +1285,7 @@ mod tests {
         );
         assert!(missing_credentials_message("rate limit exceeded").is_none());
         let error = json!({ "type": "result", "is_error": true, "result": "blocked" });
-        let event = map_event(&error, &mut usage, &mut text).unwrap();
+        let event = map_event(&error, &mut usage, &mut text).remove(0);
         assert_eq!(event.kind, orbit_contracts::HarnessEventKind::Error);
         assert_eq!(event.message, "blocked");
         // Claude Code 2.1.337 when the session to resume is not on this worker.
@@ -1292,7 +1294,7 @@ mod tests {
             "errors": ["No conversation found with session ID: abc"],
             "startup_failure_reason": "resume_target_not_found"
         });
-        let event = map_event(&lost, &mut usage, &mut text).unwrap();
+        let event = map_event(&lost, &mut usage, &mut text).remove(0);
         assert_eq!(event.message, "No conversation found with session ID: abc");
     }
 
