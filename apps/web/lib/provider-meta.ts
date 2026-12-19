@@ -178,10 +178,20 @@ const trimUrl = (value: string) => value.trim().replace(/\/$/, "");
  */
 export function renderConfig(draft: ProviderDraft, existing?: unknown): Record<string, unknown> {
   const editing = existing !== undefined && existing !== null;
-  const limits = {
-    ...(draft.contextWindow ? { contextWindow: Number(draft.contextWindow) } : {}),
-    ...(draft.maxOutputTokens ? { maxOutputTokens: Number(draft.maxOutputTokens) } : {}),
-  };
+  const limit = (value: string) => (value.trim() ? Number(value) : undefined);
+  // On edit a cleared limit is sent as undefined, so the merge drops the stored value
+  // (JSON leaves the key out) instead of keeping it.
+  const limits = editing
+    ? { contextWindow: limit(draft.contextWindow), maxOutputTokens: limit(draft.maxOutputTokens) }
+    : {
+        ...(draft.contextWindow ? { contextWindow: Number(draft.contextWindow) } : {}),
+        ...(draft.maxOutputTokens ? { maxOutputTokens: Number(draft.maxOutputTokens) } : {}),
+      };
+  // An Anthropic provider stored without a base URL uses the default; writing the default
+  // in would count as a changed endpoint, and the API then asks for the API key again.
+  const storedBaseUrl = editing ? String(asRecord(existing).baseUrl ?? "").trim() : "";
+  const anthropicBaseUrl =
+    trimUrl(draft.baseUrl) || (editing && !storedBaseUrl ? undefined : ANTHROPIC_BASE_URL);
   const compatFlags = {
     tools: draft.tools,
     streaming: draft.streaming,
@@ -194,7 +204,7 @@ export function renderConfig(draft: ProviderDraft, existing?: unknown): Record<s
   const catalog = editing || draft.models.length ? { settings: { models: draft.models } } : {};
   const rendered =
     draft.kind === "anthropic"
-      ? { baseUrl: trimUrl(draft.baseUrl) || ANTHROPIC_BASE_URL, model: draft.model.trim(), ...limits, ...catalog }
+      ? { baseUrl: anthropicBaseUrl, model: draft.model.trim(), ...limits, ...catalog }
       : draft.kind === "openai_compatible"
         ? {
             baseUrl: trimUrl(draft.baseUrl),
@@ -251,6 +261,7 @@ export type DraftField =
   | "baseUrl"
   | "credential"
   | "harnessKind"
+  | "harnessProvider"
   | "model"
   | "contextWindow"
   | "maxOutputTokens";
@@ -298,16 +309,33 @@ export function draftIssues(draft: ProviderDraft): DraftIssue[] {
   return issues;
 }
 
+/**
+ * A server path without the optional `config.` prefix. The API names config fields bare
+ * (`baseUrl`, `model`, `provider`), as `validate_provider_config` reports them.
+ */
+const configKey = (path: string) => path.replace(/^config\./, "");
+
 /** The form field a server validation path points at, when it is one the form shows. */
 export function fieldOfPath(path: string): DraftField | undefined {
   if (/^name\b/.test(path)) return "name";
   if (/^credential\b/.test(path)) return "credential";
-  if (/^config\.baseUrl\b/.test(path)) return "baseUrl";
-  if (/^config\.harness\b/.test(path)) return "harnessKind";
-  if (/^config\.model\b/.test(path)) return "model";
-  if (/^config\.contextWindow\b/.test(path)) return "contextWindow";
-  if (/^config\.maxOutputTokens\b/.test(path)) return "maxOutputTokens";
+  const key = configKey(path);
+  if (/^baseUrl\b/.test(key)) return "baseUrl";
+  if (/^harness\b/.test(key)) return "harnessKind";
+  if (/^provider\b/.test(key)) return "harnessProvider";
+  if (/^model\b/.test(key)) return "model";
+  if (/^contextWindow\b/.test(key)) return "contextWindow";
+  if (/^maxOutputTokens\b/.test(key)) return "maxOutputTokens";
   return undefined;
+}
+
+/** The form section a server validation path belongs to; the rest is about the connection. */
+export function sectionOfPath(path: string): DraftSection {
+  const key = configKey(path);
+  if (/^kind\b/.test(key)) return "type";
+  if (/^(model|settings)\b/.test(key)) return "models";
+  if (/^(contextWindow|maxOutputTokens|compat)\b/.test(key)) return "limits";
+  return "connection";
 }
 
 /** The outcome of a connection test: stored on the provider, or just run in a form. */

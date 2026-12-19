@@ -16,6 +16,7 @@ import {
   providerState,
   storedTest,
   renderConfig,
+  sectionOfPath,
 } from "./provider-meta.ts";
 
 const stored = {
@@ -123,8 +124,52 @@ test("draftIssues names the field each problem belongs to", () => {
     issues.map((issue) => issue.field),
     ["name", "baseUrl", "model", "contextWindow"],
   );
-  assert.equal(fieldOfPath("config.baseUrl"), "baseUrl");
-  assert.equal(fieldOfPath("config.settings.models"), undefined);
+  // The API names config fields without a `config.` prefix (validate_provider_config).
+  assert.equal(fieldOfPath("baseUrl"), "baseUrl");
+  assert.equal(fieldOfPath("settings.models"), undefined);
+});
+
+test("server issue paths land on the field and section that show them", () => {
+  for (const [path, field, section] of [
+    ["baseUrl", "baseUrl", "connection"],
+    ["config.baseUrl", "baseUrl", "connection"],
+    ["model", "model", "models"],
+    ["contextWindow", "contextWindow", "limits"],
+    ["maxOutputTokens", "maxOutputTokens", "limits"],
+    ["provider", "harnessProvider", "connection"],
+    ["harness", "harnessKind", "connection"],
+    ["credential", "credential", "connection"],
+    ["name", "name", "connection"],
+    ["settings.models", undefined, "models"],
+    ["compat", undefined, "limits"],
+    ["config", undefined, "connection"],
+    ["kind", undefined, "type"],
+  ] as const) {
+    assert.equal(fieldOfPath(path), field, path);
+    assert.equal(sectionOfPath(path), section, path);
+  }
+  // A prefix match never reaches into a longer name.
+  assert.equal(fieldOfPath("modelsEndpoint"), undefined);
+});
+
+test("an edit drops a cleared limit instead of keeping the stored one", () => {
+  const config = renderConfig({ ...draftFrom(stored), contextWindow: "", maxOutputTokens: "" }, {
+    ...stored.config,
+    maxOutputTokens: 4096,
+  });
+  const sent = JSON.parse(JSON.stringify(config));
+  assert.equal("contextWindow" in sent, false);
+  assert.equal("maxOutputTokens" in sent, false);
+  assert.equal(renderConfig({ ...draftFrom(stored), contextWindow: "64000" }, stored.config).contextWindow, 64000);
+});
+
+test("an Anthropic provider stored without a base URL keeps none when the field stays empty", () => {
+  const anthropic = { ...stored, kind: "anthropic", config: { model: "claude", contextWindow: 200000 } };
+  const sent = JSON.parse(JSON.stringify(renderConfig({ ...draftFrom(anthropic), name: "Renamed" }, anthropic.config)));
+  assert.equal("baseUrl" in sent, false);
+  // A stored URL that is cleared falls back to the default, as on create.
+  const custom = { ...anthropic, config: { ...anthropic.config, baseUrl: "https://proxy.example.test/v1" } };
+  assert.equal(renderConfig({ ...draftFrom(custom), baseUrl: "" }, custom.config).baseUrl, "https://api.anthropic.com/v1");
 });
 
 test("explainTestError says what to check", () => {

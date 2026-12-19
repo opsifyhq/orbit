@@ -31,3 +31,8 @@
 - Saving a GitLab or webhook connection no longer rewrites its URL fields when the URL was
   not changed. A GitLab connection with a separate clone host keeps it, one without
   `cloneBaseUrl` does not gain one, and a rename no longer asks for the credential again.
+- Clearing a model provider's context window or max output now removes it instead of
+  keeping the stored value. An Anthropic provider saved without a base URL no longer
+  gains the default one on edit, so a rename does not ask for the API key again.
+- The provider form shows what the API refused next to the field it names, including
+  the base URL, model, limits and the harness provider name, instead of only in a list.
