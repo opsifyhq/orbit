@@ -396,6 +396,16 @@ fn intersect_harnesses(token: &WorkerAuth, requested: &[String]) -> Vec<String> 
 
 /// Agent IDs a worker profile may claim. `all` stays dynamic (empty filter), so agents
 /// created after the profile are included automatically.
+/// The `glab` CLI host (`GITLAB_HOST`) for a GitLab connection's clone or API base, by
+/// the shared code host rules (`CodeHost::from_api_base`): `/api/v4` and the scheme's
+/// default port are dropped, the host is lower-cased, and a relative URL prefix is kept.
+/// A base those rules refuse sets no host.
+fn gitlab_host(base: &str) -> Option<String> {
+    orbit_domain::work::CodeHost::from_api_base(orbit_domain::work::CodeHostKind::Gitlab, base)
+        .ok()
+        .map(|host| host.origin)
+}
+
 /// The `gh` CLI host for a GitHub connection's API base, by the shared code host rules
 /// (`CodeHost::from_api_base`): `https://api.github.com` is github.com, a GitHub
 /// Enterprise Server's `/api/v3` is dropped, and so is the scheme's default port. Only
@@ -1297,13 +1307,11 @@ async fn resolve_team_env(
                     .get("cloneBaseUrl")
                     .or_else(|| row.connection.config.get("baseUrl"))
                     .and_then(|value| value.as_str())
+                    .and_then(gitlab_host)
                 {
                     resolved.push(ResolvedEnv {
                         env_var: "GITLAB_HOST".into(),
-                        value: root
-                            .trim_end_matches("/api/v4")
-                            .trim_end_matches('/')
-                            .to_string(),
+                        value: root,
                     });
                 }
             }
@@ -3622,6 +3630,33 @@ mod fail_closed_tests {
             Some("ghe.example.test:8443")
         );
         assert_eq!(gh_host("ftp://ghe.example.test"), None);
+    }
+
+    /// `glab` wants the instance's base URL: scheme, host, a port only when it is not the
+    /// scheme's default, and the path prefix of a GitLab served under a relative URL.
+    #[test]
+    fn gitlab_host_follows_the_code_host_rules() {
+        assert_eq!(
+            gitlab_host("https://gitlab.example.test/api/v4").as_deref(),
+            Some("https://gitlab.example.test")
+        );
+        assert_eq!(
+            gitlab_host("https://GitLab.example.test:443/api/v4/").as_deref(),
+            Some("https://gitlab.example.test")
+        );
+        assert_eq!(
+            gitlab_host("http://gitlab.example.test:8080/api/v4").as_deref(),
+            Some("http://gitlab.example.test:8080")
+        );
+        assert_eq!(
+            gitlab_host("https://example.test/gitlab/api/v4").as_deref(),
+            Some("https://example.test/gitlab")
+        );
+        assert_eq!(
+            gitlab_host("https://gitlab.example.test").as_deref(),
+            Some("https://gitlab.example.test")
+        );
+        assert_eq!(gitlab_host("ftp://gitlab.example.test"), None);
     }
 
     /// A storage blip stays transient, so the claim hands the run back to the queue
