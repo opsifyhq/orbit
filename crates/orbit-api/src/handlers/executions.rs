@@ -106,17 +106,12 @@ fn event_filter(query: &EventListQuery) -> Result<EventFilter, ApiError> {
     })
 }
 
-#[utoipa::path(get, path = "/api/v1/executions", tag = "executions", params(ExecutionListQuery), responses((status = 200, body = ExecutionPage)))]
-pub async fn list_executions(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthContext>,
-    Query(query): Query<ExecutionListQuery>,
-) -> Result<Json<ExecutionPage>, ApiError> {
-    auth.require(Permission::ExecutionsRead)?;
-    // One status, or several separated by commas ("failed,timed_out"): the groups people
-    // think in (in flight, failed) span more than one status.
-    let status = match query.status.as_deref().map(str::trim) {
-        None | Some("") => None,
+/// One status, or several separated by commas ("failed,timed_out"): the groups people
+/// think in (in flight, failed) span more than one status. An unknown status is a 400;
+/// an empty filter is none.
+fn status_filter(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(None),
         Some(raw) => {
             let mut statuses = Vec::new();
             for part in raw
@@ -128,9 +123,19 @@ pub async fn list_executions(
                     .ok_or_else(|| ApiError::bad_request(format!("unknown status '{part}'")))?;
                 statuses.push(parsed.as_str());
             }
-            Some(statuses.join(","))
+            Ok(Some(statuses.join(",")))
         }
-    };
+    }
+}
+
+#[utoipa::path(get, path = "/api/v1/executions", tag = "executions", params(ExecutionListQuery), responses((status = 200, body = ExecutionPage)))]
+pub async fn list_executions(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Query(query): Query<ExecutionListQuery>,
+) -> Result<Json<ExecutionPage>, ApiError> {
+    auth.require(Permission::ExecutionsRead)?;
+    let status = status_filter(query.status.as_deref())?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let store_access = access.store_access();
     let (items, next_cursor, total) = state
@@ -207,6 +212,7 @@ pub async fn list_agent_executions(
     Query(query): Query<ExecutionListQuery>,
 ) -> Result<Json<ExecutionPage>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
+    let status = status_filter(query.status.as_deref())?;
     super::load_visible_agent(&state, &auth, agent_id).await?;
     let (items, next_cursor, total) = state
         .store
@@ -214,7 +220,7 @@ pub async fn list_agent_executions(
             auth.org_id,
             limit(query.limit)?,
             query.cursor.as_deref(),
-            query.status.as_deref(),
+            status.as_deref(),
             Some(agent_id),
             query.archived,
             None,

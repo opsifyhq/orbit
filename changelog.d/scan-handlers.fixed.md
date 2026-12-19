@@ -19,3 +19,6 @@
 - `GET /api/v1/settings/oidc` returns the defaults (scopes `openid profile email`,
   auto-provisioning on, claims `groups` and `email`) when no OIDC settings are stored,
   instead of empty values.
+- An agent's memory list treats an empty `?kind=` as no filter (it returned nothing),
+  and an agent's execution list checks `?status=` like the organisation-wide list: an
+  unknown status is a 400 instead of an empty page.

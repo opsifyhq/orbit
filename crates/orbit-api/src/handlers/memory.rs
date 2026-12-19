@@ -179,13 +179,19 @@ pub async fn list_memory(
     auth.require(Permission::AgentsRead)?;
     let agent = crate::handlers::load_visible_agent(&state, &auth, agent_id).await?;
     let config = agent_memory_config(&state, &auth, &agent).await?;
-    if let Some(kind) = query.kind.as_deref().filter(|kind| !kind.is_empty()) {
+    // An empty filter (`?kind=`) is no filter, for the check and for the store alike.
+    let kind = query
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty());
+    if let Some(kind) = kind {
         validate_kind(kind, "kind")?;
     }
     let limit = query.limit.unwrap_or(100).clamp(1, 500) as usize;
     let mut entries = state
         .store
-        .list_memory(auth.org_id, agent_id, query.kind.as_deref(), 500)
+        .list_memory(auth.org_id, agent_id, kind, 500)
         .await?;
     if let Some(days) = config.retention_days {
         let cutoff = Utc::now() - Duration::days(days);
