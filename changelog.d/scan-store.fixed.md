@@ -7,3 +7,7 @@
   outcome needs: a retry no longer removes and adds the same ready labels, and a
   completed or failed outcome removes a done, failed or ready label an earlier
   attempt left.
+- The completion comment on a GitLab issue of a team without a delivery policy no
+  longer repeats URLs from the agent's output. Like the GitHub comment, it links
+  only change requests ORBIT verified, and ORBIT verifies none for such GitLab
+  runs, so the comment is fixed text.

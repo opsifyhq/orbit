@@ -2086,6 +2086,58 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
         .is_none());
 }
 
+/// A team without a delivery policy has no verified GitLab merge request, so its
+/// completion note names none. Links in the agent's output are the agent's own
+/// statement and are not posted under ORBIT's name.
+#[tokio::test]
+async fn a_legacy_gitlab_completion_note_repeats_no_link_from_the_output() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let gitlab = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+    let (team, _) = gitlab.team(&app, None).await;
+    let (status, body, item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#31"),
+        json!({"task": "do it"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let output = json!({
+        "summary": "done",
+        "links": [
+            "https://gitlab.example.test/acme/platform/api/-/merge_requests/9",
+            "https://attacker.example.test/merge_requests/1"
+        ]
+    });
+    app.store
+        .finish_team_run(run, "succeeded", Some(&output), None)
+        .await
+        .unwrap()
+        .unwrap();
+    reconcile_own_outcomes(&app).await.unwrap();
+    let notes: Vec<Value> = gitlab
+        .writes()
+        .into_iter()
+        .filter(|(method, path, _)| method == "POST" && path.ends_with("/issues/31/notes"))
+        .map(|(_, _, body)| body)
+        .collect();
+    assert_eq!(
+        notes,
+        vec![json!({"body": "ORBIT agent team completed this issue."})]
+    );
+    assert_eq!(gitlab.labels(31), ["keep", "agent-done"]);
+    let item = app
+        .store
+        .get_team_queue_item(app.org_id, item)
+        .await
+        .unwrap();
+    assert_eq!(item.status, "succeeded");
+}
+
 /// #695: rows stored before this change read back as they were. A GitLab run without
 /// a policy is closed on how the process ended and shows no delivery result; a
 /// version 1 GitHub run keeps the result its evaluator stored; neither gains a

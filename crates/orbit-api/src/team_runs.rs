@@ -1486,7 +1486,6 @@ async fn finalize_run_no_retry(
         state,
         &updated,
         status,
-        updated.output.as_ref(),
         updated.error.as_deref(),
     )
     .await

@@ -2,7 +2,8 @@
 //!
 //! When a TeamRun terminates, mirror its outcome back to the source issue through the
 //! configured connector: remove the claim label, add a done/failed label and (on success)
-//! post a comment with confirmed GitHub PRs or GitLab links from the output.
+//! post a comment that links only change requests the platform verified, never a URL
+//! from the agent's output.
 
 use serde_json::Value;
 
@@ -36,14 +37,17 @@ const OUTCOME_WAIT_MS: u64 = 20_000;
 /// marker `list_team_runs_pending_outcome` selects, so a later tick retries. Side effects
 /// are idempotent (labels are recomputed from the issue's current labels, and an issue that
 /// already carries the done label is not commented on again).
+///
+/// The run's output is not read: the completion comment links only change requests
+/// the platform verified.
 pub(crate) async fn close_queue_loop(
     state: &AppState,
     run: &TeamRun,
     status: &str,
-    output: Option<&Value>,
+    _output: Option<&Value>,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
-    close_queue_loop_inner(state, run, status, output, error, true).await
+    close_queue_loop_inner(state, run, status, error, true).await
 }
 
 /// An operator cancelled the run: mirror the `cancelled` outcome to the source issue
@@ -51,9 +55,7 @@ pub(crate) async fn close_queue_loop(
 /// are logged, not returned: the item then stays `running` next to a terminal run, which
 /// is what `reconcile_team_outcomes` retries.
 pub(crate) async fn close_cancelled_queue_loop(state: &AppState, run: &TeamRun, reason: &str) {
-    if let Err(error) =
-        close_queue_loop_inner(state, run, "cancelled", None, Some(reason), false).await
-    {
+    if let Err(error) = close_queue_loop_inner(state, run, "cancelled", Some(reason), false).await {
         tracing::warn!(%error, run_id = %run.id, "could not apply the cancelled outcome yet; it is retried");
     }
 }
@@ -64,10 +66,9 @@ pub(crate) async fn close_queue_loop_without_retry(
     state: &AppState,
     run: &TeamRun,
     status: &str,
-    output: Option<&Value>,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
-    close_queue_loop_inner(state, run, status, output, error, false).await
+    close_queue_loop_inner(state, run, status, error, false).await
 }
 
 #[derive(Default)]
@@ -128,7 +129,6 @@ async fn close_queue_loop_inner(
     state: &AppState,
     run: &TeamRun,
     status: &str,
-    output: Option<&Value>,
     error: Option<&str>,
     retry_allowed: bool,
 ) -> anyhow::Result<()> {
@@ -146,7 +146,7 @@ async fn close_queue_loop_inner(
     };
     let applied = async {
         let run = state.store.get_team_run(run.org_id, run.id).await?;
-        apply_outcome_once(state, &run, status, output, error, retry_allowed).await
+        apply_outcome_once(state, &run, status, error, retry_allowed).await
     }
     .await;
     if let Err(error) = state.store.release_team_run_outcome(run.id, lease).await {
@@ -159,7 +159,6 @@ async fn apply_outcome_once(
     state: &AppState,
     run: &TeamRun,
     status: &str,
-    output: Option<&Value>,
     error: Option<&str>,
     retry_allowed: bool,
 ) -> anyhow::Result<()> {
@@ -295,14 +294,8 @@ async fn apply_outcome_once(
         _ => return Ok(()),
     };
     if let Some(connector) = &connector {
-        let applied = apply_outcome(
-            connector,
-            &item,
-            outcome,
-            if outcome == "done" { output } else { None },
-            &github.links,
-        )
-        .await;
+        // Only GitHub has verified links for a run without a delivery policy.
+        let applied = apply_outcome(connector, &item, outcome, &github.links).await;
         match applied {
             Ok(()) => {}
             // A foreign target never becomes valid: close the item without side effects.
@@ -472,7 +465,7 @@ async fn close_decided(
             .map(|number| format!("Pull request #{number}"))
             .into_iter()
             .collect();
-        match apply_outcome(connector, item, outcome, None, &links).await {
+        match apply_outcome(connector, item, outcome, &links).await {
             Ok(()) => {}
             Err(error) if error.is::<crate::work_sources::WorkSourceTargetRefused>() => {
                 tracing::warn!(%error, queue_item = %item.id, "skipping outcome side effects");
@@ -618,12 +611,13 @@ pub(crate) async fn connector_for_team(
     })
 }
 
+/// Write `outcome` to the source issue. `links` are the change requests the platform
+/// verified for the run; the completion comment names nothing else.
 async fn apply_outcome(
     connector: &WorkSourceConnector,
     item: &TeamQueueItem,
     outcome: &str,
-    output: Option<&Value>,
-    github_links: &[String],
+    links: &[String],
 ) -> anyhow::Result<()> {
     let number = parse_number(&item.external_key)?;
     match connector.source.provider.as_str() {
@@ -642,7 +636,7 @@ async fn apply_outcome(
             }
             let change = outcome_label_change(&connector.source, &current, outcome);
             if outcome == "done" {
-                let body = success_comment(github_links);
+                let body = success_comment(links);
                 work_sources::comment_github(
                     &connector.client,
                     &connector.base_url,
@@ -680,7 +674,7 @@ async fn apply_outcome(
             }
             let change = outcome_label_change(&connector.source, &current, outcome);
             if outcome == "done" {
-                let body = success_comment(&collect_links(output));
+                let body = success_comment(links);
                 work_sources::comment_gitlab(
                     &connector.client,
                     &connector.base_url,
@@ -794,39 +788,6 @@ fn success_comment(links: &[String]) -> String {
     body
 }
 
-fn collect_links(value: Option<&Value>) -> Vec<String> {
-    fn walk(value: &Value, links: &mut Vec<String>) {
-        match value {
-            Value::String(value) => {
-                if (value.contains("pull/") || value.contains("merge_requests"))
-                    && (value.starts_with("http://") || value.starts_with("https://"))
-                {
-                    links.push(value.clone());
-                }
-            }
-            Value::Array(items) => {
-                for item in items {
-                    walk(item, links);
-                }
-            }
-            Value::Object(map) => {
-                for (_key, value) in map {
-                    walk(value, links);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut links = Vec::new();
-    if let Some(value) = value {
-        walk(value, &mut links);
-    }
-    links.sort();
-    links.dedup();
-    links.truncate(10);
-    links
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -893,17 +854,9 @@ mod tests {
         let stale = s(&["agent-in-progress", "agent-failed", "ready", "keep"]);
         let done = outcome_label_change(&source, &stale, "done");
         assert_eq!(done.add, s(&["agent-done"]));
-        assert_eq!(done.remove, s(&["agent-failed", "agent-in-progress", "ready"]));
-    }
-
-    #[test]
-    fn extracts_links_from_output() {
-        let output = serde_json::json!({
-            "pullRequests": [{ "htmlUrl": "https://github.com/acme/orbit/pull/12" }]
-        });
         assert_eq!(
-            collect_links(Some(&output)),
-            vec!["https://github.com/acme/orbit/pull/12".to_string()]
+            done.remove,
+            s(&["agent-failed", "agent-in-progress", "ready"])
         );
     }
 }
