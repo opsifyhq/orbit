@@ -33,3 +33,5 @@
 - An Exchange connection's `ewsUrl` and an S3 connection's `endpoint` are checked
   against the outbound network policy when saved, and editing either needs the
   credential again in the same save, like the other connection URLs.
+- The auto mode status card lists recent decisions only on executions the caller may
+  view, unless the caller may read the audit log.

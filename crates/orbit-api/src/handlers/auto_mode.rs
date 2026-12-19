@@ -207,6 +207,30 @@ pub async fn update_auto_mode(
     Ok(Json(settings))
 }
 
+/// Whether a caller without audit access may see a decision on `execution_id`: only
+/// when the execution's agent is visible to them.
+async fn decision_visible(
+    state: &AppState,
+    auth: &AuthContext,
+    access: &crate::access::AccessScope,
+    execution_id: Option<Uuid>,
+) -> Result<bool, ApiError> {
+    let Some(execution_id) = execution_id else {
+        return Ok(false);
+    };
+    let execution = match state.store.get_execution(auth.org_id, execution_id).await {
+        Ok(execution) => execution,
+        Err(orbit_store::StoreError::NotFound(_)) => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    let agent = match state.store.get_agent(auth.org_id, execution.agent_id).await {
+        Ok(agent) => agent,
+        Err(orbit_store::StoreError::NotFound(_)) => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    Ok(access.can_view(agent.owner_user_id, agent.owner_team_id, &agent.visibility))
+}
+
 #[utoipa::path(get, path = "/api/v1/settings/auto-mode/status", tag = "settings", responses((status = 200, body = AutoModeStatusResponse)))]
 pub async fn get_auto_mode_status(
     State(state): State<AppState>,
@@ -218,6 +242,21 @@ pub async fn get_auto_mode_status(
         .store
         .list_audit_logs(auth.org_id, 10, None, Some("auto_mode.decision"))
         .await?;
+    // Decisions name an execution and carry the reviewer's reasons. Callers who may
+    // read the audit log see them all; everyone else only those on executions they
+    // may view.
+    let rows = if auth.require(Permission::AuditRead).is_ok() {
+        rows
+    } else {
+        let access = crate::access::AccessScope::load(&state, &auth).await?;
+        let mut visible = Vec::with_capacity(rows.len());
+        for row in rows {
+            if decision_visible(&state, &auth, &access, row.target_id).await? {
+                visible.push(row);
+            }
+        }
+        visible
+    };
     let recent = rows
         .into_iter()
         .map(|row| {

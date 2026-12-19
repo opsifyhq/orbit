@@ -151,3 +151,63 @@ async fn remove_auto_mode_settings(app: &TestApp) {
         .await
         .unwrap();
 }
+
+/// The recent auto mode decisions name executions and the model's reasons: a caller
+/// without audit access sees only decisions on executions they may view.
+#[tokio::test]
+async fn auto_mode_status_shows_only_decisions_on_visible_executions() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let viewer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("viewer-{}@example.test", Uuid::now_v7()),
+            "Viewer",
+            orbit_domain::UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let private_agent = create_demo_agent(&app.store, app.org_id, alice.id).await;
+    make_private(&app.store, app.org_id, "agents", private_agent, alice.id).await;
+    let hidden = seed_execution(&app.store, app.org_id, private_agent).await;
+    let shown = seed_execution(&app.store, app.org_id, app.agent_id).await;
+    for execution in [shown, hidden] {
+        app.store
+            .append_audit_log(
+                app.org_id,
+                "system",
+                None,
+                None,
+                "auto_mode.decision",
+                Some("execution"),
+                Some(execution),
+                json!({ "decision": "allow", "reason": "private reasoning" }),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let ids = |body: &Value| -> Vec<String> {
+        body["recent"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["executionId"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+    let token = token_for(&app.store, app.org_id, viewer.id, "viewer").await;
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/settings/auto-mode/status", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), [shown.to_string()], "{body}");
+    let (status, body) = send(&app.router, get("/api/v1/settings/auto-mode/status")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(ids(&body).contains(&hidden.to_string()), "{body}");
+}
