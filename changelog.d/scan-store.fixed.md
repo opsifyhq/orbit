@@ -15,3 +15,6 @@
   every retry while the code host refuses label updates. The labels the outcome
   takes off are written before the comment and the done label after it. When the
   done label alone keeps failing, the comment is still repeated.
+- The team-run loop no longer stops for up to 20 seconds at each run whose outcome
+  another caller is applying. It moves on and applies the outcome on a later pass
+  if it is still open. Only an operator's cancel still waits.
