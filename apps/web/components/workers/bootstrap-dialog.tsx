@@ -64,7 +64,9 @@ export function BootstrapDialog({
           <DialogTitle>Bootstrap {profile?.name}</DialogTitle>
           <DialogDescription>
             The output sets <code className="font-mono text-[13px]">ORBIT_WORKER_PROFILE_ID</code>{" "}
-            for you. Supply the database, NATS, master key and harness auth from your secret store.
+            and a worker token for you. Check that{" "}
+            <code className="font-mono text-[13px]">ORBIT_API_URL</code> reaches the API and supply
+            the harness auth from your secret store. Workers need no database, NATS or master key.
           </DialogDescription>
         </DialogHeader>
         {bootstrap.isIdle ? (
