@@ -77,9 +77,14 @@ pub(super) async fn intent(
             .or_else(|| crate::git::input_string(&state.execution.input, "repository"))
             .or_else(|| config.default_repository.clone())
             .ok_or_else(|| anyhow::anyhow!("no repository is configured"))?;
-        config
+        let (owner, name) = config
             .repo(&normalize_github_args(&json!({ "repository": repository })))
             .map_err(anyhow::Error::msg)?;
+        // `repo` falls back to the default repository for a name it cannot split.
+        anyhow::ensure!(
+            format!("{owner}/{name}").eq_ignore_ascii_case(&repository),
+            "conflicting repository"
+        );
         intent.repository = repository;
         intent.branch = args["branch"].as_str().unwrap_or_default().to_owned();
         intent.sha = Some(crate::git::head_sha(&workspace, &state.cancel).await?);
