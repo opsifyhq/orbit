@@ -367,17 +367,28 @@ fn is_private(ip: IpAddr) -> bool {
 
 /// Resolve and vet the target of `url`. Returns the generic [`OutboundError`] category.
 pub async fn check_outbound_url(url: &str, policy: &OutboundPolicy) -> Result<(), OutboundError> {
+    resolve_outbound_url(url, policy).await.map(|_| ())
+}
+
+/// Resolve and vet the target of `url`, and return the addresses that passed, with the
+/// URL's port, for a client that resolves on its own (curl `--resolve`) to be pinned to.
+/// An address-literal host is checked and returned as it is.
+pub async fn resolve_outbound_url(
+    url: &str,
+    policy: &OutboundPolicy,
+) -> Result<Vec<SocketAddr>, OutboundError> {
     let parsed = reqwest::Url::parse(url.trim()).map_err(|_| OutboundError::Invalid)?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(OutboundError::Invalid);
     }
     let host = parsed.host_str().ok_or(OutboundError::Invalid)?;
+    let port = parsed.port_or_known_default().unwrap_or(80);
     let literal = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = literal.parse::<IpAddr>() {
-        return policy.check_ip(ip, false);
+        policy.check_ip(ip, false)?;
+        return Ok(vec![SocketAddr::new(ip, port)]);
     }
     let exempt = policy.host_allowed(host);
-    let port = parsed.port_or_known_default().unwrap_or(80);
     let addrs = tokio::net::lookup_host((host, port))
         .await
         .map_err(|_| OutboundError::Dns)?
@@ -387,7 +398,8 @@ pub async fn check_outbound_url(url: &str, policy: &OutboundPolicy) -> Result<()
     }
     addrs
         .iter()
-        .try_for_each(|addr| policy.check_ip(addr.ip(), exempt))
+        .try_for_each(|addr| policy.check_ip(addr.ip(), exempt))?;
+    Ok(addrs)
 }
 
 /// DNS resolver that refuses to hand out blocked addresses, closing the gap between
@@ -636,6 +648,28 @@ mod tests {
         )
         .await
         .is_ok());
+    }
+
+    /// The vetted addresses come back with the URL's port, for a client to be pinned to.
+    #[tokio::test]
+    async fn resolve_returns_the_vetted_addresses_with_the_port() {
+        let p = OutboundPolicy::default();
+        assert_eq!(
+            resolve_outbound_url("https://10.1.2.3/EWS", &p).await,
+            Ok(vec!["10.1.2.3:443".parse().unwrap()])
+        );
+        let allow = OutboundPolicy::new(true, "localhost");
+        let addrs = resolve_outbound_url("http://localhost:9/", &allow)
+            .await
+            .unwrap();
+        assert!(!addrs.is_empty());
+        assert!(addrs
+            .iter()
+            .all(|addr| addr.ip().is_loopback() && addr.port() == 9));
+        assert_eq!(
+            resolve_outbound_url("http://localhost:9/", &p).await,
+            Err(OutboundError::Blocked)
+        );
     }
 
     #[tokio::test]

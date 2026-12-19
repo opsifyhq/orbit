@@ -89,6 +89,8 @@ pub struct ExchangeClient {
     ntlm_domain: String,
     ntlm_password: String,
     http: reqwest::Client,
+    /// Checked before every call; the NTLM path also pins curl to the vetted addresses.
+    policy: orbit_security::OutboundPolicy,
 }
 
 impl ExchangeClient {
@@ -153,8 +155,9 @@ impl ExchangeClient {
             ntlm_password: credentials.password,
             http: orbit_security::guarded_client_with_policy(
                 std::time::Duration::from_secs(30),
-                policy,
+                policy.clone(),
             ),
+            policy,
         })
     }
 
@@ -448,12 +451,9 @@ impl ExchangeClient {
     }
 
     async fn call(&self, body: &str) -> Result<String, ExchangeError> {
-        orbit_security::check_outbound_url(
-            &self.config.ews_url,
-            &orbit_security::OutboundPolicy::from_env(),
-        )
-        .await
-        .map_err(|error| ExchangeError::Config(format!("EWS URL refused: {error}")))?;
+        let vetted = orbit_security::resolve_outbound_url(&self.config.ews_url, &self.policy)
+            .await
+            .map_err(|error| ExchangeError::Config(format!("EWS URL refused: {error}")))?;
         let impersonation = match self.config.access_type {
             AccessType::Impersonation => format!(
                 r#"<t:ExchangeImpersonation><t:ConnectingSID><t:PrimarySmtpAddress>{}</t:PrimarySmtpAddress></t:ConnectingSID></t:ExchangeImpersonation>"#,
@@ -463,7 +463,7 @@ impl ExchangeClient {
         };
         let envelope = soap_envelope(body, &impersonation);
         if self.config.auth_mode == AuthMode::Ntlm {
-            return self.call_ntlm(&envelope).await;
+            return self.call_ntlm(&envelope, vetted).await;
         }
         let mut request = self
             .http
@@ -495,7 +495,13 @@ impl ExchangeClient {
         }
         Ok(text)
     }
-    async fn call_ntlm(&self, envelope: &str) -> Result<String, ExchangeError> {
+    /// NTLM through curl, which resolves the host itself: `pinned` holds the addresses
+    /// that passed the outbound policy, and curl is held to them (DNS rebinding).
+    async fn call_ntlm(
+        &self,
+        envelope: &str,
+        pinned: Vec<std::net::SocketAddr>,
+    ) -> Result<String, ExchangeError> {
         use std::io::Write;
         let envelope = envelope.to_string();
         let url = self.config.ews_url.clone();
@@ -515,26 +521,15 @@ impl ExchangeClient {
             let mut file = tempfile::NamedTempFile::new().map_err(|error| {
                 ExchangeError::Transport(format!("could not create curl config: {error}"))
             })?;
-            let mut config = String::new();
-            config.push_str(&format!("url = \"{}\"\n", curl_escape(&url)));
-            config.push_str("request = \"POST\"\nhttp1.1\nntlm\n");
-            config.push_str(&format!(
-                "user = \"{}\"\n",
-                curl_escape(&format!("{user}:{password}"))
-            ));
-            config.push_str("header = \"Content-Type: text/xml; charset=utf-8\"\n");
-            config.push_str("header = \"Accept: text/xml\"\n");
-            config.push_str(&format!(
-                "header = \"X-AnchorMailbox: {}\"\n",
-                curl_escape(&mailbox)
-            ));
-            if let Some(action) = soap_action(&envelope) {
-                config.push_str(&format!("header = \"SOAPAction: \\\"{action}\\\"\"\n"));
-            }
-            config.push_str("data-binary = \"@-\"\n");
-            if let Some(ca) = ca.as_deref() {
-                config.push_str(&format!("cacert = \"{}\"\n", curl_escape(ca)));
-            }
+            let config = ntlm_curl_config(&NtlmRequest {
+                url: &url,
+                user: &user,
+                password: &password,
+                mailbox: &mailbox,
+                action: soap_action(&envelope),
+                ca: ca.as_deref(),
+                pinned: &pinned,
+            });
             file.write_all(config.as_bytes()).map_err(|error| {
                 ExchangeError::Transport(format!("could not write curl config: {error}"))
             })?;
@@ -621,6 +616,68 @@ fn soap_action(xml: &str) -> Option<&'static str> {
         "MoveItem" => Some("http://schemas.microsoft.com/exchange/services/2006/messages/MoveItem"),
         _ => None,
     }
+}
+
+/// What goes into the curl config of one NTLM call.
+struct NtlmRequest<'a> {
+    url: &'a str,
+    user: &'a str,
+    password: &'a str,
+    mailbox: &'a str,
+    action: Option<&'a str>,
+    ca: Option<&'a str>,
+    /// Vetted addresses of the URL's host; empty for an address-literal host.
+    pinned: &'a [std::net::SocketAddr],
+}
+
+/// The curl config for one NTLM call. With a host name, `resolve` pins curl to the
+/// addresses the outbound policy passed, so curl does not look the name up again.
+fn ntlm_curl_config(request: &NtlmRequest<'_>) -> String {
+    let mut config = String::new();
+    config.push_str(&format!("url = \"{}\"\n", curl_escape(request.url)));
+    let host = reqwest::Url::parse(request.url).ok().and_then(|url| {
+        let port = url.port_or_known_default()?;
+        let name = url.host_str()?.to_string();
+        let literal = name.trim_start_matches('[').trim_end_matches(']');
+        literal
+            .parse::<std::net::IpAddr>()
+            .is_err()
+            .then_some((name, port))
+    });
+    if let Some((name, port)) = host.filter(|_| !request.pinned.is_empty()) {
+        let addresses = request
+            .pinned
+            .iter()
+            .map(|addr| match addr.ip() {
+                std::net::IpAddr::V4(ip) => ip.to_string(),
+                std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        config.push_str(&format!(
+            "resolve = \"{}\"\n",
+            curl_escape(&format!("{name}:{port}:{addresses}"))
+        ));
+    }
+    config.push_str("request = \"POST\"\nhttp1.1\nntlm\n");
+    config.push_str(&format!(
+        "user = \"{}\"\n",
+        curl_escape(&format!("{}:{}", request.user, request.password))
+    ));
+    config.push_str("header = \"Content-Type: text/xml; charset=utf-8\"\n");
+    config.push_str("header = \"Accept: text/xml\"\n");
+    config.push_str(&format!(
+        "header = \"X-AnchorMailbox: {}\"\n",
+        curl_escape(request.mailbox)
+    ));
+    if let Some(action) = request.action {
+        config.push_str(&format!("header = \"SOAPAction: \\\"{action}\\\"\"\n"));
+    }
+    config.push_str("data-binary = \"@-\"\n");
+    if let Some(ca) = request.ca {
+        config.push_str(&format!("cacert = \"{}\"\n", curl_escape(ca)));
+    }
+    config
 }
 
 fn curl_escape(value: &str) -> String {
@@ -1395,6 +1452,79 @@ mod tests {
         assert_eq!(client.config.auth_mode, AuthMode::Ntlm);
         assert_eq!(client.ntlm_domain, "EXAMPLE");
         assert_eq!(client.ntlm_user, "svc");
+    }
+
+    /// The pre-flight address check uses the policy the client was built with, not one
+    /// read from the environment: a policy that lists a loopback EWS host lets the call
+    /// through to the transport (here a closed port), and the default one refuses it.
+    #[tokio::test]
+    async fn the_address_check_uses_the_injected_policy() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let config = json!({
+            "ewsUrl": format!("https://127.0.0.1:{port}/EWS/Exchange.asmx"),
+            "mailbox": "a@example.test"
+        });
+        let credential = Some(r#"{"username":"u","password":"p"}"#.to_string());
+        let listed = ExchangeClient::from_connection_with_policy(
+            &config,
+            credential.clone(),
+            orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+        )
+        .unwrap();
+        let error = listed.call("<m:FindItem/>").await.unwrap_err();
+        assert!(matches!(error, ExchangeError::Transport(_)), "{error}");
+
+        let strict = ExchangeClient::from_connection_with_policy(
+            &json!({
+                "ewsUrl": "https://10.0.0.1/EWS/Exchange.asmx",
+                "mailbox": "a@example.test"
+            }),
+            credential,
+            orbit_security::OutboundPolicy::new(false, ""),
+        )
+        .unwrap();
+        let error = strict.call("<m:FindItem/>").await.unwrap_err();
+        assert!(matches!(error, ExchangeError::Config(_)), "{error}");
+    }
+
+    /// curl resolves the host again on its own. The NTLM config pins it to the addresses
+    /// that passed the policy check, so a second DNS answer cannot change the target.
+    #[test]
+    fn ntlm_curl_config_pins_the_vetted_addresses() {
+        let addrs = [
+            "192.0.2.10:443".parse().unwrap(),
+            "[2001:db8::10]:443".parse().unwrap(),
+        ];
+        let config = ntlm_curl_config(&NtlmRequest {
+            url: "https://exchange.example.test/EWS/Exchange.asmx",
+            user: "EXAMPLE\\svc",
+            password: "p\"w",
+            mailbox: "a@example.test",
+            action: Some("FindItem"),
+            ca: None,
+            pinned: &addrs,
+        });
+        assert!(
+            config.contains("resolve = \"exchange.example.test:443:192.0.2.10,[2001:db8::10]\"\n"),
+            "{config}"
+        );
+        assert!(
+            config.contains("user = \"EXAMPLE\\\\svc:p\\\"w\"\n"),
+            "{config}"
+        );
+        let literal = ntlm_curl_config(&NtlmRequest {
+            url: "https://192.0.2.10/EWS/Exchange.asmx",
+            user: "svc",
+            password: "p",
+            mailbox: "a@example.test",
+            action: None,
+            ca: None,
+            pinned: &[],
+        });
+        assert!(!literal.contains("resolve"), "{literal}");
     }
 
     #[test]

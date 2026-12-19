@@ -11,3 +11,7 @@
   adapter already did. The caller of the API supplies it, and the CLI read a value such
   as `--auto` as a flag of its own, which turned on OpenCode's auto-approval at an
   autonomy level that must not have it.
+- The Exchange connector checks the EWS address against the outbound policy it was
+  given, not one read from the environment again, and an NTLM call pins curl to the
+  addresses that passed the check, so a second DNS answer cannot move it to another
+  host.
