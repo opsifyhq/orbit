@@ -246,7 +246,7 @@ pub enum ApprovalMode {
     Auto,
     /// Writes and side effects always require approval.
     Always,
-    /// Only external side effects require approval.
+    /// Legacy alias of `Always`: every write and external side effect requires approval.
     Writes,
 }
 
