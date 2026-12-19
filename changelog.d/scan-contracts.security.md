@@ -8,3 +8,5 @@
   no host, so a key can no longer be stored in plain text and returned by the API.
   **Upgrade:** a provider saved with such a header or base URL fails validation on its
   next edit; move the key into the provider's credential.
+- Creating, updating or importing a tool policy refuses unknown matcher keys, so a
+  misspelled key such as `comandRegex` no longer saves a rule that matches every call.

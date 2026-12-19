@@ -47,7 +47,8 @@ pub struct ToolPolicyRequest {
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     pub action: String,
-    #[serde(default)]
+    /// Unknown matcher keys are refused: a misspelled one would match every call.
+    #[serde(default, deserialize_with = "orbit_domain::deserialize_matcher_strict")]
     pub matcher: ToolPolicyMatcher,
     #[serde(default)]
     pub reason: Option<String>,

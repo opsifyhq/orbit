@@ -67,6 +67,39 @@ pub struct ToolPolicyMatcher {
 }
 
 impl ToolPolicyMatcher {
+    /// The JSON field names of a matcher.
+    pub const FIELDS: [&'static str; 6] = [
+        "tool",
+        "capability",
+        "effect",
+        "connection",
+        "pathGlob",
+        "commandRegex",
+    ];
+
+    /// Parse a matcher a caller wrote (API request, import), refusing keys it does not
+    /// know. The `Deserialize` impl drops them, so a misspelled `comandRegex` would leave
+    /// a matcher that matches every call. Stored matchers keep using that lenient impl,
+    /// so a stored row always loads.
+    pub fn from_value_strict(value: &serde_json::Value) -> Result<Self, String> {
+        let Some(object) = value.as_object() else {
+            return Err("matcher must be an object".into());
+        };
+        let unknown: Vec<&str> = object
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !Self::FIELDS.contains(key))
+            .collect();
+        if !unknown.is_empty() {
+            return Err(format!(
+                "unknown matcher field(s) {}; expected {}",
+                unknown.join(", "),
+                Self::FIELDS.join(", ")
+            ));
+        }
+        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tool.is_none()
             && self.capability.is_none()
@@ -86,6 +119,15 @@ impl ToolPolicyMatcher {
             .map(Regex::new)
             .transpose()
     }
+}
+
+/// `deserialize_with` helper for request bodies: [`ToolPolicyMatcher::from_value_strict`].
+pub fn deserialize_matcher_strict<'de, D>(deserializer: D) -> Result<ToolPolicyMatcher, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    ToolPolicyMatcher::from_value_strict(&value).map_err(serde::de::Error::custom)
 }
 
 /// A stored rule. `priority` orders evaluation for reporting only; the deny >
@@ -799,6 +841,55 @@ mod tests {
             };
             assert!(!matches(&allow, &call));
         }
+    }
+
+    #[test]
+    fn strict_matcher_parse_refuses_unknown_fields() {
+        // A misspelled key must not leave an empty matcher that matches everything.
+        let error = ToolPolicyMatcher::from_value_strict(
+            &serde_json::json!({ "tool": "Bash", "comandRegex": "rm" }),
+        )
+        .unwrap_err();
+        assert!(error.contains("comandRegex"), "{error}");
+        assert!(ToolPolicyMatcher::from_value_strict(&serde_json::json!("Bash")).is_err());
+        assert!(
+            ToolPolicyMatcher::from_value_strict(&serde_json::json!({ "tool": 1 })).is_err()
+        );
+
+        // The lenient impl, which stored rows use, still drops the key.
+        let lenient: ToolPolicyMatcher =
+            serde_json::from_value(serde_json::json!({ "comandRegex": "rm" })).unwrap();
+        assert!(lenient.is_empty());
+
+        // Request bodies go through the strict parse.
+        #[derive(Deserialize)]
+        struct Body {
+            #[serde(default, deserialize_with = "deserialize_matcher_strict")]
+            #[allow(dead_code)]
+            matcher: ToolPolicyMatcher,
+        }
+        assert!(
+            serde_json::from_value::<Body>(serde_json::json!({ "matcher": { "too": "x" } }))
+                .is_err()
+        );
+        assert!(serde_json::from_value::<Body>(serde_json::json!({})).is_ok());
+
+        // FIELDS lists exactly what a full matcher serializes.
+        let full = ToolPolicyMatcher {
+            tool: Some("t".into()),
+            capability: Some("c".into()),
+            effect: Some(CapabilityEffect::Write),
+            connection: Some("n".into()),
+            path_glob: Some("p".into()),
+            command_regex: Some("r".into()),
+        };
+        let value = serde_json::to_value(&full).unwrap();
+        let mut keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut fields = ToolPolicyMatcher::FIELDS.to_vec();
+        keys.sort_unstable();
+        fields.sort_unstable();
+        assert_eq!(keys, fields);
+        assert_eq!(ToolPolicyMatcher::from_value_strict(&value).unwrap(), full);
     }
 
     #[test]
