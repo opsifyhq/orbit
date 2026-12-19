@@ -71,7 +71,8 @@ export const agentSpecSchema = z.object({
       type: harnessKindSchema,
       executionMode: executionModeSchema.default("on_demand"),
       placement: placementTargetSchema.default("auto"),
-      // Older agent versions were stored with `config: null`; read it as `{}`.
+      // A harness without a config is stored and returned with `config: null` (so its
+      // checksum stays as it was); read it as `{}`.
       config: z
         .record(z.string(), z.unknown())
         .nullish()
