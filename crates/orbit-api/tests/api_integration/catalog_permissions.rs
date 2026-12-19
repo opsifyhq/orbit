@@ -7285,8 +7285,11 @@ async fn triggers_of_a_private_agent_or_team_are_hidden_from_other_users() {
     let listed = |token: String, query: String| {
         let router = app.router.clone();
         async move {
-            let (status, body) =
-                send(&router, auth_get(&format!("/api/v1/triggers{query}"), &token)).await;
+            let (status, body) = send(
+                &router,
+                auth_get(&format!("/api/v1/triggers{query}"), &token),
+            )
+            .await;
             assert_eq!(status, StatusCode::OK, "{query}: {body}");
             body["items"]
                 .as_array()

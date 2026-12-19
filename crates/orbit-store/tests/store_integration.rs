@@ -1870,7 +1870,12 @@ async fn archiving_a_delivered_run_does_not_deliver_it_again() {
         .await
         .unwrap();
     let run = store
-        .create_team_run(org, team.id, &serde_json::json!({ "task": "t" }), Some(user))
+        .create_team_run(
+            org,
+            team.id,
+            &serde_json::json!({ "task": "t" }),
+            Some(user),
+        )
         .await
         .unwrap();
     store
@@ -12527,11 +12532,20 @@ async fn a_stale_outcome_lease_holder_cannot_release_the_new_one() {
         .await
         .unwrap();
     let run = store
-        .create_team_run(org, team.id, &serde_json::json!({ "task": "t" }), Some(user))
+        .create_team_run(
+            org,
+            team.id,
+            &serde_json::json!({ "task": "t" }),
+            Some(user),
+        )
         .await
         .unwrap();
     let first = store.claim_team_run_outcome(run.id).await.unwrap().unwrap();
-    assert!(store.claim_team_run_outcome(run.id).await.unwrap().is_none());
+    assert!(store
+        .claim_team_run_outcome(run.id)
+        .await
+        .unwrap()
+        .is_none());
     // The first holder stalls past the lease; a second caller takes it over.
     sqlx::query(
         "UPDATE team_runs SET outcome_claimed_at = now() - interval '1 hour' WHERE id = $1",
@@ -12544,10 +12558,21 @@ async fn a_stale_outcome_lease_holder_cannot_release_the_new_one() {
     // The first holder now releases what it believes is its lease.
     assert!(!store.release_team_run_outcome(run.id, first).await.unwrap());
     assert!(
-        store.claim_team_run_outcome(run.id).await.unwrap().is_none(),
+        store
+            .claim_team_run_outcome(run.id)
+            .await
+            .unwrap()
+            .is_none(),
         "the stale holder released the new holder's lease"
     );
     // The holder of the lease releases it, and the run can be claimed again.
-    assert!(store.release_team_run_outcome(run.id, second).await.unwrap());
-    assert!(store.claim_team_run_outcome(run.id).await.unwrap().is_some());
+    assert!(store
+        .release_team_run_outcome(run.id, second)
+        .await
+        .unwrap());
+    assert!(store
+        .claim_team_run_outcome(run.id)
+        .await
+        .unwrap()
+        .is_some());
 }

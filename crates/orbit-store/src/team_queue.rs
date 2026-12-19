@@ -939,10 +939,7 @@ impl Store {
     ///
     /// Returns the lease's token, for [`Self::release_team_run_outcome`]; `None` while
     /// another caller holds it.
-    pub async fn claim_team_run_outcome(
-        &self,
-        run_id: Uuid,
-    ) -> StoreResult<Option<DateTime<Utc>>> {
+    pub async fn claim_team_run_outcome(&self, run_id: Uuid) -> StoreResult<Option<DateTime<Utc>>> {
         Ok(sqlx::query_scalar(
             "UPDATE team_runs SET outcome_claimed_at = clock_timestamp() WHERE id = $1
              AND (outcome_claimed_at IS NULL
