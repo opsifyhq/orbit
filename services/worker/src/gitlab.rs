@@ -233,10 +233,10 @@ async fn call(
     if !status.is_success() {
         return Err(ReviewError::Refused(status));
     }
-    response
-        .json()
-        .await
-        .map_err(|_| ReviewError::Other("unreadable GitLab response".into()))
+    crate::body::json(response).await.map_err(|error| match error {
+        crate::body::BodyError::TooLarge => ReviewError::Other(format!("GitLab: {error}")),
+        _ => ReviewError::Other("unreadable GitLab response".into()),
+    })
 }
 
 /// The project a path or id names on this instance: its id and its canonical path.
@@ -671,10 +671,13 @@ pub async fn invoke(
         .await
         .map_err(|error| format!("GitLab request failed: {error}"))?;
     let status = response.status();
-    let body: Value = response
-        .json()
-        .await
-        .unwrap_or_else(|_| json!({ "message": "empty GitLab response" }));
+    let body: Value = match crate::body::json(response).await {
+        Ok(body) => body,
+        Err(error @ crate::body::BodyError::TooLarge) => {
+            return Err(format!("GitLab returned {status}, but {error}"))
+        }
+        Err(_) => json!({ "message": "empty GitLab response" }),
+    };
     if !status.is_success() {
         let message = body
             .get("message")
@@ -854,6 +857,35 @@ mod tests {
                 .unwrap_err();
             assert!(error.contains("not the connection's groupId"), "{error}");
         }
+    }
+
+    /// A response is read up to a bound. An answer past it is an error that says so,
+    /// not an "empty response" taken for a result.
+    #[tokio::test]
+    async fn an_oversized_answer_is_refused_by_size() {
+        let app = axum::Router::new().fallback(|| async { " ".repeat(9 * 1024 * 1024) });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = reqwest::Client::new();
+        let config = connection(json!({ "baseUrl": format!("{url}/api/v4") }));
+        let error = invoke(&http, &config, "issues.list", &json!({"project": "group/app"}))
+            .await
+            .unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
+        let github = crate::github::GitHubClientConfig::from_connection(
+            &json!({ "baseUrl": url }),
+            Some("fixture".into()),
+        );
+        let error = crate::github::invoke(
+            &http,
+            &github,
+            "issues.list",
+            &json!({"owner": "acme", "repo": "app"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
     }
 
     /// The 403 hint reads as one sentence, without the indentation of the source.

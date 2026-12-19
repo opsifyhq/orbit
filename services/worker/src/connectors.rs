@@ -264,7 +264,16 @@ pub async fn hydrate(
             })?;
 
         let status = response.status();
-        let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
+        let body: Value = match crate::body::json(response).await {
+            Ok(body) => body,
+            Err(error @ crate::body::BodyError::TooLarge) => {
+                return Err(HarnessError::new(
+                    HarnessErrorKind::Unavailable,
+                    format!("X API returned {status}, but {error}"),
+                ))
+            }
+            Err(_) => json!({}),
+        };
         if !status.is_success() {
             let detail = body
                 .get("detail")

@@ -170,7 +170,7 @@ pub(crate) async fn branch(
         .send()
         .await?
         .error_for_status()?;
-    let data: Value = response.json().await?;
+    let data: Value = crate::body::json(response).await?;
     let sha = data["commit"]["sha"].as_str().unwrap_or_default();
     let tree = data
         .pointer("/commit/commit/tree/sha")
@@ -334,10 +334,13 @@ pub async fn invoke(
         .await
         .map_err(|e| format!("GitHub request failed: {e}"))?;
     let status = response.status();
-    let body: Value = response
-        .json()
-        .await
-        .unwrap_or_else(|_| json!({ "message": "empty GitHub response" }));
+    let body: Value = match crate::body::json(response).await {
+        Ok(body) => body,
+        Err(error @ crate::body::BodyError::TooLarge) => {
+            return Err(format!("GitHub returned {status}, but {error}"))
+        }
+        Err(_) => json!({ "message": "empty GitHub response" }),
+    };
 
     if !status.is_success() {
         let message = body

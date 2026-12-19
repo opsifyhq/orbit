@@ -1,3 +1,4 @@
+mod body;
 mod broker;
 mod checks;
 mod claude_hook;

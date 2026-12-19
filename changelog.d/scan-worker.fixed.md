@@ -20,3 +20,6 @@
 - Agent memory is read and stored when the task or the run's summary contains a NUL
   character; the worker replaces it as in every other request, instead of the API
   refusing the request.
+- The worker reads GitHub, GitLab and X answers up to 8 MiB. A larger answer is
+  reported as too large instead of being read whole into memory or, when it could
+  not be parsed, passed on as an empty response.
