@@ -210,8 +210,19 @@ impl Store {
         team_id: Option<Uuid>,
     ) -> StoreResult<Vec<TaskFacts>> {
         let (privileged, user_id, team_ids, isolation) = binds(access);
+        // Only tasks with an attempt in the window can have started in it; for those,
+        // every attempt before `until` is read, so the first one and the attempts the
+        // caller may not see are known.
         let rows: Vec<AttemptRow> = sqlx::query_as(
-            "SELECT q.id AS item_id, q.owner_key,
+            "WITH recent AS (
+                 SELECT DISTINCT COALESCE(q.owner_key, 'item:' || q.id::text) AS task
+                 FROM team_runs r
+                 JOIN team_queue_items q ON q.id::text = r.input->>'queueItemId'
+                                         AND q.org_id = r.org_id
+                 WHERE r.org_id = $1 AND r.input ? 'queueItemId'
+                   AND r.created_at >= $8 AND r.created_at < $6
+             )
+             SELECT q.id AS item_id, q.owner_key,
                     t.definition->'workSource'->>'provider' AS provider,
                     r.id AS run_id, r.created_at AS started_at,
                     CASE WHEN r.finished_at < $6 THEN r.finished_at END AS finished_at,
@@ -230,6 +241,7 @@ impl Store {
              JOIN team_runs r ON r.input ? 'queueItemId'
                              AND r.input->>'queueItemId' = q.id::text AND r.org_id = q.org_id
              WHERE q.org_id = $1 AND r.created_at < $6
+               AND COALESCE(q.owner_key, 'item:' || q.id::text) IN (SELECT task FROM recent)
              ORDER BY r.created_at, r.id",
         )
         .bind(org_id)
@@ -239,6 +251,7 @@ impl Store {
         .bind(isolation)
         .bind(until)
         .bind(team_id)
+        .bind(from)
         .fetch_all(&self.pool)
         .await?;
 
@@ -382,16 +395,26 @@ impl Store {
 
         // A person's other actions: what the audit log holds for the task's items and
         // runs, and the recovery resolutions. Automatic retries and the cancellation of
-        // a start that failed are not audited as a person's.
+        // a start that failed are not audited as a person's. Nothing is said about an
+        // item or a run before it existed, so the audit log is read from the earliest
+        // of them.
         let actions: Vec<(Option<Uuid>, Option<Uuid>, DateTime<Utc>)> = sqlx::query_as(
-            "SELECT (a.metadata->>'itemId')::uuid, NULL::uuid, a.created_at FROM audit_logs a
-             WHERE a.org_id = $1 AND a.created_at < $4
+            "WITH since AS (
+                 SELECT LEAST(
+                     (SELECT min(created_at) FROM team_queue_items
+                      WHERE org_id = $1 AND id = ANY($3::text[]::uuid[])),
+                     (SELECT min(created_at) FROM team_runs
+                      WHERE org_id = $1 AND id = ANY($2))) AS at
+             )
+             SELECT (a.metadata->>'itemId')::uuid, NULL::uuid, a.created_at
+             FROM audit_logs a, since
+             WHERE a.org_id = $1 AND a.created_at < $4 AND a.created_at >= since.at
                AND a.actor_type IN ('user', 'api_token')
                AND a.action IN ('team_queue.retried', 'team_queue.requeued', 'team_queue.cancelled')
                AND a.metadata->>'itemId' = ANY($3::text[])
              UNION ALL
-             SELECT NULL, a.target_id, a.created_at FROM audit_logs a
-             WHERE a.org_id = $1 AND a.created_at < $4
+             SELECT NULL, a.target_id, a.created_at FROM audit_logs a, since
+             WHERE a.org_id = $1 AND a.created_at < $4 AND a.created_at >= since.at
                AND a.actor_type IN ('user', 'api_token')
                AND a.action IN ('team_run.cancelled', 'team_run.issue_sync_retried')
                AND a.target_id = ANY($2)

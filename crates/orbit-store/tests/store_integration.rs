@@ -11736,20 +11736,30 @@ async fn task_facts_follow_identity_visibility_and_the_window() {
     // and pruning has no organization: a prune test running now would delete them, so
     // they are written and read while none runs.
     let _unpruned = AUDIT_PRUNE_TESTS.lock().await;
-    for (actor, item_id, minute) in [
-        ("user", first, 35),
-        ("system", first, 36),
-        ("user", far, 37),
+    // The loose item was cancelled by a person before its attempt. It was queued
+    // before that (the other items keep the time they were made).
+    sqlx::query("UPDATE team_queue_items SET created_at = $2 WHERE id = $1")
+        .bind(loose)
+        .bind(at(10))
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (actor, action, item_id, minute) in [
+        ("user", "team_queue.retried", first, 35),
+        ("system", "team_queue.retried", first, 36),
+        ("user", "team_queue.retried", far, 37),
+        ("user", "team_queue.cancelled", loose, 15),
     ] {
         sqlx::query(
             "INSERT INTO audit_logs (org_id, actor_type, action, target_type, target_id, metadata, created_at)
-             VALUES ($1, $2, 'team_queue.retried', 'agent_team', $3, $4, $5)",
+             VALUES ($1, $2, $6, 'agent_team', $3, $4, $5)",
         )
         .bind(org)
         .bind(actor)
         .bind(open.id)
         .bind(json!({"itemId": item_id}))
         .bind(at(minute))
+        .bind(action)
         .execute(&pool)
         .await
         .unwrap();
@@ -11896,6 +11906,17 @@ async fn task_facts_follow_identity_visibility_and_the_window() {
     assert!(later.iter().all(|task| task.key != one));
     assert_eq!(measured(None, 20, until, None).await.len(), 1);
     assert_eq!(measured(None, 21, until, None).await.len(), 0);
+    // Only the tasks with an attempt in the window are read, and nothing about them
+    // changes. From minute 18 the loose item's task still counts the cancel at 15,
+    // before its attempt at 20. Through the closed team, the issue starts at minute
+    // 60, and the open team's attempt at 0 still marks it partial.
+    let from_18 = measured(None, 18, until, None).await;
+    assert_eq!(from_18.len(), 1);
+    assert_eq!(&from_18[0], by_hand);
+    assert_eq!(by_hand.interventions, 1);
+    let closed_from_50 = measured(None, 50, until, Some(closed.id)).await;
+    assert_eq!(closed_from_50, only_closed);
+    assert!(closed_from_50[0].partial);
     // A window that ends at minute 100 does not hold the end of the second attempt,
     // the reads of the code host or the verdict, which all came later.
     let early = measured(None, -1, at(100), None).await;
