@@ -1118,12 +1118,17 @@ pub async fn delete_profile(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Docker `--cpus` and `--memory` values for the bootstrap snippet. A stored limit that does
-/// not parse is a validation error naming the field: skipping it would print a command that
-/// starts a worker without that limit. The launcher refuses such a launch too.
-fn docker_limits(
-    resources: &serde_json::Value,
-) -> Result<(Option<String>, Option<String>), ApiError> {
+/// A profile's resources with defaults, and the Docker `--cpus` and `--memory` values.
+type DockerLimits = (
+    orbit_domain::WorkerResources,
+    Option<String>,
+    Option<String>,
+);
+
+/// [`DockerLimits`] for the bootstrap snippets. A stored limit that does not parse is a
+/// validation error naming the field: skipping it would print a command that starts a
+/// worker without that limit. The launcher refuses such a launch too.
+fn docker_limits(resources: &serde_json::Value) -> Result<DockerLimits, ApiError> {
     let resources = serde_json::from_value::<orbit_domain::WorkerResources>(resources.clone())
         .unwrap_or_default()
         .with_defaults();
@@ -1149,10 +1154,23 @@ fn docker_limits(
         bytes.map(|bytes| bytes.to_string())
     });
     if issues.is_empty() {
-        Ok((cpu, memory))
+        Ok((resources, cpu, memory))
     } else {
         Err(ApiError::validation(issues))
     }
+}
+
+/// The Compose `cpus` and `mem_limit` lines: Docker's values (`0.5`, bytes), not the
+/// Kubernetes quantities (`500m`, `256Mi`), which Compose does not read.
+fn compose_limits(cpu: Option<&str>, memory: Option<&str>) -> String {
+    let mut lines = String::new();
+    if let Some(cpu) = cpu {
+        lines.push_str(&format!("    cpus: {cpu}\n"));
+    }
+    if let Some(memory) = memory {
+        lines.push_str(&format!("    mem_limit: {memory}\n"));
+    }
+    lines
 }
 
 /// Generate Docker, Compose and Kubernetes snippets for starting a worker by hand.
@@ -1184,7 +1202,7 @@ pub async fn bootstrap(
         ));
     }
     // Before a token is issued: a stored limit Docker cannot read is an error.
-    let (docker_cpu, docker_memory) = docker_limits(&profile.resources)?;
+    let (resources, docker_cpu, docker_memory) = docker_limits(&profile.resources)?;
     let issued = issue_profile_token(&state, auth.org_id, &profile, false).await?;
     let name = profile_workload_name(&profile.harness_kind, profile.id);
     let image_tag = if profile.image_tag.trim().is_empty() {
@@ -1194,10 +1212,6 @@ pub async fn bootstrap(
     };
     let image = format!("{}:{}", profile.image, image_tag);
     let has_auth = profile.auth_secret_name.is_some();
-    let resources: orbit_domain::WorkerResources =
-        serde_json::from_value::<orbit_domain::WorkerResources>(profile.resources.clone())
-            .unwrap_or_default()
-            .with_defaults();
     let cpu_request = resources.requests.cpu.clone().unwrap_or_default();
     let memory_request = resources.requests.memory.clone().unwrap_or_default();
     let cpu_limit = resources.limits.cpu.clone().unwrap_or_default();
@@ -1243,7 +1257,7 @@ pub async fn bootstrap(
     let docker = docker_lines.join(" \\\n");
 
     let compose = format!(
-        "services:\n  {name}:\n    image: {image}\n    restart: unless-stopped\n    cpus: {cpu_limit}\n    mem_limit: {memory_limit}\n    extra_hosts:\n      - \"host.docker.internal:host-gateway\"\n    environment:\n      ORBIT_WORKER_PROFILE_ID: {id}\n      ORBIT_WORKER_TOKEN: {token}\n      ORBIT_WORKER_HARNESSES: {harness}\n      ORBIT_WORKER_TARGET: {target}\n      ORBIT_EXECUTION_DRIVER: {driver}\n      ORBIT_API_URL: http://host.docker.internal:8080\n{volumes}{command}",
+        "services:\n  {name}:\n    image: {image}\n    restart: unless-stopped\n{limits}    extra_hosts:\n      - \"host.docker.internal:host-gateway\"\n    environment:\n      ORBIT_WORKER_PROFILE_ID: {id}\n      ORBIT_WORKER_TOKEN: {token}\n      ORBIT_WORKER_HARNESSES: {harness}\n      ORBIT_WORKER_TARGET: {target}\n      ORBIT_EXECUTION_DRIVER: {driver}\n      ORBIT_API_URL: http://host.docker.internal:8080\n{volumes}{command}",
         name = name,
         image = image,
         id = profile.id,
@@ -1251,8 +1265,7 @@ pub async fn bootstrap(
         harness = profile.harness_kind,
         target = profile.target,
         driver = profile.execution_driver,
-        cpu_limit = cpu_limit,
-        memory_limit = memory_limit,
+        limits = compose_limits(docker_cpu.as_deref(), docker_memory.as_deref()),
         volumes = compose_volumes,
         command = compose_command
     );
@@ -1506,7 +1519,7 @@ mod profile_env_tests {
 
 #[cfg(test)]
 mod docker_limit_tests {
-    use super::docker_limits;
+    use super::{compose_limits, docker_limits};
     use serde_json::json;
 
     /// A stored limit Docker cannot read is an error naming the field, not a snippet
@@ -1515,6 +1528,7 @@ mod docker_limit_tests {
     fn limits_that_do_not_parse_are_an_error() {
         let limits = |cpu: &str, memory: &str| {
             docker_limits(&json!({ "limits": { "cpu": cpu, "memory": memory } }))
+                .map(|(_, cpu, memory)| (cpu, memory))
         };
         assert_eq!(
             limits("500m", "256Mi").unwrap(),
@@ -1527,5 +1541,19 @@ mod docker_limit_tests {
             let error = format!("{:?}", limits(cpu, memory).unwrap_err());
             assert!(error.contains(field), "{error}");
         }
+    }
+
+    /// The Compose snippet gets the values Docker reads, as the `docker run` command does;
+    /// the Kubernetes quantities stay for the Kubernetes snippet.
+    #[test]
+    fn the_compose_snippet_uses_docker_values() {
+        let (resources, cpu, memory) =
+            docker_limits(&json!({ "limits": { "cpu": "500m", "memory": "256Mi" } })).unwrap();
+        assert_eq!(resources.limits.cpu.as_deref(), Some("500m"));
+        assert_eq!(
+            compose_limits(cpu.as_deref(), memory.as_deref()),
+            "    cpus: 0.5\n    mem_limit: 268435456\n"
+        );
+        assert_eq!(compose_limits(None, None), "");
     }
 }

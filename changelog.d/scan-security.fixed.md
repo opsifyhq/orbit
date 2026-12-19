@@ -30,3 +30,6 @@
 - The Exchange connector looks up configured folder ids in `allowedFolders` with
   GetFolder as it does well-known names, and compares the ids EWS returns. A message was
   refused when EWS reported its folder in another id form than the one configured.
+- The worker bootstrap's Compose snippet sets `cpus` and `mem_limit` in the form Docker
+  reads (`0.5`, bytes), as the `docker run` command already did. It used to print the
+  Kubernetes quantities (`500m`, `256Mi`), which Compose refuses.
