@@ -5040,7 +5040,8 @@ mod tests {
         /// `head.repo.full_name` GitHub reports for the created pull request.
         head_repository: std::sync::Mutex<String>,
         git_requests: std::sync::atomic::AtomicUsize,
-        /// Branches the REST API reports, by name: their commit. Others are not found.
+        /// Branches the REST API reports, by name: their commit. A request for another
+        /// is counted and refused, as any other request the stand-in does not serve.
         branches: std::sync::Mutex<std::collections::HashMap<String, String>>,
     }
 
@@ -5097,7 +5098,11 @@ mod tests {
                             Some(sha) => Json(json!({"name": name, "commit": {"sha": sha,
                                 "commit": {"tree": {"sha": "c".repeat(40)}}}}))
                             .into_response(),
-                            None => StatusCode::NOT_FOUND.into_response(),
+                            None => {
+                                api.git_requests
+                                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                StatusCode::FORBIDDEN.into_response()
+                            }
                         }
                     },
                 ),
@@ -5538,10 +5543,11 @@ mod tests {
         }
     }
 
-    /// The same for a GitLab merge request that names no target branch.
+    /// The same for a GitLab merge request that names no target branch, for the run's
+    /// checkout or naming its project.
     #[tokio::test]
     async fn a_merge_request_without_a_target_targets_the_remotes_default_branch() {
-        for level in [3, 4] {
+        for (level, named) in [(3, false), (4, false), (3, true), (4, true)] {
             let (handle, api, gitlab, root) = start_gitlab_broker_at(None, level).await;
             let checkout = root.path().join("checkout");
             let base = gitlab.head("main").unwrap();
@@ -5564,22 +5570,21 @@ mod tests {
                 assert!(output.status.success(), "git {args:?}");
             }
             default_branch_trunk(&checkout, &base);
-            let created = broker_call(
-                &handle,
-                "gitlab_merge_requests_create",
-                json!({"sourceBranch": "orbit/12", "title": "Fix the intro"}),
-            )
-            .await;
+            let mut merge = json!({"sourceBranch": "orbit/12", "title": "Fix the intro"});
+            if named {
+                merge["project"] = json!(GITLAB_PROJECT);
+            }
+            let created = broker_call(&handle, "gitlab_merge_requests_create", merge).await;
             assert_eq!(created["isError"], false, "level {level}: {created}");
             assert_eq!(
                 gitlab.merge_requests.lock().unwrap()[0]["target_branch"],
                 "trunk",
-                "level {level}"
+                "level {level}, project named: {named}"
             );
             assert_eq!(
                 api.receipts.lock().unwrap()[0]["base"],
                 "trunk",
-                "level {level}"
+                "level {level}, project named: {named}"
             );
             let approvals = api.approvals.lock().unwrap();
             assert_eq!(approvals.len(), usize::from(level == 3), "level {level}");
