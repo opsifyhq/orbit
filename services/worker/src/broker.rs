@@ -490,7 +490,7 @@ fn kubernetes_tool_specs(
                 .get(capability)
                 .copied()
                 .unwrap_or(CapabilityEffect::Read);
-            let input_schema = match capability.as_str() {
+            let mut input_schema = match capability.as_str() {
                 "namespaces.list" => json!({ "type": "object", "properties": {} }),
                 "workloads.inventory" | "deployments.inventory" => json!({"type":"object","properties":{"namespace":{"type":"string"},"artifactName":{"type":"string"},"compareWith":{"type":"string","format":"uuid"}},"additionalProperties":false}),
                 "pods.list" => json!({
@@ -575,6 +575,25 @@ fn kubernetes_tool_specs(
                 }),
                 _ => json!({ "type": "object" }),
             };
+            // The connector pages every list: at most 500 items per call, and the token
+            // for the next page in `metadata.continue`.
+            if capability.ends_with(".list") {
+                if let Some(properties) = input_schema
+                    .get_mut("properties")
+                    .and_then(Value::as_object_mut)
+                {
+                    properties.insert(
+                        "limit".into(),
+                        json!({ "type": "integer", "minimum": 1, "maximum": 500,
+                            "description": "Page size: the most items to return (default 500)." }),
+                    );
+                    properties.insert(
+                        "continue".into(),
+                        json!({ "type": "string",
+                            "description": "The continue token returned by the previous page (metadata.continue), to read the next page." }),
+                    );
+                }
+            }
             let description = match capability.as_str() {
                 "pods.revision_signals" => "Check pod UID, revision and container identity around a signal-only log read.",
                 "pods.log_signals" => "Read container signal categories and coverage without raw log text.",
@@ -3309,6 +3328,48 @@ mod tests {
         assert_eq!(tools[0].name, "github_issues_list");
         assert_eq!(tools[1].name, "github_issues_comment");
         assert_eq!(tools[1].effect, CapabilityEffect::Write);
+    }
+
+    /// The Kubernetes connector pages its lists (500 items unless `limit` asks for
+    /// fewer); the list tools say so, so an agent can ask for the next page.
+    #[test]
+    fn kubernetes_list_tools_take_a_page_size_and_a_continue_token() {
+        let lists = [
+            "namespaces.list",
+            "pods.list",
+            "deployments.list",
+            "statefulsets.list",
+            "configmaps.list",
+            "roles.list",
+            "rolebindings.list",
+            "secrets.list",
+            "events.list",
+        ];
+        let capabilities: Vec<String> = lists
+            .iter()
+            .chain(&["pods.get"])
+            .map(|c| c.to_string())
+            .collect();
+        let tools = kubernetes_tool_specs(&capabilities, &Default::default());
+        for tool in &tools {
+            let properties = &tool.input_schema["properties"];
+            if tool.capability.ends_with(".list") {
+                assert_eq!(
+                    (
+                        &properties["limit"]["type"],
+                        &properties["limit"]["minimum"],
+                        &properties["limit"]["maximum"]
+                    ),
+                    (&json!("integer"), &json!(1), &json!(500)),
+                    "{}",
+                    tool.name
+                );
+                assert_eq!(properties["continue"]["type"], "string", "{}", tool.name);
+            } else {
+                assert!(properties.get("limit").is_none() && properties.get("continue").is_none());
+            }
+        }
+        assert_eq!(tools.len(), lists.len() + 1);
     }
 
     #[test]
