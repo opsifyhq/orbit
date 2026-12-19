@@ -538,8 +538,9 @@ platform:
   # where they came from stays. 0 keeps the content as long as the run.
   artifactRetentionDays: "0"
 
-# Optional Vault wiring (secret retrieval is Phase 2; values are injected as env so
-# Vault Agent / CSI can be used without chart changes).
+# ORBIT does not read Vault. `enabled` sets VAULT_ADDR to `addr` on the API container for
+# a sidecar or tool that expects it; `existingSecret` names a Secret the launcher admission
+# policy keeps out of worker pods, like the platform Secret.
 vault:
   enabled: false
   addr: ""

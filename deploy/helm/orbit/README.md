@@ -177,7 +177,10 @@ Checklist:
   The database Secret can be an operator-managed one (see below), so the password does
   not have to appear in values.
 - `ingress.tls.enabled=true` with a certificate Secret.
-- `nodeSelector` / `tolerations` / `affinity` for your node pools.
+- Node placement (`nodeSelector`, `tolerations`, `affinity`, `topologySpreadConstraints`)
+  only with `launcher.enabled=false` and fixed workers: launched Jobs cannot inherit it,
+  so the chart refuses any placement setting while the launcher is enabled (as in the
+  production example). See [PLACEMENT.md](PLACEMENT.md).
 
 ## Upgrade and uninstall
 
@@ -298,7 +301,6 @@ single executions). The settings below only apply to fixed Deployments.
 | `worker.concurrency` | `4` | concurrent executions per worker |
 | `worker.harnesses` | `mock` | comma-separated harness kinds |
 | `worker.pollIntervalMs` | `500` | |
-| `worker.schedulerEnabled` | `true` | not read by current workers; schedules run in the API, which claims each fire atomically |
 | `worker.workspace.sizeLimit` | `1Gi` | |
 | `opencodeWorker.enabled` | `false` | fixed OpenCode CLI worker |
 | `opencodeWorker.token` | `""` | required when enabled |
@@ -362,7 +364,7 @@ Mount at `/etc/orbit-license.jwt`; the API hot-reloads it (~60s) and exposes the
 | `secrets.create` / `secrets.existingSecret` | `true` / `""` | bring your own Secret in production |
 | `secrets.masterKey` | dev key | base64 32-byte AES key; replace for real deployments |
 | `secrets.oidcClientSecret` | `""` | confidential clients only when the chart creates the Secret |
-| `vault.enabled` / `.addr` / `.existingSecret` | `false` / `""` / `""` | optional Vault wiring |
+| `vault.enabled` / `.addr` / `.existingSecret` | `false` / `""` / `""` | ORBIT does not read Vault. `enabled` sets `VAULT_ADDR` to `addr` on the API container for a sidecar or tool that expects it; `existingSecret` is kept out of launched worker pods by the launcher admission policy |
 
 With `secrets.existingSecret`, the API reads the optional `oidc-client-secret` key from
 that Secret in OIDC mode (no inline `secrets.oidcClientSecret` needed). Fixed workers
@@ -393,7 +395,7 @@ applied on the next API start.
 | `podAnnotations` | `{}` | |
 | `extraEnv` | `[]` | extra env for backend workloads |
 | `podSecurityContext` / `containerSecurityContext` | non-root, read-only root | |
-| `nodeSelector` / `tolerations` / `affinity` | `{}` / `[]` / `{}` | |
+| `nodeSelector` / `tolerations` / `affinity` / `topologySpreadConstraints` | `{}` / `[]` / `{}` / `[]` | every Deployment, bundled storage included; refused while `launcher.enabled=true` ([PLACEMENT.md](PLACEMENT.md)) |
 | `terminationGracePeriodSeconds` | `30` | |
 | `nameOverride` / `fullnameOverride` | `""` | |
 
