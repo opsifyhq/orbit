@@ -1912,7 +1912,8 @@ async fn release_failed_claim(
     message: &str,
 ) {
     if let Some(run) = run {
-        // A workflow run may have started several steps; stop them all.
+        // Every execution of the run, of a pipeline or of a workflow: queued ones are
+        // cancelled outright, started ones are asked to stop.
         match state
             .store
             .request_team_run_cancel(run.org_id, run.id)
@@ -1921,20 +1922,6 @@ async fn release_failed_claim(
             Ok(cancelled) => crate::team_runs::announce_cancel(state, run.org_id, &cancelled).await,
             Err(error) => {
                 tracing::warn!(%error, run_id = %run.id, "failed to cancel executions of aborted team run")
-            }
-        }
-        let key = format!("team:{}:0", run.id);
-        if let Ok(Some(execution)) = state
-            .store
-            .get_execution_by_idempotency_key(run.org_id, &key)
-            .await
-        {
-            if let Err(error) = state
-                .store
-                .request_execution_cancel(run.org_id, execution.id)
-                .await
-            {
-                tracing::warn!(%error, execution_id = %execution.id, "failed to cancel execution of aborted team run");
             }
         }
         if let Err(error) = state
