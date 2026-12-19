@@ -7156,175 +7156,6 @@ async fn agent_with_autonomy(app: &TestApp, name: &str, autonomy: Value) -> Uuid
     id
 }
 
-/// A user with a custom role that can create teams (settings:write) and read agents, but
-/// manages no agent.
-async fn team_author_without_manage(app: &TestApp) -> String {
-    let role = format!("TeamAuthor-{}", Uuid::now_v7());
-    app.store
-        .create_custom_role(
-            app.org_id,
-            &role,
-            &["agents:read".into(), "settings:write".into()],
-        )
-        .await
-        .unwrap();
-    let user = app
-        .store
-        .ensure_user(
-            app.org_id,
-            &format!("team-author-{}@test.local", Uuid::now_v7()),
-            "Team Author",
-            UserRole::Viewer,
-        )
-        .await
-        .unwrap();
-    app.store
-        .set_user_role_name(app.org_id, user.id, &role)
-        .await
-        .unwrap();
-    token_for(&app.store, app.org_id, user.id, "team-author").await
-}
-
-async fn first_step_input(app: &TestApp, team_id: &str) -> Value {
-    let (status, detail) = send(
-        &app.router,
-        post(
-            &format!("/api/v1/agent-teams/{team_id}/runs"),
-            json!({ "task": "autonomy run" }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{detail}");
-    let execution_id = detail["steps"][0]["executionId"].as_str().unwrap();
-    let (status, execution) = send(
-        &app.router,
-        get(&format!("/api/v1/executions/{execution_id}")),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{execution}");
-    execution
-}
-
-fn definition_at_level(name: &str, level: u8) -> Value {
-    let mut body = definition();
-    body["metadata"]["name"] = json!(name);
-    body["spec"]["autonomy"] = json!({ "level": level });
-    body
-}
-
-/// Claim a fresh execution of `agent` requested by `requested_by` and fetch its worker
-/// context with a worker token.
-async fn worker_context_for(
-    app: &TestApp,
-    agent: &orbit_store::Agent,
-    version: &orbit_store::AgentVersion,
-    requested_by: Uuid,
-    input: Value,
-) -> (StatusCode, Value) {
-    let issued = orbit_security::issue_worker_token();
-    let worker = format!("ctx-worker-{}", Uuid::now_v7());
-    let token = app
-        .store
-        .create_worker_token(
-            app.org_id,
-            None,
-            &worker,
-            &issued.prefix,
-            &issued.hash,
-            &["mock".to_string()],
-        )
-        .await
-        .unwrap();
-    let execution = app
-        .store
-        .create_execution(orbit_store::executions::NewExecution {
-            org_id: app.org_id,
-            agent_id: agent.id,
-            agent_version_id: version.id,
-            agent_name: &agent.name,
-            harness_kind: orbit_domain::HarnessKind::Mock,
-            trigger_source: orbit_domain::TriggerSource::Manual,
-            placement: "auto",
-            trigger_id: None,
-            input,
-            session_ref: None,
-            skills: &[],
-            timeout_seconds: 30,
-            requested_by: Some(requested_by),
-            idempotency_key: None,
-            team_run_id: None,
-            team_step_index: None,
-        })
-        .await
-        .unwrap();
-    app.store
-        .claim_execution(execution.id, &worker)
-        .await
-        .unwrap()
-        .expect("queued");
-    app.store
-        .bind_execution_worker_token(execution.id, token.id)
-        .await
-        .unwrap();
-    send(
-        &app.router,
-        worker_request(
-            "GET",
-            &format!("/api/v1/worker/executions/{}/context", execution.id),
-            &issued.token,
-            None,
-        ),
-    )
-    .await
-}
-
-async fn seed_overview_agent(
-    app: &TestApp,
-    owner_id: Uuid,
-    name: &str,
-    team_id: Option<Uuid>,
-    visibility: &str,
-    updated_seconds_ahead: i32,
-) -> Uuid {
-    let mut def: orbit_domain::AgentDefinition =
-        serde_json::from_value(definition()).expect("definition");
-    def.metadata.name = name.into();
-    let (agent, _) = app
-        .store
-        .create_agent(app.org_id, Some(owner_id), &def)
-        .await
-        .unwrap();
-    app.store
-        .set_resource_visibility(app.org_id, "agents", agent.id, visibility, team_id)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE agents SET updated_at = now() + ($2 * interval '1 second') WHERE id = $1")
-        .bind(agent.id)
-        .bind(updated_seconds_ahead)
-        .execute(app.store.pool())
-        .await
-        .unwrap();
-    agent.id
-}
-
-fn delete_req(path: &str) -> Request<Body> {
-    Request::builder()
-        .method("DELETE")
-        .uri(path)
-        .body(Body::empty())
-        .unwrap()
-}
-
-fn used_by(body: &Value) -> Vec<String> {
-    body["error"]["details"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|detail| detail["path"] == "usedBy")
-        .filter_map(|detail| detail["message"].as_str().map(str::to_owned))
-        .collect()
-}
-
 /// A rotated credential is written under a new reference and swapped in only when the
 /// update succeeds. A refused update (here a name conflict) keeps the old key working
 /// and leaves no orphaned secret behind.
@@ -7742,4 +7573,173 @@ async fn rotating_a_credential_keeps_the_mappings_that_alias_it() {
     assert_eq!(value(new_provider_ref).await.as_deref(), Some("sk-rotated"));
     assert_eq!(value(old_connection_ref).await, None);
     assert_eq!(value(old_provider_ref).await, None);
+}
+
+/// A user with a custom role that can create teams (settings:write) and read agents, but
+/// manages no agent.
+async fn team_author_without_manage(app: &TestApp) -> String {
+    let role = format!("TeamAuthor-{}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["agents:read".into(), "settings:write".into()],
+        )
+        .await
+        .unwrap();
+    let user = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("team-author-{}@test.local", Uuid::now_v7()),
+            "Team Author",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, user.id, &role)
+        .await
+        .unwrap();
+    token_for(&app.store, app.org_id, user.id, "team-author").await
+}
+
+async fn first_step_input(app: &TestApp, team_id: &str) -> Value {
+    let (status, detail) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team_id}/runs"),
+            json!({ "task": "autonomy run" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{detail}");
+    let execution_id = detail["steps"][0]["executionId"].as_str().unwrap();
+    let (status, execution) = send(
+        &app.router,
+        get(&format!("/api/v1/executions/{execution_id}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{execution}");
+    execution
+}
+
+fn definition_at_level(name: &str, level: u8) -> Value {
+    let mut body = definition();
+    body["metadata"]["name"] = json!(name);
+    body["spec"]["autonomy"] = json!({ "level": level });
+    body
+}
+
+/// Claim a fresh execution of `agent` requested by `requested_by` and fetch its worker
+/// context with a worker token.
+async fn worker_context_for(
+    app: &TestApp,
+    agent: &orbit_store::Agent,
+    version: &orbit_store::AgentVersion,
+    requested_by: Uuid,
+    input: Value,
+) -> (StatusCode, Value) {
+    let issued = orbit_security::issue_worker_token();
+    let worker = format!("ctx-worker-{}", Uuid::now_v7());
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            None,
+            &worker,
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let execution = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input,
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: Some(requested_by),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    app.store
+        .claim_execution(execution.id, &worker)
+        .await
+        .unwrap()
+        .expect("queued");
+    app.store
+        .bind_execution_worker_token(execution.id, token.id)
+        .await
+        .unwrap();
+    send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{}/context", execution.id),
+            &issued.token,
+            None,
+        ),
+    )
+    .await
+}
+
+async fn seed_overview_agent(
+    app: &TestApp,
+    owner_id: Uuid,
+    name: &str,
+    team_id: Option<Uuid>,
+    visibility: &str,
+    updated_seconds_ahead: i32,
+) -> Uuid {
+    let mut def: orbit_domain::AgentDefinition =
+        serde_json::from_value(definition()).expect("definition");
+    def.metadata.name = name.into();
+    let (agent, _) = app
+        .store
+        .create_agent(app.org_id, Some(owner_id), &def)
+        .await
+        .unwrap();
+    app.store
+        .set_resource_visibility(app.org_id, "agents", agent.id, visibility, team_id)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET updated_at = now() + ($2 * interval '1 second') WHERE id = $1")
+        .bind(agent.id)
+        .bind(updated_seconds_ahead)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    agent.id
+}
+
+fn delete_req(path: &str) -> Request<Body> {
+    Request::builder()
+        .method("DELETE")
+        .uri(path)
+        .body(Body::empty())
+        .unwrap()
+}
+
+fn used_by(body: &Value) -> Vec<String> {
+    body["error"]["details"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|detail| detail["path"] == "usedBy")
+        .filter_map(|detail| detail["message"].as_str().map(str::to_owned))
+        .collect()
 }
