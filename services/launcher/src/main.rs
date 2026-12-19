@@ -780,6 +780,8 @@ fn kubernetes_tools(image: &str, tools: &[String]) -> (Value, Value, Value) {
 
 async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Result<LaunchStatus> {
     let tools_image = tools_for_launch(state, request)?;
+    // Before anything is removed or started: a limit that does not parse fails the launch.
+    let limit_args = docker_limit_args(&worker_resources(&request.resources))?;
     let name = pod_name(request.launch_id);
     let _ = Command::new(&state.docker)
         .args(["rm", "-f", &name])
@@ -815,25 +817,7 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
             .status()
             .await;
     }
-    let resources = worker_resources(&request.resources);
-    if let Some(cpu) = resources
-        .limits
-        .cpu
-        .as_deref()
-        .and_then(orbit_domain::parse_cpu_millis)
-    {
-        args.push("--cpus".into());
-        args.push(format!("{}", cpu as f64 / 1000.0));
-    }
-    if let Some(memory) = resources
-        .limits
-        .memory
-        .as_deref()
-        .and_then(orbit_domain::parse_memory_bytes)
-    {
-        args.push("--memory".into());
-        args.push(memory.to_string());
-    }
+    args.extend(limit_args);
     let secret_env = docker_secret_env(request, &state.outbound_env)?;
     // Secret values travel in a 0600 env-file that is removed right after `docker run`
     // returns, never in argv (visible in `ps`) and never in the launcher's own logs.
@@ -993,6 +977,33 @@ fn worker_resources(value: &Value) -> orbit_domain::WorkerResources {
     serde_json::from_value::<orbit_domain::WorkerResources>(value.clone())
         .unwrap_or_default()
         .with_defaults()
+}
+
+/// `--cpus` and `--memory` for the profile's limits. A stored limit that does not parse
+/// fails the launch and names the field: skipping it would start a container without that
+/// limit. Values saved by an older release, or that a stricter quantity grammar no longer
+/// reads, are refused here until the profile is saved again.
+fn docker_limit_args(resources: &orbit_domain::WorkerResources) -> anyhow::Result<Vec<String>> {
+    let mut args = Vec::new();
+    if let Some(cpu) = resources.limits.cpu.as_deref() {
+        let millis = orbit_domain::parse_cpu_millis(cpu).ok_or_else(|| {
+            anyhow::anyhow!(
+                "worker profile resources.limits.cpu '{cpu}' is not a CPU quantity such as 500m or 1; save the profile with a valid value"
+            )
+        })?;
+        args.push("--cpus".into());
+        args.push(format!("{}", millis as f64 / 1000.0));
+    }
+    if let Some(memory) = resources.limits.memory.as_deref() {
+        let bytes = orbit_domain::parse_memory_bytes(memory).ok_or_else(|| {
+            anyhow::anyhow!(
+                "worker profile resources.limits.memory '{memory}' is not a memory quantity such as 256Mi or 1Gi; save the profile with a valid value"
+            )
+        })?;
+        args.push("--memory".into());
+        args.push(bytes.to_string());
+    }
+    Ok(args)
 }
 
 fn kubernetes_resources(resources: &orbit_domain::WorkerResources) -> Option<Value> {
@@ -1827,6 +1838,34 @@ mod credential_tests {
             let secret = docker_secret_env(&request(empty, None), &[]).unwrap();
             assert_eq!(secret.len(), 1, "only the worker token");
         }
+    }
+
+    /// A stored CPU or memory limit Docker cannot read fails the launch, naming the field,
+    /// instead of starting a container without that limit.
+    #[test]
+    fn docker_limits_that_do_not_parse_fail_the_launch() {
+        let resources = |cpu: &str, memory: &str| {
+            worker_resources(&json!({ "limits": { "cpu": cpu, "memory": memory } }))
+        };
+        assert_eq!(
+            docker_limit_args(&resources("500m", "256Mi")).unwrap(),
+            ["--cpus", "0.5", "--memory", "268435456"]
+        );
+        for (cpu, memory, field) in [
+            ("lots", "256Mi", "resources.limits.cpu"),
+            ("0", "256Mi", "resources.limits.cpu"),
+            ("500m", "12Q", "resources.limits.memory"),
+        ] {
+            let error = docker_limit_args(&resources(cpu, memory))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(field), "{error}");
+        }
+        // No stored limits: the defaults apply.
+        assert_eq!(
+            docker_limit_args(&worker_resources(&Value::Null)).unwrap(),
+            ["--cpus", "1", "--memory", "1073741824"]
+        );
     }
 
     /// Debug output of a launch request names the profile env variables and shows that a

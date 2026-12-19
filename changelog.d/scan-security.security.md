@@ -37,3 +37,8 @@
   and is not yet bound to a folder.
 - Debug output of a newly issued API or worker token, and of a launcher request, no longer
   prints the token or the worker-profile env values.
+- A Docker worker launch fails, naming `resources.limits.cpu` or `resources.limits.memory`,
+  when the profile's stored limit does not parse, and the bootstrap snippet returns a
+  validation error for it. Both used to leave out `--cpus` or `--memory`, so the worker
+  ran without that limit. **Upgrade:** a profile with such a stored limit fails to launch
+  on Docker until it is saved with a valid quantity.

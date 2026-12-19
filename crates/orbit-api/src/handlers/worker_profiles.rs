@@ -1117,6 +1117,43 @@ pub async fn delete_profile(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Docker `--cpus` and `--memory` values for the bootstrap snippet. A stored limit that does
+/// not parse is a validation error naming the field: skipping it would print a command that
+/// starts a worker without that limit. The launcher refuses such a launch too.
+fn docker_limits(
+    resources: &serde_json::Value,
+) -> Result<(Option<String>, Option<String>), ApiError> {
+    let resources = serde_json::from_value::<orbit_domain::WorkerResources>(resources.clone())
+        .unwrap_or_default()
+        .with_defaults();
+    let mut issues = Vec::new();
+    let cpu = resources.limits.cpu.as_deref().and_then(|cpu| {
+        let millis = orbit_domain::parse_cpu_millis(cpu);
+        if millis.is_none() {
+            issues.push(ValidationIssue::new(
+                "resources.limits.cpu",
+                "is not a CPU quantity such as 500m or 1; save the profile with a valid value",
+            ));
+        }
+        millis.map(|millis| format!("{}", millis as f64 / 1000.0))
+    });
+    let memory = resources.limits.memory.as_deref().and_then(|memory| {
+        let bytes = orbit_domain::parse_memory_bytes(memory);
+        if bytes.is_none() {
+            issues.push(ValidationIssue::new(
+                "resources.limits.memory",
+                "is not a memory quantity such as 256Mi or 1Gi; save the profile with a valid value",
+            ));
+        }
+        bytes.map(|bytes| bytes.to_string())
+    });
+    if issues.is_empty() {
+        Ok((cpu, memory))
+    } else {
+        Err(ApiError::validation(issues))
+    }
+}
+
 /// Generate Docker, Compose and Kubernetes snippets for starting a worker by hand.
 ///
 /// Each call issues one new worker token for the profile and leaves the existing ones
@@ -1145,6 +1182,8 @@ pub async fn bootstrap(
             "enable the worker profile before generating bootstrap output",
         ));
     }
+    // Before a token is issued: a stored limit Docker cannot read is an error.
+    let (docker_cpu, docker_memory) = docker_limits(&profile.resources)?;
     let issued = issue_profile_token(&state, auth.org_id, &profile, false).await?;
     let name = profile_workload_name(&profile.harness_kind, profile.id);
     let image_tag = if profile.image_tag.trim().is_empty() {
@@ -1162,18 +1201,6 @@ pub async fn bootstrap(
     let memory_request = resources.requests.memory.clone().unwrap_or_default();
     let cpu_limit = resources.limits.cpu.clone().unwrap_or_default();
     let memory_limit = resources.limits.memory.clone().unwrap_or_default();
-    let docker_cpu = resources
-        .limits
-        .cpu
-        .as_deref()
-        .and_then(orbit_domain::parse_cpu_millis)
-        .map(|millis| format!("{}", millis as f64 / 1000.0));
-    let docker_memory = resources
-        .limits
-        .memory
-        .as_deref()
-        .and_then(orbit_domain::parse_memory_bytes)
-        .map(|bytes| bytes.to_string());
 
     let mut docker_lines = vec![
         format!("docker run --rm --name {name}"),
@@ -1463,5 +1490,31 @@ mod profile_env_tests {
         assert!(!rendered.contains("8080917"), "{rendered}");
         let fixed = merge_profile_env(Some(&stored), &json!({ "PORT": "8080", "OK": null }));
         assert_eq!(fixed.unwrap(), json!({ "PORT": "8080", "OK": "x" }));
+    }
+}
+
+#[cfg(test)]
+mod docker_limit_tests {
+    use super::docker_limits;
+    use serde_json::json;
+
+    /// A stored limit Docker cannot read is an error naming the field, not a snippet
+    /// without `--cpus` or `--memory`.
+    #[test]
+    fn limits_that_do_not_parse_are_an_error() {
+        let limits = |cpu: &str, memory: &str| {
+            docker_limits(&json!({ "limits": { "cpu": cpu, "memory": memory } }))
+        };
+        assert_eq!(
+            limits("500m", "256Mi").unwrap(),
+            (Some("0.5".into()), Some("268435456".into()))
+        );
+        for (cpu, memory, field) in [
+            ("lots", "256Mi", "resources.limits.cpu"),
+            ("500m", "12Q", "resources.limits.memory"),
+        ] {
+            let error = format!("{:?}", limits(cpu, memory).unwrap_err());
+            assert!(error.contains(field), "{error}");
+        }
     }
 }
