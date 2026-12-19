@@ -699,6 +699,17 @@ async fn translate(
                         .await,
                 );
             }
+            // Team skills are slugs the team's runs use, checked when the team is saved.
+            for (index, skill) in spec.skills.iter().enumerate() {
+                resolver
+                    .resolve(
+                        Ref::Skill,
+                        skill,
+                        &format!("spec.skills[{index}]"),
+                        &mut found.unresolved,
+                    )
+                    .await;
+            }
             let work_source = match spec.work_source.clone() {
                 Some(mut value) => {
                     resolve_connection_field(

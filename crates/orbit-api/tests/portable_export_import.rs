@@ -796,6 +796,33 @@ async fn unresolved_references_are_reported_and_nothing_is_written() {
         .is_none());
 }
 
+/// A team's skills are references like an agent's: a dry run reports one that neither
+/// the installation nor the bundle provides, instead of the apply failing on it.
+#[tokio::test]
+async fn a_teams_missing_skill_is_an_unresolved_reference() {
+    let Some(env) = env().await else { return };
+    let org = owner_org(&env, "team-skill").await;
+    let team = "apiVersion: orbit.io/v1\nkind: AgentTeam\nmetadata:\n  name: Skilled team\nspec:\n  mode: pipeline\n  instructions: go\n  skills: [ghost-team-skill]\n  steps:\n    - agent: Missing agent\n";
+    let dry = call(&env, import_request(&org, "?dryRun=true", team, "t.yaml")).await;
+    assert_eq!(dry.status, StatusCode::OK, "{}", dry.text);
+    let report = dry.json();
+    let refs: Vec<(String, String)> = report["items"][0]["unresolvedReferences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["kind"].as_str().unwrap().to_string(),
+                r["reference"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        refs.contains(&("skill".to_string(), "ghost-team-skill".to_string())),
+        "{refs:?}"
+    );
+}
+
 #[tokio::test]
 async fn portable_import_rejects_unsupported_output_cap() {
     let Some(env) = env().await else { return };
