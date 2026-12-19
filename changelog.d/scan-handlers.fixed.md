@@ -36,3 +36,5 @@
 - A JSON request without a JSON content type answers 415 with the code
   `unsupported_media_type` (it said `bad_request`), and other rejected bodies keep the
   code of their status.
+- A skill PATCH applies the name rule of create: a blank name or one longer than the
+  limit is a 422 instead of being stored.

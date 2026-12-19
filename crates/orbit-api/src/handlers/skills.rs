@@ -140,6 +140,18 @@ pub async fn update_skill(
         existing.owner_team_id,
         &existing.visibility,
     )?;
+    // The name rule of create: one left blank or over the limit used to be stored.
+    if let Some(name) = body.name.as_deref().map(str::trim) {
+        if name.is_empty() || name.chars().count() > orbit_domain::MAX_NAME_CHARS {
+            return Err(ApiError::validation(vec![ValidationIssue::new(
+                "name",
+                format!(
+                    "name must be 1..={} characters",
+                    orbit_domain::MAX_NAME_CHARS
+                ),
+            )]));
+        }
+    }
     if let Some(content) = &body.content {
         if content.trim().is_empty() {
             return Err(ApiError::validation(vec![ValidationIssue::new(

@@ -7545,3 +7545,47 @@ async fn exchange_and_s3_endpoints_follow_the_connection_url_rules() {
         assert_eq!(status, StatusCode::OK, "{slug}: {body}");
     }
 }
+
+/// A skill PATCH applies the name rule of create: a blank name or one longer than the
+/// limit is refused, not stored.
+#[tokio::test]
+async fn skill_updates_apply_the_name_rule_of_create() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let slug = format!("named-{}", Uuid::now_v7().simple());
+    let (status, skill) = send(
+        &app.router,
+        post(
+            "/api/v1/skills",
+            json!({ "name": "Named skill", "slug": slug, "content": "named", "files": {} }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{skill}");
+    let path = format!("/api/v1/skills/{}", skill["id"].as_str().unwrap());
+    for name in [
+        String::new(),
+        "   ".to_string(),
+        "x".repeat(orbit_domain::MAX_NAME_CHARS + 1),
+    ] {
+        let (status, body) = send(&app.router, patch_json(&path, json!({ "name": name }))).await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        );
+        assert_eq!(body["error"]["details"][0]["path"], "name", "{body}");
+    }
+    let (status, stored) = send(&app.router, get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["name"], "Named skill");
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, json!({ "name": "  Renamed skill  " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Renamed skill");
+}
