@@ -304,13 +304,12 @@ impl KubernetesClientConfig {
     /// connection Test button; RBAC errors surface as a readable message. The test checks
     /// the credential itself, so it does not apply the connection's tool allowlists.
     pub async fn test_connection(&self) -> Result<Value, String> {
-        let response = self.get("/api/v1/namespaces", &[]).await?;
+        let response = self
+            .get("/api/v1/namespaces", &[("limit", LIST_LIMIT.to_string())])
+            .await?;
         let status = response.status();
-        let data: Value = response
-            .json()
-            .await
-            .map_err(|error| format!("invalid Kubernetes response: {error}"))?;
         if !status.is_success() {
+            let data = error_body(response).await;
             // A kubeconfig is often scoped to one namespace and cannot list namespaces.
             // Fall back to a bounded pod list in an allowed namespace so the connection
             // can still be validated without cluster-wide RBAC.
@@ -337,7 +336,7 @@ impl KubernetesClientConfig {
                             ),
                         }));
                     }
-                    let probe_body: Value = probe.json().await.unwrap_or(Value::Null);
+                    let probe_body = error_body(probe).await;
                     return Err(format!(
                         "Kubernetes namespace listing returned {status}; the probe of namespace {namespace} failed: {}",
                         error_message(probe_status, &probe_body)
@@ -346,6 +345,7 @@ impl KubernetesClientConfig {
             }
             return Err(error_message(status, &data));
         }
+        let data = success_body(response).await?;
         let names: Vec<&str> = data
             .get("items")
             .and_then(Value::as_array)
@@ -393,11 +393,16 @@ impl KubernetesClientConfig {
                  config.allowedResources (an empty list denies every tool)"
             ));
         }
+        let paging = if capability.ends_with(".list") {
+            list_paging(args)?
+        } else {
+            Vec::new()
+        };
         let response = match capability {
-            "namespaces.list" => self.get("/api/v1/namespaces", &[]).await?,
+            "namespaces.list" => self.get("/api/v1/namespaces", &paging).await?,
             "pods.list" => {
                 let namespace = self.namespace(args)?;
-                let mut query = Vec::new();
+                let mut query = paging.clone();
                 for (arg, param) in [
                     ("labelSelector", "labelSelector"),
                     ("fieldSelector", "fieldSelector"),
@@ -457,8 +462,7 @@ impl KubernetesClientConfig {
                     .await?;
                 let status = response.status();
                 if !status.is_success() {
-                    let body = response.json::<Value>().await.unwrap_or(Value::Null);
-                    return Err(error_message(status, &body));
+                    return Err(error_message(status, &error_body(response).await));
                 }
                 let (text, truncated) = read_tail(response, self.max_log_bytes).await?;
                 return Ok(
@@ -469,7 +473,7 @@ impl KubernetesClientConfig {
                 let namespace = self.namespace(args)?;
                 self.get(
                     &format!("/apis/apps/v1/namespaces/{namespace}/deployments"),
-                    &[],
+                    &paging,
                 )
                 .await?
             }
@@ -509,7 +513,7 @@ impl KubernetesClientConfig {
                 let namespace = self.namespace(args)?;
                 self.get(
                     &format!("/apis/apps/v1/namespaces/{namespace}/statefulsets"),
-                    &[],
+                    &paging,
                 )
                 .await?
             }
@@ -524,8 +528,11 @@ impl KubernetesClientConfig {
             }
             "configmaps.list" => {
                 let namespace = self.namespace(args)?;
-                self.get(&format!("/api/v1/namespaces/{namespace}/configmaps"), &[])
-                    .await?
+                self.get(
+                    &format!("/api/v1/namespaces/{namespace}/configmaps"),
+                    &paging,
+                )
+                .await?
             }
             "configmaps.get" => {
                 let namespace = self.namespace(args)?;
@@ -540,7 +547,7 @@ impl KubernetesClientConfig {
                 let namespace = self.namespace(args)?;
                 self.get(
                     &format!("/apis/rbac.authorization.k8s.io/v1/namespaces/{namespace}/roles"),
-                    &[],
+                    &paging,
                 )
                 .await?
             }
@@ -561,7 +568,7 @@ impl KubernetesClientConfig {
                     &format!(
                         "/apis/rbac.authorization.k8s.io/v1/namespaces/{namespace}/rolebindings"
                     ),
-                    &[],
+                    &paging,
                 )
                 .await?
             }
@@ -578,7 +585,7 @@ impl KubernetesClientConfig {
             }
             "secrets.list" => {
                 let namespace = self.namespace(args)?;
-                self.get(&format!("/api/v1/namespaces/{namespace}/secrets"), &[])
+                self.get(&format!("/api/v1/namespaces/{namespace}/secrets"), &paging)
                     .await?
             }
             "secrets.get" => {
@@ -610,8 +617,7 @@ impl KubernetesClientConfig {
                     .await?;
                 let status = response.status();
                 if !status.is_success() {
-                    let body = response.json::<Value>().await.unwrap_or(Value::Null);
-                    return Err(error_message(status, &body));
+                    return Err(error_message(status, &error_body(response).await));
                 }
                 // The API server answers with the deleted Pod, environment values included;
                 // the agent only needs to know the delete was accepted (#391).
@@ -619,7 +625,7 @@ impl KubernetesClientConfig {
             }
             "events.list" => {
                 let namespace = self.namespace(args)?;
-                let mut query = Vec::new();
+                let mut query = paging.clone();
                 if let Some(value) = args.get("fieldSelector").and_then(Value::as_str) {
                     query.push(("fieldSelector", value.to_string()));
                 }
@@ -629,13 +635,10 @@ impl KubernetesClientConfig {
             _ => unreachable!(),
         };
         let status = response.status();
-        let mut data: Value = response
-            .json()
-            .await
-            .map_err(|error| format!("invalid Kubernetes response: {error}"))?;
         if !status.is_success() {
-            return Err(error_message(status, &data));
+            return Err(error_message(status, &error_body(response).await));
         }
+        let mut data = success_body(response).await?;
         match capability {
             "namespaces.list" => {
                 if !self.all_namespaces() {
@@ -664,6 +667,12 @@ impl KubernetesClientConfig {
         Ok(data)
     }
 }
+
+/// Most items a list tool asks for in one request; `continue` reads the next page.
+const LIST_LIMIT: u64 = 500;
+
+/// Largest API server answer read into memory for a tool or the connection test.
+const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Placeholder for values removed from tool output.
 const REDACTED: &str = "[redacted]";
@@ -851,6 +860,71 @@ fn error_message(status: reqwest::StatusCode, body: &Value) -> String {
     ) {
         (Some("Status"), Some(message)) => format!("Kubernetes returned {status}: {message}"),
         _ => format!("{status} from the API server, which is not a Kubernetes API response"),
+    }
+}
+
+/// `limit` and `continue` for a list tool: at most [`LIST_LIMIT`] items per request
+/// (fewer when `limit` asks), and the `continue` token of the page before, which the API
+/// server returns in `metadata.continue`.
+fn list_paging(args: &Value) -> Result<Vec<(&'static str, String)>, String> {
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => LIST_LIMIT,
+        Some(value) => value
+            .as_u64()
+            .filter(|limit| (1..=LIST_LIMIT).contains(limit))
+            .ok_or_else(|| format!("limit must be a number from 1 to {LIST_LIMIT}"))?,
+    };
+    let mut query = vec![("limit", limit.to_string())];
+    match args.get("continue") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(token)) if token.is_empty() => {}
+        Some(Value::String(token))
+            if token.len() <= 4096 && !token.chars().any(char::is_control) =>
+        {
+            query.push(("continue", token.clone()));
+        }
+        Some(_) => return Err("continue must be the token from metadata.continue".into()),
+    }
+    Ok(query)
+}
+
+/// The body of a response, at most `max_bytes` of it; `true` when there was more.
+async fn read_bounded(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), String> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("could not read the Kubernetes response: {error}"))?
+    {
+        if body.len() + chunk.len() > max_bytes {
+            return Ok((body, true));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok((body, false))
+}
+
+/// The JSON of a successful answer, read up to [`MAX_RESPONSE_BYTES`].
+async fn success_body(response: reqwest::Response) -> Result<Value, String> {
+    let (body, truncated) = read_bounded(response, MAX_RESPONSE_BYTES).await?;
+    if truncated {
+        return Err(format!(
+            "the Kubernetes response is larger than {} MiB; narrow it with a selector or a smaller limit",
+            MAX_RESPONSE_BYTES / (1024 * 1024)
+        ));
+    }
+    serde_json::from_slice(&body).map_err(|error| format!("invalid Kubernetes response: {error}"))
+}
+
+/// The body of a failed answer for [`error_message`]: JSON when it is JSON, else null, so
+/// the message falls back to the status code.
+async fn error_body(response: reqwest::Response) -> Value {
+    match read_bounded(response, 64 * 1024).await {
+        Ok((body, false)) => serde_json::from_slice(&body).unwrap_or(Value::Null),
+        _ => Value::Null,
     }
 }
 
@@ -1310,7 +1384,11 @@ users:
                     let line = head.lines().next().unwrap_or_default().to_string();
                     let (status, payload) = respond(&line);
                     recorded.lock().unwrap().push((line, body));
-                    let payload = payload.to_string();
+                    // A JSON string is sent as it is: a body that is not JSON.
+                    let payload = match payload {
+                        Value::String(raw) => raw,
+                        other => other.to_string(),
+                    };
                     let response = format!(
                         "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
                         payload.len()
@@ -1400,7 +1478,7 @@ users:
     async fn new_resources_use_their_api_paths_and_secret_lists_hide_data() {
         let (server, client) = MockApiServer::start(
             |line| {
-                if line.starts_with("GET /api/v1/namespaces/payments/secrets ") {
+                if line.starts_with("GET /api/v1/namespaces/payments/secrets?") {
                     (
                         200,
                         json!({
@@ -1441,7 +1519,7 @@ users:
         for (capability, expected) in [
             (
                 "statefulsets.list",
-                "GET /apis/apps/v1/namespaces/payments/statefulsets HTTP/1.1",
+                "GET /apis/apps/v1/namespaces/payments/statefulsets?limit=500 HTTP/1.1",
             ),
             (
                 "statefulsets.get",
@@ -1449,7 +1527,7 @@ users:
             ),
             (
                 "configmaps.list",
-                "GET /api/v1/namespaces/payments/configmaps HTTP/1.1",
+                "GET /api/v1/namespaces/payments/configmaps?limit=500 HTTP/1.1",
             ),
             (
                 "configmaps.get",
@@ -1457,7 +1535,7 @@ users:
             ),
             (
                 "roles.list",
-                "GET /apis/rbac.authorization.k8s.io/v1/namespaces/payments/roles HTTP/1.1",
+                "GET /apis/rbac.authorization.k8s.io/v1/namespaces/payments/roles?limit=500 HTTP/1.1",
             ),
             (
                 "roles.get",
@@ -1465,7 +1543,7 @@ users:
             ),
             (
                 "rolebindings.list",
-                "GET /apis/rbac.authorization.k8s.io/v1/namespaces/payments/rolebindings HTTP/1.1",
+                "GET /apis/rbac.authorization.k8s.io/v1/namespaces/payments/rolebindings?limit=500 HTTP/1.1",
             ),
             (
                 "rolebindings.get",
@@ -1491,7 +1569,7 @@ users:
             .unwrap();
         assert_eq!(
             server.requests().last().unwrap().0,
-            "GET /api/v1/namespaces/payments/secrets HTTP/1.1"
+            "GET /api/v1/namespaces/payments/secrets?limit=500 HTTP/1.1"
         );
         assert!(!listed.to_string().contains("aHVudGVyMg=="), "{listed}");
         assert_eq!(
@@ -1512,6 +1590,89 @@ users:
             "GET /api/v1/namespaces/payments/secrets/app HTTP/1.1"
         );
         assert_eq!(one["data"]["password"], "aHVudGVyMg==");
+    }
+
+    /// A list asks for at most 500 items (or fewer when asked) and passes a continue token
+    /// on; the token of a longer list comes back in `metadata.continue`.
+    #[tokio::test]
+    async fn lists_are_paged() {
+        let (server, client) = MockApiServer::start(
+            |_| {
+                (
+                    200,
+                    json!({ "kind": "PodList", "metadata": { "continue": "next-page" }, "items": [] }),
+                )
+            },
+            json!({ "namespaces": ["payments"], "allowedResources": ["pods", "events"] }),
+        )
+        .await;
+        let first = client
+            .invoke("pods.list", &json!({ "namespace": "payments" }))
+            .await
+            .unwrap();
+        assert_eq!(first["metadata"]["continue"], "next-page");
+        assert_eq!(
+            server.requests()[0].0,
+            "GET /api/v1/namespaces/payments/pods?limit=500 HTTP/1.1"
+        );
+        client
+            .invoke(
+                "events.list",
+                &json!({ "namespace": "payments", "limit": 20, "continue": "next-page" }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            server.requests()[1].0,
+            "GET /api/v1/namespaces/payments/events?limit=20&continue=next-page HTTP/1.1"
+        );
+        for args in [
+            json!({ "namespace": "payments", "limit": 0 }),
+            json!({ "namespace": "payments", "continue": 7 }),
+            json!({ "namespace": "payments", "continue": "a\nb" }),
+        ] {
+            assert!(client.invoke("pods.list", &args).await.is_err(), "{args}");
+        }
+    }
+
+    /// The status is checked before the body is parsed: an error page that is not JSON is
+    /// reported by its status, for a tool and for the connection test.
+    #[tokio::test]
+    async fn an_error_page_that_is_not_json_reports_its_status() {
+        let (_server, client) = MockApiServer::start(
+            |_| (502, Value::String("<html>Bad gateway</html>".into())),
+            json!({ "namespaces": ["payments"], "allowedResources": ["pods"] }),
+        )
+        .await;
+        let error = client
+            .invoke("pods.list", &json!({ "namespace": "payments" }))
+            .await
+            .unwrap_err();
+        assert!(error.contains("502"), "{error}");
+        assert!(!error.contains("Bad gateway"), "{error}");
+        let error = client.test_connection().await.unwrap_err();
+        assert!(error.contains("502"), "{error}");
+    }
+
+    /// An answer over the byte cap is refused with a hint to narrow the query, not held
+    /// in memory whole.
+    #[tokio::test]
+    async fn an_oversized_answer_is_refused() {
+        let (_server, client) = MockApiServer::start(
+            |_| {
+                (
+                    200,
+                    json!({ "kind": "PodList", "items": [], "pad": "x".repeat(MAX_RESPONSE_BYTES) }),
+                )
+            },
+            json!({ "namespaces": ["payments"], "allowedResources": ["pods"] }),
+        )
+        .await;
+        let error = client
+            .invoke("pods.list", &json!({ "namespace": "payments" }))
+            .await
+            .unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
     }
 
     #[tokio::test]
