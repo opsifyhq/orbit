@@ -699,6 +699,11 @@ async fn translate(
                         .await,
                 );
             }
+            if let Some(harness) = &spec.harness {
+                if let Err(issue) = crate::preflight::parse_harness_issue("spec.harness", harness) {
+                    found.issues.push(issue);
+                }
+            }
             // Team skills are slugs the team's runs use, checked when the team is saved.
             for (index, skill) in spec.skills.iter().enumerate() {
                 resolver

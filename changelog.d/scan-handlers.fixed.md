@@ -3,3 +3,6 @@
   on it when applied.
 - Saving an SMTP output with a new password, or switching an output to SMTP, no longer
   fails with "smtpCredential: unknown field".
+- A team's harness, and the harness given when starting a team run, are checked when
+  given: an unknown or unavailable harness is a validation error instead of a run that
+  is stored and then fails. A portable import's dry run reports an unknown team harness.

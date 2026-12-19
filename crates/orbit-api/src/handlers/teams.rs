@@ -726,6 +726,13 @@ async fn validate_team_request(
             ));
         }
     }
+    // The team's harness is parsed when its steps start; an unknown one is refused here
+    // instead of being stored.
+    if let Some(harness) = &body.harness {
+        if let Err(issue) = crate::preflight::parse_harness_issue("harness", harness) {
+            issues.push(issue);
+        }
+    }
     validate_native_primary(
         state,
         auth.org_id,
@@ -1681,6 +1688,17 @@ pub async fn create_run(
         }
     }
     validate_requested_repositories(&definition, &body.payload)?;
+    // The run's harness is parsed when its steps start, after the run is stored and
+    // audited. An unknown or unavailable one is refused before, as for an execution.
+    if let Some(harness) = body
+        .harness
+        .as_deref()
+        .or(body.harness_override.as_deref())
+        .or(definition.harness.as_deref())
+    {
+        let kind = crate::preflight::parse_harness("harness", harness)?;
+        crate::preflight::require_harness_available(&state, auth.org_id, kind).await?;
+    }
     let requested_task = body.task.trim();
     let configured_instructions = definition.instructions.trim();
     if requested_task.is_empty() && configured_instructions.is_empty() {

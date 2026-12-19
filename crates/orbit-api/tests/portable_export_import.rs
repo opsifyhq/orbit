@@ -797,9 +797,10 @@ async fn unresolved_references_are_reported_and_nothing_is_written() {
 }
 
 /// A team's skills are references like an agent's: a dry run reports one that neither
-/// the installation nor the bundle provides, instead of the apply failing on it.
+/// the installation nor the bundle provides, and an unknown team harness, instead of
+/// the apply failing on them.
 #[tokio::test]
-async fn a_teams_missing_skill_is_an_unresolved_reference() {
+async fn a_teams_missing_skill_and_unknown_harness_are_reported_by_a_dry_run() {
     let Some(env) = env().await else { return };
     let org = owner_org(&env, "team-skill").await;
     let team = "apiVersion: orbit.io/v1\nkind: AgentTeam\nmetadata:\n  name: Skilled team\nspec:\n  mode: pipeline\n  instructions: go\n  skills: [ghost-team-skill]\n  steps:\n    - agent: Missing agent\n";
@@ -820,6 +821,23 @@ async fn a_teams_missing_skill_is_an_unresolved_reference() {
     assert!(
         refs.contains(&("skill".to_string(), "ghost-team-skill".to_string())),
         "{refs:?}"
+    );
+
+    // An unknown team harness is reported by the dry run too.
+    let odd = team.replace(
+        "  mode: pipeline",
+        "  mode: pipeline\n  harness: no-such-harness",
+    );
+    let dry = call(&env, import_request(&org, "?dryRun=true", &odd, "t.yaml")).await;
+    assert_eq!(dry.status, StatusCode::OK, "{}", dry.text);
+    let issues = dry.json()["items"][0]["issues"].clone();
+    assert!(
+        issues
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["path"] == "spec.harness"),
+        "{issues}"
     );
 }
 

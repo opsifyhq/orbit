@@ -39,6 +39,56 @@ async fn team_validation_points_at_the_right_field() {
     assert_eq!(body["error"]["details"][0]["path"], "steps[1].agentId");
 }
 
+/// A team's harness, and a run's, is checked when it is given: an unknown harness is a
+/// validation error on save and on start, not a run that is stored and then fails.
+#[tokio::test]
+async fn team_and_run_harness_names_are_validated_when_given() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Odd harness", "mode": "pipeline", "harness": "no-such-harness",
+                    "steps": [{ "agentId": app.agent_id }] }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(body["error"]["details"][0]["path"], "harness", "{body}");
+
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    for field in ["harness", "harnessOverride"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{team_id}/runs"),
+                json!({ "task": "go", field: "no-such-harness" }),
+            ),
+        )
+        .await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        );
+        assert_eq!(body["error"]["details"][0]["path"], "harness", "{body}");
+    }
+    let (runs, _, _) = app
+        .store
+        .list_team_runs(app.org_id, None, Some(team_id), None, None, 10, None)
+        .await
+        .unwrap();
+    assert!(runs.is_empty(), "{runs:?}");
+}
+
 #[tokio::test]
 async fn a2a_publishes_and_runs_team_tasks() {
     let Some(app) = test_app(true).await else {
