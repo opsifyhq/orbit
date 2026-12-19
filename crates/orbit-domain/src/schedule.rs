@@ -177,7 +177,12 @@ mod tests {
 
     #[test]
     fn validation_requires_five_fields() {
-        for cron in ["* * * * * *", "0 0 9 * * *", "0 0 9 * * * 2027", "*/10 * * * * *"] {
+        for cron in [
+            "* * * * * *",
+            "0 0 9 * * *",
+            "0 0 9 * * * 2027",
+            "*/10 * * * * *",
+        ] {
             assert_eq!(
                 validate_schedule(cron, None),
                 Err(vec![ScheduleError::InvalidCron]),
@@ -187,7 +192,13 @@ mod tests {
             // A stored one stays readable.
             assert!(stored_schedule_issues(cron, None, "").is_empty(), "{cron}");
         }
-        for cron in ["0 9 * * *", "*/5 * * * *", "0 9 * * MON-FRI", "@daily", "@hourly"] {
+        for cron in [
+            "0 9 * * *",
+            "*/5 * * * *",
+            "0 9 * * MON-FRI",
+            "@daily",
+            "@hourly",
+        ] {
             assert_eq!(validate_schedule(cron, None), Ok(()), "{cron}");
         }
         assert_eq!(stored_schedule_issues("nope", None, "x.").len(), 1);
@@ -206,7 +217,10 @@ mod tests {
         let daily = next_occurrence("30 0 9 * * *", None, utc_hms(8, 0, 0));
         assert_eq!(daily, Ok(Some(utc_hms(9, 0, 30))));
         let again = next_occurrence("30 0 9 * * *", None, utc_hms(9, 0, 30));
-        assert_eq!(again, Ok(Some(utc(2026, 7, 16, 9) + chrono::Duration::seconds(30))));
+        assert_eq!(
+            again,
+            Ok(Some(utc(2026, 7, 16, 9) + chrono::Duration::seconds(30)))
+        );
         // The year field still applies.
         let yearly = next_occurrence("0 0 9 * * * 2027", None, utc_hms(8, 0, 0));
         assert_eq!(yearly, Ok(Some(utc(2027, 1, 1, 9))));

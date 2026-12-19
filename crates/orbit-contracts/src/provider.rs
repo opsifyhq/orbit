@@ -462,7 +462,9 @@ mod tests {
             "model": "qwen",
             "headers": { "X-Custom": "sk-live-value" }
         });
-        assert!(!validate_provider_config(ProviderKind::OpenAiCompatible, &secret_value).is_valid());
+        assert!(
+            !validate_provider_config(ProviderKind::OpenAiCompatible, &secret_value).is_valid()
+        );
         let plain = serde_json::json!({
             "baseUrl": "https://gateway.example.com/v1",
             "model": "qwen",

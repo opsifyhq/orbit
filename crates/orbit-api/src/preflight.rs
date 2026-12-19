@@ -269,9 +269,12 @@ pub(crate) fn require_supported_model(
     if spec.model.management != orbit_domain::ModelManagement::Platform {
         return Ok(());
     }
-    let supported = registry
-        .get(harness)
-        .is_none_or(|adapter| adapter.descriptor().capabilities.supports_platform_providers);
+    let supported = registry.get(harness).is_none_or(|adapter| {
+        adapter
+            .descriptor()
+            .capabilities
+            .supports_platform_providers
+    });
     if supported {
         return Ok(());
     }
@@ -557,9 +560,7 @@ pub async fn evaluate_background(input: &BackgroundPreflight<'_>) -> BackgroundV
     if let Err(error) = require_supported_limits(input.spec) {
         return BackgroundVerdict::Denied(error);
     }
-    if let Err(error) =
-        require_supported_model(&input.state.registry, input.harness, input.spec)
-    {
+    if let Err(error) = require_supported_model(&input.state.registry, input.harness, input.spec) {
         return BackgroundVerdict::Denied(error);
     }
     let access = match background_access(input.state, input.org_id, input.owners).await {

@@ -250,7 +250,9 @@ mod tests {
             assert_eq!(parse_cpu_millis(zero), None, "{zero}");
             assert_eq!(parse_memory_bytes(zero), None, "{zero}");
         }
-        for bad in ["", ".", "-1", "1.2.3", "1e", "1KiB", "inf", "NaN", "1 Gi", "0x10", "1_000"] {
+        for bad in [
+            "", ".", "-1", "1.2.3", "1e", "1KiB", "inf", "NaN", "1 Gi", "0x10", "1_000",
+        ] {
             assert_eq!(parse_cpu_millis(bad), None, "{bad}");
             assert_eq!(parse_memory_bytes(bad), None, "{bad}");
         }

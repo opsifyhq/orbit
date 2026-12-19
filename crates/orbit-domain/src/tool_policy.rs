@@ -291,7 +291,10 @@ pub fn validate_tool_policy(rule: &ToolPolicyRule) -> Vec<String> {
         ("matcher.capability", rule.matcher.capability.as_deref()),
         ("matcher.connection", rule.matcher.connection.as_deref()),
         ("matcher.pathGlob", rule.matcher.path_glob.as_deref()),
-        ("matcher.commandRegex", rule.matcher.command_regex.as_deref()),
+        (
+            "matcher.commandRegex",
+            rule.matcher.command_regex.as_deref(),
+        ),
     ] {
         if let Some(value) = value {
             if value.trim().is_empty() {
@@ -882,9 +885,7 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("comandRegex"), "{error}");
         assert!(ToolPolicyMatcher::from_value_strict(&serde_json::json!("Bash")).is_err());
-        assert!(
-            ToolPolicyMatcher::from_value_strict(&serde_json::json!({ "tool": 1 })).is_err()
-        );
+        assert!(ToolPolicyMatcher::from_value_strict(&serde_json::json!({ "tool": 1 })).is_err());
 
         // The lenient impl, which stored rows use, still drops the key.
         let lenient: ToolPolicyMatcher =
@@ -914,7 +915,12 @@ mod tests {
             command_regex: Some("r".into()),
         };
         let value = serde_json::to_value(&full).unwrap();
-        let mut keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         let mut fields = ToolPolicyMatcher::FIELDS.to_vec();
         keys.sort_unstable();
         fields.sort_unstable();
@@ -1002,12 +1008,18 @@ mod tests {
         let allow = path_rule(ToolPolicyAction::Allow, "/work/**");
         assert!(matches(
             &allow,
-            &call("Edit", serde_json::json!({ "paths": ["/work/a", "/work/b"] }))
+            &call(
+                "Edit",
+                serde_json::json!({ "paths": ["/work/a", "/work/b"] })
+            )
         ));
         // One path outside the glob must not ride along with one inside.
         assert!(!matches(
             &allow,
-            &call("Edit", serde_json::json!({ "paths": ["/work/a", "/etc/passwd"] }))
+            &call(
+                "Edit",
+                serde_json::json!({ "paths": ["/work/a", "/etc/passwd"] })
+            )
         ));
         assert!(!matches(
             &allow,
@@ -1019,13 +1031,19 @@ mod tests {
         // A working directory outside the glob counts as a path too.
         assert!(!matches(
             &allow,
-            &call("Read", serde_json::json!({ "path": "/work/a", "cwd": "/tmp" }))
+            &call(
+                "Read",
+                serde_json::json!({ "path": "/work/a", "cwd": "/tmp" })
+            )
         ));
         // Deny still matches when any path is inside.
         let deny = path_rule(ToolPolicyAction::Deny, "/etc/**");
         assert!(matches(
             &deny,
-            &call("Edit", serde_json::json!({ "paths": ["/work/a", "/etc/passwd"] }))
+            &call(
+                "Edit",
+                serde_json::json!({ "paths": ["/work/a", "/etc/passwd"] })
+            )
         ));
     }
 

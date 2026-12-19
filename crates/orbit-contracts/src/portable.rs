@@ -915,9 +915,15 @@ mod tests {
 
     #[test]
     fn derived_skill_slugs_are_valid_slugs() {
-        let long = format!("---\nname: {}\n---\nbody\n", "Very long skill name ".repeat(5));
+        let long = format!(
+            "---\nname: {}\n---\nbody\n",
+            "Very long skill name ".repeat(5)
+        );
         let parsed = parse_upload(&long, "SKILL.md").unwrap();
-        let slug = parsed.documents[0].spec["slug"].as_str().unwrap().to_string();
+        let slug = parsed.documents[0].spec["slug"]
+            .as_str()
+            .unwrap()
+            .to_string();
         assert!(orbit_domain::is_valid_slug(&slug), "{slug}");
         assert_eq!(slugify("  Docs -- Writer!  "), "docs-writer");
         // No letters or digits: empty, so callers can refuse it or pick their own name.

@@ -796,8 +796,14 @@ spec:
         };
         spec.model.provider = Some("é".repeat(121));
         let paths: Vec<String> = spec.validate().issues.into_iter().map(|i| i.path).collect();
-        assert!(paths.contains(&"spec.triggers[0].task".to_string()), "{paths:?}");
-        assert!(paths.contains(&"spec.model.provider".to_string()), "{paths:?}");
+        assert!(
+            paths.contains(&"spec.triggers[0].task".to_string()),
+            "{paths:?}"
+        );
+        assert!(
+            paths.contains(&"spec.model.provider".to_string()),
+            "{paths:?}"
+        );
     }
 
     #[test]
