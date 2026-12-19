@@ -474,24 +474,30 @@ impl ExchangeClient {
         }
     }
 
-    /// The allowed folders as EWS ids. Well-known names (`inbox`, ...) are resolved with
-    /// one GetFolder per client; a well-known folder the mailbox lacks is left out.
+    /// The allowed folders as EWS ids, resolved once per client. Each well-known name
+    /// (`inbox`, ...) is looked up with its own GetFolder, so a folder the mailbox or the
+    /// server version lacks is left out without failing the others. A transport error is
+    /// returned and the lookup is tried again on the next call.
     async fn allowed_folder_ids(&self) -> Result<&Vec<String>, ExchangeError> {
         self.folder_ids
             .get_or_try_init(|| async {
-                let allowed = self.allowed_folders();
-                let (names, mut ids): (Vec<String>, Vec<String>) = allowed
+                let (names, mut ids): (Vec<String>, Vec<String>) = self
+                    .allowed_folders()
                     .into_iter()
                     .partition(|folder| DISTINGUISHED_FOLDERS.contains(&folder.as_str()));
-                if !names.is_empty() {
-                    let xml = self.call(&get_folder_body(&names)).await?;
+                let mut last_error = None;
+                for name in &names {
+                    let xml = self.call(&get_folder_body(name)).await?;
                     let resolved = parse_folder_ids(&xml);
                     if resolved.is_empty() {
-                        return Err(ExchangeError::Ews(parse_ews_error(&xml).unwrap_or_else(
-                            || "EWS did not resolve the allowed folders".into(),
-                        )));
+                        last_error = parse_ews_error(&xml);
                     }
                     ids.extend(resolved);
+                }
+                if ids.is_empty() {
+                    return Err(ExchangeError::Ews(last_error.unwrap_or_else(|| {
+                        "EWS did not resolve any allowed folder".into()
+                    })));
                 }
                 Ok(ids)
             })
@@ -1080,11 +1086,11 @@ fn item_parent_body(item_id: &str) -> String {
     )
 }
 
-/// GetFolder for the ids of well-known folders, one response message per name.
-fn get_folder_body(names: &[String]) -> String {
-    let ids: String = names.iter().map(|name| folder_id_xml(name)).collect();
+/// GetFolder for the id of one well-known folder.
+fn get_folder_body(name: &str) -> String {
     format!(
-        r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds>{ids}</m:FolderIds></m:GetFolder>"#
+        r#"<m:GetFolder><m:FolderShape><t:BaseShape>IdOnly</t:BaseShape></m:FolderShape><m:FolderIds>{}</m:FolderIds></m:GetFolder>"#,
+        folder_id_xml(name)
     )
 }
 
@@ -1749,7 +1755,8 @@ mod tests {
                         "FOLDER-INBOX"
                     };
                     let body = match op {
-                        "GetFolder" => r#"<m:GetFolderResponse><m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Folders><t:Folder><t:FolderId Id="FOLDER-INBOX" ChangeKey="k"/></t:Folder></m:Folders></m:GetFolderResponseMessage><m:GetFolderResponseMessage ResponseClass="Error"><m:MessageText>The specified folder could not be found in the store.</m:MessageText><m:ResponseCode>ErrorFolderNotFound</m:ResponseCode></m:GetFolderResponseMessage></m:ResponseMessages></m:GetFolderResponse>"#.to_string(),
+                        "GetFolder" if text.contains(r#"Id="inbox""#) => r#"<m:GetFolderResponse><m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Folders><t:Folder><t:FolderId Id="FOLDER-INBOX" ChangeKey="k"/></t:Folder></m:Folders></m:GetFolderResponseMessage></m:ResponseMessages></m:GetFolderResponse>"#.to_string(),
+                        "GetFolder" => r#"<m:GetFolderResponse><m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Error"><m:MessageText>The specified folder could not be found in the store.</m:MessageText><m:ResponseCode>ErrorFolderNotFound</m:ResponseCode></m:GetFolderResponseMessage></m:ResponseMessages></m:GetFolderResponse>"#.to_string(),
                         "GetItem" => format!(r#"<m:GetItemResponse><m:ResponseMessages><m:GetItemResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode><m:Items><t:Message><t:ItemId Id="ITEM" ChangeKey="c"/><t:ParentFolderId Id="{parent}" ChangeKey="p"/><t:Subject>Hello</t:Subject><t:Body BodyType="Text">Text</t:Body></t:Message></m:Items></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse>"#),
                         _ => format!(r#"<m:{op}Response><m:ResponseMessages><m:{op}ResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode></m:{op}ResponseMessage></m:ResponseMessages></m:{op}Response>"#),
                     };
@@ -1769,7 +1776,8 @@ mod tests {
 
     /// Reading, marking and moving act only on messages in an allowed folder: an item id
     /// from elsewhere in the mailbox is refused before anything changes. Well-known
-    /// folder names are resolved to ids once per client.
+    /// folder names are resolved to ids once per client, and a missing one (archive here)
+    /// does not stop the others.
     #[tokio::test]
     async fn item_tools_act_only_on_messages_in_allowed_folders() {
         let (port, seen) = fake_ews().await;
@@ -1814,9 +1822,10 @@ mod tests {
             .await
             .unwrap();
         let seen = seen.lock().unwrap().clone();
+        // One lookup per well-known name, once per client.
         assert_eq!(
             seen.iter().filter(|op| *op == "GetFolder").count(),
-            1,
+            2,
             "{seen:?}"
         );
         assert_eq!(
