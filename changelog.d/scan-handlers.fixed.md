@@ -38,3 +38,6 @@
   code of their status.
 - A skill PATCH applies the name rule of create: a blank name or one longer than the
   limit is a 422 instead of being stored.
+- Rotating a connection's or provider's credential points environment mappings and
+  worker profile mappings that alias its secret at the new one, instead of leaving
+  them on a deleted secret that fails their runs.

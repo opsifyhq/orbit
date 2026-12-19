@@ -7589,3 +7589,157 @@ async fn skill_updates_apply_the_name_rule_of_create() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["name"], "Renamed skill");
 }
+
+/// Rotating a connection's or provider's credential writes a new secret and removes the
+/// old one. Environment mappings and worker profile mappings that alias the old secret
+/// follow it to the new one instead of failing with "its secret no longer exists".
+#[tokio::test]
+async fn rotating_a_credential_keeps_the_mappings_that_alias_it() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let (status, connection) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            json!({
+                "connectorSlug": "telegram",
+                "name": format!("aliased-bot-{suffix}"),
+                "credential": "123456:first",
+                "scopes": ["messages.list"],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{connection}");
+    let connection_id = Uuid::parse_str(connection["id"].as_str().unwrap()).unwrap();
+    let (status, provider) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            json!({
+                "name": format!("aliased-gateway-{suffix}"),
+                "kind": "openai_compatible",
+                "config": { "baseUrl": "http://localhost:9999/v1", "model": "qwen" },
+                "credential": "sk-first",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{provider}");
+    let provider_id = Uuid::parse_str(provider["id"].as_str().unwrap()).unwrap();
+    let old_connection_ref = app
+        .store
+        .get_connection(app.org_id, connection_id)
+        .await
+        .unwrap()
+        .credential_ref
+        .unwrap();
+    let old_provider_ref = app
+        .store
+        .get_provider(app.org_id, provider_id)
+        .await
+        .unwrap()
+        .secret_ref
+        .unwrap();
+
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({
+                "name": format!("aliases-{suffix}"),
+                "mappings": [
+                    { "envVar": "BOT_TOKEN", "secretRef": old_connection_ref },
+                    { "envVar": "API_KEY", "secretKey": old_provider_ref },
+                ],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    let mapping_id = Uuid::parse_str(mapping["id"].as_str().unwrap()).unwrap();
+    let (status, profile) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({
+                "name": format!("aliasing-worker-{suffix}"),
+                "harnessKind": "mock",
+                "envMappings": [{ "envVar": "BOT_TOKEN", "secretRef": old_connection_ref }],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{profile}");
+    let profile_id = Uuid::parse_str(profile["id"].as_str().unwrap()).unwrap();
+
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/connections/{connection_id}"),
+            json!({ "credential": "123456:rotated" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/providers/{provider_id}"),
+            json!({ "credential": "sk-rotated" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let new_connection_ref = app
+        .store
+        .get_connection(app.org_id, connection_id)
+        .await
+        .unwrap()
+        .credential_ref
+        .unwrap();
+    let new_provider_ref = app
+        .store
+        .get_provider(app.org_id, provider_id)
+        .await
+        .unwrap()
+        .secret_ref
+        .unwrap();
+    assert_ne!(new_connection_ref, old_connection_ref);
+    assert_ne!(new_provider_ref, old_provider_ref);
+    let value = |reference: String| {
+        let store = app.store.clone();
+        let org_id = app.org_id;
+        async move {
+            store
+                .get_secret_value_for_org(org_id, &reference)
+                .await
+                .unwrap()
+                .map(|value| value.expose().to_string())
+        }
+    };
+    let mapping = app
+        .store
+        .get_env_mapping(app.org_id, mapping_id)
+        .await
+        .unwrap();
+    assert_eq!(mapping.mappings[0]["secretRef"], new_connection_ref);
+    assert_eq!(mapping.mappings[0]["envVar"], "BOT_TOKEN");
+    assert_eq!(mapping.mappings[1]["secretKey"], new_provider_ref);
+    let profile = app
+        .store
+        .get_worker_profile(app.org_id, profile_id)
+        .await
+        .unwrap();
+    assert_eq!(profile.env_mappings[0]["secretRef"], new_connection_ref);
+    assert_eq!(
+        value(new_connection_ref).await.as_deref(),
+        Some("123456:rotated")
+    );
+    assert_eq!(value(new_provider_ref).await.as_deref(), Some("sk-rotated"));
+    assert_eq!(value(old_connection_ref).await, None);
+    assert_eq!(value(old_provider_ref).await, None);
+}

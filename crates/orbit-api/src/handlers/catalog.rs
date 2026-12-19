@@ -376,9 +376,7 @@ pub async fn update_provider(
         }
     };
     if let (Some(reference), Some(old)) = (&secret_ref, &existing.secret_ref) {
-        if old != reference {
-            let _ = state.store.delete_secret(old).await;
-        }
+        retire_secret(&state, auth.org_id, old, reference).await;
     }
     audit::record(
         &state,
@@ -1070,12 +1068,8 @@ pub async fn update_connection(
             return Err(error.into());
         }
     };
-    if let Some(reference) = &secret_ref {
-        if let Some(old) = &existing.credential_ref {
-            if old != reference {
-                let _ = state.store.delete_secret(old).await;
-            }
-        }
+    if let (Some(reference), Some(old)) = (&secret_ref, &existing.credential_ref) {
+        retire_secret(&state, auth.org_id, old, reference).await;
     }
     let row = state
         .store
@@ -1091,6 +1085,77 @@ pub async fn update_connection(
     )
     .await;
     Ok(Json(ConnectionView::from(row)))
+}
+
+/// Retire a rotated credential's old secret once the new one is in place. Environment
+/// mappings and worker profile mappings may alias it through `secretRef` or `secretKey`;
+/// they are pointed at `new` in the same transaction that deletes `old`, so a mapping
+/// never names a secret that is gone. If that fails, the old secret is kept: an aliasing
+/// mapping then still resolves (to the old value) instead of failing its runs.
+async fn retire_secret(state: &AppState, org_id: Uuid, old: &str, new: &str) {
+    if old == new {
+        return;
+    }
+    if let Err(error) = repoint_aliases_and_delete(state.store.pool(), org_id, old, new).await {
+        tracing::warn!(%error, %org_id, "could not retire a rotated secret; it is kept");
+    }
+}
+
+async fn repoint_aliases_and_delete(
+    pool: &sqlx::PgPool,
+    org_id: Uuid,
+    old: &str,
+    new: &str,
+) -> Result<(), sqlx::Error> {
+    // Rewrite `secretRef` and `secretKey` entries equal to $2 in each JSON array of
+    // mappings, keeping the order and every other entry as it is.
+    let mut tx = pool.begin().await?;
+    for statement in [
+        r#"
+        UPDATE env_mappings SET mappings = (
+            SELECT jsonb_agg(
+                CASE WHEN x ->> 'secretKey' = $2
+                     THEN jsonb_set(x, '{secretKey}', to_jsonb($3::text)) ELSE x END
+                ORDER BY ord)
+            FROM (
+                SELECT CASE WHEN m ->> 'secretRef' = $2
+                            THEN jsonb_set(m, '{secretRef}', to_jsonb($3::text)) ELSE m END AS x,
+                       ord
+                FROM jsonb_array_elements(mappings) WITH ORDINALITY AS t(m, ord)
+            ) entries)
+        WHERE org_id = $1 AND jsonb_typeof(mappings) = 'array'
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements(mappings) m
+                      WHERE $2 IN (m ->> 'secretRef', m ->> 'secretKey'))
+        "#,
+        r#"
+        UPDATE worker_profiles SET env_mappings = (
+            SELECT jsonb_agg(
+                CASE WHEN x ->> 'secretKey' = $2
+                     THEN jsonb_set(x, '{secretKey}', to_jsonb($3::text)) ELSE x END
+                ORDER BY ord)
+            FROM (
+                SELECT CASE WHEN m ->> 'secretRef' = $2
+                            THEN jsonb_set(m, '{secretRef}', to_jsonb($3::text)) ELSE m END AS x,
+                       ord
+                FROM jsonb_array_elements(env_mappings) WITH ORDINALITY AS t(m, ord)
+            ) entries)
+        WHERE org_id = $1 AND jsonb_typeof(env_mappings) = 'array'
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements(env_mappings) m
+                      WHERE $2 IN (m ->> 'secretRef', m ->> 'secretKey'))
+        "#,
+    ] {
+        sqlx::query(statement)
+            .bind(org_id)
+            .bind(old)
+            .bind(new)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM secrets WHERE reference = $1")
+        .bind(old)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
 }
 
 /// The first endpoint field whose value differs between two connection configs, ignoring
