@@ -20,7 +20,7 @@ import { request } from "@/lib/http";
 import { catalogOf } from "@/lib/provider-meta";
 import { useMe, useProviders } from "@/lib/queries";
 import { relativeTime } from "@/lib/utils";
-import { errorMessage } from "@orbit/api-client";
+import { errorMessage, type components } from "@orbit/api-client";
 
 type AutoModeSettings = {
   enabled: boolean;
@@ -34,39 +34,8 @@ type AutoModeSettings = {
   maxTokensPerExecution: number;
 };
 
-type AutoModeTestResponse = {
-  ok: boolean;
-  decision?: "allow" | "deny" | "ask";
-  source?: string;
-  reason?: string;
-  risk?: string;
-  model?: string;
-  protocol?: string;
-  providerRequestId?: string;
-  latencyMs: number;
-  tokens: number;
-  fallback?: "ask" | "deny";
-  error?: string;
-};
-
-type AutoModeDecision = {
-  id: number;
-  createdAt: string;
-  executionId?: string;
-  decision?: "allow" | "deny" | "ask";
-  source?: string;
-  reason?: string;
-  risk?: string;
-  model?: string;
-  tokens: number;
-  latencyMs: number;
-  protocol?: string;
-};
-
-type AutoModeStatus = {
-  enabled: boolean;
-  recent: AutoModeDecision[];
-};
+type AutoModeTestResponse = components["schemas"]["AutoModeTestResponse"];
+type AutoModeStatus = components["schemas"]["AutoModeStatusResponse"];
 
 const autoModeQueryKey = ["settings", "auto-mode"] as const;
 const autoModeStatusQueryKey = ["settings", "auto-mode", "status"] as const;

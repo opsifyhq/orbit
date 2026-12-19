@@ -12,15 +12,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { changeKeys } from "@/lib/changes";
 import { request } from "@/lib/http";
 import { queryKeys } from "@/lib/query-keys";
-import { errorMessage } from "@orbit/api-client";
+import { errorMessage, type components } from "@orbit/api-client";
 import { relativeTime } from "@/lib/utils";
 
-type Proposal = {
-  id: string; resourceType: string; resourceId: string; sourceExecutionId: string | null;
-  baseVersion: number; beforeText: string; afterText: string; evidence: Record<string, unknown>;
-  rationale: string; confidence: string; risk: string; estimatedToolCallsSaved: number;
-  estimatedTokensSaved: number; status: string; resultVersion: number | null; createdAt: string;
-};
+type Proposal = components["schemas"]["SelfLearningProposal"];
 
 /** Self-learning improvement proposals for one agent or skill (#820). */
 export function SelfLearningProposals({ resourceType, resourceId }: { resourceType: "agent" | "skill"; resourceId: string }) {
