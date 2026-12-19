@@ -38,8 +38,9 @@ container, because they change its environment.
    `compose-reset`.
 2. It builds `orbit-worker-opencode:dev` and `orbit-worker-pi:dev` natively for the
    Mac's architecture.
-3. It starts both workers on the Compose network. Each claims only its own harness; the
-   mock worker keeps the mock agents.
+3. It starts both workers on the stack's workers network, where they reach the API but not
+   the database, NATS or the launcher. Each claims only its own harness; the mock worker
+   keeps the mock agents.
 
 ```bash
 make harnesses-up
@@ -78,7 +79,8 @@ GitHub, GitLab, Telegram and X, and receives webhooks. It also recreates the API
 bot token and chat ID. `make fakes-down` removes the fake and recreates the API without
 that setting.
 
-Point a connection or output at the fake from any container on the stack's network:
+The fake joins both Compose networks, so the API, the workers and the containers the
+launcher starts all reach it. Point a connection or output at it:
 
 | Service | Base URL or target |
 |---|---|
@@ -111,9 +113,7 @@ JSON 404 for paths it does not know. To cover a new endpoint, add a mapping and 
 `make fakes-up` again. What the fake does not cover:
 
 - `git clone` (the worker's repository checkout);
-- the `gh` and `glab` command-line tools;
-- containers the launcher starts. They are not on the Compose network, so `fakes` does
-  not resolve there.
+- the `gh` and `glab` command-line tools.
 
 ## Kubernetes
 
