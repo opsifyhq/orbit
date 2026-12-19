@@ -284,8 +284,9 @@ impl Store {
         Ok(())
     }
 
-    /// The agents, agent teams and worker profiles that name the provider, as the delete
-    /// refusal lists them: at most [`crate::IN_USE_LIMIT`] labels.
+    /// The agents, agent teams, worker profiles and environment mappings that name the
+    /// provider or its credential, as the delete refusal lists them: at most
+    /// [`crate::IN_USE_LIMIT`] labels.
     pub async fn provider_used_by(
         &self,
         org_id: Uuid,
@@ -298,10 +299,13 @@ impl Store {
     }
 
     /// Delete a provider. Refused with [`StoreError::InUse`] while an agent, agent team or
-    /// worker profile still names it (#434).
+    /// worker profile still names it, or an environment mapping names its credential (#434).
     pub async fn delete_provider(&self, org_id: Uuid, provider_id: Uuid) -> StoreResult<()> {
         let mut tx = self.begin().await?;
-        // Lock the row first so a concurrent save that starts using it waits or fails.
+        // Lock the row first so a concurrent rename or delete waits for this one. Saves
+        // that start naming the provider do not lock it (agent references are checked
+        // on the pool before the save's transaction), so one that commits while this
+        // check runs is not seen by it.
         let found: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM providers WHERE org_id = $1 AND id = $2 FOR UPDATE")
                 .bind(org_id)
