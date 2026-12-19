@@ -221,18 +221,12 @@ pub async fn run(
     if !status.success() {
         let message = format!("per-execution container exited with {status}");
         tracing::warn!(execution_id = %execution.id, %message, "container execution failed");
-        let current = state.client.context(execution.id).await?;
-        if !matches!(
-            orbit_domain::ExecutionStatus::parse(&current.execution.status),
-            Some(status) if status.is_terminal()
-        ) {
-            crate::runner::fail_execution(
-                state,
-                execution,
-                HarnessError::new(HarnessErrorKind::ExecutionFailed, message),
-            )
-            .await?;
-        }
+        crate::runner::fail_unless_ended(
+            state,
+            execution,
+            HarnessError::new(HarnessErrorKind::ExecutionFailed, message),
+        )
+        .await?;
     } else {
         tracing::info!(execution_id = %execution.id, "per-execution container finished");
     }

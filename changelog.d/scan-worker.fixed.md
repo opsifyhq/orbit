@@ -33,3 +33,8 @@
 - The worker reads GitHub, GitLab and X answers up to 8 MiB. A larger answer is
   reported as too large instead of being read whole into memory or, when it could
   not be parsed, passed on as an empty response.
+- A run cancelled before its single-execution worker (a docker driver container or a
+  Kubernetes Job) started it ends `cancelled` without an "execution runner failed"
+  error event, now that the API refuses the context of such a run. The docker driver
+  also stops reporting a runner failure for a run that ended or was asked to stop
+  before its container exited unsuccessfully.
