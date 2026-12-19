@@ -8,3 +8,5 @@
 - Drafting with a model in the composer, and choosing the provider for self-learning or
   auto mode, need use rights on the provider: a provider the caller cannot see reads as
   not found and is not called.
+- A disabled provider no longer hands its credential to a run whose agent names it under
+  harness model management.

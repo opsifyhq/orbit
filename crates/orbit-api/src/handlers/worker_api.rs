@@ -2833,10 +2833,11 @@ async fn resolve_model(
             };
             if let Some(provider) = record {
                 require_principal_can_use(access, &provider)?;
+                // A disabled provider hands out no credential, whatever its kind.
+                if !provider.enabled {
+                    return Err(ApiError::conflict(format!("provider '{name}' is disabled")));
+                }
                 if provider.kind == ProviderKind::HarnessManaged.as_str() {
-                    if !provider.enabled {
-                        return Err(ApiError::conflict(format!("provider '{name}' is disabled")));
-                    }
                     // The harness knows its own provider id, not ORBIT's name for it.
                     let config_text = |key: &str| {
                         provider

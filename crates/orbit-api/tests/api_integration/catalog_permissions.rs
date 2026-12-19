@@ -6453,6 +6453,58 @@ async fn harness_managed_provider_resolves_to_the_harness_provider_id() {
     }
 }
 
+/// A disabled provider hands out no credential, whichever model management names it: a
+/// harness-managed agent that names an API provider used to get its key while the same
+/// provider was refused under platform management.
+#[tokio::test]
+async fn a_disabled_provider_hands_no_credential_to_a_harness_managed_run() {
+    let Some(f) = provider_fixture().await else {
+        return;
+    };
+    sqlx::query("UPDATE providers SET enabled = false WHERE org_id = $1 AND name = $2")
+        .bind(f.app.org_id)
+        .bind(&f.provider_name)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    let token = f
+        .app
+        .store
+        .create_worker_token(
+            f.app.org_id,
+            None,
+            "disabled",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let definition: orbit_domain::AgentDefinition =
+        serde_json::from_value(provider_definition("harness", &f.provider_name)).unwrap();
+    let (agent, _) = f
+        .app
+        .store
+        .create_agent(f.app.org_id, Some(f.owner.id), &definition)
+        .await
+        .unwrap();
+    let execution = queued_execution(&f, agent.id, Some(f.owner.id), json!({}), token.id).await;
+    let (status, body) = send(
+        &f.app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{execution}/context"),
+            &issued.token,
+            None,
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    assert!(body.to_string().contains("is disabled"), "{body}");
+    assert!(!body.to_string().contains("sk-victim-secret"), "{body}");
+}
+
 /// Matching a harness-managed provider by its harness id must not let someone else's private
 /// provider fail (or credential) a run that merely names the same harness provider.
 #[tokio::test]
