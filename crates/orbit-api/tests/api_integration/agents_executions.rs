@@ -1777,3 +1777,36 @@ async fn harness_health_follows_live_workers() {
     assert_eq!(mock["status"], "healthy", "{body}");
     assert!(mock["reportedAt"].is_string());
 }
+
+/// A trigger PATCH changes only `enabled`. A field it cannot change is refused, not
+/// answered with 200 and an audited no-op.
+#[tokio::test]
+async fn trigger_patch_refuses_fields_it_cannot_change() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, trigger) = send(
+        &app.router,
+        post(
+            "/api/v1/triggers",
+            json!({ "agentId": app.agent_id, "kind": "manual", "config": {} }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{trigger}");
+    let path = format!("/api/v1/triggers/{}", trigger["id"].as_str().unwrap());
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, json!({ "config": { "cron": "* * * * *" } })),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    let (status, body) = send(&app.router, patch_json(&path, json!({ "enabled": false }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+}

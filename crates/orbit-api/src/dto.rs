@@ -722,8 +722,10 @@ pub struct CreateTriggerRequest {
     pub enabled: Option<bool>,
 }
 
+/// Only `enabled` can be changed; a trigger's kind and config are fixed. Other fields are
+/// refused instead of being ignored with a 200.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateTriggerRequest {
     #[serde(default)]
     pub enabled: Option<bool>,

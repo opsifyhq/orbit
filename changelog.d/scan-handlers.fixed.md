@@ -22,3 +22,5 @@
 - An agent's memory list treats an empty `?kind=` as no filter (it returned nothing),
   and an agent's execution list checks `?status=` like the organisation-wide list: an
   unknown status is a 400 instead of an empty page.
+- `PATCH /api/v1/triggers/{id}` refuses fields other than `enabled` with a 422, instead
+  of answering 200 and recording an audited change that changed nothing.
