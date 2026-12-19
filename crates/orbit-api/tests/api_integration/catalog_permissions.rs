@@ -7324,3 +7324,122 @@ fn used_by(body: &Value) -> Vec<String> {
         .filter_map(|detail| detail["message"].as_str().map(str::to_owned))
         .collect()
 }
+
+/// A rotated credential is written under a new reference and swapped in only when the
+/// update succeeds. A refused update (here a name conflict) keeps the old key working
+/// and leaves no orphaned secret behind.
+#[tokio::test]
+async fn a_refused_update_neither_rotates_nor_leaks_a_credential() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let pool = raw_pool().await;
+    let secrets = |pool: sqlx::PgPool, org_id: Uuid| async move {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM secrets WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let mut ids = Vec::new();
+    for name in ["first", "second"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/providers",
+                json!({
+                    "name": format!("{name}-{suffix}"),
+                    "kind": "openai_compatible",
+                    "config": { "baseUrl": "http://localhost:9999/v1", "model": "qwen" },
+                    "credential": format!("sk-{name}-original"),
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        ids.push(Uuid::parse_str(body["id"].as_str().unwrap()).unwrap());
+    }
+    let before = app.store.get_provider(app.org_id, ids[0]).await.unwrap();
+    let old_ref = before.secret_ref.clone().unwrap();
+    let count = secrets(pool.clone(), app.org_id).await;
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/providers/{}", ids[0]),
+            json!({ "name": format!("second-{suffix}"), "credential": "sk-first-rotated" }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    let value = app
+        .store
+        .get_secret_value_for_org(app.org_id, &old_ref)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(value.expose(), "sk-first-original");
+    assert_eq!(secrets(pool.clone(), app.org_id).await, count);
+
+    // A successful rotation swaps the reference and removes the old secret.
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/providers/{}", ids[0]),
+            json!({ "credential": "sk-first-rotated" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = app.store.get_provider(app.org_id, ids[0]).await.unwrap();
+    let new_ref = after.secret_ref.unwrap();
+    assert_eq!(
+        app.store
+            .get_secret_value_for_org(app.org_id, &new_ref)
+            .await
+            .unwrap()
+            .unwrap()
+            .expose(),
+        "sk-first-rotated"
+    );
+    if new_ref != old_ref {
+        assert!(app
+            .store
+            .get_secret_value_for_org(app.org_id, &old_ref)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    assert_eq!(secrets(pool.clone(), app.org_id).await, count);
+
+    // The same for a connection.
+    let mut connections = Vec::new();
+    for name in ["first", "second"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/connections",
+                json!({
+                    "connectorSlug": "telegram",
+                    "name": format!("bot-{name}-{suffix}"),
+                    "credential": format!("123456:{name}"),
+                    "scopes": ["messages.list"],
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        connections.push(body["id"].as_str().unwrap().to_string());
+    }
+    let count = secrets(pool.clone(), app.org_id).await;
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/connections/{}", connections[0]),
+            json!({ "name": format!("bot-second-{suffix}"), "credential": "123456:rotated" }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    assert_eq!(secrets(pool.clone(), app.org_id).await, count);
+}

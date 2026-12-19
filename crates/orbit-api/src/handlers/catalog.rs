@@ -330,10 +330,9 @@ pub async fn update_provider(
                 orbit_domain::ValidationIssue::new("credential", "credential must not be empty"),
             ]));
         }
-        let reference = existing
-            .secret_ref
-            .clone()
-            .unwrap_or_else(|| new_secret_ref("provider"));
+        // A new reference, swapped in by the update below: overwriting the stored secret
+        // in place rotated the key even when the update was then refused.
+        let reference = new_secret_ref("provider");
         state
             .store
             .put_secret(
@@ -348,17 +347,39 @@ pub async fn update_provider(
         None
     };
 
-    let provider = state
+    let name = body.name.as_deref().map(str::trim);
+    let updated = state
         .store
         .update_provider(
             auth.org_id,
             provider_id,
-            body.name.as_deref().map(str::trim),
+            name,
             config.as_ref(),
             secret_ref.as_deref(),
             body.enabled,
         )
-        .await?;
+        .await;
+    let provider = match updated {
+        Ok(provider) => provider,
+        Err(error) => {
+            // The old credential stays in use; the new one is not left behind.
+            if let Some(reference) = &secret_ref {
+                let _ = state.store.delete_secret(reference).await;
+            }
+            if error.is_unique_violation() {
+                return Err(ApiError::conflict(format!(
+                    "provider '{}' already exists",
+                    name.unwrap_or(&existing.name)
+                )));
+            }
+            return Err(error.into());
+        }
+    };
+    if let (Some(reference), Some(old)) = (&secret_ref, &existing.secret_ref) {
+        if old != reference {
+            let _ = state.store.delete_secret(old).await;
+        }
+    }
     audit::record(
         &state,
         &auth,
@@ -1012,7 +1033,7 @@ pub async fn update_connection(
             .await?;
         secret_ref = Some(reference);
     }
-    let updated = state
+    let updated = match state
         .store
         .update_connection(
             auth.org_id,
@@ -1022,7 +1043,23 @@ pub async fn update_connection(
             body.scopes.as_deref(),
             secret_ref.as_deref(),
         )
-        .await?;
+        .await
+    {
+        Ok(updated) => updated,
+        Err(error) => {
+            // The old credential stays in use; the new one is not left behind.
+            if let Some(reference) = &secret_ref {
+                let _ = state.store.delete_secret(reference).await;
+            }
+            if error.is_unique_violation() {
+                return Err(ApiError::conflict(format!(
+                    "connection '{}' already exists",
+                    name.unwrap_or(&existing.name)
+                )));
+            }
+            return Err(error.into());
+        }
+    };
     if let Some(reference) = &secret_ref {
         if let Some(old) = &existing.credential_ref {
             if old != reference {

@@ -24,3 +24,6 @@
   unknown status is a 400 instead of an empty page.
 - `PATCH /api/v1/triggers/{id}` refuses fields other than `enabled` with a 422, instead
   of answering 200 and recording an audited change that changed nothing.
+- Rotating a provider or connection credential in an update that is then refused keeps
+  the old key working and leaves no orphaned secret, and renaming a provider or
+  connection to a name already in use is a 409 instead of a 500.
