@@ -208,6 +208,12 @@ function ExecutionDetail() {
   useEffect(() => {
     if (liveStatus && isTerminalStatus(liveStatus)) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.execution(executionId) });
+      // The cached history ends where the page first read it; the stream holds the rest.
+      // Mark it stale without rereading it now, so coming back to this run reads it whole.
+      void queryClient.invalidateQueries({
+        queryKey: queryKeys.executionEvents(executionId),
+        refetchType: "none",
+      });
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
     }
