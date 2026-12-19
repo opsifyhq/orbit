@@ -157,10 +157,38 @@ async fn self_learning_settings_default_off_and_validate() {
 /// request is not sent without it, where the provider would only answer 401.
 #[tokio::test]
 async fn unreadable_provider_credential_stops_the_model_call() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     let Some(app) = test_app_allowing_loopback().await else {
         return;
     };
+    let (result, calls) = call_model_after(
+        &app,
+        "UPDATE secrets SET ciphertext = 'not-a-ciphertext' WHERE reference = $1",
+    )
+    .await;
+    assert_eq!(result.unwrap_err(), "provider credential could not be read");
+    assert_eq!(calls, 0, "nothing was sent");
+}
+
+/// A provider whose stored key is no longer in the secret store stops the call too,
+/// with a message that says so, instead of calling the provider without a key.
+#[tokio::test]
+async fn missing_provider_credential_stops_the_model_call() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let (result, calls) = call_model_after(&app, "DELETE FROM secrets WHERE reference = $1").await;
+    assert_eq!(result.unwrap_err(), "provider credential is missing");
+    assert_eq!(calls, 0, "nothing was sent");
+}
+
+/// Stores a provider key, applies `damage` (SQL with the reference as `$1`) to it and
+/// makes a one-shot model call to a loopback provider. Returns the call's result and
+/// how many requests reached the provider.
+async fn call_model_after(
+    app: &TestApp,
+    damage: &'static str,
+) -> (Result<orbit_api::model_client::ModelReply, String>, usize) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let calls = Arc::new(AtomicUsize::new(0));
     let seen = calls.clone();
     let mock = axum::Router::new().route(
@@ -186,7 +214,7 @@ async fn unreadable_provider_credential_stops_the_model_call() {
         )
         .await
         .unwrap();
-    sqlx::query("UPDATE secrets SET ciphertext = 'not-a-ciphertext' WHERE reference = $1")
+    sqlx::query(damage)
         .bind(&reference)
         .execute(app.store.pool())
         .await
@@ -195,7 +223,7 @@ async fn unreadable_provider_credential_stops_the_model_call() {
         .store
         .create_provider(
             app.org_id,
-            &format!("unreadable-{}", Uuid::now_v7()),
+            &format!("broken-key-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": format!("http://{addr}/v1") }),
             Some(&reference),
@@ -206,8 +234,7 @@ async fn unreadable_provider_credential_stops_the_model_call() {
     let result =
         orbit_api::model_client::call_model(&app.state, &provider, "m", "system", "user", 5, 16)
             .await;
-    assert!(result.is_err(), "{result:?}");
-    assert_eq!(calls.load(Ordering::SeqCst), 0, "nothing was sent");
+    (result, calls.load(Ordering::SeqCst))
 }
 
 /// An instruction change applied to a skill without review is audited as it is for an

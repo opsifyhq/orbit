@@ -44,11 +44,15 @@ pub async fn call_model(
     if base.is_empty() {
         return Err("provider has no baseUrl".into());
     }
-    // A credential that cannot be read stops the call: sent without it, the request
-    // would only come back as a 401 that hides the cause.
+    // A credential that is missing or cannot be read stops the call: sent without it,
+    // the request would only come back as a 401 that hides the cause.
     let credential = match &provider.secret_ref {
         Some(reference) => match state.store.get_secret_value(reference).await {
-            Ok(value) => value.map(|value| value.expose().to_string()),
+            Ok(Some(value)) => Some(value.expose().to_string()),
+            Ok(None) => {
+                tracing::warn!(provider_id = %provider.id, "model provider credential is missing from the secret store");
+                return Err("provider credential is missing".into());
+            }
             Err(error) => {
                 tracing::warn!(provider_id = %provider.id, %error, "model provider credential could not be read");
                 return Err("provider credential could not be read".into());

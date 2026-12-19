@@ -8,8 +8,9 @@
   example `Ready` and `ready`) is claimed instead of being marked unclear when an
   interrupted claim is checked again.
 - The composer and self-learning model calls stop with "provider credential could
-  not be read" when a provider's stored key cannot be decrypted, instead of calling
-  the provider without a key.
+  not be read" when a provider's stored key cannot be decrypted, and with "provider
+  credential is missing" when the key is no longer in the secret store, instead of
+  calling the provider without a key.
 - The Exchange connector's catalog description names sending, replying,
   forwarding, marking and moving mail, which it offers besides searching and
   reading.
