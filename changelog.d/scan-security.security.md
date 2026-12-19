@@ -35,3 +35,5 @@
   only `mail.search` and the move target were checked, so an item id learned elsewhere
   reached any message in the mailbox. `mail.attachments.get` takes only an attachment id
   and is not yet bound to a folder.
+- Debug output of a newly issued API or worker token, and of a launcher request, no longer
+  prints the token or the worker-profile env values.
