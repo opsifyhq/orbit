@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
-import { apiErrorFromBody, handleUnauthorized, isNoAccessError, isSessionError, request } from "./http";
+import { isNoAccessError, isSessionError, request, unwrap } from "./http";
 import { listEnvMappings, workerProfileEnvMappings } from "./env-mappings";
 import { listOutputs } from "./outputs";
 import { queryKeys } from "./query-keys";
@@ -53,24 +53,7 @@ import {
   TERMINAL_RUN_STATUSES,
 } from "./team-run-pages";
 
-export function unwrap<T>(result: {
-  data?: T;
-  error?: unknown;
-  response: Response;
-}): T {
-  if (result.error) {
-    // Throw an ApiError so callers keep the HTTP status (401 vs 403 vs 5xx) and the message.
-    if (result.response.status === 401) handleUnauthorized();
-    throw apiErrorFromBody(result.response.status, result.error, result.response.statusText);
-  }
-  // DELETE and other no-content endpoints legitimately return no JSON body.
-  // Treat a successful 204 as a resolved void instead of an error.
-  if (result.response.status === 204) return undefined as T;
-  if (result.data === undefined) {
-    throw new Error(`HTTP ${result.response.status} ${result.response.statusText}`);
-  }
-  return result.data;
-}
+export { unwrap };
 
 export { queryKeys } from "./query-keys";
 
