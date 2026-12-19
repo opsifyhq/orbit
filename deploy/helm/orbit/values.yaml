@@ -71,8 +71,8 @@ worker:
   tag: ""
   # Optional content digest (sha256:...); pins the image (#706).
   digest: ""
-  # Required only when `worker.enabled=true`. Issue one with POST /api/v1/worker-tokens
-  # or let `scripts/deploy.sh` do it.
+  # Required only when `worker.enabled=true`. Issue one with POST /api/v1/worker-tokens;
+  # on later upgrades `scripts/deploy.sh` reuses the one in the release Secret.
   token: ""
   replicas: 1
   concurrency: 4
