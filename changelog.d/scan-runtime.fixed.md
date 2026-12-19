@@ -30,3 +30,7 @@
 - Saving a team refuses a repository name that workers do not check out, such as
   `acme/`, `acme//app` or a name with spaces or `?`. A name is `owner/repo`, or a
   GitLab project path with subgroups, made of letters, digits, `-`, `_` and `.`.
+- A schedule occurrence whose start keeps failing with a temporary storage error no
+  longer holds back the other due schedules: the scheduler steps past it for the
+  rest of the tick and retries it on the next one. Before, every other due schedule
+  waited behind it, tick after tick.

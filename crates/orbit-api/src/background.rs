@@ -556,33 +556,70 @@ async fn scheduler_tick(state: &AppState) -> anyhow::Result<()> {
         Ok(count) => tracing::warn!(count, "repaired schedule triggers with no next run"),
         Err(error) => tracing::warn!(%error, "schedule trigger repair failed"),
     }
-    // An occurrence whose dispatch failed and stayed pending (a temporary storage
-    // failure, or an outcome that could not be stored) is the oldest again and would
-    // be picked at once. It waits for the next tick instead of being retried in a
-    // tight loop.
-    let mut failed = None;
+    let mut failed = FailedFires::default();
     for _ in 0..MAX_TRIGGER_BATCHES_PER_TICK {
         state.store.claim_due_triggers(TRIGGER_CLAIM_SIZE).await?;
         // Drain even on a tick with no new claims. A previous replica may have
         // advanced a whole batch without dispatching any of its occurrences.
-        for _ in 0..TRIGGER_CLAIM_SIZE {
-            if state.shutdown.is_cancelled() {
-                return Ok(());
-            }
-            let Some(pending) = state.store.next_pending_fire(None).await? else {
-                return Ok(());
-            };
-            let occurrence = (pending.trigger_id, pending.scheduled_at);
-            if failed == Some(occurrence) {
-                return Ok(());
-            }
-            if let Err(error) = dispatch_pending(state, pending).await {
-                tracing::warn!(%error, "scheduled trigger failed");
-                failed = Some(occurrence);
-            }
+        if !dispatch_pending_batch(state, None, &mut failed).await? {
+            break;
         }
     }
     Ok(())
+}
+
+/// The occurrences whose dispatch failed during one scheduler tick and stayed pending
+/// (a temporary storage failure, or an outcome that could not be stored). Create one
+/// per tick and pass it to every [`dispatch_pending_batch`] of that tick.
+///
+/// A failed occurrence is still the oldest, so the next pick returns it again. Rather
+/// than end the tick there, which kept every other due schedule waiting behind it, the
+/// pick is kept open: its row stays locked, and `next_pending_fire` skips locked rows
+/// and returns the next occurrence. Dropping this at the end of the tick releases the
+/// rows, so the next tick retries them. Each held pick keeps a pool connection, so at
+/// most [`MAX_HELD_FAILED_FIRES`] are held; past that the tick ends as before.
+#[derive(Default)]
+pub struct FailedFires {
+    keys: std::collections::HashSet<(Uuid, chrono::DateTime<Utc>)>,
+    held: Vec<PendingFire>,
+}
+
+/// Failed occurrences one tick steps past. More failures than this in one tick point
+/// to a storage problem rather than to one occurrence, and the tick ends.
+const MAX_HELD_FAILED_FIRES: usize = 3;
+
+/// Dispatch up to `TRIGGER_CLAIM_SIZE` pending schedule occurrences, oldest first, of
+/// `org`, or of every organization (the scheduler). Tests pass their own organization,
+/// so they do not fire the occurrences of the tests beside them. Returns `false` when
+/// the tick should end: nothing is pending, the scheduler is shutting down, or more
+/// occurrences failed than [`FailedFires`] holds back.
+pub async fn dispatch_pending_batch(
+    state: &AppState,
+    org: Option<Uuid>,
+    failed: &mut FailedFires,
+) -> anyhow::Result<bool> {
+    for _ in 0..TRIGGER_CLAIM_SIZE {
+        if state.shutdown.is_cancelled() {
+            return Ok(false);
+        }
+        let Some(pending) = state.store.next_pending_fire(org).await? else {
+            return Ok(false);
+        };
+        let occurrence = (pending.trigger_id, pending.scheduled_at);
+        if failed.keys.contains(&occurrence) {
+            if failed.held.len() >= MAX_HELD_FAILED_FIRES {
+                return Ok(false);
+            }
+            // Keep it locked for the rest of the tick and pick the next one.
+            failed.held.push(pending);
+            continue;
+        }
+        if let Err(error) = dispatch_pending(state, pending).await {
+            tracing::warn!(%error, "scheduled trigger failed");
+            failed.keys.insert(occurrence);
+        }
+    }
+    Ok(true)
 }
 
 pub use orbit_store::triggers::FireOutcome;

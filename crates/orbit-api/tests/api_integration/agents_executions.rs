@@ -1447,6 +1447,97 @@ async fn occurrence_recovery_reuses_runs_and_drains_a_crashed_batch() {
     assert_eq!(rows, ["started", "started", "skipped"]);
 }
 
+/// An occurrence whose start keeps failing with a temporary storage error stays
+/// pending, and the other due schedules of the tick still fire instead of waiting
+/// behind it tick after tick. The failed one fires on a later tick.
+#[tokio::test]
+async fn a_failing_occurrence_does_not_hold_back_other_due_schedules() {
+    use orbit_api::background::{dispatch_pending_batch, FailedFires};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let user = owner_user(&app).await;
+    let other_agent = create_demo_agent(store, org, user.id).await;
+    let mut triggers = Vec::new();
+    for (i, agent) in [app.agent_id, other_agent].into_iter().enumerate() {
+        // A yearly schedule, so no claim (of this test or the tests beside it) adds an
+        // occurrence; the test records the due ones itself.
+        let trigger = store
+            .create_trigger(
+                org,
+                agent,
+                "schedule",
+                None,
+                json!({"cron":"0 0 1 1 *"}),
+                true,
+            )
+            .await
+            .unwrap();
+        // The first schedule's occurrence is the older one, so it is dispatched first.
+        sqlx::query(
+            "INSERT INTO schedule_occurrences(org_id,trigger_id,scheduled_at,agent_id) \
+             VALUES ($1,$2,now()-interval '10 minutes'+$3*interval '1 second',$4)",
+        )
+        .bind(org)
+        .bind(trigger.id)
+        .bind(i as i32)
+        .bind(agent)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        triggers.push(trigger.id);
+    }
+    let (first, second) = (triggers[0], triggers[1]);
+    // Every start of the first schedule fails as a serialization failure would, which
+    // leaves its occurrence pending for a retry.
+    let name = format!("fail_start_{}", first.simple());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION {name}() RETURNS trigger AS $$ BEGIN \
+           IF NEW.trigger_id = '{first}' THEN \
+             RAISE EXCEPTION 'could not serialize access' USING ERRCODE = '40001'; END IF; \
+           RETURN NEW; END; $$ LANGUAGE plpgsql; \
+         CREATE TRIGGER {name} BEFORE INSERT ON executions \
+           FOR EACH ROW EXECUTE FUNCTION {name}();"
+    )))
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let mut failed = FailedFires::default();
+    let tick = dispatch_pending_batch(&app.state, Some(org), &mut failed).await;
+    drop(failed);
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {name} ON executions; DROP FUNCTION {name}();"
+    )))
+    .execute(store.pool())
+    .await
+    .unwrap();
+    tick.unwrap();
+    let outcome = |trigger: Uuid| async move {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT outcome FROM schedule_occurrences WHERE org_id=$1 AND trigger_id=$2",
+        )
+        .bind(org)
+        .bind(trigger)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
+    assert_eq!(outcome(second).await.as_deref(), Some("started"));
+    assert_eq!(
+        outcome(first).await,
+        None,
+        "the failed occurrence stays pending"
+    );
+    // A later tick retries it.
+    let mut failed = FailedFires::default();
+    dispatch_pending_batch(&app.state, Some(org), &mut failed)
+        .await
+        .unwrap();
+    assert_eq!(outcome(first).await.as_deref(), Some("started"));
+}
+
 /// The shared preflight checks access before the agent's state: an archived agent the
 /// identity cannot see answers like a missing one (404), not with "archived" (400),
 /// which would tell the caller it exists.
