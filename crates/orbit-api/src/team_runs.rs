@@ -1456,14 +1456,7 @@ pub(crate) async fn finalize_run(
     else {
         return Ok(());
     };
-    crate::team_outcomes::close_queue_loop(
-        state,
-        &updated,
-        status,
-        updated.output.as_ref(),
-        updated.error.as_deref(),
-    )
-    .await
+    crate::team_outcomes::close_queue_loop(state, &updated, status, updated.error.as_deref()).await
 }
 
 /// Same terminal transition as `finalize_run`, but closes the queue item terminal without
@@ -1581,14 +1574,7 @@ pub(crate) async fn fail_run_after_launch_error(
 /// Apply the outcome of one terminal run again, as the reconciler does for each run
 /// whose queue item is still open.
 pub async fn replay_outcome(state: &AppState, run: &TeamRun) -> anyhow::Result<()> {
-    crate::team_outcomes::close_queue_loop(
-        state,
-        run,
-        &run.status,
-        run.output.as_ref(),
-        run.error.as_deref(),
-    )
-    .await
+    crate::team_outcomes::close_queue_loop(state, run, &run.status, run.error.as_deref()).await
 }
 
 /// Retry queue outcomes that were never applied (terminal run, item still `running`) and

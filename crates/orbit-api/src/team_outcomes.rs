@@ -46,7 +46,6 @@ pub(crate) async fn close_queue_loop(
     state: &AppState,
     run: &TeamRun,
     status: &str,
-    _output: Option<&Value>,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
     close_queue_loop_inner(state, run, status, error, true, 0).await

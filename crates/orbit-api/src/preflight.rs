@@ -647,6 +647,6 @@ pub async fn fail_team_run(
         .store
         .update_team_run(run.id, "failed", None, Some(&message))
         .await?;
-    crate::team_outcomes::close_queue_loop(state, run, "failed", None, Some(&message)).await?;
+    crate::team_outcomes::close_queue_loop(state, run, "failed", Some(&message)).await?;
     Ok(())
 }
