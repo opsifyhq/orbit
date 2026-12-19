@@ -27,3 +27,6 @@
   and also accept `on`/`off`. A value such as `True` used to read as `false`, which
   switched verified-email checking off. A blank value keeps the default. **Upgrade:**
   the API refuses to start when one of them holds anything else.
+- The outbound address policy judges a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`)
+  address as the IPv4 address it carries, as it already did for IPv4-mapped addresses.
+  `64:ff9b::7f00:1` (loopback) or the metadata address in such a form used to pass.
