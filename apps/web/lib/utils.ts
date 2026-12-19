@@ -79,6 +79,33 @@ export function timeoutMinutes(seconds: number): number {
   return Math.round((seconds / 60) * 100) / 100;
 }
 
+/** The API's run timeout range, in seconds, and the Agent Studio default (5 minutes). */
+export const TIMEOUT_SECONDS = { min: 1, max: 86_400, default: 300 } as const;
+
+/**
+ * Seconds for the minutes typed into the timeout box, or null while the text is not a
+ * time the API accepts (empty, zero, over 24 hours, not a number). The box keeps what was
+ * typed, so emptying it to retype no longer saves a one-second timeout.
+ */
+export function timeoutSecondsFromMinutes(text: string): number | null {
+  const trimmed = text.trim();
+  const minutes = Number(trimmed);
+  if (!trimmed || !Number.isFinite(minutes)) return null;
+  const seconds = Math.round(minutes * 60);
+  return seconds >= TIMEOUT_SECONDS.min && seconds <= TIMEOUT_SECONDS.max ? seconds : null;
+}
+
+/**
+ * The timeout once the box loses focus: empty means the default, a number out of range is
+ * clamped, and text that is not a number keeps the current value.
+ */
+export function settleTimeoutMinutes(text: string, current: number): number {
+  if (!text.trim()) return TIMEOUT_SECONDS.default;
+  const minutes = Number(text.trim());
+  if (!Number.isFinite(minutes)) return current;
+  return Math.min(TIMEOUT_SECONDS.max, Math.max(TIMEOUT_SECONDS.min, Math.round(minutes * 60)));
+}
+
 export function formatDuration(start?: string | null, end?: string | null): string {
   if (!start) return "—";
   const startMs = new Date(start).getTime();

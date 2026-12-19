@@ -20,3 +20,20 @@ export function takesPlatformModels(
   const found = harnesses?.find((item) => item.kind === harness);
   return found?.descriptor?.capabilities?.supportsPlatformProviders !== false;
 }
+
+type ModelLike = { management?: string; provider?: string | null; model?: string | null };
+
+/**
+ * When ORBIT manages the model the API requires both a provider and a model
+ * (`AgentSpec::validate` in orbit-domain): there is no provider default to fall back on.
+ * Paths match the API's, so the form shows its own and the server's errors in one place.
+ */
+export function platformModelIssues(model: ModelLike): Array<{ path: string; message: string }> {
+  if (model.management !== "platform") return [];
+  const issues: Array<{ path: string; message: string }> = [];
+  if (!model.provider?.trim()) issues.push({ path: "spec.model.provider", message: "Choose the ORBIT provider." });
+  if (!model.model?.trim()) {
+    issues.push({ path: "spec.model.model", message: "Choose the model. An ORBIT provider needs one." });
+  }
+  return issues;
+}

@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { formatDuration, formatElapsed, formatTimeout, formatTokens, timeoutMinutes } from "./utils.ts";
+import {
+  formatDuration,
+  formatElapsed,
+  formatTimeout,
+  formatTokens,
+  settleTimeoutMinutes,
+  timeoutMinutes,
+  timeoutSecondsFromMinutes,
+} from "./utils.ts";
 
 test("elapsed time never shows 60 of a smaller unit", () => {
   assert.equal(formatElapsed(0), "0ms");
@@ -45,4 +53,21 @@ test("timeouts read in minutes and convert back to seconds", () => {
   assert.equal(formatTimeout(0), "—");
   assert.equal(timeoutMinutes(300), 5);
   assert.equal(timeoutMinutes(30), 0.5);
+});
+
+test("a typed timeout is used only when it is a time the API accepts", () => {
+  assert.equal(timeoutSecondsFromMinutes("5"), 300);
+  assert.equal(timeoutSecondsFromMinutes(" 0.5 "), 30);
+  assert.equal(timeoutSecondsFromMinutes("1440"), 86_400);
+  // An emptied box is not one second: it is still being typed.
+  assert.equal(timeoutSecondsFromMinutes(""), null);
+  assert.equal(timeoutSecondsFromMinutes("0"), null);
+  assert.equal(timeoutSecondsFromMinutes("1441"), null);
+  assert.equal(timeoutSecondsFromMinutes("abc"), null);
+  // Leaving the box: empty is the default, out of range is clamped, garbage keeps the value.
+  assert.equal(settleTimeoutMinutes("", 900), 300);
+  assert.equal(settleTimeoutMinutes("2000", 900), 86_400);
+  assert.equal(settleTimeoutMinutes("0", 900), 1);
+  assert.equal(settleTimeoutMinutes("abc", 900), 900);
+  assert.equal(settleTimeoutMinutes("10", 900), 600);
 });

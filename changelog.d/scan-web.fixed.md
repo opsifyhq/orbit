@@ -36,3 +36,9 @@
   gains the default one on edit, so a rename does not ask for the API key again.
 - The provider form shows what the API refused next to the field it names, including
   the base URL, model, limits and the harness provider name, instead of only in a list.
+- Agent Studio requires a model when ORBIT manages it, as the API does, and no longer
+  offers "Provider default" there. A missing provider or model shows next to its field.
+- Emptying the Agent Studio timeout to type a new value no longer saves a one-second
+  timeout. An empty box means the 5-minute default, and an out-of-range value says so.
+- Agent Studio stops at 50 constraints and 20 triggers and checks an event subject's
+  characters and length, with the error next to the field, instead of failing on save.
