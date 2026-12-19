@@ -4,7 +4,8 @@
 #   docker compose --env-file .env -f deploy/compose/compose.yaml \
 #     -f deploy/compose/compose.fakes.yaml up -d --no-deps fakes api
 #
-# Base URLs to put in a connection's config (from any container on this Compose network):
+# Base URLs to put in a connection's config (from the API and every worker; the fake joins
+# both Compose networks, because the tool broker runs in the worker):
 #   GitHub   http://fakes:8080/github
 #   GitLab   http://fakes:8080/gitlab/api/v4
 #   X        http://fakes:8080/x/2
@@ -17,6 +18,7 @@ services:
   fakes:
     image: wiremock/wiremock:3.13.2
     command: ["--global-response-templating", "--disable-banner"]
+    networks: [default, workers]
     volumes:
       - ./fakes/mappings:/home/wiremock/mappings:ro
     healthcheck:
