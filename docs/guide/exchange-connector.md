@@ -90,8 +90,9 @@ Use the SMTP output for notifications.
 ## Security limits
 
 - Basic authentication is sent only over HTTPS.
-- NTLM and Kerberos are not implemented in this slice. A server that rejects Basic auth
-  returns a readable authentication error rather than falling back to plaintext.
+- Kerberos (SPNEGO) is not implemented. With the default `authMode` `basic`, a server that
+  rejects Basic auth returns a readable authentication error; ORBIT does not fall back to
+  NTLM or plaintext. Set `authMode: "ntlm"` for such a server.
 - The EWS host goes through ORBIT's outbound policy before every request.
 - The worker receives the connection credential only for the run that uses it; it is never
   put in execution events or audit data.
