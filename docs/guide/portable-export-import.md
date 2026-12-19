@@ -183,6 +183,8 @@ spec:
   agentScope: selected
   agents: [Docs agent]            # agent names
   skills: [release-notes]
+  provider: Gateway
+  model: qwen
   envMappings: [shared-github]    # names of reusable environment mappings
   env:
     GITHUB_TOKEN: <set-on-import> # names only; values never leave
