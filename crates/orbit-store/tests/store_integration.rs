@@ -1830,18 +1830,23 @@ async fn team_output_enqueue_uses_the_partial_unique_index() {
         )
         .await
         .unwrap();
-    assert_eq!(store.enqueue_team_output_deliveries().await.unwrap(), 1);
+    // Enqueueing is installation-wide, and a pass of another test that shares the
+    // database may take this run first: count this output's rows, not the pass.
+    let deliveries = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM output_deliveries WHERE org_id = $1 AND output_id = $2",
+        )
+        .bind(org)
+        .bind(output.id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
+    store.enqueue_team_output_deliveries().await.unwrap();
+    assert_eq!(deliveries().await, 1);
     // The second pass overlaps the cursor but must dedupe via the partial unique index.
-    assert_eq!(store.enqueue_team_output_deliveries().await.unwrap(), 0);
-    let deliveries: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM output_deliveries WHERE org_id = $1 AND output_id = $2",
-    )
-    .bind(org)
-    .bind(output.id)
-    .fetch_one(store.pool())
-    .await
-    .unwrap();
-    assert_eq!(deliveries, 1);
+    store.enqueue_team_output_deliveries().await.unwrap();
+    assert_eq!(deliveries().await, 1);
 }
 
 /// Archiving a finished run touches its `updated_at`. Once its delivery has been pruned,
@@ -2300,7 +2305,14 @@ async fn delivery_parts_resume_and_pruning_keep_live_rows() {
     };
 
     // A pending row and a terminal one of the right age: only the latter is pruned.
-    let cutoff = chrono::Utc::now() + chrono::Duration::seconds(1);
+    // Pruning is installation-wide, so this row is made old and the cutoff lies before
+    // the rows of every other test that shares the database.
+    sqlx::query("UPDATE output_deliveries SET created_at = '2000-01-01T00:00:00Z' WHERE id = $1")
+        .bind(job.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let cutoff: chrono::DateTime<chrono::Utc> = "2000-01-02T00:00:00Z".parse().unwrap();
     store
         .prune_output_deliveries_before(cutoff, 10)
         .await
@@ -2323,7 +2335,6 @@ async fn delivery_parts_resume_and_pruning_keep_live_rows() {
         )
         .await
         .unwrap());
-    // Pruning is installation-wide; the shared test database has other expired rows.
     let pruned = store
         .prune_output_deliveries_before(cutoff, 100_000)
         .await
