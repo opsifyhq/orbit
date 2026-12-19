@@ -362,6 +362,28 @@ fn labels_to_string(labels: &[String]) -> String {
     labels.join(",")
 }
 
+/// The headers of a request to `provider`. GitHub refuses a request without a
+/// User-Agent, also one without a credential (a public repository).
+fn with_auth(
+    request: reqwest::RequestBuilder,
+    token: Option<&str>,
+    provider: &str,
+) -> reqwest::RequestBuilder {
+    if provider == "gitlab" {
+        return match token {
+            Some(token) => request.header("PRIVATE-TOKEN", token),
+            None => request,
+        };
+    }
+    let request = request
+        .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+    match token {
+        Some(token) => request.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}")),
+        None => request,
+    }
+}
+
 pub(crate) async fn http_json(
     client: &reqwest::Client,
     method: reqwest::Method,
@@ -370,17 +392,7 @@ pub(crate) async fn http_json(
     body: Option<serde_json::Value>,
     provider: &str,
 ) -> anyhow::Result<serde_json::Value> {
-    let mut request = client.request(method, url);
-    if let Some(token) = token {
-        if provider == "gitlab" {
-            request = request.header("PRIVATE-TOKEN", token);
-        } else {
-            request = request
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
-                .header(reqwest::header::ACCEPT, "application/vnd.github+json");
-        }
-    }
+    let mut request = with_auth(client.request(method, url), token, provider);
     if let Some(body) = body {
         request = request.json(&body);
     }
@@ -626,18 +638,7 @@ async fn fetch_page(
     token: Option<&str>,
     provider: &str,
 ) -> Result<Vec<serde_json::Value>, PageError> {
-    let mut request = client.get(url);
-    if let Some(token) = token {
-        request = if provider == "gitlab" {
-            request.header("PRIVATE-TOKEN", token)
-        } else {
-            request
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
-                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        };
-    }
-    let response = request
+    let response = with_auth(client.get(url), token, provider)
         .send()
         .await
         .map_err(|error| PageError::Failed(format!("connector request failed: {error}")))?;
@@ -1044,13 +1045,7 @@ pub async fn change_github_labels(
     }
     for label in &change.remove {
         let url = format!("{issue}/{}", encode_segment(label));
-        let mut request = client.delete(&url);
-        if let Some(token) = token {
-            request = request
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
-                .header(reqwest::header::ACCEPT, "application/vnd.github+json");
-        }
+        let request = with_auth(client.delete(&url), token, "github");
         let status = match request.send().await {
             Ok(response) => response.status(),
             Err(error) => anyhow::bail!("connector request failed: {error}"),
@@ -1340,5 +1335,60 @@ mod tests {
     #[test]
     fn encodes_gitlab_segments() {
         assert_eq!(encode_gitlab_segment("group/app"), "group%2Fapp");
+    }
+
+    /// A stand-in for the GitHub API, which refuses a request without a User-Agent.
+    async fn github_requiring_user_agent() -> String {
+        async fn answer(request: axum::extract::Request) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            if !request
+                .headers()
+                .contains_key(reqwest::header::USER_AGENT.as_str())
+            {
+                return (
+                    axum::http::StatusCode::FORBIDDEN,
+                    axum::Json(serde_json::json!({"message": "no User-Agent"})),
+                )
+                    .into_response();
+            }
+            match *request.method() {
+                axum::http::Method::GET => axum::Json(serde_json::json!([])).into_response(),
+                axum::http::Method::DELETE => axum::http::StatusCode::NO_CONTENT.into_response(),
+                _ => axum::Json(serde_json::json!({})).into_response(),
+            }
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, axum::Router::new().fallback(answer))
+                .await
+                .unwrap()
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn github_requests_without_a_token_name_their_client() {
+        let base = github_requiring_user_agent().await;
+        let client = reqwest::Client::new();
+        let source = WorkSourceDefinition {
+            provider: "github".into(),
+            repository: Some("acme/app".into()),
+            labels: vec!["ready".into()],
+            ..WorkSourceDefinition::default()
+        };
+        github_issue_page(&client, &base, None, &source, 1)
+            .await
+            .expect("a public repository is listed without a credential");
+        comment_github(&client, &base, None, "acme/app", 1, "done")
+            .await
+            .expect("the comment request names its client");
+        let change = orbit_contracts::source_claim::LabelChange {
+            add: vec!["orbit:done".into()],
+            remove: vec!["ready".into()],
+        };
+        change_github_labels(&client, &base, None, "acme/app", 1, &change)
+            .await
+            .expect("the label requests name their client");
     }
 }
