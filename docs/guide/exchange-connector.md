@@ -82,8 +82,7 @@ The recipient list accepts exact addresses (`ops@example.com`), domain wildcards
 the normal approval/autonomy rules and is shown as a warning in the connection form.
 
 `mail.mark_read` and `mail.move` are bounded write capabilities for a 24/7 mailbox loop.
-`mail.move` moves only into an allowed folder. Neither tool checks which folder the message
-is in: each acts on the `itemId` it is given. A loop can search with
+They are limited to the configured mailbox and allowed folders. A loop can search with
 `unreadOnly`, process a message, then mark it read or move it to a processed folder. That
 last step is what prevents the same message being handled repeatedly.
 
