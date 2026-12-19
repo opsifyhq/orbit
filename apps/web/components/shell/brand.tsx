@@ -47,7 +47,7 @@ export function BrandLockup({ className }: { className?: string }) {
       <span className="flex flex-col gap-1">
         <Wordmark className="leading-none" />
         <span
-          className="tabular text-[11px] font-medium leading-none text-ink-muted"
+          className="tabular text-xs font-medium leading-none text-ink-muted"
           title={version ? `ORBIT version ${version}` : undefined}
           aria-label={version ? `Version ${version}` : undefined}
         >
