@@ -55,10 +55,10 @@ Extracted path keys: `path`, `file_path`, `filePath`, `paths`, `files`, `file`,
 `dest`. `pattern` is a path only for `glob`/`find`/`ls`/`list`; for `grep` it is a content
 regex and is ignored. For `deny`/`require_approval` rules, path-like strings (containing
 `/`, or starting with `~` or `..`) under any other key are inspected as well. An `allow`
-rule needs a path under one of the keys above, and every path-like string under these
-keys or a key whose name contains `path`, `file`, `dir`, `folder` or `cwd` (such as
-`notebook_path`), at any depth, must match too; text such as `content`, `old_string` or
-`command` is not read for it. Command keys:
+rule needs a path under one of the keys above, and every string under these keys or a
+key whose last word is `path`, `file`, `dir`, `directory`, `folder`, `cwd` or `root`
+(such as `notebook_path` or `targetDir`), at any depth, must match too. Text such as
+`content`, `old_string` or `command`, and paths under other keys, are not read for it. Command keys:
 `command`, `cmd`, `script`, `commandLine`, `command_line`, `cmdline`, `argv`.
 
 **Limits.** `commandRegex` is a best-effort filter over the command text, not a sandbox:

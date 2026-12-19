@@ -507,27 +507,57 @@ fn collect_pathlike(value: &serde_json::Value, paths: &mut Vec<String>) {
     }
 }
 
-/// Path-like strings, at any depth, under a key whose name says it holds a path
-/// (`notebook_path`, `output_file`, `targetDir`, the [`PATH_KEYS`]). What an allow rule
-/// must also find inside its glob. Unlike the deep search of restrictive rules, text and
-/// names that contain a slash (`content`, `old_string`, `command`, `repository`,
-/// `branch`) are not read, so an allow rule keeps covering a write whose content
-/// mentions `/etc/hosts`.
+/// Every string, at any depth, under a key whose name says it holds a path: one of the
+/// [`PATH_KEYS`], or a key whose last word is `path`, `file`, `dir`, `directory`,
+/// `folder`, `cwd` or `root` (`notebook_path`, `targetDir`, `context_path`, `output-file`).
+/// What an allow rule must also find inside its glob. Unlike the deep search of
+/// restrictive rules, text and names that contain a slash (`content`, `old_string`,
+/// `command`, `repository`, `branch`) are not read, so an allow rule keeps covering a
+/// write whose content mentions `/etc/hosts`.
 fn named_paths(value: &serde_json::Value, paths: &mut Vec<String>) {
+    /// The last word of a key in snake, kebab or camel case, lowercased.
+    fn last_word(key: &str) -> String {
+        let mut word = String::new();
+        let mut after_lower = false;
+        for c in key.chars() {
+            if matches!(c, '_' | '-' | '.') {
+                word.clear();
+                after_lower = false;
+                continue;
+            }
+            if c.is_ascii_uppercase() && after_lower {
+                word.clear();
+            }
+            after_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+            word.push(c.to_ascii_lowercase());
+        }
+        word
+    }
     fn path_named(key: &str) -> bool {
-        let key = key.to_ascii_lowercase().replace(['-', '_'], "");
-        !key.contains("text")
-            && !key.contains("content")
-            && (["path", "file", "dir", "folder", "cwd"]
-                .iter()
-                .any(|part| key.contains(part))
-                || PATH_KEYS
-                    .iter()
-                    .any(|known| known.to_ascii_lowercase().replace('_', "") == key))
+        let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
+        PATH_KEYS
+            .iter()
+            .any(|known| known.to_ascii_lowercase().replace('_', "") == normalized)
+            || matches!(
+                last_word(key).as_str(),
+                "path"
+                    | "paths"
+                    | "file"
+                    | "files"
+                    | "dir"
+                    | "dirs"
+                    | "directory"
+                    | "directories"
+                    | "folder"
+                    | "folders"
+                    | "cwd"
+                    | "workdir"
+                    | "root"
+            )
     }
     fn strings(value: &serde_json::Value, paths: &mut Vec<String>) {
         match value {
-            serde_json::Value::String(_) => collect_pathlike(value, paths),
+            serde_json::Value::String(path) => paths.push(path.clone()),
             serde_json::Value::Array(items) => items.iter().for_each(|item| strings(item, paths)),
             serde_json::Value::Object(_) => named_paths(value, paths),
             _ => {}
@@ -1101,12 +1131,24 @@ mod tests {
             serde_json::json!({ "path": "/work/x", "notebook_path": "/etc/y" }),
             serde_json::json!({ "path": "/work/x", "edits": [{ "file_path": "/etc/y" }] }),
             serde_json::json!({ "path": "/work/x", "output": { "targetDir": ["/etc"] } }),
+            serde_json::json!({ "path": "/work/x", "context_path": "/etc/y" }),
+            serde_json::json!({ "path": "/work/x", "content_dir": "/etc" }),
+            serde_json::json!({ "path": "/work/x", "output-file": "~/y" }),
         ] {
             assert!(
                 !matches(&allow, &call("Edit", arguments.clone())),
                 "{arguments}"
             );
         }
+        // A bare name under such a key is a path relative to the working directory.
+        let mut bare = call(
+            "Edit",
+            serde_json::json!({ "path": "/work/x", "notebook_path": "y.ipynb" }),
+        );
+        bare.cwd = Some("/tmp".into());
+        assert!(!matches(&allow, &bare));
+        bare.cwd = Some("/work/repo".into());
+        assert!(matches(&allow, &bare));
         assert!(matches(
             &allow,
             &call(
@@ -1136,6 +1178,11 @@ mod tests {
             }),
             serde_json::json!({ "file_path": "/work/a.txt", "file_text": "/etc/passwd" }),
             serde_json::json!({ "cwd": "/work/repo", "command": "cat /etc/hosts" }),
+            // Names that merely contain a path word are not path keys.
+            serde_json::json!({
+                "path": "/work/x", "profile": "/etc/p", "direction": "../up",
+                "redirect_uri": "/etc/cb", "file_text": "/etc/passwd", "fileId": "/etc/f"
+            }),
         ] {
             assert!(
                 matches(&allow, &call("Write", arguments.clone())),
