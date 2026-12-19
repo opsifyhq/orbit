@@ -12798,3 +12798,48 @@ async fn artifact_content_digests_match_the_digest_the_api_writes() {
         .unwrap()
         .is_empty());
 }
+
+/// The completion comment of a run without a delivery policy is recorded once; the
+/// first time stays.
+#[tokio::test]
+async fn a_run_records_its_completion_comment_once() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(
+            org,
+            &format!("Team {}", uuid::Uuid::now_v7()),
+            "outcome comment",
+            &serde_json::json!({ "steps": [] }),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    let posted_at = || async {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT outcome_comment_posted_at FROM team_runs WHERE id = $1",
+        )
+        .bind(run.id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
+    assert!(!store.team_run_outcome_comment_posted(run.id).await.unwrap());
+    store.record_team_run_outcome_comment(run.id).await.unwrap();
+    assert!(store.team_run_outcome_comment_posted(run.id).await.unwrap());
+    let first = posted_at().await;
+    assert!(first.is_some());
+    store.record_team_run_outcome_comment(run.id).await.unwrap();
+    assert_eq!(posted_at().await, first);
+    // A run that does not exist has posted nothing.
+    assert!(!store
+        .team_run_outcome_comment_posted(uuid::Uuid::now_v7())
+        .await
+        .unwrap());
+}

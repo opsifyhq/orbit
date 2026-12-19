@@ -11,10 +11,11 @@
   longer repeats URLs from the agent's output. Like the GitHub comment, it links
   only change requests ORBIT verified, and ORBIT verifies none for such GitLab
   runs, so the comment is fixed text.
-- A team without a delivery policy no longer posts its completion comment again on
-  every retry while the code host refuses label updates. The labels the outcome
-  takes off are written before the comment and the done label after it. When the
-  done label alone keeps failing, the comment is still repeated.
+- A team without a delivery policy posts its completion comment once, also while the
+  code host refuses label updates. Before, every retry of the outcome posted it
+  again. The labels the outcome takes off are written before the comment, and
+  migration `0128_team_run_outcome_comment.sql` records the posted comment on the
+  run, so a retry writes only the labels.
 - The team-run loop no longer stops for up to 20 seconds at each run whose outcome
   another caller is applying. It moves on and applies the outcome on a later pass
   if it is still open. Only an operator's cancel still waits.

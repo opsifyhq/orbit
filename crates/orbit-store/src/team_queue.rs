@@ -969,6 +969,30 @@ impl Store {
         Ok(released.rows_affected() > 0)
     }
 
+    /// Whether the completion comment of a run without a delivery policy was posted.
+    pub async fn team_run_outcome_comment_posted(&self, run_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT outcome_comment_posted_at IS NOT NULL FROM team_runs WHERE id = $1",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(false))
+    }
+
+    /// Record that the run's completion comment was posted, so a retry of the outcome
+    /// writes only the labels. The first time is kept.
+    pub async fn record_team_run_outcome_comment(&self, run_id: Uuid) -> StoreResult<()> {
+        sqlx::query(
+            "UPDATE team_runs SET outcome_comment_posted_at = now() \
+             WHERE id = $1 AND outcome_comment_posted_at IS NULL",
+        )
+        .bind(run_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Terminal runs whose delivery result is still pending and that no open queue
     /// item brings back to the reconciler, such as a direct rerun.
     pub async fn list_team_runs_pending_delivery(

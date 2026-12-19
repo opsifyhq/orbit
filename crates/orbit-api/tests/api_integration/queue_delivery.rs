@@ -14762,9 +14762,9 @@ async fn issue_sync_is_reconciled_per_operation(gitlab: bool) {
 /// stored decision, so its issue is updated in one pass when the run ends, on both
 /// code hosts. No operations are recorded and there is nothing to repair on its own.
 /// The labels the pass takes off go before the comment and the done label after it,
-/// so a refused label update fails the pass before the comment. Its remaining limit is
-/// shown here as it is: a pass whose done label alone is refused is repeated with its
-/// comment.
+/// so a refused label update fails the pass before the comment. A posted comment is
+/// recorded on the run, so a pass repeated because its done label was refused writes
+/// only the labels.
 async fn runs_without_a_policy_keep_the_single_pass(gitlab: bool) {
     // This test counts comments while its run is pending; no global pass may replay it.
     let Some(app) = test_app_allowing_loopback().await else {
@@ -14863,18 +14863,27 @@ async fn runs_without_a_policy_keep_the_single_pass(gitlab: bool) {
     replay(run).await.unwrap();
     assert_eq!(host.posts(2), 1);
 
-    // The remaining limit. Only the done label is refused: the claim label is off by
-    // then, so each repetition posts the comment again until the done label can be
-    // written.
-    let (run, _) = start(3).await;
+    // Only the done label is refused: the claim label is off and the comment posted
+    // by then. Each repetition writes the done label again and posts nothing, also
+    // once the label can be written.
+    let (run, item) = start(3).await;
     host.fault("add-refused");
-    assert!(replay(run).await.is_err());
-    assert!(replay(run).await.is_err());
-    assert_eq!(host.posts(3), 2, "the comment is repeated with the pass");
+    for _ in 0..3 {
+        assert!(replay(run).await.is_err());
+    }
+    assert_eq!(host.posts(3), 1, "the comment was repeated with the pass");
     host.clear_faults();
     replay(run).await.unwrap();
-    assert_eq!(host.posts(3), 3);
+    assert_eq!((host.posts(3), host.comments(3).len()), (1, 1));
     assert_eq!(host.labels(3), ["keep", "agent-done"]);
+    assert_eq!(
+        store
+            .get_team_queue_item(app.org_id, item)
+            .await
+            .unwrap()
+            .status,
+        "succeeded"
+    );
     assert_eq!(host.state.lock().unwrap().unexpected, Vec::<String>::new());
 }
 

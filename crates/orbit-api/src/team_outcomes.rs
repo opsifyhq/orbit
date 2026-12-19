@@ -303,7 +303,7 @@ async fn apply_outcome_once(
     };
     if let Some(connector) = &connector {
         // Only GitHub has verified links for a run without a delivery policy.
-        let applied = apply_outcome(connector, &item, outcome, &github.links).await;
+        let applied = apply_outcome(state, run.id, connector, &item, outcome, &github.links).await;
         match applied {
             Ok(()) => {}
             // A foreign target never becomes valid: close the item without side effects.
@@ -473,7 +473,7 @@ async fn close_decided(
             .map(|number| format!("Pull request #{number}"))
             .into_iter()
             .collect();
-        match apply_outcome(connector, item, outcome, &links).await {
+        match apply_outcome(state, run.id, connector, item, outcome, &links).await {
             Ok(()) => {}
             Err(error) if error.is::<crate::work_sources::WorkSourceTargetRefused>() => {
                 tracing::warn!(%error, queue_item = %item.id, "skipping outcome side effects");
@@ -619,13 +619,17 @@ pub(crate) async fn connector_for_team(
     })
 }
 
-/// Write `outcome` to the source issue. `links` are the change requests the platform
-/// verified for the run; the completion comment names nothing else.
+/// Write `outcome` to the source issue of `run`. `links` are the change requests the
+/// platform verified for the run; the completion comment names nothing else.
 ///
 /// For `done` the labels the outcome takes off go first, then the comment, then the
-/// done label. The done label marks the comment as posted, and a label write that keeps
-/// failing fails before the comment, so a retry does not post it again.
+/// done label, which marks the whole outcome as applied. The comment is posted once:
+/// it is recorded on the run when the code host accepted it, and a retry after a
+/// failed label write writes only the labels. A comment whose answer was lost is not
+/// recorded and is posted again.
 async fn apply_outcome(
+    state: &AppState,
+    run: uuid::Uuid,
     connector: &WorkSourceConnector,
     item: &TeamQueueItem,
     outcome: &str,
@@ -661,33 +665,45 @@ async fn apply_outcome(
         remove,
     };
     write_outcome_labels(connector, &target, number, &removal).await?;
-    let body = success_comment(links);
-    if connector.source.provider == "github" {
-        work_sources::comment_github(
-            &connector.client,
-            &connector.base_url,
-            connector.token.as_deref(),
-            &target,
-            number,
-            &body,
-        )
-        .await?;
-    } else {
-        work_sources::comment_gitlab(
-            &connector.client,
-            &connector.base_url,
-            connector.token.as_deref(),
-            &target,
-            number,
-            &body,
-        )
-        .await?;
+    if !state.store.team_run_outcome_comment_posted(run).await? {
+        post_completion_comment(connector, &target, number, links).await?;
+        state.store.record_team_run_outcome_comment(run).await?;
     }
     let addition = orbit_contracts::source_claim::LabelChange {
         add,
         remove: Vec::new(),
     };
     write_outcome_labels(connector, &target, number, &addition).await
+}
+
+async fn post_completion_comment(
+    connector: &WorkSourceConnector,
+    target: &str,
+    number: u64,
+    links: &[String],
+) -> anyhow::Result<()> {
+    let body = success_comment(links);
+    if connector.source.provider == "github" {
+        work_sources::comment_github(
+            &connector.client,
+            &connector.base_url,
+            connector.token.as_deref(),
+            target,
+            number,
+            &body,
+        )
+        .await
+    } else {
+        work_sources::comment_gitlab(
+            &connector.client,
+            &connector.base_url,
+            connector.token.as_deref(),
+            target,
+            number,
+            &body,
+        )
+        .await
+    }
 }
 
 /// By name, never the whole list (#700): a label somebody adds while the outcome is
