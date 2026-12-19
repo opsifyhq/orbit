@@ -8,7 +8,7 @@
 #   scripts/orbstack/k8s.sh stop     stop OrbStack's cluster (`orb stop k8s`)
 #
 # Everything is pinned to the `orbstack` kube context; the script refuses any other, so it
-# can never touch the microk8s cluster or anything else in your kubeconfig.
+# can never touch another cluster or anything else in your kubeconfig.
 # SKIP_BUILD=1 reuses the images already tagged orbit.local/<name>:dev.
 # Note: `orb start k8s` and `orb stop k8s` restart OrbStack's Docker engine, so every running
 # container (other projects too) restarts once. Volumes and containers are kept.
