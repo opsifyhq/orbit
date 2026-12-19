@@ -346,6 +346,49 @@ async fn execution_lifecycle_and_events() {
     assert!(summary.executions_24h >= 1);
 }
 
+/// Every API request authenticates its token, so its use is written at most once a
+/// minute, as a worker token's is (#447).
+#[tokio::test]
+async fn api_token_use_is_written_at_most_once_a_minute() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let issued = orbit_security::issue_api_token();
+    let token = store
+        .create_api_token(org, user, "cli", &issued.prefix, &issued.hash, &[], None)
+        .await
+        .unwrap();
+    let last_used = || async {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT last_used_at FROM api_tokens WHERE id = $1",
+        )
+        .bind(token.id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
+    assert!(store.touch_api_token(token.id).await.unwrap());
+    let first = last_used().await;
+    assert!(first.is_some());
+    for _ in 0..5 {
+        assert!(!store.touch_api_token(token.id).await.unwrap());
+    }
+    assert_eq!(
+        last_used().await,
+        first,
+        "a use within a minute was written"
+    );
+    // A minute later the next use is written again.
+    sqlx::query("UPDATE api_tokens SET last_used_at = now() - interval '61 seconds' WHERE id = $1")
+        .bind(token.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(store.touch_api_token(token.id).await.unwrap());
+    assert!(last_used().await > first);
+}
+
 #[tokio::test]
 async fn worker_tokens_are_hashed_scoped_and_revocable() {
     let Some(store) = test_store().await else {

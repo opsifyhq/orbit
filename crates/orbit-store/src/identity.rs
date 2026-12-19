@@ -357,12 +357,19 @@ impl Store {
         .await?)
     }
 
-    pub async fn touch_api_token(&self, id: Uuid) -> StoreResult<()> {
-        sqlx::query("UPDATE api_tokens SET last_used_at = now() WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    /// Record that the token was used. Written at most once a minute, as a worker
+    /// token's use is (#447): every API request authenticates its token, so an
+    /// unconditional write put one row update on every request. Returns whether the
+    /// row was written.
+    pub async fn touch_api_token(&self, id: Uuid) -> StoreResult<bool> {
+        let result = sqlx::query(
+            "UPDATE api_tokens SET last_used_at = now() WHERE id = $1 \
+             AND (last_used_at IS NULL OR last_used_at < now() - interval '60 seconds')",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     /// API tokens of the organisation; `only_user` restricts the list to one user's tokens.
