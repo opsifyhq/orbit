@@ -10,3 +10,6 @@
 - The composer and self-learning model calls stop with "provider credential could
   not be read" when a provider's stored key cannot be decrypted, instead of calling
   the provider without a key.
+- The Exchange connector's catalog description names sending, replying,
+  forwarding, marking and moving mail, which it offers besides searching and
+  reading.
