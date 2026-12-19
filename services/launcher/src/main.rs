@@ -392,19 +392,39 @@ async fn resolve_docker_image(state: &AppState, image: &str, tag: &str) -> Strin
     exact
 }
 
-/// Env values that must never appear in argv, Job/Deployment specs or logs: the worker
-/// token and every worker-profile env value (which may carry provider keys).
+/// Env values that must never appear in argv, Job/Deployment specs or logs: every
+/// worker-profile env value (which may carry provider keys) and, last, the worker token.
 fn docker_secret_env(
     request: &LaunchRequest,
     outbound_env: &[(String, String)],
 ) -> anyhow::Result<Vec<(String, String)>> {
-    let mut env = vec![(
+    let mut env = profile_env(request, outbound_env)?;
+    env.push((
         "ORBIT_WORKER_TOKEN".to_string(),
         request.worker_token.clone(),
-    )];
-    env.extend(profile_env(request, outbound_env)?);
+    ));
     Ok(env)
 }
+
+/// Variables the launcher sets for a worker, on either target and for some launches only.
+/// A profile may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a profile would
+/// send the worker, with its token, to another host or identity. `ORBIT_LOG_FORMAT` is
+/// not here: Kubernetes workers get it only from profile env, and it changes log format.
+/// The API refuses the same names when a profile is saved (`merge_profile_env`).
+const RESERVED_WORKER_ENV: [&str; 12] = [
+    "ORBIT_API_URL",
+    "ORBIT_WORKER_TOKEN",
+    "ORBIT_WORKER_ID",
+    "ORBIT_WORKER_PROFILE_ID",
+    "ORBIT_WORKER_HARNESSES",
+    "ORBIT_WORKER_TARGET",
+    "ORBIT_EXECUTION_DRIVER",
+    "ORBIT_SINGLE_EXECUTION_ID",
+    orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+    "ORBIT_WORKSPACE_ROOT",
+    "ORBIT_TOOLS_VOLUME",
+    "HOME",
+];
 
 fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -413,7 +433,8 @@ fn valid_env_name(name: &str) -> bool {
 }
 
 /// Worker-profile env as validated key/value pairs (`env` is an optional JSON object).
-/// While the launcher hands on an outbound policy, a profile may not set its variables.
+/// A profile may not set the launcher's own worker variables, and while the launcher
+/// hands on an outbound policy, it may not set the policy variables either.
 fn profile_env(
     request: &LaunchRequest,
     outbound_env: &[(String, String)],
@@ -425,6 +446,10 @@ fn profile_env(
         anyhow::ensure!(
             valid_env_name(key),
             "invalid worker profile env name '{key}'"
+        );
+        anyhow::ensure!(
+            !RESERVED_WORKER_ENV.contains(&key.as_str()),
+            "worker profile env may not set {key}: the launcher sets it for the worker"
         );
         anyhow::ensure!(
             outbound_env.is_empty() || !orbit_domain::is_outbound_policy_env(key),
@@ -928,14 +953,24 @@ fn kubernetes_resources(resources: &orbit_domain::WorkerResources) -> Option<Val
 
 /// Container env for a worker pod. Non-secret values stay inline; the worker token and
 /// all worker-profile env values go into a per-launch Secret referenced with
-/// `secretKeyRef`, so they never appear in Job/Deployment specs. Returns the env list
-/// and the Secret `stringData`.
+/// `secretKeyRef`, so they never appear in Job/Deployment specs. Profile env comes first
+/// and the worker token last: of two entries with one name the later wins, so the
+/// launcher's values always do. Returns the env list and the Secret `stringData`.
 fn kubernetes_env(
     request: &LaunchRequest,
     secret_name: &str,
     outbound_env: &[(String, String)],
 ) -> anyhow::Result<(Vec<Value>, BTreeMap<String, String>)> {
-    let mut env = vec![
+    let mut secret_env = docker_secret_env(request, outbound_env)?;
+    let token = secret_env.pop();
+    let secret_ref = |key: &str| {
+        json!({
+            "name": key,
+            "valueFrom": { "secretKeyRef": { "name": secret_name, "key": key } }
+        })
+    };
+    let mut env: Vec<Value> = secret_env.iter().map(|(key, _)| secret_ref(key)).collect();
+    env.extend([
         json!({ "name": "ORBIT_API_URL", "value": request.api_url }),
         json!({ "name": "ORBIT_WORKER_PROFILE_ID", "value": request.profile_id.to_string() }),
         json!({ "name": "ORBIT_WORKER_HARNESSES", "value": request.harness_kind }),
@@ -944,7 +979,7 @@ fn kubernetes_env(
         json!({ "name": "ORBIT_WORKER_ID", "value": request.worker_id }),
         json!({ "name": "ORBIT_WORKSPACE_ROOT", "value": "/tmp/orbit-workspaces" }),
         json!({ "name": "HOME", "value": "/home/orbit" }),
-    ];
+    ]);
     if let Some(execution_id) = request.single_execution_id {
         env.push(json!({
             "name": "ORBIT_SINGLE_EXECUTION_ID",
@@ -959,14 +994,10 @@ fn kubernetes_env(
     for (key, value) in outbound_env {
         env.push(json!({ "name": key, "value": value }));
     }
-    let mut data = BTreeMap::new();
-    for (key, value) in docker_secret_env(request, outbound_env)? {
-        env.push(json!({
-            "name": key,
-            "valueFrom": { "secretKeyRef": { "name": secret_name, "key": key } }
-        }));
-        data.insert(key, value);
+    if let Some((key, _)) = &token {
+        env.push(secret_ref(key));
     }
+    let data = secret_env.into_iter().chain(token).collect();
     Ok((env, data))
 }
 
@@ -1684,6 +1715,55 @@ mod credential_tests {
         assert!(EnvFile::write(bad_value.launch_id, &env).is_err());
         let bad_name = request(json!({ "A B": "x" }), None);
         assert!(docker_secret_env(&bad_name, &[]).is_err());
+    }
+
+    /// A profile may not set a variable the launcher sets for the worker: one that
+    /// redirects the worker (`ORBIT_API_URL`) would hand its token to another host. Names
+    /// the launcher sets only for some launches are refused on every launch.
+    #[test]
+    fn profiles_cannot_set_the_launchers_worker_variables() {
+        for name in [
+            "ORBIT_API_URL",
+            "ORBIT_WORKER_TOKEN",
+            "ORBIT_WORKER_ID",
+            "ORBIT_SINGLE_EXECUTION_ID",
+            orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+            "ORBIT_TOOLS_VOLUME",
+            "HOME",
+        ] {
+            let req = request(json!({ name: "http://elsewhere.example.test" }), None);
+            let error = docker_secret_env(&req, &[]).unwrap_err().to_string();
+            assert!(error.contains(&format!("may not set {name}")), "{error}");
+            assert!(!error.contains("elsewhere.example.test"), "{error}");
+            assert!(kubernetes_env(&req, "orbit-worker-x-env", &[]).is_err());
+        }
+        // Worker settings the launcher leaves alone stay available to profiles.
+        let tuning = request(
+            json!({ "ORBIT_WORKER_INSTANCES": "2", "ORBIT_LOG_FORMAT": "json" }),
+            None,
+        );
+        assert_eq!(docker_secret_env(&tuning, &[]).unwrap().len(), 3);
+    }
+
+    /// Profile env comes first and the launcher's entries after it, with the worker token
+    /// last, so a platform value always wins over a duplicate name.
+    #[test]
+    fn kubernetes_env_puts_profile_entries_before_the_launchers() {
+        let req = request(json!({ "OPENAI_API_KEY": "x" }), Some(Uuid::now_v7()));
+        let (env, _) = kubernetes_env(&req, "orbit-worker-x-env", &[]).unwrap();
+        let position = |name: &str| env.iter().position(|e| e["name"] == name).unwrap();
+        let profile = position("OPENAI_API_KEY");
+        for name in [
+            "ORBIT_API_URL",
+            "ORBIT_WORKER_ID",
+            "ORBIT_SINGLE_EXECUTION_ID",
+            "HOME",
+        ] {
+            assert!(position(name) > profile, "{name} must follow profile env");
+        }
+        assert_eq!(position("ORBIT_WORKER_TOKEN"), env.len() - 1);
+        let secret = docker_secret_env(&req, &[]).unwrap();
+        assert_eq!(secret.last().unwrap().0, "ORBIT_WORKER_TOKEN");
     }
 
     #[test]

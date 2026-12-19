@@ -88,8 +88,28 @@ async fn require_profile_manage(
     Ok(profile)
 }
 
+/// Variables the worker launcher sets for every worker it starts (or for some launches).
+/// A profile may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a profile would
+/// send the worker, with its token, to another host or identity. The launcher refuses the
+/// same names (`RESERVED_WORKER_ENV` in `services/launcher`); keep the two lists equal.
+const RESERVED_WORKER_ENV: [&str; 12] = [
+    "ORBIT_API_URL",
+    "ORBIT_WORKER_TOKEN",
+    "ORBIT_WORKER_ID",
+    "ORBIT_WORKER_PROFILE_ID",
+    "ORBIT_WORKER_HARNESSES",
+    "ORBIT_WORKER_TARGET",
+    "ORBIT_EXECUTION_DRIVER",
+    "ORBIT_SINGLE_EXECUTION_ID",
+    orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+    "ORBIT_WORKSPACE_ROOT",
+    "ORBIT_TOOLS_VOLUME",
+    "HOME",
+];
+
 /// Merge the requested `env` onto what is stored. Strings replace, `null` keeps the stored
-/// value, names that are not sent are dropped. Errors name the variable, never a value.
+/// value, names that are not sent are dropped. Names the launcher sets are refused. Errors
+/// name the variable, never a value.
 pub(crate) fn merge_profile_env(
     existing: Option<&serde_json::Value>,
     requested: &serde_json::Value,
@@ -114,6 +134,13 @@ pub(crate) fn merge_profile_env(
             issues.push(ValidationIssue::new(
                 "env",
                 "variable names must not be empty",
+            ));
+            continue;
+        }
+        if RESERVED_WORKER_ENV.contains(&name.as_str()) {
+            issues.push(ValidationIssue::new(
+                field,
+                "is set by the worker launcher and cannot be set by a profile",
             ));
             continue;
         }
@@ -1386,5 +1413,36 @@ mod tool_grant_tests {
         for role in [UserRole::Owner, UserRole::Admin] {
             assert!(require_tool_grant(&scope(role), &[], &slugs(&["kubectl", "tofu"])).is_ok());
         }
+    }
+}
+
+#[cfg(test)]
+mod profile_env_tests {
+    use super::merge_profile_env;
+    use serde_json::json;
+
+    /// A profile may not set a variable the launcher sets for its workers: one such
+    /// as `ORBIT_API_URL` would send the worker and its token to another host. The error
+    /// names the variable, never the value, and a stored value cannot be kept either.
+    #[test]
+    fn refuses_the_launchers_worker_variables() {
+        for name in [
+            "ORBIT_API_URL",
+            "ORBIT_WORKER_TOKEN",
+            "ORBIT_WORKER_ID",
+            "ORBIT_SINGLE_EXECUTION_ID",
+            orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+            "HOME",
+        ] {
+            let error = merge_profile_env(None, &json!({ name: "http://elsewhere.example.test" }))
+                .unwrap_err();
+            let rendered = format!("{error:?}");
+            assert!(rendered.contains(&format!("env.{name}")), "{rendered}");
+            assert!(!rendered.contains("elsewhere.example.test"), "{rendered}");
+            let stored = json!({ name: "x" });
+            assert!(merge_profile_env(Some(&stored), &json!({ name: null })).is_err());
+        }
+        let tuning = json!({ "ORBIT_WORKER_INSTANCES": "2", "ORBIT_LOG_FORMAT": "json" });
+        assert_eq!(merge_profile_env(None, &tuning).unwrap(), tuning);
     }
 }
