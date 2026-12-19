@@ -12,3 +12,6 @@
 - A reviewed GitHub or GitLab push of a repository whose default branch is not `main`
   can be reviewed when the run names no branch: the change is compared with the
   remote's default branch instead of a `main` the shallow checkout does not have.
+- The Start work issue lookup works with GitHub Enterprise connections. It required
+  the issue's web address to be on `github.com` and refused every issue of another
+  instance.

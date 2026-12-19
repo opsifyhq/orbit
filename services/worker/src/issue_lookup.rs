@@ -114,16 +114,7 @@ pub async fn read(
     let issue = crate::github::invoke(&http, &config, "issues.get", &args)
         .await
         .map_err(|_| invalid("Check GitHub issue number, repository scope and read access"))?;
-    let source = format!(
-        "https://github.com/{}/{}/issues/{}",
-        target.owner, target.repo, target.number
-    );
-    if issue["number"] != args["number"]
-        || !issue["title"].is_string()
-        || !issue["url"]
-            .as_str()
-            .is_some_and(|url| url.eq_ignore_ascii_case(&source))
-    {
+    if !matches_github(&issue, &target.owner, &target.repo, &args["number"]) {
         return Err(invalid("GitHub returned no matching issue"));
     }
     Ok(
@@ -131,6 +122,26 @@ pub async fn read(
         "title":issue["title"].as_str().unwrap_or_default().chars().take(512).collect::<String>(),
         "state":issue["state"].as_str(),"comments":issue["comments"].as_u64()}),
     )
+}
+
+/// Whether what GitHub returned is issue `number` of `owner/repo`: its number, a title,
+/// and a web address whose path is that issue's (a pull request is at `/pull/N`). The
+/// host is not compared: GitHub Enterprise links with its own name, which need not be
+/// the address the API is reached at, and the answer came from the connection's
+/// instance anyway.
+fn matches_github(issue: &Value, owner: &str, repo: &str, number: &Value) -> bool {
+    let path = format!("/{owner}/{repo}/issues/{number}");
+    issue["number"] == *number
+        && issue["title"].is_string()
+        && issue["url"]
+            .as_str()
+            .and_then(|url| reqwest::Url::parse(url).ok())
+            .is_some_and(|url| {
+                matches!(url.scheme(), "http" | "https")
+                    && url.path().eq_ignore_ascii_case(&path)
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
 }
 
 /// The GitLab guide (#703): the same read-only path as GitHub's, against the
@@ -232,6 +243,45 @@ fn matches_gitlab(issue: &Value, root: &str, project: &str, number: u32) -> bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub Enterprise answers with its own web address, which can also differ from
+    /// the API host. The issue is recognised by its repository and number on any
+    /// instance; a pull request or another repository's issue is not it.
+    #[test]
+    fn a_github_issue_is_recognised_on_any_instance() {
+        let number = json!(7);
+        let issue = |url: &str| json!({"number": 7, "title": "T", "url": url});
+        for url in [
+            "https://github.com/acme/app/issues/7",
+            "https://github.com/Acme/App/issues/7",
+            "https://ghe.example.test/acme/app/issues/7",
+            "http://127.0.0.1:8080/acme/app/issues/7",
+        ] {
+            assert!(
+                matches_github(&issue(url), "acme", "app", &number),
+                "{url}"
+            );
+        }
+        for url in [
+            "https://github.com/acme/app/pull/7",
+            "https://ghe.example.test/acme/other/issues/7",
+            "https://ghe.example.test/acme/app/issues/8",
+            "https://ghe.example.test/x/acme/app/issues/7",
+            "https://ghe.example.test/acme/app/issues/7/extra",
+            "ftp://ghe.example.test/acme/app/issues/7",
+            "not a url",
+        ] {
+            assert!(
+                !matches_github(&issue(url), "acme", "app", &number),
+                "{url}"
+            );
+        }
+        let mut other = issue("https://github.com/acme/app/issues/7");
+        other["number"] = json!(8);
+        assert!(!matches_github(&other, "acme", "app", &number));
+        let untitled = json!({"number": 7, "url": "https://github.com/acme/app/issues/7"});
+        assert!(!matches_github(&untitled, "acme", "app", &number));
+    }
 
     #[test]
     fn a_gitlab_read_needs_the_same_exact_binding_and_a_matching_issue() {
