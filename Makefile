@@ -44,8 +44,15 @@ help:
 dev-infra:
 	docker compose -f deploy/compose/compose.dev.yaml up -d
 
+# The launcher bind-mounts .orbit-auth-export.json; Docker would create a missing source
+# as a root-owned directory. An empty file is enough for the mock worker (as in
+# scripts/start-local.py).
 compose-env:
 	@test -f .env || { echo "Missing .env: copy .env.example to .env and follow docs/development/local.md"; exit 1; }
+	@if [ -L .orbit-auth-export.json ] || { [ -e .orbit-auth-export.json ] && [ ! -f .orbit-auth-export.json ]; }; then \
+	  echo "Expected a regular file at .orbit-auth-export.json. Move it aside and retry."; exit 1; \
+	fi
+	@[ -e .orbit-auth-export.json ] || (umask 077 && : > .orbit-auth-export.json)
 
 compose-up: compose-env
 	$(COMPOSE) up --build

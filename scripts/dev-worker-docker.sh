@@ -4,7 +4,8 @@
 # own tool broker and MCP bridge.
 #
 # Prerequisites:
-#   1. PostgreSQL/NATS/API/web are running (docker compose -f deploy/compose/compose.yaml up -d)
+#   1. PostgreSQL/NATS/API/web are running
+#        (docker compose --env-file .env -f deploy/compose/compose.yaml up -d)
 #   2. `opencode auth export > .orbit-auth-export.json` (gitignored, contains secrets)
 #   3. OpenCode worker image built for your host architecture:
 #        make compose-build-opencode

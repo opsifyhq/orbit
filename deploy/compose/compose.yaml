@@ -3,7 +3,9 @@ name: orbit
 # Local development stack. Production/Kubernetes uses the Helm chart, not this file.
 # Only the API joins both networks. Workers reach api:8080 without a host port,
 # and cannot resolve the database, event bus or launcher on their own network.
-#   docker compose -f deploy/compose/compose.yaml up --build
+# Run from the repository root: Compose reads .env from the project directory
+# (deploy/compose) unless told otherwise, and this file needs ORBIT_WORKER_TOKEN.
+#   docker compose --env-file .env -f deploy/compose/compose.yaml up --build
 
 services:
   db:
