@@ -659,7 +659,7 @@ pub async fn refresh_recovery(
         .expect("checked: the item has an attempt");
     read_again(&state, run, &loaded.policy)
         .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+        .map_err(|error| crate::handlers::read_failed(error, "the recovery read"))?;
     Ok(Json(build(&state, &auth, item).await?))
 }
 
@@ -685,7 +685,7 @@ async fn evidence_for(
     let host = policy.host();
     let name = host.map(host_name).unwrap_or("The code host");
     let noun = host.map(change_request_noun).unwrap_or("change request");
-    let internal = |error: anyhow::Error| ApiError::internal(error.to_string());
+    let internal = |error: anyhow::Error| crate::handlers::read_failed(error, "the recovery read");
     let comparison = |fresh: &GithubDeliveryVerification| {
         json!({
             "status": fresh.status, "reason": fresh.reason,
@@ -1000,7 +1000,7 @@ pub async fn resolve_run(
     let policy = Policy::of(&run);
     if run_hold(&state, &run)
         .await
-        .map_err(|error| ApiError::internal(error.to_string()))?
+        .map_err(|error| crate::handlers::read_failed(error, "the recovery check"))?
         .is_none()
     {
         return Err(ApiError::conflict("nothing of this run is unresolved"));

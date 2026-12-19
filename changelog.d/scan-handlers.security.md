@@ -55,3 +55,6 @@
   auto mode decision takes the fail-closed fallback.
 - Auto mode and self-learning settings of the wrong type are refused without echoing
   the refused value, which may be a credential pasted into the wrong field.
+- Recovery refresh and resolution errors no longer return the text of a failed code
+  host or storage read; storage errors keep their status, anything else is logged and
+  answered generically.

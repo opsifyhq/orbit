@@ -79,6 +79,19 @@ pub(crate) async fn stored_credential(
     }
 }
 
+/// A failed delivery or recovery read, without its text, which can carry storage
+/// details. A storage error keeps its status and transient flag; anything else is
+/// logged in full and answered with a generic message.
+pub(crate) fn read_failed(error: anyhow::Error, what: &str) -> ApiError {
+    match error.downcast::<orbit_store::StoreError>() {
+        Ok(error) => error.into(),
+        Err(error) => {
+            tracing::error!(error = %error, "{what} failed");
+            ApiError::internal(format!("{what} failed"))
+        }
+    }
+}
+
 pub(crate) fn limit(value: Option<u32>) -> Result<i64, ApiError> {
     let limit = value.unwrap_or(25);
     if !(1..=crate::paging::MAX_PAGE_LIMIT as u32).contains(&limit) {

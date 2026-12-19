@@ -1431,7 +1431,7 @@ pub async fn verify_run_delivery(
             )))
         }
     }
-    .map_err(|error| read_failed(error, "delivery verification"))?
+    .map_err(|error| super::read_failed(error, "delivery verification"))?
     .ok_or_else(|| ApiError::not_found("delivery verification"))?;
     crate::audit::record(
         &state,
@@ -1517,7 +1517,7 @@ pub async fn rerun_run(
     // which allows exactly one rerun.
     let hold = crate::recovery::run_hold(&state, &original)
         .await
-        .map_err(|error| read_failed(error, "the recovery check"))?;
+        .map_err(|error| super::read_failed(error, "the recovery check"))?;
     let recovered = match hold {
         None => false,
         Some(hold) => {
@@ -1541,19 +1541,6 @@ pub async fn rerun_run(
         }
     }
     started
-}
-
-/// A failed delivery or recovery read, without its text, which can carry storage
-/// details. A storage error keeps its status and transient flag; anything else is
-/// logged in full and answered with a generic message.
-fn read_failed(error: anyhow::Error, what: &str) -> ApiError {
-    match error.downcast::<orbit_store::StoreError>() {
-        Ok(error) => error.into(),
-        Err(error) => {
-            tracing::error!(error = %error, "{what} failed");
-            ApiError::internal(format!("{what} failed"))
-        }
-    }
 }
 
 async fn rerun_checked(
