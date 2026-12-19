@@ -156,8 +156,10 @@ The launcher adds `imagePullSecrets` to every pod it creates.
 
 - The API stores launch intent and calls `POST /launches` on the launcher with a
   bearer token (`ORBIT_LAUNCHER_TOKEN`).
-- The launcher validates the token, then runs `kubectl create -f -` with the workload
-  manifest (Deployment for long-lived profiles, Job for single executions).
+- The launcher validates the token (compared in constant time), then runs
+  `kubectl create -f -` with the workload manifest (Deployment for long-lived profiles,
+  Job for single executions). It does not start when `ORBIT_LAUNCHER_TOKEN` is unset or
+  empty.
 - Worker pods receive `ORBIT_WORKER_TOKEN` (a scoped worker token minted for that
   launch). The token and all worker-profile env values are stored in a per-launch Secret
   (`<workload>-env`, labelled `orbit.launch-id`) and referenced with `secretKeyRef`; they
@@ -167,6 +169,14 @@ The launcher adds `imagePullSecrets` to every pod it creates.
   owner reference already set (pods wait for it), so the launcher needs only
   `create`/`delete` on `secrets`.
   Secrets are only as private as your cluster's etcd: enable encryption at rest.
+- A worker profile's env may not set the variables the launcher sets for the worker:
+  `ORBIT_API_URL`, `ORBIT_WORKER_TOKEN`, `ORBIT_WORKER_ID`, `ORBIT_WORKER_PROFILE_ID`,
+  `ORBIT_WORKER_HARNESSES`, `ORBIT_WORKER_TARGET`, `ORBIT_EXECUTION_DRIVER`,
+  `ORBIT_SINGLE_EXECUTION_ID`, `ORBIT_MAX_APPROVAL_WAIT_SECONDS`, `ORBIT_WORKSPACE_ROOT`,
+  `ORBIT_TOOLS_VOLUME` and `HOME`. The API refuses them when a profile is saved and the
+  launcher refuses them at launch, so a profile cannot send a worker and its token to
+  another host. In the pod env the profile's entries come first and the launcher's after
+  them. Profile env that is not a map of names to strings also fails the launch.
 - A worker profile's `authSecretName` is mounted into the pod, so it is restricted to the
   installer's allowlist (`ORBIT_WORKER_AUTH_SECRETS` / `launcher.authSecrets`): a valid
   Kubernetes name that matches an allowed exact name or `prefix*`. The API rejects other

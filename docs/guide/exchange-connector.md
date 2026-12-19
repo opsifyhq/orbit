@@ -19,7 +19,9 @@ for environments without Microsoft Graph; Exchange Online is not the target.
 1. Open **Connections → New connection** and choose **Exchange on-premises**.
 2. Enter the EWS URL and mailbox address.
 3. Set `allowedFolders` (empty means `inbox` only) and optionally lower `maxResults` or
-   `maxAttachmentBytes`.
+   `maxAttachmentBytes`. An entry is a well-known name (`inbox`, `sentitems`, `drafts`,
+   `deleteditems`, `archive`, `outbox`; any case) or an EWS folder id, which is
+   case-sensitive.
 4. Enter the credential as write-only JSON:
 
 ```json
@@ -70,6 +72,11 @@ Use **Test connection** to verify DNS/TLS, authentication and EWS access.
 - `mail.attachments.get` returns the attachment as base64, capped by
   `maxAttachmentBytes`.
 
+`mail.get`, `mail.reply`, `mail.forward`, `mail.mark_read` and `mail.move` act only on a
+message in one of the allowed folders: the connector looks up the message's folder first
+and refuses any other message, whatever item id the agent sends. `mail.attachments.get`
+takes only an attachment id and is not yet bound to a folder.
+
 `mail.send`, `mail.reply` and `mail.forward` are external side effects. Give them their
 own send connection/binding with a recipient allowlist; a read-only binding cannot send.
 `mail.reply` reuses the original sender and subject; `mail.forward` carries the original
@@ -81,9 +88,10 @@ The recipient list accepts exact addresses (`ops@example.com`), domain wildcards
 the normal approval/autonomy rules and is shown as a warning in the connection form.
 
 `mail.mark_read` and `mail.move` are bounded write capabilities for a 24/7 mailbox loop.
-They are limited to the configured mailbox and allowed folders. A loop can search with
-`unreadOnly`, process a message, then mark it read or move it to a processed folder. That
-last step is what prevents the same message being handled repeatedly.
+Both act on a message in an allowed folder, and `mail.move` moves it only into an allowed
+folder. A loop can search with `unreadOnly`, process a message, then mark it read or move
+it to a processed folder. That last step is what prevents the same message being handled
+repeatedly.
 
 Use the SMTP output for notifications.
 
