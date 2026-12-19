@@ -328,8 +328,11 @@ A team can attach `connectionIds` and `envMappingIds` directly in the Agent Team
 Team connections are validated against visibility and merged into every step's grant set
 (capabilities come from the connection scopes, or read-only manifest defaults). Team
 environment mappings are resolved into the execution environment for every step. This
-avoids duplicating the same GitLab/cloud integration on each step agent; credentials stay
-in the broker and are never passed to the harness.
+avoids duplicating the same GitLab/cloud integration on each step agent. A team
+connection's credential stays in the broker, which fetches it for each tool call, with two
+exceptions that put it in the harness environment: an environment mapping that names the
+connection, and a worker profile with `allowGh` or `allowGlab`, which injects a GitHub or
+GitLab token from a connection that reaches the run ([CLI tools](cli-tools.md)).
 
 ## Team autonomy
 

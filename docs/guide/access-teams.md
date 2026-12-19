@@ -66,9 +66,10 @@ stays readable if a license expires — only new team/share writes are blocked.
 Enabled by default (**Access → Policy → Strict team isolation**, which shows the impact and
 asks for confirmation before it changes; API `GET/PUT /api/v1/settings/access`). Changing
 it needs an Owner, or a role with every permission: `settings:write` alone is not enough.
-When enabled, non-admin users only see resources owned by their access teams (or their own
-private resources). Organization visibility no longer exposes a team-owned resource to
-other teams. Org owners/admins still see everything.
+When enabled, non-admin users see resources they own, resources owned by their access
+teams whatever the visibility, and `org`-visible resources that have no owning team.
+Organization visibility no longer exposes a team-owned resource to other teams. Org
+owners/admins still see everything.
 
 Every user is a member of the **Default** team from creation, so Default-owned resources
 stay visible to them while non-default teams stay isolated. Users created before this was
