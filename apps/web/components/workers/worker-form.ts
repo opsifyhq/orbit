@@ -2,6 +2,7 @@ import { useState } from "react";
 
 import type { WorkerProfile } from "@/lib/types";
 import {
+  agentScopeIssue,
   authSecretIssue,
   driverIssue,
   envMappingIssues,
@@ -179,9 +180,8 @@ export function validateWorkerForm(values: WorkerFormValues): EditorIssue[] {
   const secret = authSecretIssue(values.authSecret);
   if (secret) add("authSecret", secret, true);
 
-  if (values.agentScope === "selected" && values.agentIds.length === 0) {
-    add("agents", "Select at least one agent, or let the worker claim all agents.", false);
-  }
+  const scope = agentScopeIssue(values.agentScope, values.agentIds);
+  if (scope) add("agents", scope, false);
 
   // Tool rules are only edited (and shown) for OpenCode; elsewhere they are kept as stored.
   const toolIssues = values.harness === "opencode" ? toolRuleIssues(values.toolRules) : [];

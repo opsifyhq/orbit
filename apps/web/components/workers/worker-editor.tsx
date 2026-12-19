@@ -53,6 +53,7 @@ import {
   buildProfileBody,
   restartFieldsChanged,
   useWorkerForm,
+  validateWorkerForm,
   valuesFromProfile,
 } from "./worker-form";
 
@@ -89,7 +90,11 @@ export function WorkerEditor({
   const attachMappingId = editor.attachMappingId ?? null;
   const queryClient = useQueryClient();
   const newHarness = editor.harness ?? DEFAULT_WORKER_FORM.harness;
-  const [attempted, setAttempted] = useState(false);
+  // A profile stored in a state that cannot be saved (an older one with "Selected agents"
+  // and none picked) shows its problems as soon as it opens, so it can be fixed.
+  const [attempted, setAttempted] = useState(
+    () => (editing ? validateWorkerForm(valuesFromProfile(editing)).length > 0 : false),
+  );
   const { form, issues, setServerErrors } = useWorkerForm(() =>
     editing
       ? valuesFromProfile(editing)

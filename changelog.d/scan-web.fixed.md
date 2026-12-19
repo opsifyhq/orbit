@@ -26,3 +26,5 @@
 - Agent Studio no longer offers an ORBIT provider for an agent whose stored harness cannot
   use one (Claude Code), and warns when an agent's ORBIT-managed model would be refused on
   its harness or the installation default.
+- A worker profile stored with "Selected agents" and no agent opens with the problem
+  shown at the agent list, so it can be fixed before saving.
