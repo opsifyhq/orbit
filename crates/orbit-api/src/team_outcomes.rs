@@ -133,20 +133,23 @@ async fn close_queue_loop_inner(
     retry_allowed: bool,
 ) -> anyhow::Result<()> {
     let mut waited = 0;
-    while !state.store.claim_team_run_outcome(run.id).await? {
+    let lease = loop {
+        if let Some(lease) = state.store.claim_team_run_outcome(run.id).await? {
+            break lease;
+        }
         if waited >= OUTCOME_WAIT_MS {
             tracing::debug!(run_id = %run.id, "another caller is applying this run's outcome");
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         waited += 50;
-    }
+    };
     let applied = async {
         let run = state.store.get_team_run(run.org_id, run.id).await?;
         apply_outcome_once(state, &run, status, output, error, retry_allowed).await
     }
     .await;
-    if let Err(error) = state.store.release_team_run_outcome(run.id).await {
+    if let Err(error) = state.store.release_team_run_outcome(run.id, lease).await {
         tracing::warn!(%error, run_id = %run.id, "could not release the outcome lease; it expires");
     }
     applied

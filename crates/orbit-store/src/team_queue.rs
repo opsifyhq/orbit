@@ -936,25 +936,42 @@ impl Store {
     /// or two replicas, may reach the same run at once; the second must see what the
     /// first decided and wrote. Holds no connection. A lease left by a crashed holder
     /// expires after `OUTCOME_LEASE_SECS`.
-    pub async fn claim_team_run_outcome(&self, run_id: Uuid) -> StoreResult<bool> {
-        let claimed = sqlx::query(
-            "UPDATE team_runs SET outcome_claimed_at = now() WHERE id = $1
+    ///
+    /// Returns the lease's token, for [`Self::release_team_run_outcome`]; `None` while
+    /// another caller holds it.
+    pub async fn claim_team_run_outcome(
+        &self,
+        run_id: Uuid,
+    ) -> StoreResult<Option<DateTime<Utc>>> {
+        Ok(sqlx::query_scalar(
+            "UPDATE team_runs SET outcome_claimed_at = clock_timestamp() WHERE id = $1
              AND (outcome_claimed_at IS NULL
-                  OR outcome_claimed_at < now() - make_interval(secs => $2))",
+                  OR outcome_claimed_at < now() - make_interval(secs => $2))
+             RETURNING outcome_claimed_at",
         )
         .bind(run_id)
         .bind(OUTCOME_LEASE_SECS as f64)
-        .execute(&self.pool)
-        .await?;
-        Ok(claimed.rows_affected() == 1)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
-    pub async fn release_team_run_outcome(&self, run_id: Uuid) -> StoreResult<()> {
-        sqlx::query("UPDATE team_runs SET outcome_claimed_at = NULL WHERE id = $1")
-            .bind(run_id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    /// Release the outcome lease, but only if `claimed_at` (the token returned by
+    /// [`Self::claim_team_run_outcome`]) is still the current lease. A holder whose
+    /// lease expired and was taken over must not clear the new holder's lease.
+    pub async fn release_team_run_outcome(
+        &self,
+        run_id: Uuid,
+        claimed_at: DateTime<Utc>,
+    ) -> StoreResult<bool> {
+        let released = sqlx::query(
+            "UPDATE team_runs SET outcome_claimed_at = NULL \
+             WHERE id = $1 AND outcome_claimed_at = $2",
+        )
+        .bind(run_id)
+        .bind(claimed_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(released.rows_affected() > 0)
     }
 
     /// Terminal runs whose delivery result is still pending and that no open queue

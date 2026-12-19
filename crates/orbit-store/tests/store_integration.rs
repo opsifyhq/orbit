@@ -12507,3 +12507,47 @@ async fn the_ledger_follows_a_team_queue_without_writing_it() {
     .unwrap();
     assert_eq!(actors, vec![some("team-queue")]);
 }
+
+/// A holder whose outcome lease expired and was taken over must not clear the new
+/// holder's lease when it finally releases its own.
+#[tokio::test]
+async fn a_stale_outcome_lease_holder_cannot_release_the_new_one() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(
+            org,
+            &format!("Team {}", uuid::Uuid::now_v7()),
+            "outcome lease",
+            &serde_json::json!({ "steps": [] }),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &serde_json::json!({ "task": "t" }), Some(user))
+        .await
+        .unwrap();
+    let first = store.claim_team_run_outcome(run.id).await.unwrap().unwrap();
+    assert!(store.claim_team_run_outcome(run.id).await.unwrap().is_none());
+    // The first holder stalls past the lease; a second caller takes it over.
+    sqlx::query(
+        "UPDATE team_runs SET outcome_claimed_at = now() - interval '1 hour' WHERE id = $1",
+    )
+    .bind(run.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let second = store.claim_team_run_outcome(run.id).await.unwrap().unwrap();
+    // The first holder now releases what it believes is its lease.
+    assert!(!store.release_team_run_outcome(run.id, first).await.unwrap());
+    assert!(
+        store.claim_team_run_outcome(run.id).await.unwrap().is_none(),
+        "the stale holder released the new holder's lease"
+    );
+    // The holder of the lease releases it, and the run can be claimed again.
+    assert!(store.release_team_run_outcome(run.id, second).await.unwrap());
+    assert!(store.claim_team_run_outcome(run.id).await.unwrap().is_some());
+}
