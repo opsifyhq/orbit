@@ -6948,6 +6948,52 @@ async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
     store.delete_provider(org, provider.id).await.unwrap();
 }
 
+/// A permanent delete cascades to the agent's executions, so it waits until none of
+/// them is still queued, running or waiting for a decision.
+#[tokio::test]
+async fn agent_delete_refuses_while_an_execution_is_active() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Busy agent"))
+        .await
+        .unwrap();
+    let execution = queued_execution(&store, org, user, &agent, &version).await;
+    for status in ["queued", "dispatched", "running", "awaiting_approval"] {
+        sqlx::query("UPDATE executions SET status = $2 WHERE id = $1")
+            .bind(execution.id)
+            .bind(status)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let refused = store.delete_agent(org, agent.id).await.unwrap_err();
+        let orbit_store::StoreError::InUse { used_by, .. } = refused else {
+            panic!("{status}: expected in use, got {refused:?}");
+        };
+        assert_eq!(
+            used_by,
+            ["active execution (finish or cancel it first)"],
+            "{status}"
+        );
+        assert_eq!(
+            store
+                .agent_delete_impact(org, agent.id)
+                .await
+                .unwrap()
+                .used_by,
+            used_by
+        );
+    }
+    sqlx::query("UPDATE executions SET status = 'succeeded', finished_at = now() WHERE id = $1")
+        .bind(execution.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.delete_agent(org, agent.id).await.unwrap();
+}
+
 #[tokio::test]
 async fn claims_require_the_workers_advertised_connectors() {
     let Some(store) = test_store().await else {

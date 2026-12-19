@@ -155,8 +155,10 @@ pub(crate) async fn env_mapping_used_by(
         .await?)
 }
 
-/// Agent teams (pipeline steps or workflow nodes) and worker profiles scoped to the agent.
-/// Team run history is protected separately by the `team_steps` foreign key.
+/// Agent teams (pipeline steps or workflow nodes), worker profiles scoped to the agent,
+/// responsibilities that are not retired and act through it, and an execution of it that
+/// is still active (the delete would remove it mid-run). Team run history is protected
+/// separately by the `team_steps` foreign key.
 pub(crate) async fn agent_used_by(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
@@ -179,6 +181,11 @@ pub(crate) async fn agent_used_by(
             JOIN responsibility_versions rv ON rv.responsibility_id = r.id AND rv.version = r.current_version
             WHERE r.org_id = $1 AND r.state <> 'retired'
               AND rv.spec -> 'actor' ->> 'id' = $2::text
+            UNION
+            SELECT 'active execution (finish or cancel it first)'
+            WHERE EXISTS (SELECT 1 FROM executions x
+                          WHERE x.org_id = $1 AND x.agent_id = $2
+                            AND x.status IN ('queued','dispatched','running','awaiting_approval'))
         ) used
         ORDER BY label
         LIMIT $3

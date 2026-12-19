@@ -396,7 +396,7 @@ pub struct DeleteAgentQuery {
     pub hard: Option<bool>,
 }
 
-#[utoipa::path(delete, path = "/api/v1/agents/{agent_id}", tag = "agents", params(DeleteAgentQuery), responses((status = 200, body = AgentDetail), (status = 204), (status = 409, description = "A permanent delete is refused while agent teams or worker profiles use the agent; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
+#[utoipa::path(delete, path = "/api/v1/agents/{agent_id}", tag = "agents", params(DeleteAgentQuery), responses((status = 200, body = AgentDetail), (status = 204), (status = 409, description = "A permanent delete is refused while agent teams, worker profiles or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
 pub async fn delete_agent(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
