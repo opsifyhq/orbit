@@ -400,6 +400,18 @@ fn intersect_harnesses(token: &WorkerAuth, requested: &[String]) -> Vec<String> 
 
 /// Agent IDs a worker profile may claim. `all` stays dynamic (empty filter), so agents
 /// created after the profile are included automatically.
+/// The `gh` CLI host for a GitHub connection's API base, by the shared code host rules
+/// (`CodeHost::from_api_base`): `https://api.github.com` is github.com, a GitHub
+/// Enterprise Server's `/api/v3` is dropped, and so is the scheme's default port. Only
+/// the host (and a non-default port) is kept; a base the rules refuse sets no host.
+fn gh_host(base: &str) -> Option<String> {
+    let host =
+        orbit_domain::work::CodeHost::from_api_base(orbit_domain::work::CodeHostKind::Github, base)
+            .ok()?;
+    let (_, rest) = host.origin.split_once("://")?;
+    rest.split('/').next().map(str::to_owned)
+}
+
 /// A profile scoped to selected agents with none on its list serves no agent. The claim
 /// filter reads an empty list as "any agent", so such a profile claims nothing at all.
 /// Saving one is refused; this covers rows stored before that.
@@ -1302,15 +1314,11 @@ async fn resolve_team_env(
                     .config
                     .get("baseUrl")
                     .and_then(|value| value.as_str())
+                    .and_then(gh_host)
                 {
                     resolved.push(ResolvedEnv {
                         env_var: "GH_HOST".into(),
-                        value: host
-                            .trim_start_matches("https://")
-                            .trim_start_matches("http://")
-                            .trim_end_matches("/api/v3")
-                            .trim_end_matches('/')
-                            .to_string(),
+                        value: host,
                     });
                 }
             }
@@ -3584,6 +3592,33 @@ mod fail_closed_tests {
         assert!(!error.is_transient());
         assert!(!error.message.contains("boom"), "{}", error.message);
         assert!(require_loaded_policies(Uuid::nil(), Ok(Vec::new())).is_ok());
+    }
+
+    /// `gh` wants the instance's host name: github.com for the public API, the server
+    /// for GitHub Enterprise, without the scheme's default port.
+    #[test]
+    fn gh_host_follows_the_code_host_rules() {
+        assert_eq!(
+            gh_host("https://api.github.com").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            gh_host("https://api.github.com/").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            gh_host("https://ghe.example.test/api/v3").as_deref(),
+            Some("ghe.example.test")
+        );
+        assert_eq!(
+            gh_host("https://GHE.example.test:443/api/v3/").as_deref(),
+            Some("ghe.example.test")
+        );
+        assert_eq!(
+            gh_host("https://ghe.example.test:8443/api/v3").as_deref(),
+            Some("ghe.example.test:8443")
+        );
+        assert_eq!(gh_host("ftp://ghe.example.test"), None);
     }
 
     /// A storage blip stays transient, so the claim hands the run back to the queue

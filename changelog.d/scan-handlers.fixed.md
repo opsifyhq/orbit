@@ -13,3 +13,6 @@
 - A portable import whose documents contain a NUL character (for example the YAML
   escape `"\0"` in a skill) is refused with a validation error, by the dry run as well,
   instead of failing with a storage error part-way through the import.
+- `GH_HOST` for a worker's `gh` CLI follows the shared code host rules: a connection on
+  `https://api.github.com` gives `github.com` (it gave `api.github.com`), and a GitHub
+  Enterprise base written with `:443` no longer keeps the port.
