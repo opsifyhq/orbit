@@ -13,3 +13,5 @@
 - Workers get a connection's credential (the broker's connection lease and the GH_TOKEN
   or GITLAB_TOKEN of a run's context) only while the run's principal may still use the
   connection, and no credentials at all once the run has ended or was asked to stop.
+- Cancelling a team queue item needs `executions:cancel`, like cancelling the team run
+  it stops.
