@@ -734,7 +734,9 @@ pub async fn invoke(
             .unwrap_or("GitLab API error");
         if status == reqwest::StatusCode::FORBIDDEN {
             return Err(format!(
-                "GitLab API returned 403 Forbidden: {message}. The token needs the 'api'                  scope and at least Reporter access to the project (Developer for notes on                  protected merge requests); a read_api token cannot write."
+                "GitLab API returned 403 Forbidden: {message}. The token needs the 'api' \
+                 scope and at least Reporter access to the project (Developer for notes on \
+                 protected merge requests); a read_api token cannot write."
             ));
         }
         return Err(format!("GitLab API returned {status}: {message}"));
@@ -903,6 +905,31 @@ mod tests {
                 .unwrap_err();
             assert!(error.contains("not the connection's groupId"), "{error}");
         }
+    }
+
+    /// The 403 hint reads as one sentence, without the indentation of the source.
+    #[tokio::test]
+    async fn a_forbidden_answer_names_the_scope_in_plain_text() {
+        let app = axum::Router::new().fallback(|| async {
+            (
+                reqwest::StatusCode::FORBIDDEN,
+                axum::Json(json!({"message": "403 Forbidden"})),
+            )
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/v4", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let config = connection(json!({ "baseUrl": url }));
+        let error = invoke(
+            &reqwest::Client::new(),
+            &config,
+            "issues.list",
+            &json!({"project": "group/app"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("needs the 'api' scope"), "{error}");
+        assert!(!error.contains("  "), "{error}");
     }
 
     #[test]
