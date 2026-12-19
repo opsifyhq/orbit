@@ -1475,3 +1475,27 @@ cargo test --locked -p orbit-contracts --test shared_delivery_contract
 cargo test --locked -p orbit-api --test api_integration gitlab_policy
 cargo test --locked -p orbit-api --test api_integration stored_github_and_legacy
 ```
+
+## Amendment (2026-12-19): the outcome lease wait and the single pass
+
+Two statements above no longer describe the code.
+
+- **Delivery result, storage and effects:** "A second caller waits up to 20
+  seconds". Only an operator's cancel still waits for the outcome lease. The
+  finalizer, preflight and the outcome reconciler try the lease once and leave
+  a held run to the reconciler's next pass, so a held lease no longer stops
+  the team-run loop. The lease itself is unchanged.
+- **Issue synchronization on both code hosts, without a completion policy:**
+  "the comment goes first, so a pass whose label update fails is repeated with
+  its comment". The pass now takes the claim, failed and ready labels off
+  first, then posts the comment, then adds the done label. The posted comment
+  is recorded on the run (`team_runs.outcome_comment_posted_at`, migration
+  `0128_team_run_outcome_comment.sql`), so a repeated pass writes only the
+  labels. A comment whose answer was lost is not recorded and is posted again.
+  The comment on GitLab names no links, because nothing on GitLab is verified
+  for such a run.
+
+```sh
+cargo test --locked -p orbit-api --test api_integration runs_without_a_policy_keep_the_single_pass
+cargo test --locked -p orbit-api --test api_integration an_outcome_pass_does_not_wait
+```

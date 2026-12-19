@@ -522,7 +522,7 @@ issue through the connector:
 
 | Outcome | Labels | Comment |
 |---|---|---|
-| succeeded | claim label removed, `doneLabel` added | Posted with confirmed GitHub PR links or GitLab links from the output |
+| succeeded | claim label removed, `doneLabel` added | Posted once, with confirmed GitHub PR links; on GitLab without links |
 | failed (attempts left) | claim label removed, ready labels restored | — |
 | failed (exhausted) | claim label removed, `failedLabel` added | — |
 | cancelled (the run or its queue item was cancelled) | claim label removed, `failedLabel` added | — |
