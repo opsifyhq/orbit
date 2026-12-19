@@ -180,7 +180,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                     "allowedFolders": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Folders the agent may search; empty means inbox only"
+                        "description": "Folders the agent may work in (search, move target); empty means inbox only"
                     },
                     "maxResults": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 },
                     "maxAttachmentBytes": { "type": "integer", "minimum": 1, "default": 10485760 },
