@@ -158,7 +158,7 @@ export default function GitlabGuide() {
     setRun("");
   }
   return (
-    <div className="mx-auto max-w-2xl space-y-5 pb-12">
+    <div className="space-y-5 pb-12">
       <PageHeader
         title="Read a GitLab issue"
         back={{ href: "/work", label: "Start work" }}
