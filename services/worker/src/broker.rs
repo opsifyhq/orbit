@@ -2627,7 +2627,10 @@ async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::respons
     .await
 }
 
-const FOREIGN_CHECKOUT: &str = "This repository was checked out through another connection. Push it with the repo.push tool of that connection's binding.";
+/// The broker serves one binding per connector type, so the connection the repository
+/// belongs to may have no push tool in this run: the message promises none.
+const FOREIGN_CHECKOUT: &str =
+    "This repository belongs to another connection. This binding may not push it.";
 
 async fn tool_error(
     state: &BrokerState,
@@ -5255,6 +5258,9 @@ mod tests {
             )
             .await;
             assert_eq!(pushed["isError"], true, "{slug}: {pushed}");
+            // The other connection has no tool in this run: the refusal names none.
+            assert_eq!(result_payload(&pushed)["error"], FOREIGN_CHECKOUT);
+            assert!(!FOREIGN_CHECKOUT.contains("tool"));
             assert_eq!(
                 reached.load(SeqCst),
                 0,
