@@ -84,7 +84,8 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Cache only what is reused across commits; target/ grows past the cache limit.
+          # target/ is cached with the workspace crates' own artifacts removed, so only the
+          # dependency builds that are reused across commits are stored.
           cache-targets: "true"
           cache-all-crates: "true"
 
@@ -517,7 +518,8 @@ jobs:
           push: true
           tags: localhost:5000/orbit-worker:check
           platforms: linux/amd64
-          # Reuses the cache of the worker build check above.
+          # Reads the cache an earlier run of the worker build check wrote. Both jobs run
+          # side by side, so a PR run builds the worker image twice.
           cache-from: type=gha,scope=check-worker
 
       - name: Build OpenCode worker image (no push)
