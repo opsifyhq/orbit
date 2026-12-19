@@ -257,17 +257,17 @@ pub async fn require_harness_available_at(
     Ok(())
 }
 
-/// Refuse a run whose spec asks ORBIT to supply the model (`model.management:
+/// The issue for a spec that asks ORBIT to supply the model (`model.management:
 /// platform`) on a harness whose descriptor says it cannot take a platform provider.
 /// Such a harness (Claude Code) would otherwise run its own default model instead of the
-/// configured one, without saying so.
-pub(crate) fn require_supported_model(
+/// configured one, without saying so. Agent saves and runs both refuse it.
+pub(crate) fn unsupported_model_issue(
     registry: &orbit_harness::HarnessRegistry,
     harness: HarnessKind,
     spec: &AgentSpec,
-) -> Result<(), ApiError> {
+) -> Option<ValidationIssue> {
     if spec.model.management != orbit_domain::ModelManagement::Platform {
-        return Ok(());
+        return None;
     }
     let supported = registry.get(harness).is_none_or(|adapter| {
         adapter
@@ -275,16 +275,27 @@ pub(crate) fn require_supported_model(
             .capabilities
             .supports_platform_providers
     });
-    if supported {
-        return Ok(());
+    (!supported).then(|| {
+        ValidationIssue::new(
+            "spec.model.management",
+            format!(
+                "harness '{harness}' cannot use a platform provider; set model management to \
+                 harness or run the agent on a harness that supports platform providers"
+            ),
+        )
+    })
+}
+
+/// Refuse a run that [`unsupported_model_issue`] objects to.
+pub(crate) fn require_supported_model(
+    registry: &orbit_harness::HarnessRegistry,
+    harness: HarnessKind,
+    spec: &AgentSpec,
+) -> Result<(), ApiError> {
+    match unsupported_model_issue(registry, harness, spec) {
+        Some(issue) => Err(ApiError::validation(vec![issue])),
+        None => Ok(()),
     }
-    Err(ApiError::validation(vec![ValidationIssue::new(
-        "spec.model.management",
-        format!(
-            "harness '{harness}' cannot use a platform provider; set model management to \
-             harness or run the agent on a harness that supports platform providers"
-        ),
-    )]))
 }
 
 /// Enforce `autonomy.maxExecutionsPerHour` for the agent (`429` when reached).

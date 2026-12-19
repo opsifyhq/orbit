@@ -18,8 +18,12 @@
   the form accepts is no longer refused by the API.
 - A skill imported without a slug gets one derived the same way everywhere, at most 48
   characters long; a long skill name produced a slug that the import then refused.
-- A run of an agent with platform model management on Claude Code, which cannot take
-  a platform provider, is refused with a validation error on `spec.model.management`
-  instead of silently using the Claude Code CLI's default model.
-  **Upgrade:** set such agents' model management to `harness`, or run them on
-  OpenCode or Pi.
+- Claude Code cannot take an ORBIT (platform) provider, but an agent with platform
+  model management ran on it anyway with the Claude Code CLI's default model, without
+  saying so. Such a run is now refused with a validation error on
+  `spec.model.management`, and so is saving an agent that pins Claude Code as its
+  harness with a platform model. Agents that pin no harness still save.
+  **Upgrade:** agents that pin Claude Code with an ORBIT provider model now fail when
+  they run and when they are saved, and runs of any agent with an ORBIT provider model
+  on Claude Code fail, until the model is set to harness management (or the run uses
+  OpenCode or Pi). Such agents still load and list.
