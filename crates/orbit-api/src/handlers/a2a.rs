@@ -302,7 +302,7 @@ async fn rpc(
             ))
         }
         "tasks/get" => {
-            let task_id = task_id_param(&params)?;
+            let task_id = endpoint_task_id(&params, kind, resource_id)?;
             Ok(json_response(
                 id,
                 task(state, auth, kind, &task_id).await?,
@@ -310,7 +310,7 @@ async fn rpc(
             ))
         }
         "tasks/cancel" => {
-            let task_id = task_id_param(&params)?;
+            let task_id = endpoint_task_id(&params, kind, resource_id)?;
             cancel(state, auth, kind, &task_id).await?;
             Ok(json_response(
                 id,
@@ -319,7 +319,7 @@ async fn rpc(
             ))
         }
         "tasks/resubscribe" => {
-            let task_id = task_id_param(&params)?;
+            let task_id = endpoint_task_id(&params, kind, resource_id)?;
             let _ = task(state, auth, kind, &task_id).await?;
             Ok(stream_task(
                 state.clone(),
@@ -668,6 +668,18 @@ fn task_id_param(params: &Value) -> Result<String, ApiError> {
         .filter(|value| !value.trim().is_empty())
         .map(str::to_string)
         .ok_or_else(|| ApiError::bad_request("task id is required"))
+}
+
+/// The task id in `params`, if it names a run of this endpoint's agent or team. A task
+/// of another resource is not found here, even one the caller may read through its own
+/// endpoint: an endpoint answers only for runs of its resource.
+fn endpoint_task_id(params: &Value, kind: &str, resource_id: Uuid) -> Result<String, ApiError> {
+    let task_id = task_id_param(params)?;
+    let (task_kind, task_resource, _) = parse_task_id(&task_id)?;
+    if task_kind != kind || task_resource != resource_id {
+        return Err(ApiError::not_found("task"));
+    }
+    Ok(task_id)
 }
 
 fn parse_task_id(value: &str) -> Result<(&str, Uuid, Uuid), ApiError> {

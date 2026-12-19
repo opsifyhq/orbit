@@ -705,6 +705,106 @@ async fn a2a_task_ids_reach_only_runs_of_their_own_agent_or_team() {
     assert_eq!(after.status, before.status, "{after:?}");
 }
 
+/// An A2A endpoint answers only for runs of its own resource: a task id of another
+/// published agent, sent to this agent's endpoint, is not found there.
+#[tokio::test]
+async fn a2a_endpoints_answer_only_for_their_own_tasks() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let first = app.agent_id;
+    let second = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    for agent in [first, second] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agents/{agent}/a2a"),
+                json!({ "enabled": true }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let run = seed_execution(&app.store, app.org_id, second).await;
+    let task_id = format!("agent:{second}:{run}");
+    let ask = |agent: Uuid, method: &str| {
+        post(
+            &format!("/a2a/agents/{agent}"),
+            json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "id": task_id } }),
+        )
+    };
+    let (status, body) = send(&app.router, ask(second, "tasks/get")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for method in ["tasks/get", "tasks/resubscribe", "tasks/cancel"] {
+        let (status, body) = send(&app.router, ask(first, method)).await;
+        assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    }
+    let untouched = app.store.get_execution(app.org_id, run).await.unwrap();
+    assert_eq!(untouched.status, "queued");
+}
+
+/// Every A2A method answers with the task, so it needs the permission that reads the
+/// run through the REST API: executions:read for an agent, harnesses:read for a team.
+#[tokio::test]
+async fn a2a_methods_need_the_permission_that_reads_the_run() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    for path in [
+        format!("/api/v1/agents/{}/a2a", app.agent_id),
+        format!("/api/v1/agent-teams/{team}/a2a"),
+    ] {
+        let (status, body) = send(&app.router, post(&path, json!({ "enabled": true }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let get = json!({ "jsonrpc": "2.0", "id": 1, "method": "tasks/get",
+                      "params": { "id": format!("agent:{}:{}", app.agent_id, Uuid::now_v7()) } });
+    let team_get = json!({ "jsonrpc": "2.0", "id": 1, "method": "tasks/get",
+                           "params": { "id": format!("team:{team}:{}", Uuid::now_v7()) } });
+    let agent_path = format!("/a2a/agents/{}", app.agent_id);
+    let team_path = format!("/a2a/teams/{team}");
+    let without_executions = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "a2a-no-executions",
+        &["agents:read", "harnesses:read"],
+    )
+    .await;
+    let without_harnesses = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "a2a-no-harnesses",
+        &["agents:read", "executions:read"],
+    )
+    .await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(&agent_path, &without_executions, get.clone()),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = send(
+        &app.router,
+        auth_post(&team_path, &without_harnesses, team_get.clone()),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    // With the permission, an unknown task is simply not found.
+    let (status, body) = send(&app.router, auth_post(&agent_path, &without_harnesses, get)).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let (status, body) = send(
+        &app.router,
+        auth_post(&team_path, &without_executions, team_get),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+}
+
 #[tokio::test]
 async fn a_claude_code_agent_can_start_an_execution() {
     let Some(app) = test_app(true).await else {

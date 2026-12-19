@@ -64,3 +64,5 @@
   access team check access first: a caller who cannot see the agent, profile or team
   gets 404 instead of an answer that reveals its state (archived, a validation error,
   or 403 for a team they are not in).
+- An A2A endpoint answers `tasks/get`, `tasks/cancel` and `tasks/resubscribe` only for
+  runs of its own agent or team; another resource's task id is not found there.
