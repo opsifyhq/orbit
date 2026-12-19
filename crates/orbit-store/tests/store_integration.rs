@@ -968,7 +968,10 @@ async fn orphaned_executions_are_failed_and_approvals_expired() {
     assert_eq!(reaped.len(), 1, "only the orphan should be reaped");
     assert_eq!(reaped[0].id, orphan.id);
     assert_eq!(reaped[0].status, "failed");
-    assert_eq!(reaped[0].error.as_ref().unwrap()["code"], "worker_lost");
+    assert_eq!(
+        reaped[0].error,
+        Some(orbit_store::workers::worker_lost_error())
+    );
 
     assert_eq!(
         store.get_execution(org, healthy.id).await.unwrap().status,
