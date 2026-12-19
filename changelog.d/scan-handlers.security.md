@@ -30,3 +30,6 @@
 - Changing or deleting a trigger follows the agent or team it runs: someone who cannot
   see that agent or team gets 404 (it was 403), and the owner of an agent or team may
   disable or delete its spec-managed triggers, which have no owner of their own.
+- An Exchange connection's `ewsUrl` and an S3 connection's `endpoint` are checked
+  against the outbound network policy when saved, and editing either needs the
+  credential again in the same save, like the other connection URLs.

@@ -744,8 +744,18 @@ fn implicit_endpoint_issues(
         .collect()
 }
 
-/// Connection config fields that name an endpoint ORBIT sends the credential to.
-const CONNECTION_URL_FIELDS: [&str; 4] = ["baseUrl", "cloneBaseUrl", "url", "apiServer"];
+/// Connection config fields that name an endpoint ORBIT sends the credential to: checked
+/// against the outbound policy on save, and a stored credential does not follow an edit
+/// of one (#321). Every URL field of a built-in manifest (`connectors.rs`) is listed,
+/// including Exchange's `ewsUrl` and S3's `endpoint`.
+const CONNECTION_URL_FIELDS: [&str; 6] = [
+    "baseUrl",
+    "cloneBaseUrl",
+    "url",
+    "apiServer",
+    "ewsUrl",
+    "endpoint",
+];
 
 /// Validate URL-typed connection config fields against the outbound policy
 /// (`ORBIT_OUTBOUND_ALLOW_PRIVATE` / `ORBIT_OUTBOUND_ALLOWED_HOSTS`, read once into

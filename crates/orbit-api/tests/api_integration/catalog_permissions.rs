@@ -7443,3 +7443,105 @@ async fn a_refused_update_neither_rotates_nor_leaks_a_credential() {
     assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
     assert_eq!(secrets(pool.clone(), app.org_id).await, count);
 }
+
+/// The Exchange `ewsUrl` and the S3 `endpoint` are endpoints the credential is sent to,
+/// like `baseUrl`: they are checked against the outbound policy when saved, and a stored
+/// credential does not follow an edited one (#321).
+#[tokio::test]
+async fn exchange_and_s3_endpoints_follow_the_connection_url_rules() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    app.state.outbound = orbit_security::OutboundPolicy::new(true, "192.0.2.0/24").allowlist_only();
+    app.router = build_router(app.state.clone());
+    let paths = |body: &Value| -> Vec<String> {
+        body["error"]["details"]
+            .as_array()
+            .map(|details| {
+                details
+                    .iter()
+                    .map(|d| d["path"].as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let connection = |slug: &str, config: Value| {
+        json!({
+            "connectorSlug": slug,
+            "name": format!("{slug}-{}", Uuid::now_v7()),
+            "config": config,
+            "credential": "service-account:secret",
+        })
+    };
+
+    // Off the list: refused on save.
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            connection(
+                "exchange",
+                json!({ "ewsUrl": "https://198.51.100.7/EWS/Exchange.asmx", "mailbox": "ops@example.test" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["ewsUrl"], "{body}");
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            connection(
+                "s3",
+                json!({ "provider": "rustfs", "endpoint": "https://198.51.100.8:9000" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["endpoint"], "{body}");
+
+    // On the list: saved. Moving the endpoint without the credential is refused.
+    for (slug, config, field, moved) in [
+        (
+            "exchange",
+            json!({ "ewsUrl": "https://192.0.2.20/EWS/Exchange.asmx", "mailbox": "ops@example.test" }),
+            "ewsUrl",
+            "https://192.0.2.21/EWS/Exchange.asmx",
+        ),
+        (
+            "s3",
+            json!({ "provider": "rustfs", "endpoint": "https://192.0.2.30:9000" }),
+            "endpoint",
+            "https://192.0.2.31:9000",
+        ),
+    ] {
+        let (status, created) = send(
+            &app.router,
+            post("/api/v1/connections", connection(slug, config.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let path = format!("/api/v1/connections/{}", created["id"].as_str().unwrap());
+        let mut edited = config.clone();
+        edited[field] = json!(moved);
+        let (status, body) = send(
+            &app.router,
+            patch_json(&path, json!({ "config": edited.clone() })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{slug}: {body}");
+        assert_eq!(paths(&body), ["credential"], "{slug}: {body}");
+        assert!(body.to_string().contains(field), "{slug}: {body}");
+        let (status, body) = send(
+            &app.router,
+            patch_json(
+                &path,
+                json!({ "config": edited, "credential": "service-account:rotated" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{slug}: {body}");
+    }
+}
