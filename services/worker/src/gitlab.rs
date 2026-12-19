@@ -305,19 +305,6 @@ pub(crate) struct MergeTarget<'a> {
     pub base_sha: &'a str,
 }
 
-impl<'a> MergeTarget<'a> {
-    pub(crate) fn reviewed(p: &'a orbit_contracts::proposal::BoundProposal) -> Self {
-        Self {
-            repository_id: p.repository_id,
-            repository: &p.change.repository,
-            branch: &p.change.branch,
-            base: &p.change.base,
-            head: &p.change.head,
-            base_sha: &p.change.base_sha,
-        }
-    }
-}
-
 /// Open exactly this merge request: the project by id, both branches where they were
 /// seen, and the result confirmed against the instance. A merge request that cannot
 /// be confirmed is reported as unconfirmed, with its reference, never as created.
@@ -598,44 +585,6 @@ pub async fn invoke(
                 None,
             )
         }
-        "merge_requests.create" => {
-            let project = config.project(args)?;
-            let title = args
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| "merge request title is required".to_string())?;
-            let source = args
-                .get("sourceBranch")
-                .or_else(|| args.get("source_branch"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| "source branch is required".to_string())?;
-            let target = args
-                .get("targetBranch")
-                .or_else(|| args.get("target_branch"))
-                .and_then(Value::as_str)
-                .unwrap_or("main");
-            let mut payload = json!({
-                "title": title,
-                "source_branch": source,
-                "target_branch": target,
-            });
-            if let Some(description) = args
-                .get("description")
-                .or_else(|| args.get("body"))
-                .and_then(Value::as_str)
-            {
-                payload["description"] = json!(description);
-            }
-            if let Some(draft) = args.get("draft") {
-                payload["draft"] = draft.clone();
-            }
-            (
-                reqwest::Method::POST,
-                format!("{base}/projects/{}/merge_requests", encode(&project)),
-                Some(payload),
-            )
-        }
         "merge_requests.comment" => {
             let project = config.project(args)?;
             (
@@ -764,7 +713,7 @@ pub async fn invoke(
             "count": body.as_array().map(Vec::len).unwrap_or(0),
             "mergeRequests": body.as_array().map(|items| items.iter().map(summarize_mr).collect::<Vec<_>>()).unwrap_or_default(),
         }),
-        "merge_requests.get" | "merge_requests.create" | "merge_requests.merge" => {
+        "merge_requests.get" | "merge_requests.merge" => {
             summarize_mr(&body)
         }
         "merge_requests.approve" | "merge_requests.comment" => body,

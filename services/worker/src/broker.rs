@@ -1502,7 +1502,8 @@ async fn call_tool(
             }
             ConnectorClient::Gitlab(config) => match (&bound, reviewed) {
                 // Reviewed or not, a merge request is opened by project id for exactly
-                // the two commits that were recorded, and read back.
+                // the two commits that were recorded, and read back. Every GitLab merge
+                // request has a recorded target: without one it stopped above.
                 (Some(target), _) => match target.merge() {
                     Some(merge) => {
                         gitlab::exact_merge_request(&state.http, config, &call.arguments, &merge)
@@ -1510,10 +1511,6 @@ async fn call_tool(
                     }
                     None => Err("wrong write target".into()),
                 },
-                (None, Some(orbit_contracts::proposal::Proposal::V2(p))) => {
-                    let merge = gitlab::MergeTarget::reviewed(p);
-                    gitlab::exact_merge_request(&state.http, config, &call.arguments, &merge).await
-                }
                 (None, Some(_)) => Err("wrong proposal".into()),
                 (None, None) => {
                     gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
