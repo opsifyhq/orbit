@@ -1271,6 +1271,13 @@ async fn resolve_team_env(
                 Err(StoreError::NotFound(_)) => continue,
                 Err(error) => return Err(error.into()),
             };
+            // Only a connection that yields a CLI token under this profile is checked and
+            // read: any other binding gets its credential through the broker's lease.
+            let hands_out = (profile.allow_gh && row.connector_slug == "github")
+                || (profile.allow_glab && row.connector_slug == "gitlab");
+            if !hands_out {
+                continue;
+            }
             let Some(reference) = row.connection.credential_ref.as_deref() else {
                 continue;
             };

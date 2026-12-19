@@ -3796,6 +3796,36 @@ async fn worker_credentials_follow_the_principals_access_and_the_runs_end() {
     set_ciphertext("not-a-ciphertext".into()).await;
     let (status, body) = send(&app.router, context()).await;
     assert_envelope(status, &body, StatusCode::INTERNAL_SERVER_ERROR, "internal");
+    // A profile that hands out no CLI token does not read the credential or check the
+    // connection for one: an unreadable or unusable connection leaves its context alone.
+    let set_cli = |allow: bool| {
+        let pool = pool.clone();
+        let profile_id = profile.id;
+        async move {
+            sqlx::query("UPDATE worker_profiles SET allow_gh = $2, allow_glab = $2 WHERE id = $1")
+                .bind(profile_id)
+                .bind(allow)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    set_cli(false).await;
+    let (status, body) = send(&app.router, context()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("GH_TOKEN"), "{body}");
+    make_private(
+        &app.store,
+        app.org_id,
+        "connections",
+        connection.id,
+        owner.id,
+    )
+    .await;
+    let (status, body) = send(&app.router, context()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    share_org(&app, "connections", connection.id).await;
+    set_cli(true).await;
     set_ciphertext(ciphertext).await;
     let (status, body) = send(&app.router, context()).await;
     assert_eq!(status, StatusCode::OK, "{body}");
