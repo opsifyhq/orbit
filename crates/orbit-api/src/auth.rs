@@ -409,9 +409,6 @@ pub fn oidc_public_config(state: &AppState) -> serde_json::Value {
     }
 }
 
-/// Role an existing user should be changed to on OIDC login, if any. Only a matched group
-/// mapping may change the stored role; unmapped groups, an absent claim or sync being off
-/// leave it (including admin-assigned and custom roles) untouched.
 /// Email-based linking to an existing user needs a non-false `email_verified` claim; with
 /// `require_verified_email` the claim must be present and true.
 fn may_link_by_email(email_verified: Option<bool>, require_verified_email: bool) -> bool {
@@ -421,6 +418,9 @@ fn may_link_by_email(email_verified: Option<bool>, require_verified_email: bool)
     }
 }
 
+/// Role an existing user should be changed to on OIDC login, if any. Only a matched group
+/// mapping may change the stored role; unmapped groups, an absent claim or sync being off
+/// leave it (including admin-assigned and custom roles) untouched.
 fn synced_role(
     current: &str,
     mapped: Option<UserRole>,

@@ -836,12 +836,51 @@ pub async fn create_team(
     Ok((StatusCode::CREATED, Json(team)))
 }
 
+/// The PATCH body of an agent team, for the OpenAPI document only: the fields of
+/// [`CreateTeamRequest`], none required (one left out keeps its stored value), plus
+/// `expectedUpdatedAt`. The handler merges the raw JSON (`merge_team_patch`), so the
+/// schema is derived from the create request rather than kept as a second copy.
+pub struct UpdateTeamRequest;
+
+impl utoipa::PartialSchema for UpdateTeamRequest {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, Schema, SchemaFormat, Type};
+        use utoipa::openapi::RefOr;
+        let mut schema = <CreateTeamRequest as utoipa::PartialSchema>::schema();
+        if let RefOr::T(Schema::Object(object)) = &mut schema {
+            object.required.clear();
+            object.properties.insert(
+                "expectedUpdatedAt".into(),
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .format(Some(SchemaFormat::KnownFormat(KnownFormat::DateTime)))
+                    .description(Some(
+                        "The team's updatedAt as read; a write over a later change is a 409.",
+                    ))
+                    .into(),
+            );
+        }
+        schema
+    }
+}
+
+impl utoipa::ToSchema for UpdateTeamRequest {
+    fn schemas(
+        schemas: &mut Vec<(
+            String,
+            utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+        )>,
+    ) {
+        <CreateTeamRequest as utoipa::ToSchema>::schemas(schemas);
+    }
+}
+
 /// Partial update: fields left out keep their stored value, an explicit `null` clears an
 /// optional field. Send `expectedUpdatedAt` (the team's `updatedAt` as read) to refuse a
 /// write over someone else's change with 409.
 #[utoipa::path(
     patch, path = "/api/v1/agent-teams/{team_id}", tag = "agent-teams",
-    request_body = CreateTeamRequest,
+    request_body(content = inline(UpdateTeamRequest), description = "Any fields of a team to change, and optionally expectedUpdatedAt"),
     responses(
         (status = 200, body = orbit_store::AgentTeam),
         (status = 409, description = "the team changed after `expectedUpdatedAt`"),

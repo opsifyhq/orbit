@@ -71,6 +71,25 @@ fn openapi_documents_routed_operations_and_schemas() {
         assert_schema(&doc, name);
     }
 
+    // A team PATCH is a merge patch: no field is required, and expectedUpdatedAt is
+    // part of the body.
+    let team_patch = &path(&doc, "/api/v1/agent-teams/{team_id}")["patch"]["requestBody"]
+        ["content"]["application/json"]["schema"];
+    assert!(
+        team_patch["required"]
+            .as_array()
+            .is_none_or(|required| required.is_empty()),
+        "{team_patch}"
+    );
+    assert!(
+        team_patch["properties"]["expectedUpdatedAt"].is_object(),
+        "{team_patch}"
+    );
+    assert!(
+        team_patch["properties"]["steps"].is_object(),
+        "{team_patch}"
+    );
+
     let kinds = doc["components"]["schemas"]["ProviderKind"]["enum"]
         .as_array()
         .expect("ProviderKind must be an enum schema");

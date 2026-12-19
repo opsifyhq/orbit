@@ -90,7 +90,10 @@ pub struct WorkerExecutionContext {
     /// Effective tool policy rules (org defaults + agent rules), enforced by the worker
     /// broker and exposed to native harness hooks.
     pub tool_policies: Vec<ToolPolicyRule>,
-    /// Environment values from team-level environment mappings.
+    /// Environment values for the harness: the team's environment mappings and, when the
+    /// worker profile allows the `gh` or `glab` CLI, `GH_TOKEN` and `GH_HOST` or
+    /// `GITLAB_TOKEN` and `GITLAB_HOST` from the GitHub and GitLab connections of the
+    /// team and the agent (`resolve_team_env`).
     #[serde(default)]
     pub env: Vec<ResolvedEnv>,
     /// Set for an attempt held to a completion policy (#703): the code host it is
