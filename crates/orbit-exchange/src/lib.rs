@@ -1010,21 +1010,27 @@ fn parse_create_item_result(xml: &str) -> Result<Option<String>, String> {
 
 fn parse_ews_error(xml: &str) -> Option<String> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
+    let mut text = String::new();
     let mut in_message_text = false;
     loop {
         match reader.read_event() {
             Ok(Event::Start(event)) => {
                 in_message_text = local(&event) == "MessageText";
+                text.clear();
             }
-            Ok(Event::Text(text)) if in_message_text => {
-                let value = text.xml10_content().into_owned();
-                if !value.is_empty() {
-                    return Some(value);
+            Ok(event @ (Event::Text(_) | Event::GeneralRef(_) | Event::CData(_)))
+                if in_message_text =>
+            {
+                append_text(&mut text, &event)
+            }
+            Ok(Event::End(_)) => {
+                let value = text.trim();
+                if in_message_text && !value.is_empty() {
+                    return Some(value.to_string());
                 }
+                in_message_text = false;
             }
-            Ok(Event::End(_)) => in_message_text = false,
-            Ok(Event::Eof) => return None,
+            Ok(Event::Eof) | Err(_) => return None,
             _ => {}
         }
     }
@@ -1202,23 +1208,25 @@ fn parse_get_item(xml: &str) -> Result<Value, ExchangeError> {
 
 fn parse_attachment(xml: &str) -> Result<ParsedAttachment, ExchangeError> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
-    let mut current = String::new();
+    let mut text = String::new();
     let mut attachment = ParsedAttachment::default();
     let mut content = String::new();
     loop {
         match reader.read_event() {
-            Ok(Event::Start(event)) => current = local(&event),
-            Ok(Event::Text(text)) => {
-                let value = text.xml10_content().into_owned();
-                match current.as_str() {
-                    "Name" => attachment.name = value,
-                    "ContentType" => attachment.content_type = value,
-                    "Content" => content.push_str(&value),
+            Ok(Event::Start(_)) => text.clear(),
+            Ok(event @ (Event::Text(_) | Event::GeneralRef(_) | Event::CData(_))) => {
+                append_text(&mut text, &event)
+            }
+            Ok(Event::End(event)) => {
+                let value = text.trim();
+                match local_end(&event).as_str() {
+                    "Name" => attachment.name = value.to_string(),
+                    "ContentType" => attachment.content_type = value.to_string(),
+                    "Content" => content.push_str(value),
                     _ => {}
                 }
+                text.clear();
             }
-            Ok(Event::End(_)) => current.clear(),
             Ok(Event::Eof) => break,
             Err(error) => return Err(ExchangeError::Ews(format!("invalid EWS XML: {error}"))),
             _ => {}
@@ -1232,10 +1240,10 @@ fn parse_attachment(xml: &str) -> Result<ParsedAttachment, ExchangeError> {
 
 fn parse_messages(xml: &str, full: bool) -> Vec<Message> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
     let mut messages = Vec::new();
     let mut message: Option<Message> = None;
-    let mut current = String::new();
+    // Character data of the element that is open, committed to its field when it ends.
+    let mut text = String::new();
     let mut in_attachment = false;
     let mut attachment: Option<AttachmentSummary> = None;
     let mut in_from = false;
@@ -1243,7 +1251,7 @@ fn parse_messages(xml: &str, full: bool) -> Vec<Message> {
         match reader.read_event() {
             Ok(Event::Start(event)) => {
                 let name = local(&event);
-                current = name.clone();
+                text.clear();
                 if name == "Message" {
                     message = Some(Message::default());
                 } else if name == "FileAttachment" && message.is_some() {
@@ -1278,24 +1286,22 @@ fn parse_messages(xml: &str, full: bool) -> Vec<Message> {
                     }
                 }
             }
-            Ok(Event::Text(text)) => {
-                let value = text.xml10_content().into_owned();
+            Ok(event @ (Event::Text(_) | Event::GeneralRef(_) | Event::CData(_))) => {
+                append_text(&mut text, &event)
+            }
+            Ok(Event::End(event)) => {
+                let name = local_end(&event);
+                let value = text.trim().to_string();
                 if let Some(message) = message.as_mut() {
                     if let Some(attachment) = attachment.as_mut() {
-                        match current.as_str() {
-                            "AttachmentId" => attachment.id = value,
+                        match name.as_str() {
                             "Name" => attachment.name = value,
                             "ContentType" => attachment.content_type = value,
                             "Size" => attachment.size = value.parse().unwrap_or(0),
                             _ => {}
                         }
                     } else {
-                        match current.as_str() {
-                            "ItemId" => {
-                                if message.id.is_empty() {
-                                    message.id = value;
-                                }
-                            }
+                        match name.as_str() {
                             "Subject" => message.subject = value,
                             "DateTimeReceived" => message.received = value,
                             "Preview" => message.preview = value,
@@ -1307,9 +1313,7 @@ fn parse_messages(xml: &str, full: bool) -> Vec<Message> {
                         }
                     }
                 }
-            }
-            Ok(Event::End(event)) => {
-                let name = local_end(&event);
+                text.clear();
                 if name == "From" {
                     in_from = false;
                 }
@@ -1327,20 +1331,54 @@ fn parse_messages(xml: &str, full: bool) -> Vec<Message> {
                         }
                     }
                 }
-                current.clear();
             }
-            Ok(Event::Eof) => break,
+            Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
     }
     messages
 }
 
+/// Appends the character data of a text event to `buffer`. quick-xml reports every
+/// entity (`&amp;`) and character reference (`&#38;`) as a `GeneralRef` event of its own
+/// between `Text` events, so a value is collected from all of them until its element
+/// ends. The readers do not trim text: trimming applies to each fragment and would drop
+/// the spaces around a reference. A value is trimmed once it is complete.
+fn append_text(buffer: &mut String, event: &Event<'_>) {
+    match event {
+        Event::Text(text) => buffer.push_str(&text.xml10_content()),
+        Event::CData(data) => buffer.push_str(&data.xml10_content()),
+        Event::GeneralRef(reference) => match reference.resolve_char_ref() {
+            Ok(Some(character)) => buffer.push(character),
+            _ => match quick_xml::escape::resolve_xml_entity(reference) {
+                Some(resolved) => buffer.push_str(resolved),
+                // An entity XML does not define, or a reference to an invalid character,
+                // is kept as written.
+                None => {
+                    buffer.push('&');
+                    buffer.push_str(reference);
+                    buffer.push(';');
+                }
+            },
+        },
+        _ => {}
+    }
+}
+
 fn attribute(event: &quick_xml::events::BytesStart<'_>, key: &str) -> Option<String> {
     event
         .attributes()
         .flatten()
-        .find_map(|attr| (attr.key.as_ref() == key).then(|| attr.value.as_ref().to_string()))
+        .find(|attr| attr.key.as_ref() == key)
+        .map(|attr| {
+            attr.normalized_value_with(
+                quick_xml::XmlVersion::Implicit1_0,
+                1,
+                quick_xml::escape::resolve_xml_entity,
+            )
+            .map(std::borrow::Cow::into_owned)
+            .unwrap_or_else(|_| attr.value.as_ref().to_string())
+        })
 }
 
 fn local(event: &quick_xml::events::BytesStart<'_>) -> String {
@@ -1442,6 +1480,34 @@ mod tests {
         assert_eq!(result["body"], "Body text");
         assert_eq!(result["attachments"][0]["id"], "ATT");
         assert_eq!(result["to"][0], "to@example.com");
+    }
+
+    /// quick-xml reports each entity and character reference as its own event between
+    /// text events, so every field is read whole: text before and after a reference, the
+    /// spaces around it and the reference itself.
+    #[test]
+    fn text_around_entity_and_character_references_is_kept() {
+        let xml = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:GetItemResponse><m:ResponseMessages><m:GetItemResponseMessage ResponseClass="Success"><m:Items><t:Message><t:ItemId Id="ID"/><t:Subject>Q &amp; A &lt;draft&gt; &#169; &#x41;</t:Subject><t:Body BodyType="Text">First &amp; second&#xD;
+next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Smith &amp; Sons</t:Name><t:EmailAddress>s@example.test</t:EmailAddress></t:Mailbox></t:From><t:Attachments><t:FileAttachment><t:AttachmentId Id="ATT"/><t:Name>a &amp; b.txt</t:Name><t:ContentType>text/plain</t:ContentType><t:Size>3</t:Size></t:FileAttachment></t:Attachments></t:Message></m:Items></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>"#;
+        let result = parse_get_item(xml).unwrap();
+        assert_eq!(result["subject"], "Q & A <draft> \u{a9} A");
+        assert_eq!(
+            result["body"],
+            "First & second\r\nnext line \"quoted\" &unknown; end"
+        );
+        assert_eq!(result["from"]["name"], "Smith & Sons");
+        assert_eq!(result["attachments"][0]["name"], "a & b.txt");
+
+        let attachment = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:GetAttachmentResponse><m:ResponseMessages><m:GetAttachmentResponseMessage ResponseClass="Success"><m:Attachments><t:FileAttachment><t:Name>Q &amp; A &#8211; notes.txt</t:Name><t:ContentType>text/plain</t:ContentType><t:Content>aGVs&#x62;G8=</t:Content></t:FileAttachment></m:Attachments></m:GetAttachmentResponseMessage></m:ResponseMessages></m:GetAttachmentResponse></s:Body></s:Envelope>"#;
+        let parsed = parse_attachment(attachment).unwrap();
+        assert_eq!(parsed.name, "Q & A \u{2013} notes.txt");
+        assert_eq!(parsed.content, b"hello");
+
+        let error = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:GetItemResponse><m:ResponseMessages><m:GetItemResponseMessage ResponseClass="Error"><m:MessageText>Folder &quot;Q &amp; A&quot; was not found &#40;id&#41;.</m:MessageText></m:GetItemResponseMessage></m:ResponseMessages></m:GetItemResponse></s:Body></s:Envelope>"#;
+        assert_eq!(
+            parse_ews_error(error).as_deref(),
+            Some("Folder \"Q & A\" was not found (id).")
+        );
     }
 
     #[test]
