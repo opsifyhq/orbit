@@ -339,7 +339,7 @@ where
     }
 }
 
-/// Execute one claimed execution and persist its lifecycle.
+/// The `provider/model` name a harness is given for a resolved model, if it has one.
 fn worker_model_selector(model: &crate::client::WorkerModel) -> Option<String> {
     use orbit_contracts::ModelSelection;
     match &model.selection {
@@ -358,6 +358,7 @@ fn worker_model_selector(model: &crate::client::WorkerModel) -> Option<String> {
     }
 }
 
+/// Execute one claimed execution and persist its lifecycle.
 pub async fn run_execution(
     state: WorkerState,
     context: crate::client::WorkerExecutionContext,
@@ -1599,8 +1600,6 @@ async fn append_event(
     }
 }
 
-/// Persist a harness event using the same mapping as the adapter event stream. This is
-/// also the single path for prompt-provenance events built by the contracts helper.
 /// Remove platform-only settings (`orbit_contracts::PLATFORM_ONLY_HARNESS_SETTINGS`) from
 /// spec-supplied harness config; returns their names.
 fn strip_platform_only_settings(config: &mut serde_json::Value) -> Vec<&'static str> {
@@ -1614,6 +1613,8 @@ fn strip_platform_only_settings(config: &mut serde_json::Value) -> Vec<&'static 
         .collect()
 }
 
+/// Persist a harness event using the same mapping as the adapter event stream. This is
+/// also the single path for prompt-provenance events built by the contracts helper.
 async fn append_harness_event(
     state: &WorkerState,
     execution: &ExecutionRecord,

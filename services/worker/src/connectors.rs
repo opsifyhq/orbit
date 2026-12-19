@@ -3,7 +3,8 @@
 //! MVP scope: read-only X/Twitter recent-search hydration. Before an execution starts,
 //! configured X connector bindings fetch recent posts and add them to the harness input
 //! as explicitly **untrusted** external context. The harness (OpenCode) then summarises
-//! or analyses the posts. Writes/posting and general capability invocation are Phase 2.
+//! or analyses the posts. Writes, posting and other capabilities are tools the agent
+//! calls through the tool broker (`broker.rs`).
 
 use serde_json::{json, Value};
 

@@ -23,8 +23,8 @@ use tokio::io::AsyncReadExt;
 const BLOCK_EXIT_CODE: i32 = 2;
 
 /// The longest the hook waits for the broker, which holds the request open while a
-/// person decides on an approval. The hook's `timeout` in `.claude/settings.json`
-/// must be longer (`orbit_harness` writes it).
+/// person decides on an approval. The hook's `timeout` in the settings the Claude Code
+/// adapter passes with `--settings` must be longer (`orbit_harness` sets it).
 const POLICY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 30);
 
 /// How long the hook waits for Claude Code to finish writing its input.

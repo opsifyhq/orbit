@@ -1701,18 +1701,6 @@ struct PolicyCheck {
     origin: Option<String>,
 }
 
-/// Effect of a native harness tool, derived from its name. The caller's declaration is
-/// never used. Unknown tools are treated as `write` (fail closed).
-///
-/// | effect | tools |
-/// |---|---|
-/// | read | `read`, `grep`, `glob`, `list`, `ls`, `find`, `toolsearch`, `listagents`, `taskstop` |
-/// | external_side_effect | `bash`, `shell`, `webfetch`, `websearch`, `monitor` |
-/// | write | `edit`, `write`, `patch`, `multiedit`, `apply_patch`, and anything unknown |
-///
-/// `task`/`subagent`/`agent` only dispatch an internal subagent; the subagent's own tool
-/// calls are checked by the same policy hook. Treating the dispatch as an external side
-/// effect blocked native Agent Teams at Observe/Recommend before any work could start.
 /// Harnesses that run tools of their own, which must go through `/policy`.
 fn has_native_tools(harness_kind: &str) -> bool {
     !matches!(harness_kind, "mock")
@@ -1775,6 +1763,18 @@ fn named_like_broker_tool(tools: &[ToolSpec], name: &str) -> bool {
     tools.iter().any(|tool| tool.name == bare)
 }
 
+/// Effect of a native harness tool, derived from its name. The caller's declaration is
+/// never used. Unknown tools are treated as `write` (fail closed).
+///
+/// | effect | tools |
+/// |---|---|
+/// | read | `read`, `grep`, `glob`, `list`, `ls`, `find`, `toolsearch`, `listagents`, `taskstop` |
+/// | external_side_effect | `bash`, `shell`, `webfetch`, `websearch`, `monitor` |
+/// | write | `edit`, `write`, `patch`, `multiedit`, `apply_patch`, and anything unknown |
+///
+/// `task`/`subagent`/`agent` only dispatch an internal subagent; the subagent's own tool
+/// calls are checked by the same policy hook. Treating the dispatch as an external side
+/// effect blocked native Agent Teams at Observe/Recommend before any work could start.
 fn native_tool_effect(tool: &str) -> CapabilityEffect {
     known_native_tool_effect(tool).unwrap_or(CapabilityEffect::Write)
 }
@@ -3019,9 +3019,6 @@ fn truncate(value: &str, limit: usize) -> String {
     }
 }
 
-/// Shortened arguments for events and audit payloads. A value over the limit becomes a
-/// string that says it was cut and how large the original was, so a reader never takes a
-/// shortened value for the whole one.
 /// Tool results go into the execution event log, which is readable beyond the agent.
 /// Secret payloads are returned to the harness but never copied into that log.
 fn event_result(capability: &str, result: &Value) -> Value {
@@ -3033,6 +3030,9 @@ fn event_result(capability: &str, result: &Value) -> Value {
     truncate_json(result, 8000)
 }
 
+/// Shortened arguments for events and audit payloads. A value over the limit becomes a
+/// string that says it was cut and how large the original was, so a reader never takes a
+/// shortened value for the whole one.
 fn truncate_json(value: &Value, limit: usize) -> Value {
     match serde_json::to_string(value) {
         Ok(serialized) if serialized.len() <= limit => value.clone(),
