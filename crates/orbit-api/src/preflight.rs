@@ -8,7 +8,7 @@
 //! 2. the identity can **use** every connection bound in the spec (plus any extra
 //!    connection ids, e.g. a team's shared connections) and the platform-managed model
 //!    provider,
-//! 3. the harness is enabled and `available`,
+//! 3. the harness is enabled and not `planned` (scaffolded adapters may run),
 //! 4. the agent's `autonomy.maxExecutionsPerHour` quota has headroom.
 //!
 //! The quota (and, for manual runs, reruns and triggers, `maxConcurrentExecutions`) is

@@ -95,9 +95,6 @@ async fn team_lock(
     Ok(tx)
 }
 
-/// Poll one team's work source now, whether or not its interval has passed. For
-/// tests and operator tooling: it takes the same lock, waiting while another poll holds
-/// it, and follows the same rules.
 /// Poll one team now with another scan time budget than the default. The budget is the
 /// only thing that differs from [`dispatch_team_now`]; tests use it to reach the cutoff
 /// without waiting for it.
@@ -109,6 +106,9 @@ pub async fn dispatch_team_within(
     poll_team(state, team, true, scan_budget).await
 }
 
+/// Poll one team's work source now, whether or not its interval has passed. For
+/// tests and operator tooling: it takes the same lock, waiting while another poll holds
+/// it, and follows the same rules.
 pub async fn dispatch_team_now(state: &AppState, team: AgentTeam) -> anyhow::Result<()> {
     poll_team(state, team, true, SCAN_TIME_BUDGET).await
 }
