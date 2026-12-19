@@ -322,3 +322,32 @@ async fn weakening_approval_controls_needs_every_permission() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+/// A settings value of the wrong type is refused without echoing it: it may be a
+/// credential pasted into the wrong field.
+#[tokio::test]
+async fn settings_errors_do_not_echo_the_refused_value() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    for path in [
+        "/api/v1/settings/auto-mode",
+        "/api/v1/settings/self-learning",
+    ] {
+        let (status, body) = send(
+            &app.router,
+            put(
+                path,
+                json!({ "settings": { "enabled": "sk-pasted-credential" } }),
+            ),
+        )
+        .await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        );
+        assert!(!body.to_string().contains("sk-pasted"), "{path}: {body}");
+    }
+}

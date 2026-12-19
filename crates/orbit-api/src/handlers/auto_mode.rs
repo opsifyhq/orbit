@@ -120,7 +120,12 @@ async fn merged_settings(
     }
     let mut settings: AutoModeSettings =
         serde_json::from_value(Value::Object(merged)).map_err(|error| {
-            ApiError::validation(vec![ValidationIssue::new("settings", error.to_string())])
+            // serde quotes the offending value; a credential pasted into the wrong field
+            // must not come back in the error.
+            ApiError::validation(vec![ValidationIssue::new(
+                "settings",
+                crate::extract::redact_values(&error.to_string()),
+            )])
         })?;
     settings.model = settings
         .model

@@ -53,3 +53,5 @@
   is no longer called without it: testing it is refused (409), a worker's connection
   lease is refused (409), the auto mode test reports the missing credential, and an
   auto mode decision takes the fail-closed fallback.
+- Auto mode and self-learning settings of the wrong type are refused without echoing
+  the refused value, which may be a credential pasted into the wrong field.
