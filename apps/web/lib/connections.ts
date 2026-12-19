@@ -21,8 +21,6 @@ export type ConfigSchema = {
 
 /** Connectors whose address is a URL field instead of schema properties. */
 export const URL_CONNECTORS = ["gitlab", "webhook"];
-/** Config keys the URL field writes, hidden from the generic schema fields. */
-export const URL_KEYS = ["baseUrl", "cloneBaseUrl", "url"];
 
 export { connectionHealth, type ConnectionHealth } from "@/lib/connection-list";
 

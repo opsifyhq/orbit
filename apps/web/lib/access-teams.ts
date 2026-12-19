@@ -114,26 +114,3 @@ export function listTeamResources(
     `/api/v1/teams/${teamId}/resources${suffix ? `?${suffix}` : ""}`,
   );
 }
-
-export interface ResourceSharing {
-  visibility: string;
-  ownerTeamId: string | null;
-}
-
-export function getResourceSharing(
-  resourceType: string,
-  resourceId: string,
-): Promise<ResourceSharing> {
-  return request<ResourceSharing>(`/api/v1/sharing/${resourceType}/${resourceId}`);
-}
-
-export function updateResourceSharing(
-  resourceType: string,
-  resourceId: string,
-  body: ResourceSharing,
-): Promise<void> {
-  return request<void>(`/api/v1/sharing/${resourceType}/${resourceId}`, {
-    method: "PATCH",
-    body: JSON.stringify(body),
-  });
-}

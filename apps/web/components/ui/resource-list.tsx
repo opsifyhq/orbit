@@ -44,9 +44,9 @@ export const ROW_LINK =
 /**
  * Search first, then filters. From `md` the controls share a row and wrap onto the next
  * one when there is no room, so a filter is never clipped and the page never scrolls
- * sideways. `wrap` is accepted for older callers; wrapping is now always on.
+ * sideways.
  */
-export function ListToolbar({ children }: { children: ReactNode; wrap?: boolean }) {
+export function ListToolbar({ children }: { children: ReactNode }) {
   return <div className="flex min-w-0 flex-col gap-3 md:flex-row md:flex-wrap md:items-center">{children}</div>;
 }
 
