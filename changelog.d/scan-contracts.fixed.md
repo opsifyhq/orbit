@@ -16,3 +16,5 @@
 - A schedule trigger's task (20,000) and a harness provider name (120) are limited in
   characters, as the messages and the web form say, not in bytes, so non-ASCII text
   the form accepts is no longer refused by the API.
+- A skill imported without a slug gets one derived the same way everywhere, at most 48
+  characters long; a long skill name produced a slug that the import then refused.

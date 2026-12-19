@@ -817,16 +817,10 @@ pub fn parse_upload(text: &str, filename: &str) -> Result<ParsedBundle, Vec<Vali
     }
 }
 
+/// [`orbit_domain::try_slugify`], empty when the value has no ASCII letters or digits
+/// (a skill import then reports the slug as invalid; an export picks its own file name).
 pub fn slugify(value: &str) -> String {
-    let mut slug = String::new();
-    for ch in value.to_lowercase().chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch);
-        } else if !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    slug.trim_matches('-').to_string()
+    orbit_domain::try_slugify(value).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -917,6 +911,17 @@ mod tests {
         assert_eq!(doc.spec["content"], "# Steps\n\nDo it.\n");
         assert!(doc.spec.get("requiredTools").is_none());
         assert!(!md.contains("metadata"));
+    }
+
+    #[test]
+    fn derived_skill_slugs_are_valid_slugs() {
+        let long = format!("---\nname: {}\n---\nbody\n", "Very long skill name ".repeat(5));
+        let parsed = parse_upload(&long, "SKILL.md").unwrap();
+        let slug = parsed.documents[0].spec["slug"].as_str().unwrap().to_string();
+        assert!(orbit_domain::is_valid_slug(&slug), "{slug}");
+        assert_eq!(slugify("  Docs -- Writer!  "), "docs-writer");
+        // No letters or digits: empty, so callers can refuse it or pick their own name.
+        assert_eq!(slugify("!!!"), "");
     }
 
     #[test]

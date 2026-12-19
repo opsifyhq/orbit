@@ -35,7 +35,16 @@ pub fn is_valid_slug(value: &str) -> bool {
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
 }
 
+/// The slug for an agent name: [`try_slugify`], or `agent` when the name has no ASCII
+/// letters or digits.
 pub fn slugify(value: &str) -> String {
+    try_slugify(value).unwrap_or_else(|| "agent".to_string())
+}
+
+/// A slug for a display name that passes [`is_valid_slug`]: its ASCII letters (lowercased)
+/// and digits, every other run of characters as one `-`, at most 48 characters. `None`
+/// when nothing is left, so the caller can refuse the name or choose its own fallback.
+pub fn try_slugify(value: &str) -> Option<String> {
     let mut out = String::with_capacity(value.len());
     let mut last_dash = false;
     for c in value.chars().flat_map(char::to_lowercase) {
@@ -47,17 +56,10 @@ pub fn slugify(value: &str) -> String {
             last_dash = true;
         }
     }
-    let trimmed = out.trim_matches('-').to_string();
-    let limited = if trimmed.len() > 48 {
-        trimmed[..48].trim_matches('-').to_string()
-    } else {
-        trimmed
-    };
-    if limited.is_empty() {
-        "agent".to_string()
-    } else {
-        limited
-    }
+    let trimmed = out.trim_matches('-');
+    // Only ASCII is pushed, so byte indexing is on a character boundary.
+    let limited = trimmed[..trimmed.len().min(48)].trim_matches('-');
+    (!limited.is_empty()).then(|| limited.to_string())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -131,6 +133,9 @@ mod tests {
         assert_eq!(slugify("Social Monitor!"), "social-monitor");
         assert_eq!(slugify("  "), "agent");
         assert!(is_valid_slug(&slugify("GitLab Agent v2")));
+        assert_eq!(try_slugify("¡¿!"), None);
+        let long = try_slugify(&"Skill name ".repeat(10)).unwrap();
+        assert!(long.len() <= 48 && is_valid_slug(&long), "{long}");
     }
 
     #[test]
