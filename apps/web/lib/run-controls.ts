@@ -20,13 +20,3 @@ export function launchEndActions(
   const allowed = ENDED_LAUNCH.has(launch.status) && hasPermission(permissions, "settings:write");
   return { archive: allowed && !launch.archivedAt, remove: allowed };
 }
-
-/**
- * "Active" comes from the server already filtered. "History" and "Archived" share the
- * full list (the server returns archived launches too) and split it on `archivedAt`.
- */
-export function launchesForView<T extends { archivedAt?: string | null }>(launches: T[], view: LaunchView): T[] {
-  if (view === "archived") return launches.filter((launch) => launch.archivedAt);
-  if (view === "history") return launches.filter((launch) => !launch.archivedAt);
-  return launches;
-}
