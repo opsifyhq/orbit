@@ -851,6 +851,12 @@ fn fingerprint(request: &ExecutionRequest) -> String {
         "resources": resources,
         "harnessConfig": request.harness_config,
         "env": request.extra_env,
+        // Leased credentials are never serialized with the model; a rotated one must
+        // still replace the instance that holds the old one.
+        "credentials": std::iter::once(request.model.as_ref())
+            .chain(request.subagent_models.iter().map(Some))
+            .map(|model| model.and_then(|m| m.credential.as_ref()).map(|c| c.expose()))
+            .collect::<Vec<_>>(),
     });
     hex::encode(Sha256::digest(value.to_string().as_bytes()))
 }
@@ -874,6 +880,34 @@ mod tests {
         orbit_harness::HarnessRegistry::builtin()
             .require(HarnessKind::Mock)
             .unwrap()
+    }
+
+    /// The model credentials are leased in memory and never serialized, so they used to
+    /// be missing from the fingerprint: a rotated credential kept the instance that
+    /// still held the old one. Each one now changes it.
+    #[test]
+    fn a_rotated_model_or_subagent_credential_changes_the_fingerprint() {
+        use orbit_contracts::provider::{ModelSelection, ResolvedModel, SecretLease};
+        let model = |key: &str| ResolvedModel {
+            selection: ModelSelection::Platform {
+                provider_id: Uuid::nil(),
+                provider_name: "provider".into(),
+                model: "model".into(),
+            },
+            endpoint: None,
+            credential: Some(SecretLease::new("secret/ref", key)),
+        };
+        let request = |main: &str, subagent: &str| {
+            let mut request = runtime_request((Uuid::nil(), Uuid::nil()), "task", None);
+            request.model = Some(model(main));
+            request.subagent_models = vec![model(subagent)];
+            fingerprint(&request)
+        };
+        let same = request("key-1", "sub-1");
+        assert_eq!(same, request("key-1", "sub-1"));
+        assert_ne!(same, request("key-2", "sub-1"), "rotated model credential");
+        assert_ne!(same, request("key-1", "sub-2"), "rotated subagent credential");
+        assert!(!same.contains("key-1"));
     }
 
     /// A runtime execution as the runner hands it over: same agent and version every
