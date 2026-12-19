@@ -23,3 +23,6 @@
 - Saving a team accepts a repository with an empty or missing workspace path, which
   the team form sends when the path field is left blank. It uses the default
   directory, as workers already did, instead of being refused as an unsafe path.
+- Saving a team refuses a repository workspace path that starts with `\` or
+  contains `:`, which workers refuse at checkout, so the problem no longer shows
+  only when a run starts.

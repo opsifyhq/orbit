@@ -237,12 +237,15 @@ pub fn validate_repositories(repositories: &[RepositorySpec]) -> Vec<ValidationI
             ));
         }
         // An empty path means the default directory (see `shared_directories`), as it
-        // does for the worker; only a path that is given has to stay inside the workspace.
-        if !repository.path.is_empty()
-            && repository
-                .path
-                .split('/')
-                .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+        // does for the worker; a path that is given must pass the worker's checkout rules
+        // (`git::validate_repo_path`), so a team it would refuse is refused when saved.
+        let path = repository.path.as_str();
+        if !path.is_empty()
+            && (path.starts_with('\\')
+                || path.contains(':')
+                || path
+                    .split('/')
+                    .any(|segment| segment.is_empty() || segment == "." || segment == ".."))
         {
             issues.push(ValidationIssue::new(
                 "repositories.path",
@@ -1383,7 +1386,18 @@ mod tests {
         assert!(validate_repositories(&without_path[..1]).is_empty());
         assert!(validate_repositories(&without_path).is_empty());
         // A path that is given must still stay inside the workspace.
-        for unsafe_path in ["/abs", "lib/", "a//b", "./lib", "../escape", "lib/../.."] {
+        // These are the paths the worker refuses at checkout (`git::validate_repo_path`).
+        for unsafe_path in [
+            "/abs",
+            "\\share\\lib",
+            "C:/lib",
+            "lib:x",
+            "lib/",
+            "a//b",
+            "./lib",
+            "../escape",
+            "lib/../..",
+        ] {
             let mut repositories = without_path.clone();
             repositories[1].path = unsafe_path.into();
             assert!(
