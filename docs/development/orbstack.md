@@ -153,6 +153,6 @@ ingress and no port forwarding:
 These names are not `localhost`, so the browser does not treat the web app as a secure
 context: clipboard and Web Crypto features may not work. Use the Compose stack for UI work.
 
-The scripts only ever use the `orbstack` context. They cannot reach the microk8s cluster,
-which stays the shared deployment target ([Deploy](deployment.md)). The design decision is
+The scripts only ever use the `orbstack` context. They cannot reach any other cluster;
+deployments use an explicitly named context ([Deploy](deployment.md)). The design decision is
 recorded in [ADR 0017](../decisions/0017-orbstack-test-environment.md).
