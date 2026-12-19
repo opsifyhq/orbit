@@ -160,12 +160,14 @@ pub(super) async fn prepare(
         (target, source)
     } else {
         let spec = state.repo_specs.iter().find(|spec| names(&spec.repository));
-        (
-            spec.and_then(|spec| spec.branch.clone())
-                .or_else(|| crate::git::input_string(&state.execution.input, "branch"))
-                .unwrap_or_else(|| "main".into()),
-            args["branch"].as_str().unwrap_or_default().to_owned(),
-        )
+        let base = match spec
+            .and_then(|spec| spec.branch.clone())
+            .or_else(|| crate::git::input_string(&state.execution.input, "branch"))
+        {
+            Some(branch) => branch,
+            None => crate::git::review::default_base(&root, &state.cancel).await,
+        };
+        (base, args["branch"].as_str().unwrap_or_default().to_owned())
     };
     anyhow::ensure!(
         branch_name(&base) && (tool.capability == "repo.commit" || branch_name(&branch)),

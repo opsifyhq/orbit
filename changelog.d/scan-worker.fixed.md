@@ -9,3 +9,6 @@
 - A reviewed GitHub pull request is confirmed when GitHub spells the repository in
   another case than the connection does, instead of being reported as an unconfirmed
   identity after it was created.
+- A reviewed GitHub or GitLab push of a repository whose default branch is not `main`
+  can be reviewed when the run names no branch: the change is compared with the
+  remote's default branch instead of a `main` the shallow checkout does not have.

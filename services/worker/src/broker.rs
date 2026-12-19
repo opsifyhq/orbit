@@ -4891,7 +4891,7 @@ mod tests {
         Arc<MockGithub>,
         ExecutionRecord,
     ) {
-        start_github_broker_with(workspace, json!({}), Vec::new()).await
+        start_github_broker_with(workspace, json!({}), Vec::new(), 4).await
     }
 
     /// [`start_github_broker`] for a run with this input, whose control plane also
@@ -4900,6 +4900,7 @@ mod tests {
         workspace: &std::path::Path,
         input: Value,
         others: Vec<(Uuid, Value)>,
+        level: u8,
     ) -> (
         BrokerHandle,
         Arc<MockControlPlane>,
@@ -4950,7 +4951,7 @@ mod tests {
                 "connectionId": connection_id,
                 "capabilities": ["pulls.create", "repo.push"]
             }],
-            "autonomy": { "level": 4, "approvalMode": "auto" }
+            "autonomy": { "level": level, "approvalMode": "auto" }
         }))
         .unwrap();
         let mut execution = broker_execution();
@@ -5181,7 +5182,8 @@ mod tests {
                 {"connectionId": other_id, "repository": repository}
             ]}});
             let (handle, api, github, _) =
-                start_github_broker_with(workspace.path(), input, vec![(other_id, other)]).await;
+                start_github_broker_with(workspace.path(), input, vec![(other_id, other)], 4)
+                    .await;
             let pushed = broker_call(
                 &handle,
                 "github_repo_push",
@@ -5204,6 +5206,88 @@ mod tests {
                 "{slug}: the other connection was leased"
             );
         }
+    }
+
+    /// Make `trunk` the remote's default branch of a checkout, as `clone --depth 1` of
+    /// such a repository leaves it: `origin/trunk` and `origin/HEAD`, no `origin/main`.
+    fn default_branch_trunk(checkout: &std::path::Path, base: &str) {
+        for args in [
+            vec!["update-ref", "refs/remotes/origin/trunk", base],
+            vec!["update-ref", "-d", "refs/remotes/origin/main"],
+            vec![
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        ] {
+            let output = std::process::Command::new("git")
+                .current_dir(checkout)
+                .args(&args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+        }
+    }
+
+    /// A reviewed GitHub push without a configured branch is compared with the remote's
+    /// default branch, not with a `main` the checkout does not have.
+    #[tokio::test]
+    async fn a_reviewed_github_push_compares_with_the_remotes_default_branch() {
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(workspace.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "trunk"]);
+        std::fs::write(workspace.path().join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-qm", "a"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        default_branch_trunk(workspace.path(), &base);
+        git(&["checkout", "-qb", "orbit/issue-12"]);
+        std::fs::write(workspace.path().join("a"), "b").unwrap();
+        git(&["commit", "-qam", "b"]);
+        let (handle, api, _, _) =
+            start_github_broker_with(workspace.path(), json!({}), Vec::new(), 3).await;
+        api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+        // The stand-in refuses the push itself; the review is what is checked here.
+        broker_call(
+            &handle,
+            "github_repo_push",
+            json!({"branch": "orbit/issue-12"}),
+        )
+        .await;
+        let approvals = api.approvals.lock().unwrap();
+        assert_eq!(approvals.len(), 1, "no review was asked for");
+        let proposal = &approvals[0]["action"]["proposal"];
+        assert_eq!(
+            (&proposal["base"], &proposal["baseSha"]),
+            (&json!("trunk"), &json!(base))
+        );
+    }
+
+    /// The same for a reviewed GitLab push.
+    #[tokio::test]
+    async fn a_reviewed_gitlab_push_compares_with_the_remotes_default_branch() {
+        let (handle, api, gitlab, root) = start_gitlab_broker(None).await;
+        let base = gitlab.head("main").unwrap();
+        default_branch_trunk(&root.path().join("checkout"), &base);
+        let pushed = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(pushed["isError"], false, "{pushed}");
+        let approvals = api.approvals.lock().unwrap();
+        assert_eq!(approvals.len(), 1);
+        let change = &approvals[0]["action"]["proposal"]["change"];
+        assert_eq!(
+            (&change["base"], &change["baseSha"]),
+            (&json!("trunk"), &json!(base))
+        );
     }
 
     /// A GitLab stand-in that counts what reaches it (#697): one project in a

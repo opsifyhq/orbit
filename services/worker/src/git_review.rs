@@ -85,6 +85,27 @@ async fn object(root: &Path, name: &str, cancel: &CancellationToken) -> anyhow::
     Ok(oid)
 }
 
+/// The branch a push is compared with when the run names none: the remote's default
+/// branch as the clone recorded it (`origin/HEAD`), else `main`. A shallow clone has no
+/// other remote branch, so a repository whose default is not `main` could not be
+/// reviewed against `main`.
+pub(crate) async fn default_base(root: &Path, cancel: &CancellationToken) -> String {
+    let recorded = async {
+        ensure_safe_repo_config(root, cancel).await.ok()?;
+        let name = inspect(
+            root,
+            &["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+            cancel,
+        )
+        .await
+        .ok()?;
+        name.strip_prefix("origin/")
+            .filter(|branch| branch_name(branch))
+            .map(str::to_owned)
+    };
+    recorded.await.unwrap_or_else(|| "main".into())
+}
+
 pub(crate) async fn snapshot<P: Reviewed>(
     root: &Path,
     proposal: &mut P,

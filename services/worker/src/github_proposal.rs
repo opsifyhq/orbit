@@ -77,9 +77,13 @@ async fn prepare_github(
     let base = if pull {
         args["base"].as_str().unwrap_or("main").to_owned()
     } else {
-        spec.and_then(|s| s.branch.clone())
+        match spec
+            .and_then(|s| s.branch.clone())
             .or_else(|| crate::git::input_string(&state.execution.input, "branch"))
-            .unwrap_or_else(|| "main".into())
+        {
+            Some(branch) => branch,
+            None => crate::git::review::default_base(&root, &state.cancel).await,
+        }
     };
     let branch = args[if pull { "head" } else { "branch" }]
         .as_str()
