@@ -785,8 +785,16 @@ impl Store {
     /// first: what a dispatcher follows to its end. `execution_id` is `None` for an
     /// attempt that was claimed and has not started anything yet.
     pub async fn list_attempted_work(&self, limit: i64) -> StoreResult<Vec<AttemptedWork>> {
-        let rows = sqlx::query_as::<_, (Uuid, i64, Option<Uuid>, Option<Uuid>)>(
-            "SELECT w.id, w.generation, a.execution_id, a.team_run_id \
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            #[sqlx(flatten)]
+            item: WorkItem,
+            attempt_execution_id: Option<Uuid>,
+            attempt_team_run_id: Option<Uuid>,
+        }
+        let rows = sqlx::query_as::<_, Row>(
+            "SELECT w.*, a.execution_id AS attempt_execution_id, \
+                    a.team_run_id AS attempt_team_run_id \
              FROM work_items w \
              JOIN work_attempts a ON a.work_id = w.id AND a.result IS NULL \
              WHERE w.state = 'active' AND w.queue_item_id IS NULL \
@@ -795,25 +803,14 @@ impl Store {
         .bind(limit.clamp(1, 500))
         .fetch_all(&self.pool)
         .await?;
-        let mut attempted = Vec::with_capacity(rows.len());
-        for (work_id, generation, execution_id, team_run_id) in rows {
-            let Some(item) = sqlx::query_as::<_, WorkItem>(
-                "SELECT * FROM work_items WHERE id = $1 AND generation = $2 AND state = 'active'",
-            )
-            .bind(work_id)
-            .bind(generation)
-            .fetch_optional(&self.pool)
-            .await?
-            else {
-                continue;
-            };
-            attempted.push(AttemptedWork {
-                item,
-                execution_id,
-                team_run_id,
-            });
-        }
-        Ok(attempted)
+        Ok(rows
+            .into_iter()
+            .map(|row| AttemptedWork {
+                item: row.item,
+                execution_id: row.attempt_execution_id,
+                team_run_id: row.attempt_team_run_id,
+            })
+            .collect())
     }
 
     /// The decisions made for a piece of work's attempts, oldest first.

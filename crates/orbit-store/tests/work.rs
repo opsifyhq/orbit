@@ -740,6 +740,75 @@ async fn an_attempt_with_an_unknown_effect_blocks_the_next_one_until_it_is_known
     );
 }
 
+/// What a dispatcher follows: every attempt in flight with the run it started, read
+/// at once, oldest lease first. An ended attempt is not in it.
+#[tokio::test]
+async fn attempted_work_lists_open_attempts_with_their_runs() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let store = &world.store;
+    let first = world.queued(3).await;
+    let a = world.claim("a", 60).await.unwrap();
+    let second = world.queued(3).await;
+    let b = world.claim("b", 120).await.unwrap();
+    world.queued(3).await;
+    let c = world.claim("c", 180).await.unwrap();
+    let (execution, run) = (Uuid::now_v7(), Uuid::now_v7());
+    let started = |execution_id, team_run_id| Started {
+        execution_id,
+        team_run_id,
+    };
+    store
+        .start_work_attempt(a.fence(), started(Some(execution), None))
+        .await
+        .unwrap();
+    store
+        .start_work_attempt(b.fence(), started(None, Some(run)))
+        .await
+        .unwrap();
+    store
+        .end_work_attempt(c.fence(), AttemptEnd::Succeeded, None, None)
+        .await
+        .unwrap();
+    let listed: Vec<_> = store
+        .list_attempted_work(500)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|attempted| attempted.item.org_id == world.org)
+        .map(|attempted| {
+            (
+                attempted.item.id,
+                attempted.item.generation,
+                attempted.item.state,
+                attempted.execution_id,
+                attempted.team_run_id,
+            )
+        })
+        .collect();
+    let (first, second) = (world.get(first.id).await, world.get(second.id).await);
+    assert_eq!(
+        listed,
+        vec![
+            (
+                first.id,
+                first.generation,
+                "active".to_string(),
+                Some(execution),
+                None
+            ),
+            (
+                second.id,
+                second.generation,
+                "active".to_string(),
+                None,
+                Some(run)
+            ),
+        ]
+    );
+}
+
 #[tokio::test]
 async fn cancelling_retrying_and_reopening_follow_the_attempt() {
     let Some(world) = world().await else {
