@@ -790,8 +790,11 @@ async fn current_labels(
 }
 
 /// What an outcome still has to change on the source issue: the labels the work source
-/// owns, and only those the issue lacks or still has. Both code hosts compare label
-/// names without regard to case.
+/// owns, and only those the issue lacks or still has. On GitHub, which compares label
+/// names without regard to case, the comparison folds case. On GitLab it is exact, as
+/// in the claim path (`dispatcher::check_claim`, `has_label`) and
+/// `orbit_contracts::source_claim`; whether GitLab itself folds case is not verified
+/// (`issue_sync` folds it for both hosts).
 fn outcome_label_change(
     source: &WorkSourceDefinition,
     current: &[String],
@@ -804,7 +807,8 @@ fn outcome_label_change(
         &source.failed_label,
         &source.labels,
     );
-    orbit_contracts::source_claim::LabelChange { add, remove }.outstanding(current, true)
+    orbit_contracts::source_claim::LabelChange { add, remove }
+        .outstanding(current, source.provider == "github")
 }
 
 pub(crate) fn parse_number(external_key: &str) -> anyhow::Result<u64> {
@@ -895,5 +899,27 @@ mod tests {
             done.remove,
             s(&["agent-failed", "agent-in-progress", "ready"])
         );
+    }
+
+    /// GitHub label names compare without regard to case. Whether GitLab's do is not
+    /// verified, and this path compares them exactly there, as the claim path does.
+    #[test]
+    fn only_github_outcome_labels_fold_case() {
+        let s = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        let current = s(&["Ready", "Agent-In-Progress"]);
+        for (provider, remove) in [
+            ("github", s(&["agent-in-progress", "ready"])),
+            ("gitlab", s(&[])),
+        ] {
+            let source = WorkSourceDefinition {
+                provider: provider.into(),
+                labels: vec!["ready".into()],
+                ..Default::default()
+            };
+            let mut done = outcome_label_change(&source, &current, "done");
+            done.remove.sort();
+            assert_eq!(done.add, s(&["agent-done"]), "{provider}");
+            assert_eq!(done.remove, remove, "{provider}");
+        }
     }
 }
