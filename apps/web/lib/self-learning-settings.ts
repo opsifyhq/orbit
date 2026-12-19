@@ -4,6 +4,7 @@
  * error next to it instead of a silent 0 the server refuses with one generic message.
  * Kept free of React so plain `node --test` tests can import it.
  */
+import { parseWholeNumber } from "./number-field.ts";
 
 export type SelfLearningSettings = {
   enabled: boolean;
@@ -51,13 +52,9 @@ export function parseSelfLearningDraft(
   const numbers = {} as Record<SelfLearningNumberField, number>;
   for (const field of Object.keys(SELF_LEARNING_LIMITS) as SelfLearningNumberField[]) {
     const { min, max } = SELF_LEARNING_LIMITS[field];
-    const text = draft[field].trim();
-    const value = Number(text);
-    if (!text || !Number.isInteger(value) || value < min || value > max) {
-      errors[field] = `Enter a whole number from ${min.toLocaleString("en-US")} to ${max.toLocaleString("en-US")}.`;
-    } else {
-      numbers[field] = value;
-    }
+    const parsed = parseWholeNumber(draft[field], min, max);
+    if (parsed.error === null) numbers[field] = parsed.value;
+    else errors[field] = parsed.error;
   }
   const model = draft.model?.trim() || null;
   // Without a model the server keeps the provider but never calls it.
