@@ -65,8 +65,8 @@ pub trait SecretStore: Send + Sync {
 
 /// AES-256-GCM envelope used by the default PostgreSQL secret store.
 ///
-/// Format: `v1:<base64url(nonce || ciphertext)>`, with the secret reference bound as
-/// associated data so ciphertext cannot be moved between rows.
+/// Format: `v1:<base64(nonce || ciphertext)>` (standard alphabet, padded), with the
+/// secret reference bound as associated data so ciphertext cannot be moved between rows.
 pub struct SecretCipher {
     cipher: Aes256Gcm,
 }

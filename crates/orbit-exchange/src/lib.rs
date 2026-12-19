@@ -1,4 +1,5 @@
-//! On-prem Exchange EWS read client for ORBIT connectors.
+//! On-prem Exchange EWS client for ORBIT connectors: searches and reads mail and
+//! attachments, and sends, replies to, forwards, marks read and moves messages.
 //!
 //! Supports the common on-prem credential shape: EWS URL plus domain, username and
 //! password over HTTPS. Basic, NTLM and explicit ExchangeImpersonation are supported;

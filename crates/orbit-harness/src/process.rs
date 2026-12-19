@@ -1,8 +1,8 @@
 //! Shared supervision of a harness subprocess.
 //!
-//! Both CLI adapters (OpenCode, Pi) spawn the harness in its own process group and feed
-//! its stdout lines to a harness-specific parser. Everything else lives here so the two
-//! cannot diverge again: group-wide SIGTERM -> grace -> SIGKILL on cancel and timeout, a
+//! The CLI adapters (OpenCode, Pi, Claude Code) spawn the harness in its own process group
+//! and feed its stdout lines to a harness-specific parser. Everything else lives here so
+//! they cannot diverge again: group-wide SIGTERM -> grace -> SIGKILL on cancel and timeout, a
 //! group SIGKILL whenever the run ends (descendants such as bash tool children or an MCP
 //! bridge must not outlive the execution), a bounded wait after stdout EOF, bounded
 //! stderr capture and a drop guard for the case where the caller's future is dropped.
