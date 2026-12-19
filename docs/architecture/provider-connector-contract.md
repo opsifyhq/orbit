@@ -246,6 +246,8 @@ Connection allowlists are enforced by the worker clients before any request:
 | `github` | `allowedRepositories` (owner/repo); `checks.list` `ref` must be a valid git ref (no `..`, `?`, `#`, `%`, leading or trailing `/`), and list `state` must be `open`, `closed` or `all` | any repository the token can reach |
 | `gitlab` | `allowedProjects` for project tools and `projects.list` results; group tools accept only `groupId` and `allowedGroups` | `allowedProjects`: any project; groups: refused unless `groupId` is set |
 | `kubernetes` | `namespaces`, `allowedResources` (`*` for all) | `namespaces`: only `defaultNamespace`; `allowedResources`: every tool refused |
+| `s3` | `allowedBuckets` (exact names, `*` for all; `buckets.list` returns only allowed buckets, `objects.copy` checks both sides); `keyPrefix` for object keys and list prefixes; `maxObjectBytes` caps a get or put (default 10 MiB, 1 KiB to 100 MiB) | `allowedBuckets`: every operation refused; `keyPrefix`: any key |
+| `exchange` | `allowedFolders` for `mail.search` and the target folder of `mail.move`; `allowedRecipients` (exact address, `*@domain` or `*`) for every recipient of `mail.send`, `mail.reply` and `mail.forward`; `maxResults` and `maxAttachmentBytes`. Tools that take an `itemId` (`mail.get`, `mail.attachments.get`, `mail.mark_read`, the message `mail.move` moves) do not check the folder it is in | `allowedFolders`: `inbox` only; `allowedRecipients`: every send refused |
 
 The Kubernetes client replaces container `env[].value` and the
 `kubectl.kubernetes.io/last-applied-configuration` annotation with `[redacted]` in pod and
