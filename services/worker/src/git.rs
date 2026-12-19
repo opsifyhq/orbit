@@ -99,6 +99,34 @@ pub fn repo_directory(workspace: &Path, spec: &RepoSpec, single: bool) -> std::p
     }
 }
 
+/// Every repository of a workspace gets a directory of its own. A clone found in place
+/// is taken as already checked out, so two repositories in one directory (`acme/web`
+/// and `partner/web` without a path) or one inside the other would make the tools of
+/// one act on the other's clone. Compared case-insensitively, as on macOS file systems.
+fn ensure_separate_directories(specs: &[RepoSpec], single: bool) -> anyhow::Result<()> {
+    let relative = |spec: &RepoSpec| -> std::path::PathBuf {
+        repo_directory(Path::new(""), spec, single)
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+            .collect()
+    };
+    for (index, first) in specs.iter().enumerate() {
+        let a = relative(first);
+        for second in &specs[index + 1..] {
+            let b = relative(second);
+            if a.starts_with(&b) || b.starts_with(&a) {
+                anyhow::bail!(
+                    "repositories {} and {} would use the same workspace directory ({}); give one of them its own path",
+                    first.repository,
+                    second.repository,
+                    if a.starts_with(&b) { &b } else { &a }.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn repo_specs(input: &Value) -> Vec<RepoSpec> {
     input
         .get("payload")
@@ -631,12 +659,15 @@ pub async fn checkout_workspace(
     }
 
     let single = specs.len() == 1;
+    for spec in &specs {
+        validate_repo_path(&spec.path)?;
+    }
+    ensure_separate_directories(&specs, single)?;
     let mut notes = Vec::new();
     for spec in &specs {
         if cancel.is_cancelled() {
             return Err(GitAbort::Cancelled.into());
         }
-        validate_repo_path(&spec.path)?;
         let target = repo_directory(workspace, spec, single);
         let connection_id = spec
             .connection_id
@@ -1560,6 +1591,43 @@ mod tests {
             repo_directory(workspace, &spec("acme/app", "src/app"), false),
             Path::new("/work/src/app")
         );
+    }
+
+    /// Two repositories without a path and with the same name (acme/web, partner/web)
+    /// would both live in `web`: the second checkout used to find the first clone and
+    /// report it as its own, so every tool for partner/web acted on acme's repository.
+    /// Colliding or nested directories are refused before anything is cloned.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn repositories_that_would_share_a_directory_are_refused_before_cloning() {
+        let (host, seen) = recording_git_host().await;
+        let (client, connection_id) = fake_connection_api(&host).await;
+        let workspace = tempfile::tempdir().unwrap();
+        for repositories in [
+            serde_json::json!([{"repository": "acme/web"}, {"repository": "partner/web"}]),
+            serde_json::json!([{"repository": "acme/web"}, {"repository": "partner/site", "path": "Web"}]),
+            serde_json::json!([{"repository": "acme/app"}, {"repository": "acme/lib", "path": "app/vendor/lib"}]),
+        ] {
+            let input = serde_json::json!({ "payload": { "repositories": repositories } });
+            let error = checkout_workspace(
+                &client,
+                uuid::Uuid::now_v7(),
+                Some(connection_id),
+                &input,
+                workspace.path(),
+                &CancellationToken::new(),
+            )
+            .await;
+            let Err(error) = error else {
+                panic!("{repositories}: colliding directories must be refused");
+            };
+            assert!(
+                error.to_string().contains("same workspace directory"),
+                "{repositories}: {error}"
+            );
+            assert!(seen.lock().unwrap().is_empty(), "{repositories}: git ran");
+        }
+        assert_eq!(std::fs::read_dir(workspace.path()).unwrap().count(), 0);
     }
 
     #[cfg(unix)]
