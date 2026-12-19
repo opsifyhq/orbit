@@ -211,3 +211,114 @@ async fn auto_mode_status_shows_only_decisions_on_visible_executions() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(ids(&body).contains(&hidden.to_string()), "{body}");
 }
+
+/// A role with settings:write but not every permission may tighten approval controls,
+/// not weaken them: turning auto mode on, or letting a proposer approve their own change,
+/// needs every permission (an Owner), like the other approval settings (#324).
+#[tokio::test]
+async fn weakening_approval_controls_needs_every_permission() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    remove_auto_mode_settings(&app).await;
+    let writer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("settings-writer-{}@example.test", Uuid::now_v7()),
+            "Writer",
+            orbit_domain::UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Settings writer {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &[
+                "settings:read".to_string(),
+                "settings:write".to_string(),
+                "agents:read".to_string(),
+                "providers:read".to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, writer.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, writer.id, "settings-writer").await;
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("reviewer-{}", Uuid::now_v7()),
+            "openai_compatible",
+            &json!({ "baseUrl": "http://127.0.0.1:9/v1" }),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let put = |path: &'static str, token: Option<&str>, body: Value| match token {
+        Some(token) => auth_json("PUT", path, token, body),
+        None => put(path, body),
+    };
+
+    let enable =
+        json!({ "settings": { "enabled": true, "providerId": provider.id, "model": "reviewer" } });
+    let (status, body) = send(
+        &app.router,
+        put("/api/v1/settings/auto-mode", Some(&token), enable.clone()),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = send(&app.router, put("/api/v1/settings/auto-mode", None, enable)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Switching it off again tightens approvals: the writer may.
+    let (status, body) = send(
+        &app.router,
+        put(
+            "/api/v1/settings/auto-mode",
+            Some(&token),
+            json!({ "settings": { "enabled": false } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+    remove_auto_mode_settings(&app).await;
+
+    let review = |require: bool| json!({ "mode": "off", "requireDifferentReviewer": require });
+    let (status, body) = send(
+        &app.router,
+        put("/api/v1/settings/change-review", None, review(true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app.router,
+        put(
+            "/api/v1/settings/change-review",
+            Some(&token),
+            review(false),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = send(
+        &app.router,
+        put("/api/v1/settings/change-review", None, review(false)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Turning the rule back on tightens the policy.
+    let (status, body) = send(
+        &app.router,
+        put("/api/v1/settings/change-review", Some(&token), review(true)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

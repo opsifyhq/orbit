@@ -181,9 +181,19 @@ pub async fn update_auto_mode(
     crate::extract::ApiJson(body): crate::extract::ApiJson<UpdateAutoModeRequest>,
 ) -> Result<Json<AutoModeSettings>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
-    let before =
-        serde_json::to_value(load_auto_mode_settings(&state.store).await?).unwrap_or_default();
+    let stored = load_auto_mode_settings(&state.store).await?;
+    let before = serde_json::to_value(&stored).unwrap_or_default();
     let settings = merged_settings(&state, &auth, Some(&body.settings)).await?;
+    // Auto mode lets a model approve tool calls in place of a person: turning it on, or
+    // changing which model decides while it is on, weakens approvals (#324).
+    if settings.enabled
+        && (!stored.enabled
+            || settings.provider_id != stored.provider_id
+            || settings.model != stored.model
+            || settings.protocol != stored.protocol)
+    {
+        super::settings::require_full_authority(&auth, "auto mode")?;
+    }
     let value = serde_json::to_value(&settings).map_err(|error| {
         ApiError::internal(format!("failed to serialize auto mode settings: {error}"))
     })?;

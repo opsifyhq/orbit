@@ -40,3 +40,6 @@
   credential again in the same save, like the other connection URLs.
 - The auto mode status card lists recent decisions only on executions the caller may
   view, unless the caller may read the audit log.
+- Turning auto mode on, changing which model decides while it is on, reviewing fewer
+  changes or dropping the different-reviewer rule of change review need every
+  permission (an Owner), like the other approval settings, not just `settings:write`.

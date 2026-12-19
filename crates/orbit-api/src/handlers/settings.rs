@@ -376,7 +376,7 @@ fn require_oidc_role_ceiling(
 /// Organization-wide switches that weaken isolation or approval controls need every
 /// permission (an Owner, or a custom role that grants all of them), not just
 /// `settings:write` (#324).
-fn require_full_authority(auth: &AuthContext, what: &str) -> Result<(), ApiError> {
+pub(crate) fn require_full_authority(auth: &AuthContext, what: &str) -> Result<(), ApiError> {
     let all: Vec<String> = Permission::all_for(orbit_domain::UserRole::Owner)
         .into_iter()
         .map(str::to_string)
