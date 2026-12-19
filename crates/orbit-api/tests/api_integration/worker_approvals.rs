@@ -4951,7 +4951,8 @@ async fn a_selected_scope_with_no_agents_serves_no_agent() {
         .await
         .unwrap();
     let issued = orbit_security::issue_worker_token();
-    app.store
+    let token = app
+        .store
         .create_worker_token(
             app.org_id,
             Some(profile.id),
@@ -5008,6 +5009,28 @@ async fn a_selected_scope_with_no_agents_serves_no_agent() {
         .await
         .unwrap();
     assert_eq!(stored.status, "queued");
+
+    // A run the worker claimed before the upgrade still reports: only new claims stop.
+    app.store
+        .claim_execution(execution.id, "none-worker")
+        .await
+        .unwrap()
+        .expect("queued");
+    app.store
+        .bind_execution_worker_token(execution.id, token.id)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/executions/{}/running", execution.id),
+            &issued.token,
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{status}: {body}");
 }
 
 /// Turning a worker profile on or off and issuing, rotating or revoking its tokens are

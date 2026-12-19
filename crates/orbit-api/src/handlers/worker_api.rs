@@ -2724,18 +2724,36 @@ async fn ensure_execution(
         None if execution.worker_id.is_none() => return Err(ApiError::not_found("execution")),
         None => {}
     }
-    ensure_agent_in_profile(state, auth, execution.agent_id).await?;
+    ensure_agent_in_profile(state, auth, execution.agent_id, Claim::Held).await?;
     Ok(execution)
 }
 
-/// A profile-bound worker only works for the agents its profile covers.
+/// Whether a profile check is for work the worker already holds or for taking new work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Claim {
+    /// An execution already claimed by (and bound to) this worker.
+    Held,
+    /// New work, such as an instance lease.
+    New,
+}
+
+/// A profile-bound worker only works for the agents its profile covers. A legacy
+/// profile scoped to selected agents with none on its list serves no agent for new work
+/// (`profile_serves_no_agent`), but keeps reporting on executions it claimed before the
+/// upgrade, when an empty list still meant every agent: otherwise the reaper would end
+/// them.
 async fn ensure_agent_in_profile(
     state: &AppState,
     auth: &WorkerAuth,
     agent_id: Uuid,
+    claim: Claim,
 ) -> Result<(), ApiError> {
     if let Some(profile) = active_profile(state, auth).await? {
-        if profile.agent_scope == "selected" && !profile.agent_ids.contains(&agent_id) {
+        let held_by_legacy_profile = claim == Claim::Held && profile_serves_no_agent(&profile);
+        if profile.agent_scope == "selected"
+            && !profile.agent_ids.contains(&agent_id)
+            && !held_by_legacy_profile
+        {
             return Err(ApiError::forbidden(
                 "execution agent is outside this worker profile",
             ));
@@ -2801,7 +2819,7 @@ async fn worker_runtime(
         .get_agent_runtime_by_id(auth.org_id, runtime_id)
         .await?
         .ok_or_else(|| ApiError::not_found("agent runtime"))?;
-    ensure_agent_in_profile(state, auth, runtime.agent_id).await?;
+    ensure_agent_in_profile(state, auth, runtime.agent_id, Claim::New).await?;
     Ok(runtime)
 }
 
