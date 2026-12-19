@@ -1,7 +1,7 @@
 # Harness Adapter Contract
 
 Rust source of truth: `crates/orbit-contracts/src/harness.rs`.
-Adapters: `crates/orbit-harness/src/{mock,opencode,pi,planned}.rs`, registered in
+Adapters: `crates/orbit-harness/src/{mock,opencode,pi,claude_code,planned}.rs`, registered in
 `HarnessRegistry::builtin()` (`registry.rs`).
 
 ## Boundaries

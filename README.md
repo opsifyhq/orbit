@@ -26,7 +26,7 @@ on a schedule, hands each run to a worker, enforces what the agent may touch, pa
 a human approval where one is required, and keeps the full history.
 
 ORBIT is not an agent framework. The reasoning loop belongs to an existing coding-agent
-harness ([OpenCode](https://opencode.ai) and Pi today) that runs in a separate worker
+harness ([OpenCode](https://opencode.ai), Pi and Claude Code today) that runs in a separate worker
 process. ORBIT owns identity, configuration, orchestration, policy and history, and the
 API process never executes agent work.
 
@@ -57,12 +57,12 @@ API process never executes agent work.
 - **Workers you control.** Runs execute in a local process, a Docker container or a
   Kubernetes pod. The launcher starts and stops workers and gives each one a scoped,
   revocable token.
-- **Brokered tools.** GitHub, GitLab and Kubernetes access goes through a tool broker on
-  the worker, so credentials stay out of prompts and out of the browser.
+- **Brokered tools.** GitHub, GitLab, Kubernetes, S3, Exchange and X access goes through a
+  tool broker on the worker, so credentials stay out of prompts and out of the browser.
 - **Model providers.** OpenAI-compatible endpoints, Anthropic, or the harness's own
   provider configuration.
 - **Live runs and history.** A streaming timeline per run, schedules, skills, per-agent
-  memory and outputs to webhooks, Slack, Mattermost and Telegram.
+  memory and outputs to webhooks, Slack, Mattermost, Telegram, S3 and email (SMTP).
 - **Administration.** OIDC single sign-on, roles and permissions, API tokens and an audit
   log.
 - **Built to be operated.** A responsive web app that works on a phone, a documented
@@ -78,7 +78,7 @@ ORBIT is pre-1.0. Minor releases may change the API and the database schema; rea
 |---|---|---|
 | Harnesses | Mock, OpenCode (tested with v2.3.0), Pi (tested with v1.5.2), Claude Code (tested with 2.1.337) | Generic harness |
 | Starting a run | Manual, cron schedule, issue queue of an agent team | Event and webhook triggers (they can be saved but do not fire) |
-| Connectors | GitHub, GitLab and Kubernetes through the tool broker; X post search and posting | Telegram connector invocation, generic webhook, OAuth sign-in flows for connectors |
+| Connectors | GitHub, GitLab and Kubernetes through the tool broker; S3 and Exchange (EWS) tools served by the tool broker; X post search and posting | Telegram connector invocation, generic webhook, OAuth sign-in flows for connectors |
 | Interoperability | Agents and agent teams published as [A2A](docs/guide/a2a.md) servers (agent cards, `message/send`, streaming) | Push notifications, an outbound A2A client |
 | Where runs execute | A local worker, Docker, Kubernetes (long-lived workers or a Job per run) | |
 | Enterprise features | Custom roles, access teams, resource sharing ([licensed](#editions-and-license)) | Shared connections, quotas, marketplace |
@@ -210,7 +210,8 @@ services/api/           orbit-api: the control plane's HTTP server
 services/worker/        orbit-worker: runs harnesses, brokers tools
 services/launcher/      Starts and stops workers on Docker and Kubernetes
 services/license-cli/   Issues and inspects offline licenses
-crates/orbit-*/         domain · contracts · store · events · security · harness · kubernetes · api
+services/mcp/           orbit-mcp: optional control-plane MCP server for external clients
+crates/orbit-*/         domain · contracts · store · events · security · harness · kubernetes · s3 · exchange · api
 deploy/                 Dockerfiles, Compose stacks and the Helm chart
 docs/                   Guide, architecture, decision records, security, development
 ```

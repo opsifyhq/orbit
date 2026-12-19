@@ -95,9 +95,10 @@ tmpfs files; they are never written to logs, execution events or the frontend.
 
 ## Part B — Connectors
 
-Source: `crates/orbit-contracts/src/connector.rs` (trait + DTOs), manifests in
-`crates/orbit-api/src/connectors.rs`, execution-plane clients in
-`services/worker/src/{github,gitlab,x}.rs`.
+Source: `crates/orbit-contracts/src/connector.rs` (manifest and capability DTOs and the
+shared policy decision), manifests in `crates/orbit-api/src/connectors.rs`, execution-plane
+clients in `services/worker/src/{github,gitlab,x,s3}.rs`, `crates/orbit-kubernetes` and
+`crates/orbit-exchange`.
 
 ### Concepts
 
@@ -127,7 +128,9 @@ Source: `crates/orbit-contracts/src/connector.rs` (trait + DTOs), manifests in
 }
 ```
 
-### Invocation contract
+### Invocation contract (proposed)
+
+This trait is a proposed contract for third-party connectors. It is not in the code yet.
 
 ```rust
 #[async_trait]
@@ -141,20 +144,19 @@ pub trait Connector: Send + Sync {
 }
 ```
 
-**Current implementation note:** the built-in GitHub, GitLab and X connectors are invoked
-by the worker's policy-enforcing tool broker (`services/worker/src/broker.rs`) through the
-`github.rs` / `gitlab.rs` / `x.rs` clients rather than as `Connector` trait objects. The
-trait remains the target contract for third-party connectors. X `posts.search` read
-hydration is a separate pre-execution step; X `posts.create` is a broker tool.
+**Current implementation note:** the built-in connectors are served by the worker's
+policy-enforcing tool broker (`services/worker/src/broker.rs`), which calls each
+connector's client directly; nothing implements the `Connector` trait. X `posts.search`
+read hydration is a separate pre-execution step; X `posts.create` is a broker tool.
 
-`ConnectorContext` contains only platform-approved grants; the connector SDK enforces
-that `call.capability` is in the grant list before executing. MCP servers are one
+In the proposed design, `ConnectorContext` contains only platform-approved grants and the
+connector SDK enforces that `call.capability` is in the grant list before executing. MCP servers are one
 transport option (`mcp` capability provider), not the only connector mechanism.
 
 ### Implemented scope
 
-- **Manifests** seeded for `mock`, `telegram`, `github`, `gitlab`, `kubernetes`, `x`,
-  `webhook` (see the table below).
+- **Manifests** seeded for `mock`, `telegram`, `exchange`, `github`, `gitlab`,
+  `kubernetes`, `s3`, `x`, `webhook` (see the table below).
 - **Connections** stored with encrypted credentials; create / list / update / delete.
   The API never returns the credential (`hasCredential` only).
 - **GitHub** through the tool broker (reads implemented; writes are approval-gated and
@@ -163,6 +165,11 @@ transport option (`mcp` capability provider), not the only connector mechanism.
 - **Kubernetes** through the tool broker: inspection and controlled recovery (restart a deployment, delete a pod) using a ServiceAccount
   token or a static kubeconfig (client in `crates/orbit-kubernetes`; see
   [the Kubernetes connector guide](../guide/kubernetes-connector.md)).
+- **S3** through the tool broker: objects in Amazon S3 or RustFS (client in
+  `crates/orbit-s3`).
+- **Exchange** through the tool broker: mail on an on-premises Exchange server over EWS
+  (client in `crates/orbit-exchange`; see
+  [the Exchange connector guide](../guide/exchange-connector.md)).
 - **X read hydration**: before an execution, the worker resolves `x` bindings with the
   `posts.search` capability, loads the connection's bearer token, calls
   `GET /2/tweets/search/recent`, and injects up to 10 posts into the harness input as
@@ -186,7 +193,6 @@ transport option (`mcp` capability provider), not the only connector mechanism.
   connection (`cloneBaseUrl`, else the origin of `baseUrl`) and the checked-out repository, re-checked against
   `allowedRepositories` / `allowedProjects`. Git refuses to run when the repository config
   sets `url.*` (rewrites) or `http.*` (proxy, TLS, extra headers) keys.
-  the child process only.
 - **Several connectors**: every supported binding of the agent (and of its team)
   contributes its tools, one binding per connector type; a later binding of the same type
   is ignored with a warning event. A binding without agent tools (X `posts.search`, which
@@ -198,7 +204,8 @@ transport option (`mcp` capability provider), not the only connector mechanism.
 
 Capability lists are taken from `builtin_manifests()` in
 `crates/orbit-api/src/connectors.rs`. The tool broker serves `github`, `gitlab`,
-`kubernetes` and `x` bindings (`services/worker/src/broker.rs`); X only exposes
+`kubernetes`, `x`, `s3` and `exchange` bindings (`BROKER_CONNECTORS` in
+`crates/orbit-contracts/src/worker.rs`, used by `services/worker/src/broker.rs`); X only exposes
 `posts.create` as a tool because `posts.search` stays pre-execution hydration. A
 manifest-only connector can be selected and given a connection, but no code invokes its
 capabilities.
@@ -207,7 +214,8 @@ capabilities.
 |---|---|---|---|
 | `github` | invokable through the broker | `api_token` | read: `issues.list`, `issues.get`, `pulls.list`, `pulls.get`, `checks.list`, `repo.checkout`; write: `issues.comment`, `issues.create`, `issues.update`, `pulls.create`, `repo.commit`; external side effect: `repo.push` |
 | `gitlab` | invokable through the broker | `oauth2`, `api_token` (API token implemented) | read: `projects.list`, `group_issues.list`, `boards.list`, `issues.list`, `issues.get`, `merge_requests.list`, `merge_requests.get`, `pipelines.status`, `repo.checkout`; write: `issues.create`, `issues.update`, `issues.comment`, `merge_requests.comment`, `repo.commit`; external side effect: `merge_requests.create`, `merge_requests.approve`, `merge_requests.merge`, `repo.push` |
-| `kubernetes` | invokable through the broker | `api_token` | read: `namespaces.list`, `pods.list`, `pods.get`, `pods.logs`, `deployments.list`, `deployments.get`, `statefulsets.list`, `statefulsets.get`, `configmaps.list`, `configmaps.get`, `roles.list`, `roles.get`, `rolebindings.list`, `rolebindings.get`, `secrets.list`, `secrets.get`, `events.list`; external side effects: `deployments.restart`, `pods.delete` |
+| `kubernetes` | invokable through the broker | `api_token` | read: `namespaces.list`, `deployments.inventory`, `workloads.inventory`, `pods.list`, `pods.get`, `pods.revision_signals`, `pods.log_signals`, `pods.logs`, `deployments.list`, `deployments.get`, `statefulsets.list`, `statefulsets.get`, `configmaps.list`, `configmaps.get`, `roles.list`, `roles.get`, `rolebindings.list`, `rolebindings.get`, `secrets.list`, `secrets.get`, `events.list`; external side effects: `deployments.restart`, `pods.delete` |
+| `exchange` | invokable through the broker | `basic` (Basic or NTLM, set by `config.authMode`) | read: `mail.search`, `mail.get`, `mail.attachments.get`; write: `mail.mark_read`, `mail.move`; external side effects: `mail.send`, `mail.reply`, `mail.forward` |
 | `s3` | invokable through the broker; Amazon S3 and RustFS | `api_token` (access-key JSON) | read: `buckets.list`, `objects.list`, `objects.get`; write: `objects.copy`; external side effects: `objects.put`, `objects.delete` |
 | `x` | read hydration + broker posting | `oauth2`, `api_token` (user-context token required for writes) | read: `posts.search`; external side effect: `posts.create` |
 | `mock` | manifest only | none | read: `notes.list`; write: `notes.create` |
