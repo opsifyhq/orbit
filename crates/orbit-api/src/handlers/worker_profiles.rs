@@ -64,7 +64,7 @@ pub struct CreateWorkerProfileRequest {
     #[serde(default)]
     pub native_tool_permissions: serde_json::Value,
     /// Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's
-    /// workers. Adding an infrastructure tool takes an Owner or Admin.
+    /// workers. Adding an infrastructure tool takes an Owner.
     #[serde(default)]
     pub tools: Vec<String>,
 }
@@ -225,7 +225,8 @@ pub(crate) fn validate_auth_secret_name(name: Option<&str>) -> Result<(), ApiErr
 /// Secrets are harness auth at all; it does not say whose. A profile editor may keep the
 /// profile's current Secret or clear it, and may reuse a Secret already bound to another
 /// profile they manage (they can mount it through that profile anyway). Binding any
-/// other Secret, for example another team's, takes an Owner or Admin.
+/// other Secret, for example another team's, takes the owner or admin role on top of
+/// `settings:write`, so in practice an Owner (the built-in Admin lacks `settings:write`).
 pub(crate) async fn require_auth_secret_binding(
     state: &AppState,
     auth: &AuthContext,
@@ -259,7 +260,7 @@ pub(crate) async fn require_auth_secret_binding(
         Ok(())
     } else {
         Err(ApiError::forbidden(format!(
-            "authSecretName '{next}' is not bound to a worker profile you manage; an Owner or Admin must bind a new harness auth Secret"
+            "authSecretName '{next}' is not bound to a worker profile you manage; an Owner must bind a new harness auth Secret"
         )))
     }
 }
@@ -285,8 +286,8 @@ pub(crate) fn validate_profile_tools(tools: &[String]) -> Result<Vec<String>, Ap
 }
 
 /// Infrastructure tools act with whatever credential the worker holds, so adding one
-/// takes the role that binding a new harness auth Secret takes. Keeping or removing one
-/// does not.
+/// takes the role that binding a new harness auth Secret takes (in practice an Owner).
+/// Keeping or removing one does not.
 pub(crate) fn require_tool_grant(
     access: &crate::access::AccessScope,
     previous: &[String],
@@ -306,7 +307,7 @@ pub(crate) fn require_tool_grant(
         Ok(())
     } else {
         Err(ApiError::forbidden(format!(
-            "adding infrastructure tools ({}) to a worker profile takes an Owner or Admin",
+            "adding infrastructure tools ({}) to a worker profile takes an Owner",
             added.join(", ")
         )))
     }
@@ -467,7 +468,7 @@ pub async fn create_token(
                 .is_privileged()
             {
                 return Err(ApiError::forbidden(
-                    "only an owner or admin can create an organisation-wide worker token",
+                    "only an Owner can create an organisation-wide worker token",
                 ));
             }
             None

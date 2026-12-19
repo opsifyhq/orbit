@@ -270,7 +270,8 @@ fn validated(
 /// An output forwards each run's task and result to an external URL, so attaching one
 /// to an agent or agent team requires manage access to it (the same bar as attaching a
 /// trigger). An output with neither target applies to every execution in the
-/// organisation and may only be created or changed by an owner/admin.
+/// organisation and may only be created or changed by an Owner (the owner or admin role
+/// on top of `settings:write`, which the built-in Admin lacks).
 async fn require_target_manage(
     state: &AppState,
     auth: &AuthContext,
@@ -298,7 +299,7 @@ async fn require_target_manage(
     }
     if agent_ids.is_empty() && team_id.is_none() && !access.is_privileged() {
         return Err(ApiError::forbidden(
-            "only an owner or admin can manage an organisation-wide output",
+            "only an Owner can manage an organisation-wide output",
         ));
     }
     Ok(())

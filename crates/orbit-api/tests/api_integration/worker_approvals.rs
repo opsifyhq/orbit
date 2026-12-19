@@ -5309,7 +5309,7 @@ async fn profile_editors_cannot_bind_another_teams_auth_secret() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    // A Secret no profile is bound to yet also needs an Owner or Admin.
+    // A Secret no profile is bound to yet also needs an Owner.
     let (status, _) = send(
         &app.router,
         auth_json(

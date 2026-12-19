@@ -18270,7 +18270,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's\nworkers. Adding an infrastructure tool takes an Owner or Admin."
+            "description": "Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's\nworkers. Adding an infrastructure tool takes an Owner."
           }
         }
       },

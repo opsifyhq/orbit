@@ -161,8 +161,9 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(team)))
 }
 
-/// Renaming or deleting a team changes who can see and use its resources: Owners,
-/// Admins and the team's own leads may do it, not anyone with `settings:write` (#324).
+/// Renaming or deleting a team changes who can see and use its resources. On top of
+/// `settings:write`, the caller must be an Owner or one of the team's leads, not just
+/// anyone with `settings:write` (#324); the built-in Admin lacks `settings:write`.
 async fn require_team_admin(
     state: &AppState,
     auth: &AuthContext,
@@ -178,7 +179,7 @@ async fn require_team_admin(
         Ok(())
     } else {
         Err(ApiError::forbidden(
-            "only Owners, Admins and the team's leads can change or delete a team",
+            "only an Owner or the team's leads can change or delete a team",
         ))
     }
 }

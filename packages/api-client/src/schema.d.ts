@@ -4753,7 +4753,7 @@ export interface components {
             target?: string;
             /**
              * @description Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's
-             *     workers. Adding an infrastructure tool takes an Owner or Admin.
+             *     workers. Adding an infrastructure tool takes an Owner.
              */
             tools?: string[];
         };
