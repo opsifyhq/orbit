@@ -1,7 +1,8 @@
 # Exchange on-premises connector (EWS)
 
-The Exchange connector reads mail from an on-premises Exchange server through EWS. It is
-for environments without Microsoft Graph; Exchange Online is not the target.
+The Exchange connector reads, files and sends mail on an on-premises Exchange server
+through EWS. It is for environments without Microsoft Graph; Exchange Online is not the
+target.
 
 ## Requirements
 

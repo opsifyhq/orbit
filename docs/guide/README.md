@@ -21,10 +21,10 @@ Practical, task-oriented documentation. For design rationale see
 | Access teams and resource sharing | [access-teams.md](access-teams.md) |
 | Offline enterprise licensing | [licensing.md](licensing.md) |
 | Tool policy and approvals | [tool-policies.md](tool-policies.md) |
-| Outputs (webhooks, Slack, Mattermost, Telegram) | [outputs.md](outputs.md) |
+| Outputs (webhooks, Slack, Mattermost, Telegram, S3, email) | [outputs.md](outputs.md) |
 | Connectors and connections | [connections.md](connections.md) |
-| Kubernetes connector (read-only) | [kubernetes-connector.md](kubernetes-connector.md) |
-| Exchange on-premises connector (EWS, read-only) | [exchange-connector.md](exchange-connector.md) |
+| Kubernetes connector (inspection and recovery actions) | [kubernetes-connector.md](kubernetes-connector.md) |
+| Exchange on-premises connector (EWS mail) | [exchange-connector.md](exchange-connector.md) |
 | Control-plane MCP server | [control-plane-mcp.md](control-plane-mcp.md) |
 | CLI tools (glab/gh escape hatch) | [cli-tools.md](cli-tools.md) |
 | Providers and models | [providers.md](providers.md) |
