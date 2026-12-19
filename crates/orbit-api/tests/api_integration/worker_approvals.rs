@@ -4543,6 +4543,121 @@ async fn worker_env_refuses_a_disabled_profile() {
     assert!(!body.to_string().contains("disabled-profile-value"));
 }
 
+/// `agentScope: selected` is an allowlist: with no agent on it the profile serves no
+/// agent. Saving one is refused, and a row stored before that claims nothing (it used
+/// to serve every agent).
+#[tokio::test]
+async fn a_selected_scope_with_no_agents_serves_no_agent() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({
+                "name": format!("none-{}", Uuid::now_v7()),
+                "harnessKind": "mock",
+                "agentScope": "selected",
+                "agentIds": [],
+            }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(body["error"]["details"][0]["path"], "agentIds", "{body}");
+
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("legacy none {}", Uuid::now_v7()),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "0.1.0",
+            "selected",
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            false,
+            false,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    app.store
+        .create_worker_token(
+            app.org_id,
+            Some(profile.id),
+            "none-worker",
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let agent = app.store.get_agent(app.org_id, app.agent_id).await.unwrap();
+    let version = app
+        .store
+        .get_current_version(app.org_id, &agent)
+        .await
+        .unwrap();
+    let execution = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": "nobody" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: None,
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            "/api/v1/worker/claim",
+            &issued.token,
+            Some(json!({ "workerId": "none-worker", "harnesses": ["mock"], "target": "local" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["execution"].is_null(), "{body}");
+    let stored = app
+        .store
+        .get_execution(app.org_id, execution.id)
+        .await
+        .unwrap();
+    assert_eq!(stored.status, "queued");
+}
+
 /// Turning a worker profile on or off and issuing, rotating or revoking its tokens are
 /// audited, like creating a token or deleting the profile.
 #[tokio::test]

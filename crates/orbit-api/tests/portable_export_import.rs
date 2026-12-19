@@ -1237,6 +1237,13 @@ async fn update_keeps_existing_env_values_and_validation_errors_are_reported() {
     assert_eq!(item["status"], "invalid");
     assert!(item["issues"].as_array().unwrap().len() >= 2);
 
+    // A selected scope with no agent on it would serve no agent.
+    let nobody = "apiVersion: orbit.io/v1\nkind: WorkerProfile\nmetadata:\n  name: nobody\nspec:\n  harnessKind: mock\n  agentScope: selected\n";
+    let dry = call(&env, import_request(&org, "?dryRun=true", nobody, "n.yaml")).await;
+    let item = &dry.json()["items"][0];
+    assert_eq!(item["status"], "invalid", "{}", dry.text);
+    assert_eq!(item["issues"][0]["path"], "spec.agents", "{}", dry.text);
+
     let wrong_kind = "apiVersion: orbit.io/v1\nkind: Banana\nmetadata:\n  name: x\n";
     let reply = call(&env, import_request(&org, "", wrong_kind, "x.yaml")).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);

@@ -509,6 +509,12 @@ async fn translate(
                 if !matches!(scope, "all" | "selected" | "") {
                     found.issue("spec.agentScope", "must be 'all' or 'selected'");
                 }
+                if scope == "selected" && spec.agents.is_empty() {
+                    found.issue(
+                        "spec.agents",
+                        "choose at least one agent, or use agentScope 'all'",
+                    );
+                }
             }
             if let Err(error) = crate::handlers::worker_profiles::validate_native_tool_permissions(
                 &spec.native_tool_permissions,

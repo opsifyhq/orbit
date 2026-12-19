@@ -325,6 +325,14 @@ fn default_tag() -> String {
 fn resolve_agent_scope(requested: Option<&str>, agent_ids: &[Uuid]) -> Result<String, ApiError> {
     match requested.map(str::trim) {
         Some("all") => Ok("all".into()),
+        // An allowlist with no agent on it serves no agent; a profile like that is not
+        // finished (the editor marks it so), and it used to serve every agent.
+        Some("selected") if agent_ids.is_empty() => {
+            Err(ApiError::validation(vec![ValidationIssue::new(
+                "agentIds",
+                "choose at least one agent, or use agentScope 'all'",
+            )]))
+        }
         Some("selected") => Ok("selected".into()),
         Some("") | None => Ok(if agent_ids.is_empty() {
             "all".into()

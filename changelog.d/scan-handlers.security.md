@@ -23,3 +23,6 @@
   of echoing the value, which may be a credential put in the wrong field.
 - Enabling or disabling a worker profile and rotating, issuing (bootstrap) or revoking
   worker tokens are now recorded in the audit log.
+- A worker profile with `agentScope: selected` and no agents on its list no longer
+  serves every agent: saving or importing one is refused, and a profile stored that way
+  claims nothing.

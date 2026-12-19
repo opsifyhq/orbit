@@ -400,6 +400,13 @@ fn intersect_harnesses(token: &WorkerAuth, requested: &[String]) -> Vec<String> 
 
 /// Agent IDs a worker profile may claim. `all` stays dynamic (empty filter), so agents
 /// created after the profile are included automatically.
+/// A profile scoped to selected agents with none on its list serves no agent. The claim
+/// filter reads an empty list as "any agent", so such a profile claims nothing at all.
+/// Saving one is refused; this covers rows stored before that.
+fn profile_serves_no_agent(profile: &WorkerProfile) -> bool {
+    profile.agent_scope == "selected" && profile.agent_ids.is_empty()
+}
+
 fn profile_agent_ids(profile: &WorkerProfile) -> Vec<Uuid> {
     if profile.agent_scope == "selected" {
         profile.agent_ids.clone()
@@ -562,7 +569,7 @@ pub async fn claim(
         Some(profile) => vec![profile.harness_kind.clone()],
         None => intersect_harnesses(&auth, &body.harnesses),
     };
-    if harnesses.is_empty() {
+    if harnesses.is_empty() || profile.as_ref().is_some_and(profile_serves_no_agent) {
         return Ok(Json(ClaimResponse { execution: None }));
     }
     let agent_ids = profile
@@ -2649,10 +2656,7 @@ async fn ensure_agent_in_profile(
     agent_id: Uuid,
 ) -> Result<(), ApiError> {
     if let Some(profile) = active_profile(state, auth).await? {
-        if profile.agent_scope == "selected"
-            && !profile.agent_ids.is_empty()
-            && !profile.agent_ids.contains(&agent_id)
-        {
+        if profile.agent_scope == "selected" && !profile.agent_ids.contains(&agent_id) {
             return Err(ApiError::forbidden(
                 "execution agent is outside this worker profile",
             ));
