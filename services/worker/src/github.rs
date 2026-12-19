@@ -5,12 +5,24 @@
 
 use serde_json::{json, Value};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GitHubClientConfig {
     pub base_url: String,
     pub token: Option<String>,
     pub allowed_repositories: Vec<String>,
     pub default_repository: Option<String>,
+}
+
+/// Names the credential it holds, never its value (AGENTS.md rule 4).
+impl std::fmt::Debug for GitHubClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitHubClientConfig")
+            .field("base_url", &self.base_url)
+            .field("token", &self.token.as_ref().map(|_| "[redacted]"))
+            .field("allowed_repositories", &self.allowed_repositories)
+            .field("default_repository", &self.default_repository)
+            .finish()
+    }
 }
 
 impl GitHubClientConfig {
@@ -488,6 +500,23 @@ fn summarize_issue(issue: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Debug` names the credential, never its value (AGENTS.md rule 4).
+    #[test]
+    fn debug_output_omits_the_token() {
+        let config = GitHubClientConfig::from_connection(
+            &json!({"defaultRepository": "acme/app"}),
+            Some("ghp-secret-value".into()),
+        );
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("ghp-secret-value"), "{printed}");
+        assert!(printed.contains("[redacted]") && printed.contains("acme/app"));
+        let printed = format!(
+            "{:?}",
+            GitHubClientConfig::from_connection(&json!({}), None)
+        );
+        assert!(printed.contains("token: None"), "{printed}");
+    }
 
     #[test]
     fn repo_allowlist_and_validation() {

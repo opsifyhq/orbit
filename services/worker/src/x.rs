@@ -17,11 +17,21 @@ const AUTH_HINT: &str = "X posting requires a user-context access token with twe
      (OAuth 2.0 user context or OAuth 1.0a user context); an app-only bearer token can search \
      but cannot post. Store the user access token as the connection credential.";
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct XClientConfig {
     pub base_url: String,
     /// The connection credential, treated as a user access token. Never logged or returned.
     pub token: Option<String>,
+}
+
+/// Names the credential it holds, never its value (AGENTS.md rule 4).
+impl std::fmt::Debug for XClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("XClientConfig")
+            .field("base_url", &self.base_url)
+            .field("token", &self.token.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
 }
 
 impl XClientConfig {
@@ -248,6 +258,17 @@ fn validate_tweet_id(id: &str) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Debug` names the credential, never its value (AGENTS.md rule 4).
+    #[test]
+    fn debug_output_omits_the_token() {
+        let config = XClientConfig::from_connection(&json!({}), Some("x-secret-value".into()));
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("x-secret-value"), "{printed}");
+        assert!(printed.contains("[redacted]") && printed.contains(DEFAULT_BASE_URL));
+        let printed = format!("{:?}", XClientConfig::from_connection(&json!({}), None));
+        assert!(printed.contains("token: None"), "{printed}");
+    }
 
     #[test]
     fn config_defaults_to_the_x_api_and_keeps_user_token() {

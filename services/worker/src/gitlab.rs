@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GitLabClientConfig {
     pub base_url: String,
     pub token: Option<String>,
@@ -13,6 +13,20 @@ pub struct GitLabClientConfig {
     pub default_project: Option<String>,
     pub group_id: Option<String>,
     pub allowed_groups: Vec<String>,
+}
+
+/// Names the credential it holds, never its value (AGENTS.md rule 4).
+impl std::fmt::Debug for GitLabClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitLabClientConfig")
+            .field("base_url", &self.base_url)
+            .field("token", &self.token.as_ref().map(|_| "[redacted]"))
+            .field("allowed_projects", &self.allowed_projects)
+            .field("default_project", &self.default_project)
+            .field("group_id", &self.group_id)
+            .field("allowed_groups", &self.allowed_groups)
+            .finish()
+    }
 }
 
 fn path_list(config: &Value, key: &str) -> Vec<String> {
@@ -803,6 +817,23 @@ fn summarize_pipeline(pipeline: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Debug` names the credential, never its value (AGENTS.md rule 4).
+    #[test]
+    fn debug_output_omits_the_token() {
+        let config = GitLabClientConfig::from_connection(
+            &json!({"defaultProject": "acme/app"}),
+            Some("glpat-secret-value".into()),
+        );
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("glpat-secret-value"), "{printed}");
+        assert!(printed.contains("[redacted]") && printed.contains("acme/app"));
+        let printed = format!(
+            "{:?}",
+            GitLabClientConfig::from_connection(&json!({}), None)
+        );
+        assert!(printed.contains("token: None"), "{printed}");
+    }
 
     #[test]
     fn encodes_project_paths() {
