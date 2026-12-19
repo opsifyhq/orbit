@@ -16,7 +16,18 @@ Per-organization budgets are enforced; archived agents and executions without us
 events are skipped. Analysis is idempotent per terminal execution and failures are audited
 without affecting the run.
 
+The background pass analyzes only executions that finished after self-learning was turned
+on. Turning it on records the time as `enabledAt`; turning it off clears it. Executions that
+finished earlier are recorded as skipped, so enabling it does not work through a backlog.
+`POST /api/v1/self-learning/analyze/{execution_id}` analyzes one terminal execution on
+request, whenever it finished.
+
 ## Proposals and review
+
+A resource has at most one open proposal per base version, and an execution produces at
+most one proposal per resource. Analysis drafts only against an agent's current version; a
+run on an older version, or a resource that already has an open proposal for its version,
+produces no new proposal.
 
 Every proposal records the source execution, exact base version, observed bounded signals,
 before/after prose, rationale, confidence, risk, estimated call/token savings and optional
