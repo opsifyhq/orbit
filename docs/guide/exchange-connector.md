@@ -37,7 +37,8 @@ uses `DOMAIN\user` for EWS Basic auth.
 
 Set `config.authMode` to `"ntlm"` when the server rejects Basic auth. NTLM uses the same
 domain/username/password credential, HTTP/1.1 and curl inside the API/worker image; it is
-tested against the customer's Exchange environment before relying on it. The target
+tested against the customer's Exchange environment before relying on it. curl reads no
+`~/.curlrc`, uses no proxy and connects only to the addresses the outbound policy checked. The target
 mailbox is sent as `X-AnchorMailbox`, which Exchange uses for delegate-access routing.
 
 `config.accessType` controls mailbox semantics:
@@ -68,9 +69,11 @@ Use **Test connection** to verify DNS/TLS, authentication and EWS access.
 
 - `mail.search` searches by subject substring in an allowed folder and returns message ids,
   subjects, senders, received times and previews.
-- `mail.get` returns the text body, recipients and attachment metadata.
+- `mail.get` returns the text body, the To and Cc recipients (`to`, `cc`) and attachment
+  metadata.
 - `mail.attachments.get` returns the attachment as base64, capped by
-  `maxAttachmentBytes`.
+  `maxAttachmentBytes`; a larger attachment is refused before it is downloaded where EWS
+  reports its size.
 
 `mail.get`, `mail.reply`, `mail.forward`, `mail.mark_read` and `mail.move` act only on a
 message in one of the allowed folders: the connector looks up the message's folder first
@@ -79,8 +82,9 @@ takes only an attachment id and is not yet bound to a folder.
 
 `mail.send`, `mail.reply` and `mail.forward` are external side effects. Give them their
 own send connection/binding with a recipient allowlist; a read-only binding cannot send.
-`mail.reply` reuses the original sender and subject; `mail.forward` carries the original
-attachments. `mail.send` accepts attachments as `{name, contentType, contentBase64}` up to
+`mail.reply` reuses the original sender and subject; with `replyAll` it also sends to the
+original To recipients and copies its Cc recipients. `mail.forward` carries the original
+attachments and is refused when one is larger than `maxAttachmentBytes`. `mail.send` accepts attachments as `{name, contentType, contentBase64}` up to
 25 MiB total.
 
 The recipient list accepts exact addresses (`ops@example.com`), domain wildcards
