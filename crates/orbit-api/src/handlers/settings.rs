@@ -89,8 +89,9 @@ fn merge_oidc_settings(
     for (key, value) in patch {
         merged.insert(key, value);
     }
-    serde_json::from_value(serde_json::Value::Object(merged))
-        .map_err(|e| ValidationIssue::new("settings", e.to_string()))
+    serde_json::from_value(serde_json::Value::Object(merged)).map_err(|e| {
+        ValidationIssue::new("settings", crate::extract::redact_values(&e.to_string()))
+    })
 }
 
 #[utoipa::path(get, path = "/api/v1/settings/oidc", tag = "settings", responses((status = 200, body = OidcSettings)))]
@@ -781,6 +782,27 @@ pub async fn update_work(
 #[cfg(test)]
 mod oidc_defaults_tests {
     use super::oidc_settings_or_defaults;
+
+    /// A wrongly typed value may be a credential in the wrong field: the error names its
+    /// kind, never the value (rule 4).
+    #[test]
+    fn a_wrongly_typed_setting_is_not_echoed() {
+        let issue = super::merge_oidc_settings(
+            None,
+            serde_json::json!({ "autoProvision": "sk-misplaced-value" }),
+        )
+        .unwrap_err();
+        assert!(
+            !issue.message.contains("sk-misplaced-value"),
+            "{}",
+            issue.message
+        );
+        assert!(
+            issue.message.contains("invalid type: string"),
+            "{}",
+            issue.message
+        );
+    }
 
     #[test]
     fn nothing_stored_reads_as_the_defaults() {

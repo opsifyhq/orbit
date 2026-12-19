@@ -19,8 +19,9 @@
   first: a run of a team the caller cannot see is not found, instead of answering
   whether it is active (or using up a recorded recovery resolution).
 - Validation errors of PATCH requests (outputs, worker profiles, roles, access teams,
-  environment mappings and agent teams) name the kind of a wrongly typed value instead
-  of echoing the value, which may be a credential put in the wrong field.
+  environment mappings and agent teams) and of the OIDC settings name the kind of a
+  wrongly typed value instead of echoing the value, which may be a credential put in
+  the wrong field.
 - Enabling or disabling a worker profile and rotating, issuing (bootstrap) or revoking
   worker tokens are now recorded in the audit log.
 - A worker profile with `agentScope: selected` and no agents on its list no longer
