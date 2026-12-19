@@ -155,7 +155,8 @@ database or the event bus directly.
 - **License** (every 60s) reloads the installed license.
 - **Memory pruner** (hourly) deletes expired agent memory entries.
 - **Retention** (every 6h) archives terminal executions, team runs and worker launches
-  older than `ORBIT_ARCHIVE_AFTER_DAYS` (default 30, `0` disables).
+  older than `ORBIT_ARCHIVE_AFTER_DAYS` (default 30, `0` disables), and deletes settled
+  schedule occurrences older than 30 days in bounded batches. Pending occurrences are kept.
 - **Output delivery pruning** (in the 15s reaper) deletes terminal `output_deliveries`
   rows older than `ORBIT_OUTPUT_DELIVERY_RETENTION_DAYS` (default 30, `0` disables) in
   bounded batches. Pending and in-flight deliveries are never pruned.

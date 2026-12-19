@@ -231,7 +231,7 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
         "retention",
         &state,
         |retention_state| async move {
-            // Run shortly after start, then daily.
+            // Run shortly after start, then every 6 hours.
             let mut ticker = tokio::time::interval(Duration::from_secs(6 * 3600));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
