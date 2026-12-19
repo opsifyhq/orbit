@@ -284,16 +284,16 @@ impl Store {
         Ok(())
     }
 
-    /// The agents, agent teams, worker profiles and environment mappings that name the
-    /// provider or its credential, as the delete refusal lists them: at most
-    /// [`crate::IN_USE_LIMIT`] labels.
+    /// The agents, agent teams and worker profiles that name the provider, whose runs
+    /// fail while it is disabled: at most [`crate::IN_USE_LIMIT`] labels. The delete
+    /// refusal also lists mappings that name its credential.
     pub async fn provider_used_by(
         &self,
         org_id: Uuid,
         provider_id: Uuid,
     ) -> StoreResult<Vec<String>> {
         let mut tx = self.begin().await?;
-        let used_by = crate::in_use::provider_used_by(&mut tx, org_id, provider_id).await?;
+        let used_by = crate::in_use::provider_used_by(&mut tx, org_id, provider_id, false).await?;
         tx.commit().await?;
         Ok(used_by)
     }
@@ -315,7 +315,7 @@ impl Store {
         if found.is_none() {
             return Err(StoreError::NotFound("provider".into()));
         }
-        let used_by = crate::in_use::provider_used_by(&mut tx, org_id, provider_id).await?;
+        let used_by = crate::in_use::provider_used_by(&mut tx, org_id, provider_id, true).await?;
         StoreError::refuse_in_use("provider", used_by)?;
         sqlx::query("DELETE FROM providers WHERE org_id = $1 AND id = $2")
             .bind(org_id)

@@ -20,10 +20,15 @@ pub struct AgentDeleteImpact {
     pub removes: Vec<String>,
 }
 
+/// Records that name the provider. `credential_aliases` adds environment mappings and
+/// worker profile mappings that name its stored credential (`secretRef`/`secretKey`):
+/// they do not stop working when the provider is disabled, only when its delete removes
+/// the credential, so only the delete asks for them.
 pub(crate) async fn provider_used_by(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     provider_id: Uuid,
+    credential_aliases: bool,
 ) -> StoreResult<Vec<String>> {
     let query = r#"
         WITH target AS (SELECT name, secret_ref FROM providers WHERE org_id = $1 AND id = $2)
@@ -47,13 +52,13 @@ pub(crate) async fn provider_used_by(
             UNION
             SELECT 'environment mapping ' || e.name
             FROM env_mappings e, target t
-            WHERE e.org_id = $1
+            WHERE e.org_id = $1 AND $4
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.mappings) = 'array' THEN e.mappings ELSE '[]'::jsonb END) m
                     WHERE t.secret_ref IN (m->>'secretRef',m->>'secretKey'))
             UNION
             SELECT 'worker profile ' || p.name
             FROM worker_profiles p, target t
-            WHERE p.org_id = $1
+            WHERE p.org_id = $1 AND $4
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m
                     WHERE t.secret_ref IN (m->>'secretRef',m->>'secretKey'))
         ) used
@@ -64,6 +69,7 @@ pub(crate) async fn provider_used_by(
         .bind(org_id)
         .bind(provider_id)
         .bind(IN_USE_LIMIT)
+        .bind(credential_aliases)
         .fetch_all(&mut **tx)
         .await?)
 }

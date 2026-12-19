@@ -6993,6 +6993,13 @@ async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
         .await
         .unwrap();
 
+    // Disabling the provider leaves the credential, so its usage (shown when it is
+    // disabled) does not name them; the delete, which removes it, refuses.
+    assert!(store
+        .provider_used_by(org, provider.id)
+        .await
+        .unwrap()
+        .is_empty());
     let refused = store.delete_provider(org, provider.id).await.unwrap_err();
     let orbit_store::StoreError::InUse { used_by, .. } = refused else {
         panic!("expected in use, got {refused:?}");
