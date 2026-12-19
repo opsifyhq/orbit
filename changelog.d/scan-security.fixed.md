@@ -43,3 +43,7 @@
   every tool call of a message, and every tool result of a message, each with the id of
   its call (`toolUseId`). Only the last tool call or result of a message used to be
   reported, and its text was dropped from the events.
+- When run input is too large for the prompt, a shortened value's marker counts the bytes
+  left out of the original value. A value shortened twice used to report only the bytes
+  removed the second time, and shortening kept re-reading the whole input up to 64 times
+  when it could not get any shorter.
