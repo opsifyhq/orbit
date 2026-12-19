@@ -576,17 +576,20 @@ async fn scheduler_tick(state: &AppState) -> anyhow::Result<()> {
 /// than end the tick there, which kept every other due schedule waiting behind it, the
 /// pick is kept open: its row stays locked, and `next_pending_fire` skips locked rows
 /// and returns the next occurrence. Dropping this at the end of the tick releases the
-/// rows, so the next tick retries them. Each held pick keeps a pool connection, so at
-/// most [`MAX_HELD_FAILED_FIRES`] are held; past that the tick ends as before.
+/// rows, so the next tick retries them. A held pick keeps a pool connection idle in
+/// its transaction, beside the up to four a dispatch uses (its own pick, the agent and
+/// licence locks, a query), so at most [`MAX_HELD_FAILED_FIRES`] is held; at the next
+/// failure the tick ends as before.
 #[derive(Default)]
 pub struct FailedFires {
     keys: std::collections::HashSet<(Uuid, chrono::DateTime<Utc>)>,
     held: Vec<PendingFire>,
 }
 
-/// Failed occurrences one tick steps past. More failures than this in one tick point
-/// to a storage problem rather than to one occurrence, and the tick ends.
-const MAX_HELD_FAILED_FIRES: usize = 3;
+/// Failed occurrences one tick steps past. The pool (10 connections by default) is
+/// shared with every other loop, and a second failure in one tick points to a storage
+/// problem rather than to one occurrence.
+const MAX_HELD_FAILED_FIRES: usize = 1;
 
 /// Dispatch up to `TRIGGER_CLAIM_SIZE` pending schedule occurrences, oldest first, of
 /// `org`, or of every organization (the scheduler). Tests pass their own organization,
