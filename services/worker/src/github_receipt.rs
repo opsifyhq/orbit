@@ -58,7 +58,7 @@ pub(super) async fn intent(
             .map_err(anyhow::Error::msg)?;
         intent.repository = format!("{owner}/{name}");
         intent.branch = args["head"].as_str().unwrap_or_default().to_owned();
-        intent.base = Some(args["base"].as_str().unwrap_or("main").to_owned());
+        intent.base = args["base"].as_str().map(str::to_owned);
     } else {
         let ConnectorClient::Github(config) = &binding.client else {
             anyhow::bail!("wrong binding")

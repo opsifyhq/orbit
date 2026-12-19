@@ -74,16 +74,11 @@ async fn prepare_github(
                 .is_none_or(|r| r.eq_ignore_ascii_case(&repository)),
         "conflicting repository"
     );
+    // The broker has written the base of a pull request into the arguments.
     let base = if pull {
-        args["base"].as_str().unwrap_or("main").to_owned()
+        args["base"].as_str().unwrap_or_default().to_owned()
     } else {
-        match spec
-            .and_then(|s| s.branch.clone())
-            .or_else(|| crate::git::input_string(&state.execution.input, "branch"))
-        {
-            Some(branch) => branch,
-            None => crate::git::review::default_base(&root, &state.cancel).await,
-        }
+        state.checkout_base(&root, spec).await
     };
     let branch = args[if pull { "head" } else { "branch" }]
         .as_str()

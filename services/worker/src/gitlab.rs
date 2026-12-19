@@ -284,7 +284,8 @@ pub(crate) async fn branch_head(
 }
 
 /// The source and target branch of a merge request call. Either spelling of a name
-/// is accepted; two spellings that disagree are refused.
+/// is accepted; two spellings that disagree are refused. The broker writes the target
+/// into a call that names none, so none is guessed here.
 pub(crate) fn merge_request_branches(args: &Value) -> Result<(String, String), String> {
     let one = |a: &str, b: &str| match (args[a].as_str(), args[b].as_str()) {
         (Some(x), Some(y)) if x != y => Err(format!("{a} and {b} name different branches")),
@@ -292,7 +293,8 @@ pub(crate) fn merge_request_branches(args: &Value) -> Result<(String, String), S
     };
     let source = one("sourceBranch", "source_branch")?
         .ok_or_else(|| "source branch is required".to_string())?;
-    let target = one("targetBranch", "target_branch")?.unwrap_or("main");
+    let target = one("targetBranch", "target_branch")?
+        .ok_or_else(|| "target branch is required".to_string())?;
     Ok((source.to_owned(), target.to_owned()))
 }
 

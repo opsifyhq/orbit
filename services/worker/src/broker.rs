@@ -162,6 +162,99 @@ impl BrokerState {
             Some(spec.repository.clone()),
         ))
     }
+
+    /// The branch the checkout at `root` is based on when a call names none: the branch
+    /// it was made from (the repository's own, then the run's), else the remote's
+    /// default branch as the clone recorded it, else `main`.
+    async fn checkout_base(
+        &self,
+        root: &std::path::Path,
+        spec: Option<&crate::git::RepoSpec>,
+    ) -> String {
+        match spec
+            .and_then(|spec| spec.branch.clone())
+            .or_else(|| crate::git::input_string(&self.execution.input, "branch"))
+        {
+            Some(branch) => branch,
+            None => crate::git::review::default_base(root, &self.cancel).await,
+        }
+    }
+
+    /// The branch a pull or merge request into `repository` targets when the call names
+    /// none: the base of the run's checkout of that repository through `binding`, else
+    /// `main`.
+    async fn default_target(&self, binding: &Binding, repository: &str) -> String {
+        let connection = binding.connection.id;
+        let named = |name: &str| {
+            name.trim()
+                .trim_matches('/')
+                .eq_ignore_ascii_case(repository.trim().trim_matches('/'))
+        };
+        let checkout = if self.repo_specs.is_empty() {
+            // The workspace is the repository of the run, as the repo tools take it.
+            let default = match &binding.client {
+                ConnectorClient::Github(config) => config.default_repository.clone(),
+                ConnectorClient::Gitlab(config) => config.default_project.clone(),
+                _ => None,
+            };
+            crate::git::input_string(&self.execution.input, "repository")
+                .or(default)
+                .filter(|name| named(name))
+                .map(|_| (self.workspace.clone(), None))
+        } else {
+            let single = self.repo_specs.len() == 1;
+            self.repo_specs
+                .iter()
+                .find(|spec| {
+                    named(&spec.repository)
+                        && spec.connection_id.unwrap_or(connection) == connection
+                })
+                .map(|spec| {
+                    (
+                        crate::git::repo_directory(&self.workspace, spec, single),
+                        Some(spec),
+                    )
+                })
+        };
+        match checkout {
+            Some((root, spec)) => self.checkout_base(&root, spec).await,
+            None => "main".into(),
+        }
+    }
+
+    /// The arguments of a pull or merge request that names no base, with the base
+    /// written in: [`Self::default_target`] of the repository it names, found without
+    /// contacting the code host. Policy, the reviewer, the proposal, the receipt and the
+    /// code host then all see the same branch, and nothing after this guesses one. A
+    /// call whose repository cannot be named is left as it is; it is refused later.
+    async fn with_default_target(&self, tool: &ToolSpec, arguments: &Value) -> Value {
+        let binding = self.binding(tool);
+        let absent = |key: &str| arguments.get(key).is_none_or(Value::is_null);
+        let (key, repository) = match (&binding.client, tool.capability.as_str()) {
+            (ConnectorClient::Github(config), "pulls.create") if absent("base") => (
+                "base",
+                config
+                    .repo(&normalize_github_args(arguments))
+                    .ok()
+                    .map(|(owner, name)| format!("{owner}/{name}")),
+            ),
+            (ConnectorClient::Gitlab(config), "merge_requests.create")
+                if absent("targetBranch") && absent("target_branch") =>
+            {
+                (
+                    "targetBranch",
+                    gitlab_proposal::named_project(self, binding, config, arguments),
+                )
+            }
+            _ => return arguments.clone(),
+        };
+        let mut arguments = arguments.clone();
+        if let (Some(repository), Some(fields)) = (repository, arguments.as_object_mut()) {
+            let base = self.default_target(binding, &repository).await;
+            fields.insert(key.into(), json!(base));
+        }
+        arguments
+    }
 }
 
 pub struct BrokerHandle {
@@ -315,7 +408,7 @@ fn github_tool_specs(
                         "owner": { "type": "string" }, "repo": { "type": "string" },
                         "title": { "type": "string", "minLength": 1, "maxLength": 256 },
                         "head": { "type": "string", "description": "Source branch" },
-                        "base": { "type": "string", "default": "main" },
+                        "base": { "type": "string", "description": "Target branch; when omitted, the branch the run's checkout of this repository is based on, else main" },
                         "body": { "type": "string" },
                         "draft": { "type": "boolean" }
                     },
@@ -737,7 +830,7 @@ fn gitlab_tool_specs(
                         "project": { "type": "string" },
                         "title": { "type": "string" },
                         "sourceBranch": { "type": "string" },
-                        "targetBranch": { "type": "string" },
+                        "targetBranch": { "type": "string", "description": "When omitted, the branch the run's checkout of this project is based on, else main" },
                         "description": { "type": "string" },
                         "draft": { "type": "boolean" }
                     },
@@ -1136,7 +1229,7 @@ struct BrokerToolCall {
 async fn call_tool(
     State(state): State<Arc<BrokerState>>,
     headers: HeaderMap,
-    Json(call): Json<BrokerToolCall>,
+    Json(mut call): Json<BrokerToolCall>,
 ) -> impl IntoResponse {
     if !authorized(&headers, &state.token) {
         return (
@@ -1168,6 +1261,7 @@ async fn call_tool(
             .into_response();
     };
 
+    call.arguments = state.with_default_target(tool, &call.arguments).await;
     let connection = &state.binding(tool).connection;
     let grants: Vec<GrantedCapability> = state
         .tools
@@ -4946,6 +5040,8 @@ mod tests {
         /// `head.repo.full_name` GitHub reports for the created pull request.
         head_repository: std::sync::Mutex<String>,
         git_requests: std::sync::atomic::AtomicUsize,
+        /// Branches the REST API reports, by name: their commit. Others are not found.
+        branches: std::sync::Mutex<std::collections::HashMap<String, String>>,
     }
 
     const PR_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -4988,6 +5084,21 @@ mod tests {
                             "html_url": "https://github.com/acme/app/pull/7",
                             "head": {"ref": body["head"], "sha": PR_HEAD, "repo": {"full_name": head}},
                             "base": {"ref": body["base"], "sha": PR_BASE, "repo": {"full_name": "acme/app"}}}))
+                    },
+                ),
+            )
+            .route(
+                "/repos/acme/app/branches/{name}",
+                get(
+                    |State(api): State<Arc<MockGithub>>,
+                     axum::extract::Path(name): axum::extract::Path<String>| async move {
+                        let sha = api.branches.lock().unwrap().get(&name).cloned();
+                        match sha {
+                            Some(sha) => Json(json!({"name": name, "commit": {"sha": sha,
+                                "commit": {"tree": {"sha": "c".repeat(40)}}}}))
+                            .into_response(),
+                            None => StatusCode::NOT_FOUND.into_response(),
+                        }
                     },
                 ),
             )
@@ -5362,6 +5473,121 @@ mod tests {
             (&change["base"], &change["baseSha"]),
             (&json!("trunk"), &json!(base))
         );
+    }
+
+    /// A pull request that names no base, reviewed (level 3) or not (level 4), is
+    /// reviewed, recorded and opened against the remote's default branch, not against a
+    /// `main` the repository does not have.
+    #[tokio::test]
+    async fn a_pull_request_without_a_base_targets_the_remotes_default_branch() {
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(workspace.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "trunk"]);
+        std::fs::write(workspace.path().join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-qm", "a"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        default_branch_trunk(workspace.path(), &base);
+        // The workspace is the run's repository, named by the input or by the
+        // connection's default repository.
+        for (input, level) in [
+            (json!({"repository": "acme/app"}), 3),
+            (json!({"repository": "acme/app"}), 4),
+            (json!({}), 3),
+            (json!({}), 4),
+        ] {
+            let (handle, api, github, _) =
+                start_github_broker_with(workspace.path(), input, Vec::new(), level).await;
+            api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+            github.branches.lock().unwrap().extend([
+                ("trunk".to_owned(), PR_BASE.to_owned()),
+                ("orbit/issue-12".to_owned(), PR_HEAD.to_owned()),
+            ]);
+            let created = broker_call(
+                &handle,
+                "github_pulls_create",
+                json!({"title": "Fix", "head": "orbit/issue-12"}),
+            )
+            .await;
+            assert_eq!(created["isError"], false, "level {level}: {created}");
+            assert_eq!(
+                github.pulls.lock().unwrap()[0]["base"],
+                "trunk",
+                "level {level}"
+            );
+            let receipts = api.receipts.lock().unwrap();
+            assert_eq!(receipts[0]["base"], "trunk", "level {level}");
+            assert_eq!(receipts[1]["pull"]["base"], "trunk", "level {level}");
+            let approvals = api.approvals.lock().unwrap();
+            assert_eq!(approvals.len(), usize::from(level == 3), "level {level}");
+            // The reviewer is shown the base in the arguments, as the proposal names it.
+            if let Some(approval) = approvals.first() {
+                assert_eq!(approval["action"]["proposal"]["base"], "trunk");
+                assert_eq!(approval["action"]["arguments"]["base"], "trunk");
+            }
+        }
+    }
+
+    /// The same for a GitLab merge request that names no target branch.
+    #[tokio::test]
+    async fn a_merge_request_without_a_target_targets_the_remotes_default_branch() {
+        for level in [3, 4] {
+            let (handle, api, gitlab, root) = start_gitlab_broker_at(None, level).await;
+            let checkout = root.path().join("checkout");
+            let base = gitlab.head("main").unwrap();
+            // The project's default branch is `trunk`, and the source branch is there.
+            for (dir, args) in [
+                (
+                    gitlab.bare(),
+                    vec!["update-ref", "refs/heads/trunk", base.as_str()],
+                ),
+                (
+                    checkout.clone(),
+                    vec!["push", "-q", gitlab.bare().to_str().unwrap(), "orbit/12"],
+                ),
+            ] {
+                let output = std::process::Command::new("git")
+                    .current_dir(dir)
+                    .args(&args)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "git {args:?}");
+            }
+            default_branch_trunk(&checkout, &base);
+            let created = broker_call(
+                &handle,
+                "gitlab_merge_requests_create",
+                json!({"sourceBranch": "orbit/12", "title": "Fix the intro"}),
+            )
+            .await;
+            assert_eq!(created["isError"], false, "level {level}: {created}");
+            assert_eq!(
+                gitlab.merge_requests.lock().unwrap()[0]["target_branch"],
+                "trunk",
+                "level {level}"
+            );
+            assert_eq!(
+                api.receipts.lock().unwrap()[0]["base"],
+                "trunk",
+                "level {level}"
+            );
+            let approvals = api.approvals.lock().unwrap();
+            assert_eq!(approvals.len(), usize::from(level == 3), "level {level}");
+            if let Some(approval) = approvals.first() {
+                assert_eq!(approval["action"]["proposal"]["change"]["base"], "trunk");
+                assert_eq!(approval["action"]["arguments"]["targetBranch"], "trunk");
+            }
+        }
     }
 
     /// A GitLab stand-in that counts what reaches it (#697): one project in a

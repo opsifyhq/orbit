@@ -194,7 +194,7 @@ pub(crate) async fn reviewed_pull(
     if format!("{owner}/{repo}") != p.repository
         || p.operation != "pulls.create"
         || args["head"] != p.branch
-        || args["base"].as_str().unwrap_or("main") != p.base
+        || args["base"] != p.base
         || branch(client, config, &p.repository, &p.base)
             .await
             .map_err(|_| stale)?
@@ -315,7 +315,11 @@ pub async fn invoke(
                 .get("head")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "pull request head branch is required".to_string())?;
-            let base = args.get("base").and_then(Value::as_str).unwrap_or("main");
+            // The broker fills in a base the call left out; no default is guessed here.
+            let base = args
+                .get("base")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "pull request base branch is required".to_string())?;
             let mut payload = json!({ "title": title, "head": head, "base": base });
             for key in ["body", "draft"] {
                 if let Some(value) = args.get(key) {
