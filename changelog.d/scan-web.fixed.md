@@ -6,7 +6,8 @@
 - Auto mode and self-learning settings are read-only for people without `settings:write`.
   The self-learning form shows load errors instead of a skeleton, checks its numbers
   against the API's limits next to each field, and asks for a model once an analysis
-  provider is chosen.
+  provider is chosen. The auto mode form checks its numbers the same way and asks for a
+  provider and model before an enabled save or a connection test.
 - Approving a self-learning proposal refreshes the agent or skill, its versions, change
   proposals and the dashboard, and only the clicked proposal shows a spinner.
 - Connection, environment and output pages say "not found" only when the object is
