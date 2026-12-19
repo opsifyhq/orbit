@@ -21,3 +21,5 @@
 - Validation errors of PATCH requests (outputs, worker profiles, roles, access teams,
   environment mappings and agent teams) name the kind of a wrongly typed value instead
   of echoing the value, which may be a credential put in the wrong field.
+- Enabling or disabling a worker profile and rotating, issuing (bootstrap) or revoking
+  worker tokens are now recorded in the audit log.

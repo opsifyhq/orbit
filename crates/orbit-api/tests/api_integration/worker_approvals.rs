@@ -4543,6 +4543,85 @@ async fn worker_env_refuses_a_disabled_profile() {
     assert!(!body.to_string().contains("disabled-profile-value"));
 }
 
+/// Turning a worker profile on or off and issuing, rotating or revoking its tokens are
+/// audited, like creating a token or deleting the profile.
+#[tokio::test]
+async fn worker_profile_and_token_changes_are_audited() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, created) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({ "name": format!("audited-{}", Uuid::now_v7()), "harnessKind": "mock" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap();
+    for (path, expected) in [
+        ("enable", StatusCode::OK),
+        ("token", StatusCode::OK),
+        ("bootstrap", StatusCode::OK),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            post(&format!("/api/v1/worker-profiles/{id}/{path}"), json!({})),
+        )
+        .await;
+        assert_eq!(status, expected, "{path}: {body}");
+    }
+    let (status, issued) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-tokens",
+            json!({ "name": "audited", "profileId": id }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{issued}");
+    let token_id = issued["tokenId"].as_str().unwrap();
+    let (status, body) = send(
+        &app.router,
+        Request::builder()
+            .method("DELETE")
+            .uri(format!("/api/v1/worker-tokens/{token_id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/worker-profiles/{id}/disable"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (records, _) = app
+        .store
+        .list_audit_logs(app.org_id, 100, None, None)
+        .await
+        .unwrap();
+    let actions: Vec<&str> = records
+        .iter()
+        .map(|record| record.action.as_str())
+        .collect();
+    for action in [
+        "worker_profile.enabled",
+        "worker_token.rotated",
+        "worker_token.issued",
+        "worker_token.revoked",
+        "worker_profile.disabled",
+    ] {
+        assert!(actions.contains(&action), "{action}: {actions:?}");
+    }
+    let text =
+        serde_json::to_string(&records.iter().map(|r| &r.metadata).collect::<Vec<_>>()).unwrap();
+    assert!(!text.contains("orbit_wk_"), "{text}");
+}
+
 #[tokio::test]
 async fn worker_profile_tools_come_from_the_catalog_and_the_installer_policy() {
     let Some(app) = test_app(true).await else {

@@ -430,9 +430,17 @@ pub async fn rotate_token(
 ) -> Result<Json<IssuedWorkerToken>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let profile = require_profile_manage(&state, &auth, profile_id).await?;
-    Ok(Json(
-        issue_profile_token(&state, auth.org_id, &profile, true).await?,
-    ))
+    let issued = issue_profile_token(&state, auth.org_id, &profile, true).await?;
+    audit::record(
+        &state,
+        &auth,
+        "worker_token.rotated",
+        Some("worker_token"),
+        Some(issued.token_id),
+        serde_json::json!({ "profileId": profile.id, "name": issued.name }),
+    )
+    .await;
+    Ok(Json(issued))
 }
 
 #[utoipa::path(post, path = "/api/v1/worker-tokens", tag = "workers", request_body = CreateWorkerTokenRequest, responses((status = 201, body = IssuedWorkerToken)))]
@@ -604,6 +612,15 @@ pub async fn revoke_token(
         .store
         .revoke_worker_token(auth.org_id, token_id)
         .await?;
+    audit::record(
+        &state,
+        &auth,
+        "worker_token.revoked",
+        Some("worker_token"),
+        Some(token_id),
+        serde_json::json!({ "profileId": token.profile_id, "name": token.name }),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1032,12 +1049,20 @@ pub async fn enable_profile(
 ) -> Result<Json<WorkerProfile>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     require_profile_manage(&state, &auth, profile_id).await?;
-    Ok(Json(
-        state
-            .store
-            .set_worker_profile_enabled(auth.org_id, profile_id, true)
-            .await?,
-    ))
+    let profile = state
+        .store
+        .set_worker_profile_enabled(auth.org_id, profile_id, true)
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "worker_profile.enabled",
+        Some("worker_profile"),
+        Some(profile_id),
+        serde_json::json!({ "name": profile.name }),
+    )
+    .await;
+    Ok(Json(profile))
 }
 
 #[utoipa::path(post, path = "/api/v1/worker-profiles/{profile_id}/disable", tag = "workers", responses((status = 200, body = WorkerProfile)))]
@@ -1048,12 +1073,20 @@ pub async fn disable_profile(
 ) -> Result<Json<WorkerProfile>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     require_profile_manage(&state, &auth, profile_id).await?;
-    Ok(Json(
-        state
-            .store
-            .set_worker_profile_enabled(auth.org_id, profile_id, false)
-            .await?,
-    ))
+    let profile = state
+        .store
+        .set_worker_profile_enabled(auth.org_id, profile_id, false)
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "worker_profile.disabled",
+        Some("worker_profile"),
+        Some(profile_id),
+        serde_json::json!({ "name": profile.name }),
+    )
+    .await;
+    Ok(Json(profile))
 }
 
 #[utoipa::path(delete, path = "/api/v1/worker-profiles/{profile_id}", tag = "workers", responses((status = 204), (status = 409)))]
@@ -1114,6 +1147,15 @@ pub async fn bootstrap(
         ));
     }
     let issued = issue_profile_token(&state, auth.org_id, &profile, false).await?;
+    audit::record(
+        &state,
+        &auth,
+        "worker_token.issued",
+        Some("worker_token"),
+        Some(issued.token_id),
+        serde_json::json!({ "profileId": profile.id, "name": issued.name, "via": "bootstrap" }),
+    )
+    .await;
     let name = profile_workload_name(&profile.harness_kind, profile.id);
     let image_tag = if profile.image_tag.trim().is_empty() {
         crate::images::image_tag()
