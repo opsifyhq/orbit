@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use orbit_contracts::{
     subjects, DecisionFallback, DecisionOutcome, ModelEndpoint, ModelProtocol, ModelSelection,
-    OrbitEvent, ProviderCompat, ProviderKind, SecretLease,
+    OrbitEvent, ProviderCompat, ProviderKind,
 };
 use orbit_domain::{
     AgentSpec, CapabilityEffect, ExecutionEventKind, ExecutionStatus, GrantedCapability, LogLevel,
@@ -57,18 +57,6 @@ pub struct WorkerModel {
     pub endpoint: Option<ModelEndpoint>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential: Option<WorkerSecret>,
-}
-
-impl WorkerModel {
-    pub fn into_resolved(self) -> orbit_contracts::ResolvedModel {
-        orbit_contracts::ResolvedModel {
-            selection: self.selection,
-            endpoint: self.endpoint,
-            credential: self
-                .credential
-                .map(|secret| SecretLease::new(secret.secret_ref, secret.value)),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -258,6 +246,11 @@ pub(crate) async fn credited_declaration(
     profile: Option<&WorkerProfile>,
     declared: Option<&orbit_domain::guarantees::WorkerGuarantees>,
 ) -> Result<Option<orbit_domain::guarantees::WorkerGuarantees>, ApiError> {
+    // A worker that declared nothing is credited with nothing: no need to read the
+    // profile's mappings and connections on every claim.
+    if declared.is_none() {
+        return Ok(None);
+    }
     let hands_out = profile_hands_out(state, profile).await?;
     Ok(crate::broker_only::credited(declared, |host| {
         hands_out.contains(&host)
