@@ -1,6 +1,7 @@
 # Harnesses
 
-A harness is the agent runtime a worker starts for a run (OpenCode, Pi, the mock harness).
+A harness is the agent runtime a worker starts for a run (OpenCode, Pi, Claude Code, the mock
+harness).
 ORBIT does not run agents itself: a harness adapter on a worker does. **Harnesses** in the
 Infrastructure group of the sidebar (`/harnesses`) shows the registered adapters and which
 workers offer them. The page is read-only; adapters are built into ORBIT, not added here.

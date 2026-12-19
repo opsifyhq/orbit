@@ -19,8 +19,9 @@ without affecting the run.
 The background pass analyzes only executions that finished after self-learning was turned
 on. Turning it on records the time as `enabledAt`; turning it off clears it. Executions that
 finished earlier are recorded as skipped, so enabling it does not work through a backlog.
-`POST /api/v1/self-learning/analyze/{execution_id}` analyzes one terminal execution on
-request, whenever it finished.
+While self-learning is on, `POST /api/v1/self-learning/analyze/{execution_id}` analyzes
+one terminal execution on request, whenever it finished; while it is off, the call reports
+`skipped`.
 
 ## Proposals and review
 

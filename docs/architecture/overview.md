@@ -32,7 +32,7 @@ contract.
 
 The control plane never embeds an agent loop. The worker owns the adapter instances
 (`HarnessAdapter`, `crates/orbit-contracts`): the mock harness runs in-process in
-`orbit-worker`, OpenCode, Pi and Claude Code run as supervised subprocesses in a
+`orbit-worker`; OpenCode, Pi and Claude Code run as supervised subprocesses in a
 per-execution workspace. Workers themselves run as a local process, a container or a Kubernetes pod,
 started by hand or by the launcher (`services/launcher`); the worker's own container
 dispatcher (`services/worker/src/dispatch.rs`) can start one container per execution.
