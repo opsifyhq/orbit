@@ -133,6 +133,22 @@ impl Store {
         Ok(())
     }
 
+    /// One worker token of the organization, revoked or not.
+    pub async fn get_worker_token(
+        &self,
+        org_id: Uuid,
+        token_id: Uuid,
+    ) -> StoreResult<WorkerTokenRecord> {
+        sqlx::query_as::<_, WorkerTokenRecord>(
+            "SELECT * FROM worker_tokens WHERE org_id = $1 AND id = $2",
+        )
+        .bind(org_id)
+        .bind(token_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("worker token".into()))
+    }
+
     pub async fn list_worker_tokens(&self, org_id: Uuid) -> StoreResult<Vec<WorkerTokenRecord>> {
         Ok(sqlx::query_as::<_, WorkerTokenRecord>(
             "SELECT * FROM worker_tokens WHERE org_id = $1 ORDER BY created_at DESC",

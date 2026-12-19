@@ -580,13 +580,7 @@ pub async fn revoke_token(
     Path(token_id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::SettingsWrite)?;
-    let token = state
-        .store
-        .list_worker_tokens(auth.org_id)
-        .await?
-        .into_iter()
-        .find(|token| token.id == token_id)
-        .ok_or_else(|| ApiError::not_found("worker token"))?;
+    let token = state.store.get_worker_token(auth.org_id, token_id).await?;
     match token.profile_id {
         Some(profile_id) => {
             require_profile_manage(&state, &auth, profile_id).await?;

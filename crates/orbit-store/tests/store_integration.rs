@@ -420,7 +420,23 @@ async fn worker_tokens_are_hashed_scoped_and_revocable() {
     for _ in 0..5 {
         assert!(!store.touch_worker_token(record.id).await.unwrap());
     }
+    // Found by id in its own organization only.
+    assert_eq!(
+        store.get_worker_token(org, record.id).await.unwrap().id,
+        record.id
+    );
+    let (other, _) = seed_org(&store).await;
+    assert!(matches!(
+        store.get_worker_token(other, record.id).await,
+        Err(orbit_store::StoreError::NotFound(_))
+    ));
     store.revoke_worker_token(org, record.id).await.unwrap();
+    assert!(store
+        .get_worker_token(org, record.id)
+        .await
+        .unwrap()
+        .revoked_at
+        .is_some());
     assert!(store
         .find_worker_token_by_hash(&issued.hash)
         .await
