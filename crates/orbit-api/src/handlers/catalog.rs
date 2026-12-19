@@ -825,13 +825,19 @@ pub async fn connection_usage(
                 hidden: 0,
             });
         let permission = match row.kind.as_str() {
-            "agent" => Permission::AgentsRead,
+            "agent" | "responsibility" => Permission::AgentsRead,
             "environment" => Permission::SettingsRead,
             _ => Permission::HarnessesRead,
         };
-        if auth.can(permission)
-            && access.can_view(row.owner_user_id, row.owner_team_id, &row.visibility)
-        {
+        // Responsibilities have no sharing columns: their own read rule applies.
+        let viewable = if row.kind == "responsibility" {
+            access.is_privileged()
+                || row.owner_user_id == Some(access.user_id)
+                || !access.team_isolation
+        } else {
+            access.can_view(row.owner_user_id, row.owner_team_id, &row.visibility)
+        };
+        if auth.can(permission) && viewable {
             entry.used_by.push(crate::dto::ConnectionUser {
                 kind: row.kind,
                 id: row.id,

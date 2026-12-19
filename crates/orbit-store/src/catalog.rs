@@ -672,8 +672,8 @@ impl Store {
                     WHERE m ->> 'connectionId' = c.id::text
                        OR c.credential_ref IN (m->>'secretRef',m->>'secretKey'))
                 UNION ALL
-                -- No team or visibility of its own: only its owner and administrators
-                -- see it named, everyone else counts it.
+                -- No team or visibility of its own; the API applies the responsibility
+                -- read rule, and 'private' keeps any other reader to owner and admins.
                 SELECT 'responsibility', r.id, r.name, r.owner_user_id, NULL::uuid, 'private'
                 FROM responsibilities r
                 JOIN responsibility_versions rv ON rv.responsibility_id = r.id AND rv.version = r.current_version

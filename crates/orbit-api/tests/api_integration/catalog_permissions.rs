@@ -6479,6 +6479,31 @@ async fn connection_usage_matches_the_delete_check() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    // A responsibility of Bob's acts through it. Responsibilities have no sharing of
+    // their own: with team isolation off everyone who may read agents sees them.
+    let duty_spec = json!({
+        "contract": 1,
+        "actor": { "kind": "agent", "id": shared_agent },
+        "connections": [connection_id],
+        "occurs": { "by": "cadence", "cron": "0 * * * *", "timezone": null },
+        "note": "watch it",
+    });
+    app.store
+        .create_responsibility(
+            app.org_id,
+            Some(bob.id),
+            &orbit_store::responsibilities::NewResponsibilityVersion {
+                name: "Bob duty",
+                owner_user_id: bob.id,
+                agent_id: Some(shared_agent),
+                agent_team_id: None,
+                cadence: Some(("0 * * * *", None)),
+                spec: &duty_spec,
+                digest: "digest-1",
+            },
+        )
+        .await
+        .unwrap();
 
     // The owner sees every user by name; an unused connection is left out.
     let (status, usage) = send(&app.router, get("/api/v1/connections/usage")).await;
@@ -6496,10 +6521,13 @@ async fn connection_usage_matches_the_delete_check() {
         .map(|user| user["kind"].as_str().unwrap())
         .collect();
     kinds.sort();
-    assert_eq!(kinds, vec!["agent", "agent", "environment"]);
+    assert_eq!(
+        kinds,
+        vec!["agent", "agent", "environment", "responsibility"]
+    );
     assert_eq!(row["hidden"], 0);
 
-    // The delete check refuses on the same three.
+    // The delete check refuses on the same four.
     let response = app
         .router
         .clone()
@@ -6556,8 +6584,21 @@ async fn connection_usage_matches_the_delete_check() {
         .iter()
         .find(|row| row["connectionId"] == connection_id.as_str())
         .unwrap_or_else(|| panic!("{usage}"));
-    assert_eq!(row["hidden"], 1, "{row}");
     assert!(!row.to_string().contains(&private_agent.to_string()));
+    // Bob's responsibility follows the responsibility read rule: named with team
+    // isolation off, counted with it on (the default). Tests only ever turn isolation
+    // on, so off after the request means it was off during it.
+    let isolation = app
+        .store
+        .get_platform_setting("team_isolation")
+        .await
+        .unwrap()
+        .is_none_or(|value| value["enabled"] != false);
+    let duty_named = row.to_string().contains("Bob duty");
+    if !isolation {
+        assert!(duty_named, "{row}");
+    }
+    assert_eq!(row["hidden"], if duty_named { 1 } else { 2 }, "{row}");
 
     // A failed test keeps its reason; a passing one clears it.
     let connection_uuid: Uuid = connection_id.parse().unwrap();
