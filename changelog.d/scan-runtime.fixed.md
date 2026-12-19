@@ -17,3 +17,6 @@
   `self_learning.proposal_applied` audit entries for skill proposals too, as it
   already did for agents, so an instruction change applied to a skill without
   review appears in the audit log.
+- Saving a team refuses repositories that would share a workspace directory (the
+  same path, compared without case, or one path inside another) and names both.
+  Workers refuse such a checkout, so the problem showed only when a run started.

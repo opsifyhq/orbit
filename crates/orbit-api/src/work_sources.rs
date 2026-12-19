@@ -253,6 +253,65 @@ pub fn validate_repositories(repositories: &[RepositorySpec]) -> Vec<ValidationI
             ));
         }
     }
+    issues.extend(shared_directories(repositories));
+    issues
+}
+
+/// Every repository of a workspace needs a directory of its own: the worker refuses
+/// two in one directory, or one inside the other, when it checks them out. As there,
+/// a repository without a path uses the last segment of its name, and directories are
+/// compared by path component without case.
+fn shared_directories(repositories: &[RepositorySpec]) -> Vec<ValidationIssue> {
+    if repositories.len() < 2 {
+        // A single repository is checked out at the workspace root.
+        return Vec::new();
+    }
+    let directory = |repository: &RepositorySpec| -> Vec<String> {
+        let path = if repository.path.is_empty() {
+            repository
+                .repository
+                .split('/')
+                .next_back()
+                .unwrap_or_default()
+        } else {
+            repository.path.as_str()
+        };
+        path.split('/')
+            .filter(|part| !part.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let directories: Vec<Vec<String>> = repositories.iter().map(directory).collect();
+    let mut issues = Vec::new();
+    for (index, first) in directories.iter().enumerate() {
+        for (other, second) in directories.iter().enumerate().skip(index + 1) {
+            let (a, b) = (
+                &repositories[index].repository,
+                &repositories[other].repository,
+            );
+            // Reported above: an empty name, or the same repository twice.
+            if first.is_empty() || second.is_empty() || a.trim().eq_ignore_ascii_case(b.trim()) {
+                continue;
+            }
+            if first.starts_with(second) || second.starts_with(first) {
+                let shared = if first.len() <= second.len() {
+                    first
+                } else {
+                    second
+                };
+                issues.push(ValidationIssue::new(
+                    "repositories.path",
+                    format!(
+                        "repositories {} and {} would use the same workspace directory ({}); \
+                         give one of them its own path",
+                        a.trim(),
+                        b.trim(),
+                        shared.join("/")
+                    ),
+                ));
+            }
+        }
+    }
     issues
 }
 
@@ -1268,6 +1327,43 @@ mod tests {
         };
         assert!(validate_work_source(&github).is_empty());
         assert!(unsupported_selection(&github).is_none());
+    }
+
+    /// The worker refuses two repositories in one workspace directory, or one inside
+    /// the other, at checkout (`git::ensure_separate_directories`). Saving says so first.
+    #[test]
+    fn repositories_need_separate_workspace_directories() {
+        let spec = |repository: &str, path: &str| RepositorySpec {
+            connection_id: None,
+            repository: repository.into(),
+            path: path.into(),
+            primary: false,
+            branch: None,
+        };
+        let refused = |repositories: &[RepositorySpec]| {
+            validate_repositories(repositories)
+                .iter()
+                .any(|issue| issue.message.contains("same workspace directory"))
+        };
+        // The same directory under two names, compared without case.
+        assert!(refused(&[
+            spec("acme/web", "web"),
+            spec("partner/web", "Web")
+        ]));
+        // One checkout inside the other.
+        assert!(refused(&[
+            spec("acme/web", "apps"),
+            spec("acme/api", "apps/api")
+        ]));
+        // A repository without a path uses its last name segment, as the worker does.
+        assert!(refused(&[spec("acme/web", ""), spec("partner/web", "web")]));
+        // Separate directories, including one whose name only starts like another's.
+        assert!(validate_repositories(&[
+            spec("acme/web", "web"),
+            spec("acme/webapp", "webapp"),
+            spec("partner/web", "partner/web"),
+        ])
+        .is_empty());
     }
 
     #[test]
