@@ -245,6 +245,7 @@ pub fn validate_tool_policy(rule: &ToolPolicyRule) -> Vec<String> {
         ("matcher.capability", rule.matcher.capability.as_deref()),
         ("matcher.connection", rule.matcher.connection.as_deref()),
         ("matcher.pathGlob", rule.matcher.path_glob.as_deref()),
+        ("matcher.commandRegex", rule.matcher.command_regex.as_deref()),
     ] {
         if let Some(value) = value {
             if value.trim().is_empty() {
@@ -311,8 +312,10 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
     }
     if let Some(pattern) = &matcher.command_regex {
         let pattern = pattern.trim();
+        // Validation rejects a blank pattern; one stored before that must not disarm a
+        // restrictive rule.
         let hit = if pattern.is_empty() {
-            false
+            fail_closed
         } else {
             match Regex::new(pattern) {
                 Ok(regex) => match argument_command(&call.arguments) {
@@ -759,6 +762,43 @@ mod tests {
             &call("Bash", serde_json::json!({ "command": "git push" })),
         );
         assert_eq!(outcome.decision, PolicyDecision::RequireApproval);
+    }
+
+    #[test]
+    fn blank_command_regex_is_rejected_and_never_disarms_a_deny_rule() {
+        for blank in ["", "   "] {
+            let deny = rule(
+                "deny shell",
+                ToolPolicyAction::Deny,
+                ToolPolicyMatcher {
+                    tool: Some("Bash".into()),
+                    command_regex: Some(blank.into()),
+                    ..Default::default()
+                },
+            );
+            assert!(
+                validate_tool_policy(&deny)
+                    .iter()
+                    .any(|issue| issue.contains("matcher.commandRegex")),
+                "blank {blank:?} must not validate"
+            );
+            // A stored rule from before validation rejected it still restricts.
+            let call = call("Bash", serde_json::json!({ "command": "rm -rf /" }));
+            assert!(matches(&deny, &call));
+            let outcome = evaluate_tool_call(
+                PolicyDecision::Allow,
+                PolicyDecision::Allow,
+                std::slice::from_ref(&deny),
+                &call,
+            );
+            assert_eq!(outcome.decision, PolicyDecision::Deny);
+            // An allow rule never gains anything from a blank pattern.
+            let allow = ToolPolicyRule {
+                action: ToolPolicyAction::Allow,
+                ..deny
+            };
+            assert!(!matches(&allow, &call));
+        }
     }
 
     #[test]
