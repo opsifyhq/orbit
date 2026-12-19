@@ -27,3 +27,6 @@
   they run and when they are saved, and runs of any agent with an ORBIT provider model
   on Claude Code fail, until the model is set to harness management (or the run uses
   OpenCode or Pi). Such agents still load and list.
+- Writing a responsibility version refuses a cadence with a seconds or year field, as
+  triggers and teams do; versions already stored with one keep running, at most once a
+  minute.
