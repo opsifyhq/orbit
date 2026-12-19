@@ -613,6 +613,10 @@ pub(crate) async fn connector_for_team(
 
 /// Write `outcome` to the source issue. `links` are the change requests the platform
 /// verified for the run; the completion comment names nothing else.
+///
+/// For `done` the labels the outcome takes off go first, then the comment, then the
+/// done label. The done label marks the comment as posted, and a label write that keeps
+/// failing fails before the comment, so a retry does not post it again.
 async fn apply_outcome(
     connector: &WorkSourceConnector,
     item: &TeamQueueItem,
@@ -620,85 +624,94 @@ async fn apply_outcome(
     links: &[String],
 ) -> anyhow::Result<()> {
     let number = parse_number(&item.external_key)?;
-    match connector.source.provider.as_str() {
-        "github" => {
-            let repository = item
-                .repository
-                .clone()
-                .or_else(|| connector.source.repository.clone())
-                .ok_or_else(|| anyhow::anyhow!("queue item has no repository"))?;
-            ensure_target_allowed(connector, &repository)?;
-            let current = current_labels(connector, &repository, number, None).await?;
-            // The done label is written last, so its presence means the outcome (comment
-            // included) was fully applied by an earlier attempt.
-            if outcome == "done" && current.contains(&connector.source.done_label) {
-                return Ok(());
-            }
-            let change = outcome_label_change(&connector.source, &current, outcome);
-            if outcome == "done" {
-                let body = success_comment(links);
-                work_sources::comment_github(
-                    &connector.client,
-                    &connector.base_url,
-                    connector.token.as_deref(),
-                    &repository,
-                    number,
-                    &body,
-                )
-                .await?;
-            }
-            // By name, never the whole list (#700): a label somebody adds while the
-            // outcome is written stays.
-            work_sources::change_github_labels(
-                &connector.client,
-                &connector.base_url,
-                connector.token.as_deref(),
-                &repository,
-                number,
-                &change,
-            )
-            .await?;
-        }
-        "gitlab" => {
-            let project = item
-                .repository
-                .clone()
-                .or_else(|| connector.source.project.clone())
-                .ok_or_else(|| anyhow::anyhow!("queue item has no GitLab project"))?;
-            ensure_target_allowed(connector, &project)?;
-            let current = current_labels(connector, &project, number, Some(&project)).await?;
-            // The done label is written last, so its presence means the outcome (comment
-            // included) was fully applied by an earlier attempt.
-            if outcome == "done" && current.contains(&connector.source.done_label) {
-                return Ok(());
-            }
-            let change = outcome_label_change(&connector.source, &current, outcome);
-            if outcome == "done" {
-                let body = success_comment(links);
-                work_sources::comment_gitlab(
-                    &connector.client,
-                    &connector.base_url,
-                    connector.token.as_deref(),
-                    &project,
-                    number,
-                    &body,
-                )
-                .await?;
-            }
-            work_sources::update_gitlab_labels(
-                &connector.client,
-                &connector.base_url,
-                connector.token.as_deref(),
-                &project,
-                number,
-                &change.add,
-                &change.remove,
-            )
-            .await?;
-        }
+    let target = match connector.source.provider.as_str() {
+        "github" => item
+            .repository
+            .clone()
+            .or_else(|| connector.source.repository.clone())
+            .ok_or_else(|| anyhow::anyhow!("queue item has no repository"))?,
+        "gitlab" => item
+            .repository
+            .clone()
+            .or_else(|| connector.source.project.clone())
+            .ok_or_else(|| anyhow::anyhow!("queue item has no GitLab project"))?,
         other => anyhow::bail!("unsupported work source provider '{other}'"),
+    };
+    ensure_target_allowed(connector, &target)?;
+    let project = (connector.source.provider == "gitlab").then_some(target.as_str());
+    let current = current_labels(connector, &target, number, project).await?;
+    if outcome == "done" && current.contains(&connector.source.done_label) {
+        return Ok(());
     }
-    Ok(())
+    let change = outcome_label_change(&connector.source, &current, outcome);
+    if outcome != "done" {
+        return write_outcome_labels(connector, &target, number, &change).await;
+    }
+    let (add, remove) = (change.add, change.remove);
+    let removal = orbit_contracts::source_claim::LabelChange {
+        add: Vec::new(),
+        remove,
+    };
+    write_outcome_labels(connector, &target, number, &removal).await?;
+    let body = success_comment(links);
+    if connector.source.provider == "github" {
+        work_sources::comment_github(
+            &connector.client,
+            &connector.base_url,
+            connector.token.as_deref(),
+            &target,
+            number,
+            &body,
+        )
+        .await?;
+    } else {
+        work_sources::comment_gitlab(
+            &connector.client,
+            &connector.base_url,
+            connector.token.as_deref(),
+            &target,
+            number,
+            &body,
+        )
+        .await?;
+    }
+    let addition = orbit_contracts::source_claim::LabelChange {
+        add,
+        remove: Vec::new(),
+    };
+    write_outcome_labels(connector, &target, number, &addition).await
+}
+
+/// By name, never the whole list (#700): a label somebody adds while the outcome is
+/// written stays. Nothing is sent for an empty change.
+async fn write_outcome_labels(
+    connector: &WorkSourceConnector,
+    target: &str,
+    number: u64,
+    change: &orbit_contracts::source_claim::LabelChange,
+) -> anyhow::Result<()> {
+    if connector.source.provider == "github" {
+        work_sources::change_github_labels(
+            &connector.client,
+            &connector.base_url,
+            connector.token.as_deref(),
+            target,
+            number,
+            change,
+        )
+        .await
+    } else {
+        work_sources::update_gitlab_labels(
+            &connector.client,
+            &connector.base_url,
+            connector.token.as_deref(),
+            target,
+            number,
+            &change.add,
+            &change.remove,
+        )
+        .await
+    }
 }
 
 /// The outcome writer only touches the work source's own repository or project, within

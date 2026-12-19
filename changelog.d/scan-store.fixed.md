@@ -11,3 +11,7 @@
   longer repeats URLs from the agent's output. Like the GitHub comment, it links
   only change requests ORBIT verified, and ORBIT verifies none for such GitLab
   runs, so the comment is fixed text.
+- A team without a delivery policy no longer posts its completion comment again on
+  every retry while the code host refuses label updates. The labels the outcome
+  takes off are written before the comment and the done label after it. When the
+  done label alone keeps failing, the comment is still repeated.
