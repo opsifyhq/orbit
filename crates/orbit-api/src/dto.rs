@@ -686,7 +686,7 @@ impl From<ConnectionWithConnector> for ConnectionView {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionUser {
-    /// `agent`, `agent_team`, `environment` or `worker_profile`.
+    /// `agent`, `agent_team`, `environment`, `worker_profile` or `responsibility`.
     pub kind: String,
     pub id: Uuid,
     pub name: String,

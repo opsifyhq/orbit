@@ -548,7 +548,8 @@ impl Store {
     }
 
     /// Delete a connection. Refused with [`StoreError::InUse`] while an active execution, non-archived agent, agent
-    /// team, environment mapping or worker profile still points at it (#434).
+    /// team, environment mapping, worker profile or responsibility that is not retired still
+    /// points at it (#434).
     pub async fn delete_connection(&self, org_id: Uuid, connection_id: Uuid) -> StoreResult<()> {
         let mut tx = self.begin().await?;
         let found: Option<Uuid> = sqlx::query_scalar(
@@ -666,6 +667,14 @@ impl Store {
                   AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m
                     WHERE m ->> 'connectionId' = c.id::text
                        OR c.credential_ref IN (m->>'secretRef',m->>'secretKey'))
+                UNION ALL
+                -- No team or visibility of its own: only its owner and administrators
+                -- see it named, everyone else counts it.
+                SELECT 'responsibility', r.id, r.name, r.owner_user_id, NULL::uuid, 'private'
+                FROM responsibilities r
+                JOIN responsibility_versions rv ON rv.responsibility_id = r.id AND rv.version = r.current_version
+                WHERE r.org_id = $1 AND r.state <> 'retired'
+                  AND rv.spec -> 'connections' @> to_jsonb(c.id::text)
             ) u ON true
             WHERE c.org_id = $1
             ORDER BY c.id, u.kind, u.name

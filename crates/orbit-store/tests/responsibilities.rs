@@ -979,3 +979,92 @@ async fn a_pause_after_the_dispatcher_decided_admits_no_work() {
             .unwrap();
     assert_eq!(admitted, 0);
 }
+
+/// The Connectors list's "Used by" reads the same sources as the delete check, which
+/// refuses while a responsibility that is not retired names the connection.
+#[tokio::test]
+async fn connection_usage_lists_the_responsibilities_that_name_it() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let manifest = orbit_contracts::ConnectorManifest {
+        slug: format!("duty-connector-{}", Uuid::now_v7()),
+        name: "Duty".into(),
+        version: "0.1.0".into(),
+        description: String::new(),
+        auth: vec![],
+        webhooks: false,
+        capabilities: vec![],
+        config_schema: json!({}),
+        docs_url: None,
+        builtin: false,
+    };
+    let connector = world
+        .store
+        .upsert_connector_manifest(&manifest)
+        .await
+        .unwrap();
+    let connection = world
+        .store
+        .create_connection(
+            world.org,
+            connector.id,
+            "Duty source",
+            &json!({}),
+            &[],
+            None,
+            Some(world.user),
+        )
+        .await
+        .unwrap();
+    let mut spec = spec(&world, "first", cadence("0 * * * *", None));
+    spec["connections"] = json!([connection.id]);
+    let duty = world
+        .store
+        .create_responsibility(
+            world.org,
+            Some(world.user),
+            &NewResponsibilityVersion {
+                name: "Watches the source",
+                owner_user_id: world.user,
+                agent_id: Some(world.agent),
+                agent_team_id: None,
+                cadence: Some(("0 * * * *", None)),
+                spec: &spec,
+                digest: "digest-1",
+            },
+        )
+        .await
+        .unwrap();
+    let users = |rows: Vec<orbit_store::ConnectionUsageRow>| {
+        rows.into_iter()
+            .filter(|row| row.connection_id == connection.id)
+            .map(|row| (row.kind, row.id, row.name, row.owner_user_id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        users(world.store.connection_usage(world.org).await.unwrap()),
+        [(
+            "responsibility".to_string(),
+            duty.id,
+            duty.name.clone(),
+            Some(world.user)
+        )]
+    );
+    assert!(matches!(
+        world
+            .store
+            .delete_connection(world.org, connection.id)
+            .await,
+        Err(StoreError::InUse { .. })
+    ));
+
+    // Retired, it no longer counts, here or in the delete check.
+    world.change(&duty, ResponsibilityChange::Retire).await;
+    assert!(users(world.store.connection_usage(world.org).await.unwrap()).is_empty());
+    world
+        .store
+        .delete_connection(world.org, connection.id)
+        .await
+        .unwrap();
+}

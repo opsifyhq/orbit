@@ -793,8 +793,8 @@ pub async fn list_connections(
     Ok(Json(Page::from_vec(rows, &query, 100)?))
 }
 
-/// What uses each connection: agents, agent teams, environment mappings and worker
-/// profiles, matched as the delete check matches them. Lists only connections the caller
+/// What uses each connection: agents, agent teams, environment mappings, worker profiles
+/// and responsibilities, matched as the delete check matches them. Lists only connections the caller
 /// can view, names only users the caller can view (and has the read permission for), and
 /// counts the rest in `hidden`.
 #[utoipa::path(get, path = "/api/v1/connections/usage", tag = "connectors", responses((status = 200, body = Vec<crate::dto::ConnectionUsage>)))]
@@ -1064,7 +1064,7 @@ fn changed_url_field(
         .find(|field| normalized(before, field) != normalized(after, field))
 }
 
-#[utoipa::path(delete, path = "/api/v1/connections/{connection_id}", tag = "connectors", responses((status = 204), (status = 409, description = "Refused while agents, agent teams, environment mappings or worker profiles use the connection; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
+#[utoipa::path(delete, path = "/api/v1/connections/{connection_id}", tag = "connectors", responses((status = 204), (status = 409, description = "Refused while agents, agent teams, environment mappings, worker profiles or responsibilities use the connection; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
 pub async fn delete_connection(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
