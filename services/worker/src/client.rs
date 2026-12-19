@@ -367,12 +367,6 @@ impl WorkerClient {
         Ok(())
     }
 
-    pub(crate) fn status_of(error: &anyhow::Error) -> Option<u16> {
-        error
-            .downcast_ref::<crate::retry::ApiStatusError>()
-            .map(|error| error.status)
-    }
-
     pub async fn session(&self) -> anyhow::Result<WorkerSession> {
         self.get_json("/api/v1/worker/session").await
     }
@@ -889,7 +883,7 @@ impl crate::instances::InstanceLeases for ClientLeases {
             )
             .await
             .map_err(|error| {
-                if lease_denied(WorkerClient::status_of(&error)) {
+                if lease_denied(crate::retry::status_of(&error)) {
                     LeaseRefusal::Refused(error.to_string())
                 } else {
                     LeaseRefusal::Unavailable(error.to_string())
@@ -916,7 +910,7 @@ impl crate::instances::InstanceLeases for ClientLeases {
         match answer {
             Ok(status) if status.held => Ok(Some(status.lease_seconds)),
             Ok(_) => Ok(None),
-            Err(error) if lease_denied(WorkerClient::status_of(&error)) => Ok(None),
+            Err(error) if lease_denied(crate::retry::status_of(&error)) => Ok(None),
             Err(error) => Err(error.to_string()),
         }
     }
