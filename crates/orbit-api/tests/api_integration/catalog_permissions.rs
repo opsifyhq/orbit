@@ -1468,6 +1468,54 @@ async fn tokens_cannot_be_minted_with_scopes_the_caller_lacks() {
     assert_eq!(got, ["agents:read", "settings:read", "settings:write"]);
 }
 
+/// `*` resolves to the owner's whole role when the new token is used. A token that holds
+/// only part of that role cannot mint one: the new token would hold more than the caller.
+#[tokio::test]
+async fn a_narrow_token_cannot_mint_a_wildcard_token() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let narrow = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "narrow",
+        &["settings:write"],
+    )
+    .await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/api-tokens",
+            &narrow,
+            json!({ "name": "escalate", "scopes": ["*"] }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(body["error"]["details"][0]["path"], "scopes", "{body}");
+    assert!(body.get("token").is_none(), "{body}");
+
+    // A token that holds the owner's whole role may still ask for `*`.
+    let whole = token_with_scopes(&app.store, app.org_id, owner.id, "whole", &["*"]).await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/api-tokens",
+            &whole,
+            json!({ "name": "wildcard", "scopes": ["*"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
 #[tokio::test]
 async fn dashboard_summary_hides_other_teams_agents_and_executions() {
     let Some(app) = test_app(true).await else {
