@@ -85,7 +85,7 @@ impl Settings {
             return Err("host must be a hostname without spaces".into());
         }
         let from = parse_mailbox(&raw.from, "from")?;
-        let mut to = parse_mailboxes(raw.to, "to")?;
+        let to = parse_mailboxes(raw.to, "to")?;
         if to.is_empty() {
             return Err("at least one recipient is required".into());
         }
@@ -104,8 +104,6 @@ impl Settings {
             .as_deref()
             .map(|value| parse_mailbox(value, "replyTo"))
             .transpose()?;
-        to.extend(cc.iter().cloned());
-        to.extend(bcc.iter().cloned());
         let port = raw.port.unwrap_or(match raw.security {
             Security::Tls => 465,
             Security::Starttls => 587,
@@ -310,6 +308,7 @@ mod tests {
             "from": "orbit@example.test",
             "to": ["ops@example.test"],
             "cc": ["lead@example.test"],
+            "bcc": ["audit@example.test"],
             "subject": "Run finished"
         }))
         .unwrap()
@@ -353,6 +352,8 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let received = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let received_for_thread = received.clone();
+        let recipients = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recipients_for_thread = recipients.clone();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -384,6 +385,12 @@ mod tests {
                         .write_all(b"235 authentication successful\r\n")
                         .unwrap();
                 } else if command.starts_with("MAIL FROM") || command.starts_with("RCPT TO") {
+                    if command.starts_with("RCPT TO") {
+                        recipients_for_thread
+                            .lock()
+                            .unwrap()
+                            .push(line.trim_end().to_ascii_lowercase());
+                    }
                     stream.write_all(b"250 OK\r\n").unwrap();
                 } else if command.starts_with("DATA") {
                     in_data = true;
@@ -406,7 +413,22 @@ mod tests {
         let message = received.lock().unwrap().clone();
         assert!(message.contains("Subject: Run finished"));
         assert!(message.contains("result text"));
-        assert!(message.contains("ops@example.test"));
-        assert!(message.contains("lead@example.test"));
+        // Each address in its own header, once; the Bcc address in no header at all.
+        let headers = message.split("\r\n\r\n").next().unwrap();
+        assert!(headers.contains("To: ops@example.test\r\n"), "{headers}");
+        assert!(headers.contains("Cc: lead@example.test\r\n"), "{headers}");
+        assert_eq!(headers.matches("lead@example.test").count(), 1, "{headers}");
+        assert!(!headers.contains("audit@example.test"), "{headers}");
+        // Every address, the Bcc one included, is still a recipient of the envelope.
+        let mut envelope = recipients.lock().unwrap().clone();
+        envelope.sort();
+        assert_eq!(
+            envelope,
+            [
+                "rcpt to:<audit@example.test>",
+                "rcpt to:<lead@example.test>",
+                "rcpt to:<ops@example.test>"
+            ]
+        );
     }
 }
