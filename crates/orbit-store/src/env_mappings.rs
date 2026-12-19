@@ -105,15 +105,27 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound("env mapping".into()))
     }
 
+    /// Refused with [`StoreError::InUse`] while an agent team or worker profile attaches it.
     pub async fn delete_env_mapping(&self, org_id: Uuid, id: Uuid) -> StoreResult<()> {
-        let result = sqlx::query("DELETE FROM env_mappings WHERE org_id = $1 AND id = $2")
-            .bind(org_id)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        if result.rows_affected() == 0 {
+        let mut tx = self.begin().await?;
+        let found: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM env_mappings WHERE org_id = $1 AND id = $2 FOR UPDATE",
+        )
+        .bind(org_id)
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if found.is_none() {
             return Err(StoreError::NotFound("env mapping".into()));
         }
+        let used_by = crate::in_use::env_mapping_used_by(&mut tx, org_id, id).await?;
+        StoreError::refuse_in_use("environment mapping", used_by)?;
+        sqlx::query("DELETE FROM env_mappings WHERE org_id = $1 AND id = $2")
+            .bind(org_id)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 

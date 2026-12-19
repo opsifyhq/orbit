@@ -6876,6 +6876,78 @@ async fn provider_rename_updates_current_agent_and_team_references() {
     assert_eq!(nodes[1]["model"]["provider"], "Other");
 }
 
+/// An environment mapping, or a worker profile's own env mappings, can name a provider's
+/// stored credential directly; deleting the provider deletes that credential.
+#[tokio::test]
+async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _user) = seed_org(&store).await;
+    let reference = format!("secret://provider/{}", uuid::Uuid::now_v7());
+    let provider = store
+        .create_provider(
+            org,
+            "Aliased Gateway",
+            "openai_compatible",
+            &serde_json::json!({ "baseUrl": "http://localhost:8000/v1", "model": "qwen" }),
+            Some(&reference),
+            true,
+        )
+        .await
+        .unwrap();
+    let mapping = store
+        .create_env_mapping(
+            org,
+            "Gateway key",
+            "",
+            &serde_json::json!([{ "envVar": "GATEWAY_KEY", "secretRef": reference }]),
+        )
+        .await
+        .unwrap();
+    let profile = store
+        .create_worker_profile(
+            org,
+            "Gateway worker",
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "test",
+            "all",
+            &[],
+            None,
+            None,
+            None,
+            &serde_json::json!({}),
+            &serde_json::json!([{ "envVar": "GATEWAY_KEY", "secretKey": reference }]),
+            &serde_json::json!({}),
+            false,
+            false,
+            false,
+            false,
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+
+    let refused = store.delete_provider(org, provider.id).await.unwrap_err();
+    let orbit_store::StoreError::InUse { used_by, .. } = refused else {
+        panic!("expected in use, got {refused:?}");
+    };
+    assert_eq!(
+        used_by,
+        [
+            "environment mapping Gateway key",
+            "worker profile Gateway worker"
+        ]
+    );
+
+    store.delete_env_mapping(org, mapping.id).await.unwrap();
+    store.delete_worker_profile(org, profile.id).await.unwrap();
+    store.delete_provider(org, provider.id).await.unwrap();
+}
+
 #[tokio::test]
 async fn claims_require_the_workers_advertised_connectors() {
     let Some(store) = test_store().await else {

@@ -294,7 +294,7 @@ pub async fn update(
     Ok(Json(mapping))
 }
 
-#[utoipa::path(delete, path = "/api/v1/env-mappings/{mapping_id}", tag = "env-mappings", responses((status = 204)))]
+#[utoipa::path(delete, path = "/api/v1/env-mappings/{mapping_id}", tag = "env-mappings", responses((status = 204), (status = 409, description = "Refused while agent teams or worker profiles use the mapping; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
 pub async fn delete(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,

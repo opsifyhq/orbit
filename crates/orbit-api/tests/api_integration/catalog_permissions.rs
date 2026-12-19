@@ -5867,6 +5867,107 @@ async fn in_use_providers_connections_and_agents_refuse_delete() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
+/// A team names its environment mappings in JSON and a worker profile links them through
+/// a table that cascades, so a delete must refuse while either still attaches the mapping.
+#[tokio::test]
+async fn in_use_env_mappings_refuse_delete() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({ "name": format!("attached-{suffix}"),
+                    "mappings": [{ "envVar": "GREETING", "value": "hello" }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    let mapping_id: Uuid = mapping["id"].as_str().unwrap().parse().unwrap();
+    let team_name = format!("Uses mapping {suffix}");
+    let (status, team) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": team_name, "mode": "pipeline",
+                    "steps": [{ "agentId": app.agent_id }],
+                    "envMappingIds": [mapping_id] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let profile_name = format!("Mapping worker {suffix}");
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &profile_name,
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "test",
+            "all",
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!({}),
+            &json!({}),
+            false,
+            false,
+            false,
+            false,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_worker_profile_env_mappings(app.org_id, profile.id, &[mapping_id])
+        .await
+        .unwrap();
+
+    let path = format!("/api/v1/env-mappings/{mapping_id}");
+    let (status, body) = send(&app.router, delete_req(&path)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "conflict");
+    assert_eq!(
+        used_by(&body),
+        [
+            format!("agent team {team_name}"),
+            format!("worker profile {profile_name}")
+        ]
+    );
+    let attached = app
+        .store
+        .list_worker_profile_env_mappings(profile.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        attached.len(),
+        1,
+        "the refused delete keeps the profile link"
+    );
+
+    // Once both let go of it, the delete goes through.
+    let (status, _) = send(
+        &app.router,
+        delete_req(&format!("/api/v1/agent-teams/{team_id}")),
+    )
+    .await;
+    assert!(status.is_success(), "{status}");
+    app.store
+        .set_worker_profile_env_mappings(app.org_id, profile.id, &[])
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, delete_req(&path)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
 #[tokio::test]
 async fn bulk_activate_restores_archived_agents_with_a_preview() {
     let _serial = AGENT_COUNT_LOCK.lock().await;
