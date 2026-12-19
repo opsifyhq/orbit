@@ -40,8 +40,8 @@ curl -X POST "$ORBIT/api/v1/agents/$AGENT/a2a" \
   -d '{"enabled":true}'
 ```
 
-needs `agents:write` plus manage access. The same call to `/api/v1/agent-teams/<team-id>/a2a`
-needs `settings:write` plus manage access.
+Publishing an agent needs `agents:write` plus manage access. The same call to
+`/api/v1/agent-teams/<team-id>/a2a` needs `settings:write` plus manage access.
 
 ## LiteLLM
 

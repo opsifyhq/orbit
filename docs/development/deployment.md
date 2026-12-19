@@ -192,7 +192,8 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `vault.*` | disabled | Sets `VAULT_ADDR` only; no component reads it yet |
 
 Apart from the launcher's admission policies, which are cluster-scoped, the chart creates
-namespaced resources only; see [Bundled vs external dependencies](#bundled-vs-external-dependencies).
+namespaced resources only; see
+[namespace-only installation](kubernetes-launcher.md#namespace-only-installation).
 
 ## Harness workers (OpenCode and Pi)
 
