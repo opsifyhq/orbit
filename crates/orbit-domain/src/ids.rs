@@ -3,17 +3,6 @@ use uuid::Uuid;
 
 pub type OrganizationId = Uuid;
 pub type UserId = Uuid;
-pub type AgentId = Uuid;
-pub type AgentVersionId = Uuid;
-pub type AgentInstanceId = Uuid;
-pub type HarnessId = Uuid;
-pub type ProviderId = Uuid;
-pub type ConnectionId = Uuid;
-pub type ConnectorId = Uuid;
-pub type TriggerId = Uuid;
-pub type ExecutionId = Uuid;
-pub type ExecutionEventId = i64;
-pub type ApprovalId = Uuid;
 
 /// Generate a sortable, time-ordered identifier (UUIDv7).
 pub fn new_id() -> Uuid {

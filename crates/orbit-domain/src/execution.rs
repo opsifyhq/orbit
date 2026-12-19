@@ -1,9 +1,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::ValidationReport;
 
@@ -389,59 +387,6 @@ pub struct Usage {
     pub cpu_millis: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall_time_ms: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecutionError {
-    pub code: String,
-    pub message: String,
-    #[serde(default)]
-    pub retryable: bool,
-    #[serde(default)]
-    pub details: serde_json::Value,
-}
-
-impl ExecutionError {
-    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-            retryable: false,
-            details: serde_json::Value::Null,
-        }
-    }
-}
-
-/// Durable execution record as stored by the control plane.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Execution {
-    pub id: Uuid,
-    pub org_id: Uuid,
-    pub agent_id: Uuid,
-    pub agent_version_id: Uuid,
-    pub agent_name: String,
-    pub harness_kind: crate::HarnessKind,
-    pub status: ExecutionStatus,
-    pub trigger_source: TriggerSource,
-    pub trigger_id: Option<Uuid>,
-    pub session_ref: Option<String>,
-    pub input: serde_json::Value,
-    pub output: Option<serde_json::Value>,
-    pub error: Option<ExecutionError>,
-    #[serde(default)]
-    pub usage: Usage,
-    pub timeout_seconds: u64,
-    pub created_at: DateTime<Utc>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub finished_at: Option<DateTime<Utc>>,
-}
-
-impl Execution {
-    pub fn is_terminal(&self) -> bool {
-        self.status.is_terminal()
-    }
 }
 
 #[cfg(test)]
