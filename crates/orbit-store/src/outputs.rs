@@ -440,7 +440,7 @@ impl Store {
                          OR CASE WHEN $5::bool AND a.owner_team_id IS NOT NULL
                               THEN a.owner_team_id = ANY($4)
                               ELSE a.visibility = 'org'
-                                   OR (a.visibility = 'team' AND a.owner_team_id = ANY($4)) END
+                                   OR (a.visibility = 'team' AND a.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END
                   )
                   OR (
                       o.team_id IS NOT NULL
@@ -448,7 +448,7 @@ impl Store {
                            OR CASE WHEN $5::bool AND tm.owner_team_id IS NOT NULL
                                 THEN tm.owner_team_id = ANY($4)
                                 ELSE tm.visibility = 'org'
-                                     OR (tm.visibility = 'team' AND tm.owner_team_id = ANY($4)) END)
+                                     OR (tm.visibility = 'team' AND tm.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = tm.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
                   )
               )
             "#,

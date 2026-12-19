@@ -158,15 +158,13 @@ fn team_resource_union() -> String {
 
 /// The standard access predicate with placeholders starting at `offset` (ADR 0011).
 fn team_visibility_predicate(offset: usize) -> String {
-    let p = offset;
+    let (p, u, t, i) = (offset, offset + 1, offset + 2, offset + 3);
     format!(
-        "(${p}::bool OR r.owner_user_id = ${} OR CASE WHEN ${}::bool AND r.owner_team_id IS NOT NULL \
-         THEN r.owner_team_id = ANY(${}) ELSE r.visibility = 'org' \
-         OR (r.visibility = 'team' AND r.owner_team_id = ANY(${})) END)",
-        p + 1,
-        p + 3,
-        p + 2,
-        p + 2
+        "(${p}::bool OR r.owner_user_id = ${u} OR CASE WHEN ${i}::bool AND r.owner_team_id IS NOT NULL \
+         THEN r.owner_team_id = ANY(${t}) ELSE r.visibility = 'org' \
+         OR (r.visibility = 'team' AND r.owner_team_id = ANY(${t})) \
+         OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = r.owner_team_id \
+                    AND lm.user_id = ${u} AND lm.role = 'lead') END)"
     )
 }
 

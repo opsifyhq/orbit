@@ -37,8 +37,13 @@ impl ResourceAccess {
 ///   OR CASE WHEN $i::bool AND alias.owner_team_id IS NOT NULL
 ///        THEN alias.owner_team_id = ANY($t)
 ///        ELSE alias.visibility = 'org'
-///             OR (alias.visibility = 'team' AND alias.owner_team_id = ANY($t)) END)`
-/// with `$p, $u, $t, $i` = privileged, user id, team ids, team isolation.
+///             OR (alias.visibility = 'team' AND alias.owner_team_id = ANY($t))
+///             OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = alias.owner_team_id
+///                        AND lm.user_id = $u AND lm.role = 'lead') END)`
+/// with `$p, $u, $t, $i` = privileged, user id, team ids, team isolation. The last arm
+/// is ADR 0011's rule that a lead of the owning team sees its private resources, as
+/// `AccessScope::can_view` does; with isolation on, the lead is a member and the first
+/// branch already holds.
 pub(crate) fn binds(access: Option<&ResourceAccess>) -> (bool, Uuid, Vec<Uuid>, bool) {
     match access {
         Some(access) => (

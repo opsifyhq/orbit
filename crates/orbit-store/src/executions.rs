@@ -89,7 +89,7 @@ pub const LIST_EXECUTIONS_TOTAL_SQL: &str = r#"
            OR CASE WHEN $8::bool AND a.owner_team_id IS NOT NULL
                 THEN a.owner_team_id = ANY($7)
                 ELSE a.visibility = 'org'
-                     OR (a.visibility = 'team' AND a.owner_team_id = ANY($7)) END)
+                     OR (a.visibility = 'team' AND a.owner_team_id = ANY($7)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $6 AND lm.role = 'lead') END)
 "#;
 
 /// The retention job's archive step (`$1` cutoff), across all organizations. The partial
@@ -279,7 +279,7 @@ impl Store {
                    OR CASE WHEN $11::bool AND a.owner_team_id IS NOT NULL
                         THEN a.owner_team_id = ANY($10)
                         ELSE a.visibility = 'org'
-                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) END)
+                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $9 AND lm.role = 'lead') END)
             ORDER BY e.created_at DESC, e.id DESC
             LIMIT $7
             "#,

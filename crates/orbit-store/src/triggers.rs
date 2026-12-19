@@ -279,17 +279,17 @@ impl Store {
                     OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
                          THEN t.owner_team_id = ANY($5)
                          ELSE t.visibility = 'org'
-                              OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) END)
+                              OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
                    AND (t.agent_id IS NULL OR a.owner_user_id = $4
                     OR CASE WHEN $6::bool AND a.owner_team_id IS NOT NULL
                          THEN a.owner_team_id = ANY($5)
                          ELSE a.visibility = 'org'
-                              OR (a.visibility = 'team' AND a.owner_team_id = ANY($5)) END)
+                              OR (a.visibility = 'team' AND a.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
                    AND (t.agent_team_id IS NULL OR g.owner_user_id = $4
                     OR CASE WHEN $6::bool AND g.owner_team_id IS NOT NULL
                          THEN g.owner_team_id = ANY($5)
                          ELSE g.visibility = 'org'
-                              OR (g.visibility = 'team' AND g.owner_team_id = ANY($5)) END)))
+                              OR (g.visibility = 'team' AND g.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = g.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)))
             ORDER BY t.created_at DESC
             "#,
         )
@@ -322,12 +322,12 @@ impl Store {
                     OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
                          THEN t.owner_team_id = ANY($5)
                          ELSE t.visibility = 'org'
-                              OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) END)
+                              OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
                    AND (g.owner_user_id = $4
                     OR CASE WHEN $6::bool AND g.owner_team_id IS NOT NULL
                          THEN g.owner_team_id = ANY($5)
                          ELSE g.visibility = 'org'
-                              OR (g.visibility = 'team' AND g.owner_team_id = ANY($5)) END)))
+                              OR (g.visibility = 'team' AND g.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = g.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)))
             ORDER BY t.created_at DESC
             "#,
         )

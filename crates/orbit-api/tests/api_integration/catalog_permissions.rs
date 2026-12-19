@@ -5968,6 +5968,182 @@ async fn in_use_env_mappings_refuse_delete() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
+/// ADR 0011: a lead of the owning access team sees its private resources. With team
+/// isolation off, `can_view` (every GET by id) let the lead see them while every list
+/// hid them. Lists and GETs now agree for a lead, a member and someone outside the team,
+/// with isolation off and on. The scope is built directly: isolation is an installation
+/// setting, and flipping it would race other tests.
+#[tokio::test]
+async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
+    use orbit_api::access::AccessScope;
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let owner = operator(&app, &format!("lead-owner-{suffix}@test.local")).await;
+    let lead = operator(&app, &format!("lead-{suffix}@test.local")).await;
+    let member = operator(&app, &format!("lead-member-{suffix}@test.local")).await;
+    let outsider = operator(&app, &format!("lead-outsider-{suffix}@test.local")).await;
+    let team = app
+        .store
+        .create_access_team(app.org_id, "Leads", &format!("leads-{suffix}"), None)
+        .await
+        .unwrap();
+    for (user, role) in [(&lead, "lead"), (&member, "member")] {
+        app.store
+            .upsert_team_member(team.id, user.id, role)
+            .await
+            .unwrap();
+    }
+    let agent = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let skill = app
+        .store
+        .create_skill(
+            app.org_id,
+            &format!("lead-skill-{suffix}"),
+            "Lead skill",
+            "",
+            "# skill",
+            &json!({}),
+        )
+        .await
+        .unwrap()
+        .id;
+    let mapping = app
+        .store
+        .create_env_mapping(app.org_id, &format!("lead-map-{suffix}"), "", &json!([]))
+        .await
+        .unwrap()
+        .id;
+    let agent_team = app
+        .store
+        .create_agent_team(
+            app.org_id,
+            &format!("Lead team {suffix}"),
+            "",
+            &json!({}),
+            Some(owner.id),
+        )
+        .await
+        .unwrap()
+        .id;
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("lead-provider-{suffix}"),
+            "openai_compatible",
+            &json!({ "baseUrl": "http://localhost:9999/v1", "model": "m" }),
+            None,
+            true,
+        )
+        .await
+        .unwrap()
+        .id;
+    let resources = [
+        ("agents", agent),
+        ("skills", skill),
+        ("env_mappings", mapping),
+        ("agent_teams", agent_team),
+        ("providers", provider),
+    ];
+    for (table, id) in resources {
+        app.store
+            .set_resource_visibility(app.org_id, table, id, "private", Some(team.id))
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET owner_user_id = $2 WHERE id = $1"
+        )))
+        .bind(id)
+        .bind(owner.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    }
+
+    for isolation in [false, true] {
+        for (user, role) in [
+            (&lead, Some("lead")),
+            (&member, Some("member")),
+            (&outsider, None),
+        ] {
+            let scope = AccessScope {
+                user_id: user.id,
+                role: UserRole::Operator,
+                teams: role
+                    .map(|role| [(team.id, role.to_string())].into_iter().collect())
+                    .unwrap_or_default(),
+                team_isolation: isolation,
+            };
+            let access = scope.store_access();
+            let store = &app.store;
+            let org = app.org_id;
+            let listed: Vec<Uuid> = [
+                store
+                    .list_agents(org, 500, None, &Default::default(), Some(&access))
+                    .await
+                    .unwrap()
+                    .0
+                    .into_iter()
+                    .map(|row| row.agent.id)
+                    .collect::<Vec<_>>(),
+                store
+                    .list_skills(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+                store
+                    .list_env_mappings(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+                store
+                    .list_agent_teams(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+                store
+                    .list_providers(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+            ]
+            .concat();
+            for (table, id) in resources {
+                let (owner_user, owner_team, visibility): (Option<Uuid>, Option<Uuid>, String) =
+                    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                        "SELECT owner_user_id, owner_team_id, visibility FROM {table} WHERE id = $1"
+                    )))
+                    .bind(id)
+                    .fetch_one(store.pool())
+                    .await
+                    .unwrap();
+                let viewable = scope.can_view(owner_user, owner_team, &visibility);
+                assert_eq!(
+                    listed.contains(&id),
+                    viewable,
+                    "{table} for {role:?}, isolation {isolation}"
+                );
+                // The lead and, with isolation on, every member of the team see it.
+                let expected = role == Some("lead") || (isolation && role.is_some());
+                assert_eq!(
+                    viewable, expected,
+                    "{table} for {role:?}, isolation {isolation}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn bulk_activate_restores_archived_agents_with_a_preview() {
     let _serial = AGENT_COUNT_LOCK.lock().await;

@@ -234,7 +234,7 @@ impl Store {
                           OR CASE WHEN $5::bool AND t.owner_team_id IS NOT NULL
                                   THEN t.owner_team_id = ANY($4)
                                   ELSE t.visibility = 'org'
-                                       OR (t.visibility = 'team' AND t.owner_team_id = ANY($4))
+                                       OR (t.visibility = 'team' AND t.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead')
                              END), false) AS included
              FROM team_queue_items q
              JOIN agent_teams t ON t.id = q.team_id

@@ -13,7 +13,7 @@ fn visible(alias: &str) -> String {
            OR CASE WHEN $5::bool AND {a}.owner_team_id IS NOT NULL \
                 THEN {a}.owner_team_id = ANY($4) \
                 ELSE {a}.visibility = 'org' \
-                     OR ({a}.visibility = 'team' AND {a}.owner_team_id = ANY($4)) END)",
+                     OR ({a}.visibility = 'team' AND {a}.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = {a}.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)",
         a = alias
     )
 }
