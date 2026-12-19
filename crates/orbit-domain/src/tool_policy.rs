@@ -61,7 +61,8 @@ pub struct ToolPolicyMatcher {
     pub connection: Option<String>,
     /// Glob against path-like arguments (`path`, `file_path`, `paths`, `cwd`, …). Deny and
     /// require-approval rules match when any path matches, or when no path can be
-    /// extracted (fail closed); allow rules only when every path matches.
+    /// extracted (fail closed); allow rules only when every path matches, including
+    /// paths under other path-named keys such as `notebook_path`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_glob: Option<String>,
     /// Regular expression against shell commands (`command`, `cmd`). Best-effort, not a
@@ -356,8 +357,11 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
             paths.iter().any(inside)
         } else {
             // An allow rule covers the call only when every path is inside, so a path
-            // outside cannot ride along with one inside.
-            paths.iter().all(inside)
+            // outside cannot ride along with one inside: those under other path keys at
+            // any depth ([`named_paths`]) count too.
+            let mut every = paths;
+            named_paths(&call.arguments, &mut every);
+            every.iter().all(inside)
         };
         if !hit {
             return false;
@@ -499,6 +503,47 @@ fn collect_pathlike(value: &serde_json::Value, paths: &mut Vec<String>) {
         }
         serde_json::Value::Array(items) => items.iter().for_each(|i| collect_pathlike(i, paths)),
         serde_json::Value::Object(map) => map.values().for_each(|v| collect_pathlike(v, paths)),
+        _ => {}
+    }
+}
+
+/// Path-like strings, at any depth, under a key whose name says it holds a path
+/// (`notebook_path`, `output_file`, `targetDir`, the [`PATH_KEYS`]). What an allow rule
+/// must also find inside its glob. Unlike the deep search of restrictive rules, text and
+/// names that contain a slash (`content`, `old_string`, `command`, `repository`,
+/// `branch`) are not read, so an allow rule keeps covering a write whose content
+/// mentions `/etc/hosts`.
+fn named_paths(value: &serde_json::Value, paths: &mut Vec<String>) {
+    fn path_named(key: &str) -> bool {
+        let key = key.to_ascii_lowercase().replace(['-', '_'], "");
+        !key.contains("text")
+            && !key.contains("content")
+            && (["path", "file", "dir", "folder", "cwd"]
+                .iter()
+                .any(|part| key.contains(part))
+                || PATH_KEYS
+                    .iter()
+                    .any(|known| known.to_ascii_lowercase().replace('_', "") == key))
+    }
+    fn strings(value: &serde_json::Value, paths: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(_) => collect_pathlike(value, paths),
+            serde_json::Value::Array(items) => items.iter().for_each(|item| strings(item, paths)),
+            serde_json::Value::Object(_) => named_paths(value, paths),
+            _ => {}
+        }
+    }
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                if path_named(key) {
+                    strings(value, paths);
+                } else {
+                    named_paths(value, paths);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| named_paths(item, paths)),
         _ => {}
     }
 }
@@ -1043,6 +1088,68 @@ mod tests {
             &call(
                 "Edit",
                 serde_json::json!({ "paths": ["/work/a", "/etc/passwd"] })
+            )
+        ));
+    }
+
+    /// A path under a key the allow rule does not list (`notebook_path`, a nested
+    /// `file_path`) counts for "every path inside" too.
+    #[test]
+    fn allow_path_glob_sees_paths_under_other_path_keys() {
+        let allow = path_rule(ToolPolicyAction::Allow, "/work/**");
+        for arguments in [
+            serde_json::json!({ "path": "/work/x", "notebook_path": "/etc/y" }),
+            serde_json::json!({ "path": "/work/x", "edits": [{ "file_path": "/etc/y" }] }),
+            serde_json::json!({ "path": "/work/x", "output": { "targetDir": ["/etc"] } }),
+        ] {
+            assert!(
+                !matches(&allow, &call("Edit", arguments.clone())),
+                "{arguments}"
+            );
+        }
+        assert!(matches(
+            &allow,
+            &call(
+                "Edit",
+                serde_json::json!({ "path": "/work/x", "notebook_path": "/work/y.ipynb" })
+            )
+        ));
+        // A path only under an unlisted key still grants nothing.
+        assert!(!matches(
+            &allow,
+            &call(
+                "NotebookEdit",
+                serde_json::json!({ "notebook_path": "/work/y" })
+            )
+        ));
+    }
+
+    /// Text and other values that contain a slash are not paths: an allow rule keeps
+    /// covering a write whose content, edited lines, repository or branch has one.
+    #[test]
+    fn allow_path_glob_ignores_slashes_in_text_and_names() {
+        let allow = path_rule(ToolPolicyAction::Allow, "/work/**");
+        for arguments in [
+            serde_json::json!({ "path": "/work/x", "content": "see /etc/hosts" }),
+            serde_json::json!({
+                "file_path": "/work/a.rs", "old_string": "// old", "new_string": "/// new"
+            }),
+            serde_json::json!({ "file_path": "/work/a.txt", "file_text": "/etc/passwd" }),
+            serde_json::json!({ "cwd": "/work/repo", "command": "cat /etc/hosts" }),
+        ] {
+            assert!(
+                matches(&allow, &call("Write", arguments.clone())),
+                "{arguments}"
+            );
+        }
+        let docs = path_rule(ToolPolicyAction::Allow, "docs/**");
+        assert!(matches(
+            &docs,
+            &call(
+                "github_contents_write",
+                serde_json::json!({
+                    "path": "docs/x.md", "repository": "acme/app", "branch": "orbit/12"
+                })
             )
         ));
     }
