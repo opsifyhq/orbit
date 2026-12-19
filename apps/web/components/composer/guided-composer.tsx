@@ -229,7 +229,7 @@ export function GuidedComposer({
                 onClick={() => setStep(item.id)}
                 className={cn(
                   "flex min-h-9 flex-1 items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] transition-colors sm:flex-none",
-                  step === item.id ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground hover:bg-background/60",
+                  step === item.id ? "bg-background font-medium text-foreground ring-1 ring-border" : "text-muted-foreground hover:bg-background/60",
                 )}
               >
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-xs tabular">{index + 1}</span>
