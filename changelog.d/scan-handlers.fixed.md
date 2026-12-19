@@ -27,3 +27,7 @@
 - Rotating a provider or connection credential in an update that is then refused keeps
   the old key working and leaves no orphaned secret, and renaming a provider or
   connection to a name already in use is a 409 instead of a 500.
+- The self-learning proposal list applies its limit after hiding proposals on
+  resources the caller cannot see (a page could come back short or empty), and the
+  self-learning, memory and change proposal lists answer an out-of-range `limit` with a
+  400 instead of clamping it.

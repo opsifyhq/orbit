@@ -64,6 +64,10 @@ async fn agent_memory_can_be_curated_edited_deleted_and_cleared() {
     let (status, page) = send(&app.router, get(&format!("{base}?kind=fact&q=USD"))).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    let (status, body) = send(&app.router, get(&format!("{base}?limit=0"))).await;
+    assert_envelope(status, &body, StatusCode::BAD_REQUEST, "bad_request");
+    let (status, body) = send(&app.router, get("/api/v1/change-proposals?limit=101")).await;
+    assert_envelope(status, &body, StatusCode::BAD_REQUEST, "bad_request");
     // An empty filter (a cleared select in a form) is no filter.
     let (status, page) = send(&app.router, get(&format!("{base}?kind="))).await;
     assert_eq!(status, StatusCode::OK, "{page}");

@@ -287,3 +287,61 @@ async fn self_learning_settings_refuse_a_provider_the_caller_cannot_use() {
         .unwrap_or_default();
     assert_ne!(stored["providerId"], json!(provider.id), "{stored}");
 }
+
+/// The proposal list applies its limit to what the caller may see, not before: a newer
+/// proposal on a private agent no longer empties a page of one. An out-of-range limit
+/// is a 400, as elsewhere (#443), instead of being clamped.
+#[tokio::test]
+async fn self_learning_list_limits_what_the_caller_can_see() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let bob = operator(&app, &format!("bob-{}@example.test", Uuid::now_v7())).await;
+    let private_agent = create_demo_agent(&app.store, app.org_id, alice.id).await;
+    make_private(&app.store, app.org_id, "agents", private_agent, alice.id).await;
+    for resource_id in [app.agent_id, private_agent] {
+        app.store
+            .create_self_learning_proposal(&orbit_store::self_learning::NewSelfLearningProposal {
+                org_id: app.org_id,
+                resource_type: "agent",
+                resource_id,
+                source_execution_id: None,
+                base_version: 1,
+                change_proposal_id: None,
+                before_text: "before",
+                after_text: "after",
+                evidence: &json!({}),
+                rationale: "test",
+                confidence: "medium",
+                risk: "low",
+                estimated_tool_calls_saved: 0,
+                estimated_tokens_saved: 0,
+                provider_id: None,
+                model: None,
+            })
+            .await
+            .unwrap();
+    }
+    let token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/self-learning/proposals?limit=1", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body.as_array().unwrap();
+    assert_eq!(items.len(), 1, "{body}");
+    assert_eq!(items[0]["resourceId"], app.agent_id.to_string());
+    for limit in ["0", "100000"] {
+        let (status, body) = send(
+            &app.router,
+            auth_get(
+                &format!("/api/v1/self-learning/proposals?limit={limit}"),
+                &token,
+            ),
+        )
+        .await;
+        assert_envelope(status, &body, StatusCode::BAD_REQUEST, "bad_request");
+    }
+}

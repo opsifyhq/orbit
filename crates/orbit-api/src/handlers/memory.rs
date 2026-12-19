@@ -188,7 +188,8 @@ pub async fn list_memory(
     if let Some(kind) = kind {
         validate_kind(kind, "kind")?;
     }
-    let limit = query.limit.unwrap_or(100).clamp(1, 500) as usize;
+    // Out of range is a 400, not a silent clamp (#443).
+    let limit = super::limit_i64(query.limit.map(i64::from), 100)? as usize;
     let mut entries = state
         .store
         .list_memory(auth.org_id, agent_id, kind, 500)

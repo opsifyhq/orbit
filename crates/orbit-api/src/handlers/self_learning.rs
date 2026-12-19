@@ -136,20 +136,35 @@ async fn can_view(
     resource_id: Uuid,
 ) -> Result<bool, ApiError> {
     let access = crate::access::AccessScope::load(state, auth).await?;
-    match resource_type {
-        "agent" => Ok(
-            match state.store.get_agent(auth.org_id, resource_id).await {
-                Ok(row) => access.can_view(row.owner_user_id, row.owner_team_id, &row.visibility),
-                Err(_) => false,
-            },
-        ),
-        "skill" => Ok(
-            match state.store.get_skill(auth.org_id, resource_id).await {
-                Ok(row) => access.can_view(row.owner_user_id, row.owner_team_id, &row.visibility),
-                Err(_) => false,
-            },
-        ),
-        _ => Ok(false),
+    can_view_with(state, auth, &access, resource_type, resource_id).await
+}
+
+/// Whether `access` sees the resource. One that is gone is not seen; any other storage
+/// error is returned rather than read as "not visible".
+async fn can_view_with(
+    state: &AppState,
+    auth: &AuthContext,
+    access: &crate::access::AccessScope,
+    resource_type: &str,
+    resource_id: Uuid,
+) -> Result<bool, ApiError> {
+    let owner = match resource_type {
+        "agent" => state
+            .store
+            .get_agent(auth.org_id, resource_id)
+            .await
+            .map(|row| (row.owner_user_id, row.owner_team_id, row.visibility)),
+        "skill" => state
+            .store
+            .get_skill(auth.org_id, resource_id)
+            .await
+            .map(|row| (row.owner_user_id, row.owner_team_id, row.visibility)),
+        _ => return Ok(false),
+    };
+    match owner {
+        Ok((user, team, visibility)) => Ok(access.can_view(user, team, &visibility)),
+        Err(orbit_store::StoreError::NotFound(_)) => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -160,7 +175,10 @@ pub async fn list_proposals(
     Query(query): Query<SelfLearningListQuery>,
 ) -> Result<Json<Vec<orbit_store::self_learning::SelfLearningProposal>>, ApiError> {
     auth.require(Permission::AgentsRead)?;
-    let limit = i64::from(query.limit.unwrap_or(50).clamp(1, 200));
+    let limit = super::limit_i64(query.limit.map(i64::from), 50)?;
+    // The store cannot filter by access, so read the most a page may hold and apply the
+    // limit to what the caller sees: limiting first returned short or empty pages when
+    // newer proposals were on resources the caller cannot see.
     let rows = state
         .store
         .list_self_learning_proposals(
@@ -169,13 +187,30 @@ pub async fn list_proposals(
             query.resource_id,
             query.execution_id,
             query.status.as_deref(),
-            limit,
+            crate::paging::MAX_PAGE_LIMIT,
         )
         .await?;
+    // One access scope and one lookup per resource, not per row.
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let mut seen: std::collections::HashMap<(String, Uuid), bool> = Default::default();
     let mut visible = Vec::new();
     for row in rows {
-        if can_view(&state, &auth, &row.resource_type, row.resource_id).await? {
+        let key = (row.resource_type.clone(), row.resource_id);
+        let can = match seen.get(&key) {
+            Some(can) => *can,
+            None => {
+                let can =
+                    can_view_with(&state, &auth, &access, &row.resource_type, row.resource_id)
+                        .await?;
+                seen.insert(key, can);
+                can
+            }
+        };
+        if can {
             visible.push(row);
+            if visible.len() as i64 >= limit {
+                break;
+            }
         }
     }
     Ok(Json(visible))

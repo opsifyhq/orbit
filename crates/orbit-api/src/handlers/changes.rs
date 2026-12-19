@@ -617,7 +617,11 @@ pub async fn list_change_proposals(
         }
         None => None,
     };
-    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    // Out of range is a 400, not a silent clamp (#443).
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(ApiError::bad_request("limit must be 1 to 100"));
+    }
     let access = AccessScope::load(&state, &auth).await?;
     let (items, next_cursor, total) = state
         .store
