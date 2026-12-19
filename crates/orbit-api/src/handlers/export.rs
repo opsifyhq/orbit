@@ -2,8 +2,8 @@
 //!
 //! `GET /api/v1/export/{resource}/{id}` supports three formats:
 //!
-//! * `json` (default, legacy): `{ resource, id, exportedAt, data }` with the stored
-//!   shape of the resource, recursively redacted.
+//! * `json` (default, legacy): `{ resource, id, exportedAt, data }`, where `data` is the
+//!   same redacted portable document the `yaml` format writes, as JSON.
 //! * `yaml`: the portable envelope (`apiVersion`/`kind`/`metadata`/`spec`) defined in
 //!   `orbit_contracts::portable`. References use names, never ids.
 //! * `markdown`: skills only, as `SKILL.md` (frontmatter + instructions).

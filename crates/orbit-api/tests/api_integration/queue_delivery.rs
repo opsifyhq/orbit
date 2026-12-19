@@ -285,8 +285,6 @@ async fn concurrent_queue_start_creates_exactly_one_run() {
     assert!(stored.team_run_id.is_some());
 }
 
-/// #299: cancelling a queue item must stop its step execution, not only the run row,
-/// and the item cannot start a second run while that execution is still stopping.
 /// Cancelling a queue item stops its run, so it needs executions:cancel like
 /// POST /team-runs/{id}/cancel; a token that may only start runs cannot stop one.
 #[tokio::test]
@@ -325,6 +323,8 @@ async fn cancelling_a_queue_item_needs_the_cancel_permission() {
     );
 }
 
+/// #299: cancelling a queue item must stop its step execution, not only the run row,
+/// and the item cannot start a second run while that execution is still stopping.
 #[tokio::test]
 async fn cancelling_a_queue_item_stops_its_execution() {
     let Some(app) = test_app(true).await else {

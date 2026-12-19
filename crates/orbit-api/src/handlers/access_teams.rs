@@ -275,7 +275,8 @@ pub async fn add_member(
     let (_, access) = load_visible_team(&state, &auth, team_id).await?;
     require_team_manage(&access, team_id)?;
     state.require_feature(orbit_security::FEATURE_TEAMS)?;
-    // `load_visible_team` already checked the team; main also validates the target user.
+    // `load_visible_team` checked the team; the target must be a user of this
+    // organization.
     state.store.get_user(auth.org_id, body.user_id).await?;
     let member = state
         .store

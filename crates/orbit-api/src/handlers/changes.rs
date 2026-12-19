@@ -127,15 +127,8 @@ async fn visible_proposal(
     id: Uuid,
 ) -> Result<(ChangeProposal, String, i32), ApiError> {
     let proposal = state.store.get_change_proposal(auth.org_id, id).await?;
-    let (name, current) = proposal_resource(state, auth, &proposal, false)
-        .await
-        .map_err(|error| {
-            if error.status == StatusCode::FORBIDDEN {
-                ApiError::not_found("change proposal")
-            } else {
-                error
-            }
-        })?;
+    // A view check answers 404 for a resource the caller cannot see, never 403.
+    let (name, current) = proposal_resource(state, auth, &proposal, false).await?;
     Ok((proposal, name, current))
 }
 

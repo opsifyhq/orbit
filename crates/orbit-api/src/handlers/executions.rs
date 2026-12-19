@@ -476,7 +476,7 @@ pub async fn execute_agent(
 }
 
 /// Prefixes of idempotency keys the platform generates (team steps, scheduled triggers,
-/// continuous runtimes and reruns).
+/// continuous runtimes, reruns and work runs).
 const RESERVED_IDEMPOTENCY_PREFIXES: [&str; 5] =
     ["team:", "trigger:", "runtime:", "rerun:", "work:"];
 

@@ -394,8 +394,6 @@ fn intersect_harnesses(token: &WorkerAuth, requested: &[String]) -> Vec<String> 
     requested
 }
 
-/// Agent IDs a worker profile may claim. `all` stays dynamic (empty filter), so agents
-/// created after the profile are included automatically.
 /// The `glab` CLI host (`GITLAB_HOST`) for a GitLab connection's clone or API base, by
 /// the shared code host rules (`CodeHost::from_api_base`): `/api/v4` and the scheme's
 /// default port are dropped, the host is lower-cased, and a relative URL prefix is kept.
@@ -425,6 +423,8 @@ fn profile_serves_no_agent(profile: &WorkerProfile) -> bool {
     profile.agent_scope == "selected" && profile.agent_ids.is_empty()
 }
 
+/// Agent IDs a worker profile may claim. `all` stays dynamic (empty filter), so agents
+/// created after the profile are included automatically.
 fn profile_agent_ids(profile: &WorkerProfile) -> Vec<Uuid> {
     if profile.agent_scope == "selected" {
         profile.agent_ids.clone()
