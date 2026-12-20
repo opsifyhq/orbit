@@ -1,0 +1,161 @@
+# From the demo to a real run
+
+The quick start gives you a working ORBIT, but its worker uses the **mock harness**. The
+mock harness only simulates a run: it calls no model and writes a canned answer. This page
+takes you from that demo to a run that a real model does.
+
+You need four things, in this order:
+
+1. A [model provider](providers.md), so ORBIT or the harness knows where the model is.
+2. A [worker](worker-profiles.md) that runs a real [harness](harnesses.md): OpenCode, Pi
+   or Claude Code.
+3. An agent that names the model.
+4. A run that asks for that harness.
+
+Adding providers needs `providers:write`. Creating and launching worker setups needs
+`settings:write`. See [what each role can do](rbac.md#what-each-role-can-do).
+
+## 1. Add a model provider
+
+Open **Model providers** in the sidebar and choose **New provider**. The **Type** section
+offers three types. Pick by where the model is and who holds the key:
+
+| You have | Pick | What to fill in |
+|---|---|---|
+| An API key for a hosted service with an OpenAI-style API | **OpenAI-compatible** | Under **Fill in from**, choose OpenRouter, DeepSeek, Google Gemini or Azure OpenAI to fill the **Base URL**, or keep "Custom endpoint" and type it. Put the key in **Credential**. |
+| An Anthropic API key | **Anthropic** | The key in **Credential**. The base URL defaults to `https://api.anthropic.com/v1`. |
+| A model server you run yourself (vLLM, LiteLLM, a gateway, any `/v1` API) | **OpenAI-compatible** | The server's address in **Base URL**, for example `http://models.example.com:8000/v1`. **Credential** is optional. |
+| A harness that signs in by itself, for example an OpenCode Go subscription or Claude Code | **Harness-managed** | The **Harness** and the **Provider name in the harness**. Leave **Credential** empty: the harness normally signs in itself. |
+
+Then fill in **Models**: the **Model list** and the **Default model**. OpenAI-compatible
+and Anthropic providers need a default model. Choose **Create provider**.
+
+Two things to know about a model server you run yourself:
+
+- The address must be reachable from the ORBIT API (it runs the test) and from the worker
+  (the harness calls the model from there). Inside a container, `localhost` is the
+  container itself, not your machine.
+- ORBIT refuses loopback addresses unless an administrator allows the host. See
+  [An address is refused by the outbound policy](troubleshooting.md#an-address-is-refused-by-the-outbound-policy).
+
+## 2. Test the provider
+
+Choose **Test connection** in the provider form or on the provider's page.
+
+What the test does: it asks the endpoint for its model list (`/models`) with the stored
+credential. It tells you whether the endpoint answered and how its list differs from the
+one you saved.
+
+What the test does not do: it sends no prompt, so it does not prove that the model
+answers or that your key may use a particular model. Only a run proves that.
+
+The list then shows the provider as **Reachable** or **Test failed**, with the reason.
+A harness-managed provider cannot be tested: the harness signs in, so the list shows it
+as **Enabled**. If the key is refused, see
+[The model key is refused](troubleshooting.md#the-model-key-is-refused).
+
+## 3. Get a worker for a real harness
+
+A worker offers one or more harnesses. The quick-start worker offers only `mock`, so a
+run that asks for OpenCode, Pi or Claude Code stays Queued until another worker is
+online. Each harness needs its own way to reach the model:
+
+| Harness | With a provider ORBIT manages (OpenAI-compatible or Anthropic) | With its own sign-in (Harness-managed) |
+|---|---|---|
+| **OpenCode** | Nothing more. ORBIT hands the endpoint and the key to the harness for each run. | The file from `opencode auth export`, made on a machine where OpenCode is signed in. |
+| **Pi** | Nothing more. ORBIT hands the endpoint and the key to the harness for each run. | The Pi agent directory (`~/.pi/agent`) of a machine where Pi is signed in. |
+| **Claude Code** | Not possible. Claude Code cannot use a provider ORBIT manages. | A [worker variable set](worker-profiles.md#worker-variables) that sets `ANTHROPIC_API_KEY` (an Anthropic API key) or `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) from a stored secret. |
+
+The sign-in files contain secrets. Keep them out of Git, chat and logs.
+
+### On Kubernetes
+
+1. For OpenCode or Pi with its own sign-in, an operator first stores the sign-in as a
+   Kubernetes Secret. [Harness workers](../development/deployment.md#harness-workers-opencode-and-pi)
+   has the commands. The Secret name must match the installation's allowlist (by default
+   `orbit-opencode-auth*` and `orbit-pi-auth*`).
+2. Open **Workers** and choose **New worker setup**.
+3. In **Runtime**, give it a **Name**, pick the **Harness** and the **Target**
+   (Kubernetes). For a sign-in Secret, enter its name under **Harness auth secret**.
+   Leave that field blank when the agent uses a provider ORBIT manages.
+4. For Claude Code, attach the variable set with the key in the **Variables** section.
+5. Choose **Create setup**, then **Launch** on the setup's card. The worker appears under **Live
+   workers** when it reports in. A setup that shows **Disabled** cannot be launched: choose
+   **Enable setup** in its menu first.
+
+### On the local quick start
+
+The quick-start stack includes the launcher, so **Launch** works there too. Two things
+differ:
+
+- The local stack starts workers from images you build yourself, tagged `:dev`. The quick
+  start builds only the mock worker image (`orbit-worker:dev`). Build the image for your
+  harness first. For OpenCode, from the repository root:
+
+  ```bash
+  docker build --build-arg WORKER_BASE=orbit-worker:dev \
+    -f deploy/docker/worker-opencode.Dockerfile -t orbit-worker-opencode:dev .
+  ```
+
+  The Pi and Claude Code images are built from `deploy/docker/worker-pi.Dockerfile` and
+  `deploy/docker/worker-claude.Dockerfile`. See
+  [Run ORBIT locally](../development/local.md#fast-iteration-without-rebuilding-rust-images).
+- For a harness with its own sign-in, set `ORBIT_OPENCODE_AUTH_HOST_PATH` (the exported
+  file) or `ORBIT_PI_AGENT_HOST_DIR` (the Pi agent directory) in `.env` to the path on
+  your machine, then run `./scripts/start-local.py` again so the launcher is recreated
+  with the new setting.
+
+You can also skip the setup: when you start work and no matching worker is online, Start
+work creates a setup named `Auto: <harness>`, enables it and launches it. See
+[Choose where it runs](start-work.md#choose-where-it-runs).
+
+## 4. Set the model on the agent
+
+Open the agent, choose **Edit** and go to the **Model** section.
+
+1. Set **Who manages the model**: **ORBIT provider** for an OpenAI-compatible or Anthropic
+   provider, **The harness** for a harness-managed one. Picking a provider sets this for
+   you.
+2. Pick the **Provider**.
+3. Enter the **Model**. With an ORBIT provider the model is required. With the harness,
+   leave it empty to use the provider's default.
+4. Choose **Save changes**. This creates a new version of the agent.
+
+For Claude Code, choose **The harness**. ORBIT passes the **Model** to Claude Code as its
+`--model` option. These steps have not been tried on screen with Claude Code for this
+page.
+
+A demo agent works for this. You can also create your own under **Agents → New agent**;
+see [Agents](agents.md).
+
+## 5. Run it
+
+1. Choose **Start work** in the sidebar and pick the agent under **Who**.
+2. Describe the task under **What**.
+3. Under **Where**, set **Harness** to the harness of your worker. The page says whether
+   a matching worker is online.
+4. Choose **Start work** and follow the timeline.
+
+To avoid choosing the harness every time, someone with `settings:write` (an Owner) can set
+**Settings → General → Default harness**. A schedule needs that default, or a harness on the agent; see
+[A schedule never fires](troubleshooting.md#a-schedule-never-fires).
+
+If the run stays Queued, see [A run stays Queued](troubleshooting.md#a-run-stays-queued).
+
+## What has been verified, and what has not
+
+ORBIT marks a harness "available" only after tests against the real harness program. That
+is not the same as a run against every model service. This is what the handbook records:
+
+| Part | Status |
+|---|---|
+| OpenCode adapter | Tested against the OpenCode 2.3.0 program. One live run from a GitHub issue to a pull request used OpenCode 2.3.0 with a harness-managed model (`opencode-go/deepseek-v4.1-flash`); see [the recorded run](../development/github-smoke.md#recorded-run-12-december-2026). |
+| Pi adapter | Tested against the Pi 1.5.2 program. |
+| Claude Code adapter | Tested against Claude Code 2.1.337. One run with a real model on macOS arm64, signed in with the program's own login. The `ANTHROPIC_API_KEY` path ran only with a scripted stand-in for the model. |
+| Providers ORBIT manages, with OpenCode and Pi | Implemented and covered by automated tests. The handbook records no run against a named hosted service. Treat OpenRouter, DeepSeek, Google Gemini, Azure OpenAI and the Anthropic type as not verified against the live service. |
+| **Test connection** | Checks the model list only, as described above. |
+| Mock harness | Simulates. It never calls a model. |
+
+The tested versions and what each test covers are in the
+[harness adapter contract](../architecture/runtime-contract.md). Run one short task of
+your own before you rely on a combination that is not in this table.

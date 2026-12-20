@@ -35,7 +35,7 @@ tool policy, Agent Team, worker variable set) has `ownerUserId`, `ownerTeamId` a
 
 | Visibility | Who can see it |
 |---|---|
-| `private` | owner and org owner/admin |
+| `private` | owner, Managers of the owning team, and org owner/admin |
 | `team` | members of the owning team, plus org owner/admin |
 | `org` | all organization members |
 

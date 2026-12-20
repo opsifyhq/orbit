@@ -13,6 +13,15 @@
 
 </div>
 
+ORBIT lets you put AI agents to work on your own machines and stay in control of what
+they do. You describe an agent once. ORBIT then runs it when you ask or on a schedule,
+checks every action it takes against the limits you set, stops to ask a person before a
+change where you require that, and keeps a record of every run.
+
+The [quick start](#quick-start) gives you a working installation with one command. Its
+worker only simulates runs: no model is called. To have a real model do the work, follow
+[From the demo to a real run](docs/guide/first-real-run.md).
+
 Start with one labelled GitHub issue. Configure an OpenCode worker to run the
 failing test, prepare a fix and ask a reviewer before pushing a branch or
 opening a pull request. Read the [baseline report](https://github.com/opsifyhq/orbit/pull/640)
@@ -101,7 +110,8 @@ installed, run one command. The first build compiles the Rust services.
 The command creates missing local configuration, starts the private development
 stack, issues a mock-only worker token once and prints a link to a successful
 mock execution. Rerun it to check the installation again. No GitHub account or
-model key is needed. See [local setup and recovery](./docs/development/local.md).
+model key is needed, and you need no Rust, Node.js, pnpm or make: Docker builds the
+services. See [Run ORBIT locally](./docs/development/local.md).
 
 | | |
 |---|---|
@@ -109,11 +119,12 @@ model key is needed. See [local setup and recovery](./docs/development/local.md)
 | API | http://localhost:8080/api/v1 |
 | API reference | http://localhost:8080/docs |
 
-The stack seeds demo agents that use the mock harness, so nothing needs a model key.
-Choose **Start work** in the sidebar, pick a demo agent and watch the run's live
-timeline. For a real repository, add a GitHub connection scoped to one repository with read-only issue access. To run a real harness, continue with
-[workers and profiles](./docs/guide/worker-profiles.md) and
-[model providers](./docs/guide/providers.md).
+The stack seeds demo agents, and its worker offers only the mock harness. The mock harness
+simulates a run and calls no model, so nothing needs a model key. Choose **Start work** in
+the sidebar, pick a demo agent and watch the run's live timeline. For a real repository,
+add a GitHub connection scoped to one repository with read-only issue access. To have a
+real model do the work, continue with
+[From the demo to a real run](./docs/guide/first-real-run.md).
 
 This stack uses development authentication: anyone who can reach it is signed in as the
 owner. Keep it on your own machine. [Run ORBIT locally](./docs/development/local.md)
@@ -154,7 +165,8 @@ under **Documentation**.
 
 | If you want to | Read |
 |---|---|
-| Learn the concepts | [How ORBIT fits together](./docs/guide/README.md) |
+| Learn the concepts | [Concepts](./docs/guide/concepts.md), [how ORBIT fits together](./docs/guide/README.md), [words ORBIT uses](./docs/guide/glossary.md) |
+| Go from the demo to real work | [From the demo to a real run](./docs/guide/first-real-run.md), [from an issue to a pull request](./docs/guide/issue-to-change.md), [troubleshooting](./docs/guide/troubleshooting.md) |
 | Build agents, teams, skills and policies | [Agents](./docs/guide/agents.md), [agent teams](./docs/guide/agent-teams.md), [skills](./docs/guide/skills.md), [tool policies](./docs/guide/tool-policies.md) |
 | Run and supervise work | [Start work](./docs/guide/start-work.md), [executions](./docs/guide/executions.md), [approvals](./docs/guide/approvals.md), [connections](./docs/guide/connections.md) |
 | Install, configure and upgrade | [Deployment](./docs/development/deployment.md), [single sign-on](./docs/development/oidc.md), [roles and permissions](./docs/guide/rbac.md) |

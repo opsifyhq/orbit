@@ -41,7 +41,8 @@ Every capability has an effect, shown on the connection form:
 
 The effect, together with the agent's autonomy level and approval mode, decides whether a
 call is allowed, needs [approval](approvals.md) or is denied. A capability that is not
-allowed on the agent's binding is refused whatever the agent is told.
+allowed on the agent's binding is refused whatever the agent is told. See
+[A write is denied](troubleshooting.md#a-write-is-denied).
 
 ## Create a connection
 

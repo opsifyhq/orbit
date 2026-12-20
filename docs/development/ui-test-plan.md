@@ -87,7 +87,7 @@ Then:
 ### Models
 1. **Model providers**: same layout as Agents (search, type filter with counts, status
    column, row checkboxes with **Change access**, count).
-2. **Add provider** opens Provider Studio: type OpenAI-compatible, Connection name `Broken
+2. **New provider** opens Provider Studio: type OpenAI-compatible, Connection name `Broken
    Gateway`, base URL `https://example.invalid/v1`, credential `sk-test`. **Test
    connection** shows "Test failed" with the reason. Saving without a default model jumps
    to Models; set `test` and save.

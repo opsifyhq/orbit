@@ -90,7 +90,8 @@ already at its concurrent-run limit. After five consecutive failures to start a 
 disables the trigger. A schedule runs on the agent's own harness or the installation
 default harness, so set one under **Settings → General → Default harness**
 ([Settings](settings.md)) if the agent has none; Start work refuses to create the schedule
-otherwise.
+otherwise. If a schedule does not run, see
+[A schedule never fires](troubleshooting.md#a-schedule-never-fires).
 
 ## Choose where it runs
 
@@ -107,7 +108,8 @@ lists the worker setups for that harness, or offers **Create setup**. When you s
 the work and no matching worker is online, Start work reuses an enabled profile for that
 harness that covers the agent, or creates one named "Auto: <harness>", enables it and
 launches it. If it cannot start a worker, the run stays queued until one connects; see
-[Workers](worker-profiles.md#workers-page). For a schedule this section only explains that
+[Workers](worker-profiles.md#workers-page) and
+[A run stays Queued](troubleshooting.md#a-run-stays-queued). For a schedule this section only explains that
 runs go to any free worker. For an agent team only the harness choice is sent, not the
 placement.
 

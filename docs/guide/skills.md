@@ -1,9 +1,45 @@
 # Skills
 
+A skill is a reusable set of instructions, with optional files and scripts, that you give
+to agents. Write a procedure once, for example how to cut a release, and attach it to
+every agent that needs it. Open **Skills** in the Build group of the sidebar (`/skills`).
+Creating and changing skills needs `agents:write`.
+
+When a run starts, the worker copies the agent's skills into the run's workspace and tells
+the agent they are there.
+
+## Create a skill
+
+1. Open **Skills** and choose **New skill**. Skill Studio shows one section at a time.
+2. **Identity**: enter the **Name**, the **Slug** (the short name agents refer to) and a
+   description.
+3. **Instructions**: write the skill in Markdown. A preview shows how it reads.
+4. **Bundled files**: add files the instructions refer to. **Upload files** takes text
+   files only. A file under `scripts/` is a script the agent can run.
+5. **Required tools**: tick the command-line tools the skill runs, such as `kubectl`. A
+   run then waits for a worker that has them.
+6. Choose **Create skill**.
+
+To bring in an existing skill, choose **Import SKILL.md** on the Skills page.
+
+## Give a skill to an agent
+
+1. Open the agent and choose **Edit**.
+2. Go to **Connectors and skills** and choose the skill.
+3. Choose **Save changes**.
+
+An agent team can share skills with all its agents in the team's **Skills** section.
+[Start work](start-work.md) does not offer a skill choice.
+
+## Reference
+
+The rest of this page is reference: the shape of a skill, limits, the screens in detail
+and the API.
+
 A skill is a reusable `SKILL.md` package stored in the database and materialized into a
 worker workspace for an execution.
 
-## Shape
+### Shape
 
 - `slug` (unique per org), `name`, `description`, markdown `content`
 - `files`: path → text, including optional `scripts/*`. At most 50 files; each path is
@@ -12,7 +48,7 @@ worker workspace for an execution.
   compare and restore (see [Versions and change review](change-review.md)). Saving without
   changes creates no version.
 
-## Materialization
+### Materialization
 
 At execution start the worker copies the skills assigned to the agent, team or execution
 into the workspace, makes validated script files executable, and references them in the
@@ -23,7 +59,7 @@ A file counts as a script when its path starts with `scripts/` or contains `/scr
 Scripts must end in `.sh`, `.bash`, `.py`, `.js`, `.ts`, `.rb`, `.pl` or `.go`, be at most
 100 KB each, and total at most 1 MB per skill.
 
-## Required tools
+### Required tools
 
 A skill can name the command-line tools its instructions or scripts run (Skill Studio,
 **Required tools**; `requiredTools` in the API). A run that uses the skill waits for a
@@ -46,14 +82,14 @@ Only the skill's required tools field is enforced: the same key typed into a sto
 SKILL.md's frontmatter (Skill Studio's extra frontmatter, or `content` in the API) is
 kept as text but does not gate runs. Use the Required tools section instead.
 
-## Assignment
+### Assignment
 
 Attach skills to an agent (Agent Studio, "Connectors and skills"), an agent team or an
 execution request (`skills` in `POST /agents/{id}/executions`). [Start work](start-work.md)
 does not offer a skill choice. Worker setups do not assign or materialize skills. Skill content is trusted configuration; task input remains untrusted and is
 kept separate from instructions.
 
-## Screens
+### Screens
 
 - **Skills** lists skills with search and an "In use" / "Unused" filter, selection with
   bulk **Delete** and a bulk access change, **Import** and **New skill**. Skills cannot be
@@ -67,7 +103,7 @@ kept separate from instructions.
   into the SKILL.md frontmatter when you save. **Upload files** adds text files only. It
   asks before you leave with unsaved changes.
 
-## API
+### API
 
 `GET/POST /api/v1/skills`, `GET/PATCH/DELETE /api/v1/skills/{id}`,
 `POST /api/v1/skills/bulk/delete`. Creating and changing skills needs `agents:write`.

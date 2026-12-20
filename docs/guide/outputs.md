@@ -1,9 +1,47 @@
-# Notifications (webhooks, Slack, Mattermost, Telegram, S3, email)
+# Notifications
+
+A notification tells people when a run has ended. ORBIT sends a short message with the
+result to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook of your own. Open
+**Notifications** in the Connect group of the sidebar (`/outputs`). Creating, changing and
+testing notifications needs `settings:write`.
+
+A notification only reports. Nobody can approve or steer a run by answering it. The API
+calls a notification an output.
+
+## Create a notification
+
+1. Open **Notifications** and choose **New notification**. Notification Studio shows one
+   section at a time.
+2. **Destination**: pick Slack, Mattermost, Telegram, Webhook, S3 or Email (SMTP). Enter a
+   **Name** and the destination's credential: an incoming webhook URL, a bot token, S3
+   keys or an SMTP user name and password. The credential is write-only.
+3. **Trigger**: choose **Every agent**, several agents or **One agent team**, and which
+   results send a message: succeeded, failed, cancelled.
+4. **Message**: add an optional note. The section shows an example of the message.
+5. Choose **Create notification**.
+6. On the notification's page, choose **Send test** and check that the message arrives.
+
+A notification for every agent can only be created by an owner or admin who also has
+`settings:write`. In practice that is an Owner.
+
+## See whether it works
+
+The Notifications list shows each one as **On**, **Failing**, **Off** or **Cannot send**.
+A notification's page lists **Recent deliveries** with the result of each. Runs that end
+while a notification is off are not sent later.
+
+You can also start from an agent or agent team page: **Add notification** opens the studio
+with that agent or team chosen, and **Link existing** attaches one you already have.
+
+## Reference
+
+The rest of this page is reference: each destination in detail, the API and how delivery
+works.
 
 Notifications deliver an execution result after it reaches a terminal state. Manage them under
 **Notifications** in the sidebar (or via the API below).
 
-## UI
+### UI
 
 Agent and Agent Team detail pages show their linked notifications, an **Add notification** link that
 opens Notification Studio with that agent/team preselected, and **Link existing** to attach an
@@ -34,7 +72,7 @@ page has **Send test** (a test message, with the note), **Edit**, and **Turn off
 
 Creating, changing, deleting and testing notifications needs `settings:write`.
 
-## S3 object storage
+### S3 object storage
 
 An S3 notification uploads the rendered run text (the same summary plus template note) to
 Amazon S3 or RustFS. Configure the provider, bucket, optional key prefix, endpoint,
@@ -67,7 +105,7 @@ refused. `objects.list` returns 100 objects per page with `truncated` and a
 `nextContinuationToken`. `maxObjectBytes` caps reads and writes. `keyPrefix` still applies
 to every bucket.
 
-## Email (SMTP)
+### Email (SMTP)
 
 An email notification sends the rendered run text as a plain-text message. Configure the SMTP
 host, port, security mode (`starttls`, `tls` or `none`), from address, recipients, optional
@@ -110,7 +148,7 @@ server they were entered for: an update that changes the host, port or security 
 send `smtpCredential` again, or it is refused. Authentication is required; an anonymous IP relay is
 not supported by this first slice.
 
-## Telegram bot setup
+### Telegram bot setup
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token (only to ORBIT —
    never into chat, logs or a repository).
@@ -126,7 +164,7 @@ not supported by this first slice.
 This feature is **output-only**: ORBIT does not receive Telegram messages, approve runs over
 Telegram, or expose Telegram as an agent tool. No media, keyboards or inline buttons are sent.
 
-## Create via API
+### Create via API
 
 Slack / Mattermost / generic webhook:
 
@@ -209,7 +247,7 @@ many parts Telegram accepted; a retry after a failure on a later part resumes af
 counter instead of reposting the earlier parts. A crash between accepting a part and
 recording the counter can still repeat that one part, so delivery remains at-least-once.
 
-## Test
+### Test
 
 ```bash
 curl -X POST "$API/api/v1/outputs/$OUTPUT_ID/test" \
@@ -228,7 +266,7 @@ The Telegram host is fixed to `api.telegram.org`. An operator may set
 `ORBIT_TELEGRAM_API_BASE_URL` for a proxy, mock server or test harness; the override is
 still guarded on every send and is never tenant-configurable.
 
-## Delivery
+### Delivery
 
 Delivery is **at-least-once** and driven by a background outbox loop on every API replica.
 
@@ -258,7 +296,7 @@ Delivery is **at-least-once** and driven by a background outbox loop on every AP
 
 - List notifications: `GET /api/v1/outputs`; update/delete via `PATCH/DELETE /api/v1/outputs/{id}`.
 
-## Delivery history
+### Delivery history
 
 The notification page lists **Recent deliveries**: Delivered, Refused (`failed`), Gave up
 (`dead`), Retrying (with the next try), Queued, Sending or Skipped, with the run each one
@@ -290,12 +328,12 @@ by the background reaper; pending and in-flight deliveries are never removed. Se
 `ORBIT_OUTPUT_DELIVERY_RETENTION_DAYS` (Helm `platform.outputDeliveryRetentionDays`) to a
 different number of days, or `0` to keep delivery history forever.
 
-## Testing Telegram
+### Testing Telegram
 
 No real bot token or chat id is needed for the automated mock-server suite; it covers
 success, 401 auth failure, chat-not-found, long text splitting and the outbound guard.
 
-## Optional live E2E
+### Optional live E2E
 
 A live check is deliberately manual because it needs a real bot token and destination:
 

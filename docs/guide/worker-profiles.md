@@ -1,11 +1,54 @@
-# Worker setups
+# Workers and worker setups
+
+A worker is the process that does the work of an execution. A **worker setup** says what a
+worker runs and where: its harness, its image, where it starts and which agents it may take
+work from. You create a setup once and launch workers from it. Open **Workers** in the
+Infrastructure group of the sidebar (`/workers`). Creating, changing and launching setups
+needs `settings:write`.
+
+Without a worker online for the right harness, a run waits as Queued.
+
+## Create a setup and launch a worker
+
+1. Open **Workers** and choose **New worker setup**. The editor shows one section at a
+   time.
+2. **Runtime**: enter a **Name**, pick the **Harness** (for example OpenCode) and the
+   **Target** (where the worker runs, for example Docker or Kubernetes). Leave **Image** as it is
+   unless you built your own. For a harness that signs in by itself, enter the **Harness
+   auth secret**.
+3. **Agents**: let the worker take work from all agents, or select the agents.
+4. **Permissions**: turn on only what the worker needs, such as web search. The
+   switches here are off until you turn them on.
+5. **Variables**: attach a [variable set](#worker-variables) when the worker needs a key
+   or token in its environment.
+6. **Resources**: keep the defaults, or set CPU and memory.
+7. Choose **Create setup**.
+8. On the setup's card, choose **Launch**. The worker appears under **Live workers** when
+   it reports in. A disabled setup cannot be launched: choose **Enable setup** in its menu.
+
+Which sign-in each harness needs is in
+[From the demo to a real run](first-real-run.md#3-get-a-worker-for-a-real-harness).
+
+## Day-to-day
+
+- **Logs** and **Stop** are on each running worker in the setup's card.
+- **Relaunch** restarts the workers of a setup after you change it.
+- **Launch history** lists launches that have ended, with the error when one failed.
+- A setup must be disabled before you can delete it.
+
+If a run stays Queued, see [A run stays Queued](troubleshooting.md#a-run-stays-queued).
+
+## Reference
+
+The rest of this page is reference: the fields of a setup, worker variables, the Workers
+page in detail, tokens and the API.
 
 A worker setup (`workerProfile` in the API, which calls it a worker profile) is a
 launchable execution-plane worker: image, harness, placement,
 agents, sizing and auth. Platform workers are normally launched from a setup by the
 in-cluster launcher; the API mints a scoped token per launch and revokes it on stop.
 
-## Fields
+### Fields
 
 | Field | Purpose |
 |---|---|
@@ -29,7 +72,7 @@ Provider and model are chosen on the **agent or team**, not on the worker setup.
 setups may still contain a provider/model pair; it is ignored and migration `0070` clears
 those values. The harness auth secret remains a setup field.
 
-## Updating `env`
+### Updating `env`
 
 Send `env` as a map of name to value on create and update:
 
@@ -46,7 +89,7 @@ Values are stored unencrypted in the `worker_profiles.env` column (they are not 
 encrypted secret store); the API only keeps them from being read back. Prefer an env
 mapping to a secret or connection for real credentials.
 
-## Resources
+### Resources
 
 ```json
 {
@@ -63,7 +106,7 @@ cannot save, import or launch one, and its bootstrap output is refused. Another 
 such a limit in its Kubernetes manifest; its Docker and Compose snippets then set no CPU
 limit and say so in a note. **Worker CPU/memory belong here, not in the agent definition.**
 
-## Worker variables
+### Worker variables
 
 A variable set is a named set of environment variables for worker processes (the API calls
 it an env mapping). A value comes from a connection's credential, a stored secret, or a literal value. Literal
@@ -99,7 +142,7 @@ may be interrupted). API: `GET/POST /api/v1/env-mappings`,
 that an agent team or worker setup still attaches cannot be deleted (the API answers `409`
 with them in `details`, path `usedBy`); detach it first.
 
-## Workers page
+### Workers page
 
 **Workers** in the Infrastructure group has three parts:
 
@@ -161,7 +204,7 @@ history** below lists the launches that have ended.
 and the Secret names already bound to setups you can see (`inUse`). The editor uses it
 to suggest a harness auth secret and to say which names are allowed.
 
-## Launch lifecycle
+### Launch lifecycle
 
 - Long-lived setup → a Kubernetes **Deployment** (recreated after drains/evictions)
 - Single execution → a **Job** with TTL cleanup
@@ -184,13 +227,13 @@ The setup can also generate copy-paste Docker/Compose/Kubernetes bootstrap outpu
 scoped token. Generating bootstrap output (an explicit **Generate** button in the dialog)
 issues one new token for the setup; workers that are already running keep theirs.
 
-## Tokens
+### Tokens
 
 Worker tokens are separate from user API tokens (`orbit_wk_`), scoped and revocable. CLI
 deployments set `ORBIT_API_URL` + `ORBIT_WORKER_TOKEN`; workers never receive database,
 NATS or master-key credentials.
 
-## Team scoping
+### Team scoping
 
 A worker setup has an owning access team (`ownerTeamId`, default **Default**). Claim is
 restricted to queued executions whose agent is `org`-visible or owned by that team; a
@@ -203,7 +246,7 @@ If a run stays queued while its worker is online, check the agent's `visibility`
 `ownerTeamId` against the setup's owning team. Move the agent, change its visibility, add
 it to a `selected` setup, or remove the setup's owning team (if that is safe).
 
-## Extra command-line tools
+### Extra command-line tools
 
 The OpenCode and Pi images include `git`, `curl`, `gh`, `glab`, `jq`, `rg` and `nc`. A
 setup can add more from a small catalog of pinned, checksum-verified tools
@@ -239,7 +282,7 @@ list what it found where an agent could read it (a token variable, a netrc file,
 Git credentials, an SSH key, a `gh` or `glab` login), by name or path, never a value.
 See [Readiness](agent-teams.md#readiness).
 
-### Required tools
+#### Required tools
 
 Agents (`spec.requiredTools`) and skills (`requiredTools`) can name the tools they need,
 from the tools workers report: `git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `nc`,
@@ -268,7 +311,7 @@ from the tools workers report: `git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `n
 > rule per tool (`require_approval`, tool `bash`, the tool's suggested `commandRegex`).
 > It needs `settings:write`; without it the editor lists the patterns to pass on.
 
-## Native OpenCode tool permissions
+### Native OpenCode tool permissions
 
 OpenCode can enforce per-tool `allow | ask | deny` permissions. Set a JSON map on the
 worker setup (`nativeToolPermissions`):
