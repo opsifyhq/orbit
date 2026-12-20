@@ -154,7 +154,17 @@ pub async fn get(
     Path(agent_id): Path<Uuid>,
 ) -> Result<Json<AgentRuntime>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
-    let _ = managed_agent(&state, &auth, agent_id).await?;
+    // Reading needs sight of the agent, like its executions; changing the runtime needs
+    // manage access (`managed_agent`).
+    let agent = state.store.get_agent(auth.org_id, agent_id).await?;
+    crate::access::AccessScope::load(&state, &auth)
+        .await?
+        .require_view(
+            "agent",
+            agent.owner_user_id,
+            agent.owner_team_id,
+            &agent.visibility,
+        )?;
     let runtime = state
         .store
         .get_agent_runtime(auth.org_id, agent_id)

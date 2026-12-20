@@ -74,3 +74,5 @@
 - The OpenAPI document keeps a handler's own description of an error status (such as
   when a delete is refused with 409) instead of replacing it with the generic error
   response; the error envelope stays its body.
+- Reading an agent's continuous runtime needs sight of the agent, like its executions,
+  instead of manage access; starting, stopping and restarting it still need manage.

@@ -5802,6 +5802,44 @@ async fn runtime_instance_lease_is_granted_to_one_worker_and_shown() {
     assert_eq!(status, StatusCode::NO_CONTENT);
 }
 
+/// Reading an agent's runtime needs sight of the agent, like its executions; starting,
+/// stopping and restarting it need manage access.
+#[tokio::test]
+async fn an_agents_runtime_is_readable_by_whoever_sees_the_agent() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    // Other tests tick every running runtime; this one is stopped before the lock ends.
+    let _serial = RUNTIME_TICK_LOCK.lock().await;
+    let owner = owner_user(&app).await;
+    let agent_id = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let path = format!("/api/v1/agents/{agent_id}/runtime");
+    let (status, started) = send(&app.router, post(&path, json!({ "harness": "mock" }))).await;
+    assert_eq!(status, StatusCode::CREATED, "{started}");
+    let viewer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("runtime-viewer-{}@test.local", Uuid::now_v7()),
+            "Viewer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, viewer.id, "runtime-viewer").await;
+    let (status, body) = send(&app.router, auth_get(&path, &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["id"], started["id"]);
+    let (status, body) = send(
+        &app.router,
+        auth_post(&format!("{path}/stop"), &token, json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = send(&app.router, post(&format!("{path}/stop"), json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 /// #88: every runtime response says what the runtime is doing (`phase`), and Restart
 /// acts on a running runtime in place: its run is cancelled, the backoff is cleared
 /// without counting the failure again, the next run is due at once, and the worker
