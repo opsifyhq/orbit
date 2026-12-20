@@ -283,7 +283,7 @@ function GettingStarted({
     {
       icon: Bot,
       title: "Create an agent",
-      body: "Give it instructions, a harness and an autonomy level. It starts as a draft you can test.",
+      body: "Guided setup asks a few questions and drafts it for you, or set everything yourself. It starts as a draft you can test.",
       href: "/agents/new",
       cta: "New agent",
       allowed: canCreateAgent,

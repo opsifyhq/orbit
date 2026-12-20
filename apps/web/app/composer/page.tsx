@@ -19,7 +19,7 @@ export default function ComposerPage() {
     <div className="mx-auto max-w-4xl space-y-6">
       <PageHeader
         title="Guided setup"
-        description="Answer a few plain questions and get a reviewed draft for an Agent, Skill or Agent team. AI is optional; nothing is saved or activated automatically."
+        description="Answer a few plain questions and get a draft of an agent, a skill or an agent team to review. It works without a model provider. Nothing is saved until you choose Create."
       />
       <RoleGate permission="agents:write" action="use guided setup">
         <Card className="p-3 sm:p-5">

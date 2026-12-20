@@ -69,7 +69,9 @@ import {
   type Workflow,
 } from "@/lib/workflow";
 
-import { MODE_HINT, MODE_LABEL, StepNumber, modelLabel, type TeamMode } from "./team-parts";
+import { TEAM_MODE_WORDS, teamWorksOnCode } from "@/lib/team-code-work";
+
+import { StepNumber, modelLabel, type TeamMode } from "./team-parts";
 import { WorkflowEditor } from "./workflow/workflow-editor";
 
 type SectionId =
@@ -115,8 +117,8 @@ const SECTION_ALIASES: Record<string, SectionId> = {
 const sectionFromHash = (value: string): SectionId | null =>
   (SECTION_ORDER as string[]).includes(value) ? (value as SectionId) : (SECTION_ALIASES[value] ?? null);
 
-const GOAL_PLACEHOLDER =
-  "Pick up the next GitHub issue labelled agent-ready, implement it, test it and request review. Repeat until no ready issues remain.";
+const GOAL_EXAMPLE =
+  "Read this week's support requests, group them by cause and write a summary the team can act on.";
 
 /** Everything the form edits. Fields without a control (none, today) still round-trip. */
 interface Draft {
@@ -350,6 +352,10 @@ export function TeamForm({
   const [accessDirty, setAccessDirty] = useState(false);
   useUnsavedChanges({ draft, accessDirty });
   const accessRef = useRef<ResourceAccessHandle>(null);
+  // "Repository and work" is asked only of a team that works on code. Nothing is stored
+  // for the answer: a team with a repository, branch or work source saved is one.
+  const [codeWork, setCodeWork] = useState(() => teamWorksOnCode(draft));
+  const hasCodeSettings = teamWorksOnCode(draft);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }));
   const patchWorkSource = (patch: Partial<WorkSource>) =>
     setDraft((current) => ({ ...current, workSource: current.workSource ? { ...current.workSource, ...patch } : null }));
@@ -410,7 +416,7 @@ export function TeamForm({
   // Agents no longer carry a harness: the team's harness decides, then a primary agent's legacy one.
   const nativeHarness = draft.harness || primary?.harness || "opencode";
   if (draft.mode === "native" && primary && nativeHarness !== "opencode")
-    issues.push({ section: "agents", message: "Native subagents run on OpenCode. Choose OpenCode as the team's harness, or use a pipeline." });
+    issues.push({ section: "agents", message: "One lead with helpers (native subagents) runs on OpenCode only. Choose OpenCode as the team's harness, or let the agents work one after another." });
   if (draft.workSource?.enabled && !draft.workSource.connectionId)
     issues.push({ section: "repository", message: "Choose the connection the work source polls." });
   if (draft.workSource?.enabled && draft.workSource.provider === "gitlab" && draft.workSource.boardId != null)
@@ -455,13 +461,20 @@ export function TeamForm({
   // sentence, so it is not a step; one line by the save button says who can see the team.
   const access = useAccessControlAvailable();
   const accessNote = !access.loading && !access.available;
-  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available);
+  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available).filter(
+    (id) => id !== "repository" || codeWork,
+  );
   useEffect(() => {
     if (accessNote && active === "access-control") setActive(SECTION_ORDER[0]);
   }, [accessNote, active]);
   useEffect(() => {
+    if (!codeWork && active === "repository") setActive(SECTION_ORDER[0]);
+  }, [codeWork, active]);
+  useEffect(() => {
     const sync = () => {
       const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
+      // A link to the section, old or new, shows it whatever the answer was.
+      if (fromHash === "repository") setCodeWork(true);
       if (fromHash) setActive(fromHash);
     };
     sync();
@@ -475,6 +488,8 @@ export function TeamForm({
     node?.querySelector<HTMLElement>("input:not([type=hidden]), textarea, select")?.focus({ preventScroll: true });
   }, [focusRequest, active]);
   function go(id: SectionId) {
+    // A problem in the section, or anything else that leads there, brings the section back.
+    if (id === "repository") setCodeWork(true);
     setActive(id);
     setFocusRequest((count) => count + 1);
     window.history.replaceState(null, "", `#${id}`);
@@ -506,7 +521,7 @@ export function TeamForm({
         }
       : {
           value: filledSteps.length
-            ? `${MODE_LABEL[draft.mode]} · ${plural(filledSteps.length, "agent")}`
+            ? `${TEAM_MODE_WORDS[draft.mode].title} · ${plural(filledSteps.length, "agent")}`
             : "No agents chosen",
           missing: !filledSteps.length,
         },
@@ -602,36 +617,65 @@ export function TeamForm({
           <FormSection id="goal" active={active} go={go} description="What the team is called and what it works toward.">
             {sectionIssues("goal")}
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Name" htmlFor="team-name">
+              <Field label="Name" htmlFor="team-name" hint="For example: Support summary team">
                 <Input
                   id="team-name"
                   value={draft.name}
                   onChange={(event) => set("name", event.target.value)}
-                  placeholder="Coding team"
                 />
               </Field>
-              <Field label="Description" htmlFor="team-description" optional>
+              <Field label="Description" htmlFor="team-description" optional hint="A sentence on what this team is for.">
                 <Input
                   id="team-description"
                   value={draft.description}
                   onChange={(event) => set("description", event.target.value)}
-                  placeholder="What this team is for"
                 />
               </Field>
             </div>
             <Field
               label="Goal"
               htmlFor="team-goal"
-              hint="Given to the primary agent as the default task, and repeated to every later step along with the previous output. A run can replace it."
+              hint={`Given to the first agent as its task, and repeated to every later agent along with the result so far. A run can replace it. For example: ${GOAL_EXAMPLE}`}
             >
               <Textarea
                 id="team-goal"
                 className="min-h-32"
                 value={draft.instructions}
                 onChange={(event) => set("instructions", event.target.value)}
-                placeholder={GOAL_PLACEHOLDER}
               />
             </Field>
+            <div className="space-y-2">
+              <div>
+                <p className="text-sm font-medium" id="team-code-work">
+                  Does this team work on code?
+                </p>
+                <p className="text-[13px] text-muted-foreground">
+                  A team that works on code gets a repository to check out, and can pick up issues by itself.
+                </p>
+              </div>
+              <div role="radiogroup" aria-labelledby="team-code-work" className="choice-grid">
+                <ChoiceCard
+                  roving
+                  selected={!codeWork}
+                  onSelect={() => setCodeWork(false)}
+                  title="No"
+                  description="It works with the task and what its connections give it."
+                />
+                <ChoiceCard
+                  roving
+                  selected={codeWork}
+                  onSelect={() => setCodeWork(true)}
+                  title="Yes"
+                  description="Adds the section Repository and work."
+                />
+              </div>
+              {!codeWork && hasCodeSettings ? (
+                <Callout tone="warning" title="This team still has a repository or work source saved">
+                  Choosing No only hides the section. What is saved there stays in use. Choose Yes to see or
+                  remove it.
+                </Callout>
+              ) : null}
+            </div>
           </FormSection>
 
           <FormSection
@@ -651,8 +695,13 @@ export function TeamForm({
                   key={mode}
                   selected={draft.mode === mode}
                   onSelect={() => chooseMode(mode)}
-                  title={MODE_LABEL[mode]}
-                  description={MODE_HINT[mode]}
+                  title={TEAM_MODE_WORDS[mode].title}
+                  description={
+                    <>
+                      {TEAM_MODE_WORDS[mode].description}
+                      <span className="mt-1 block text-xs">Technical name: {TEAM_MODE_WORDS[mode].technical}</span>
+                    </>
+                  }
                 />
               ))}
             </div>
@@ -670,7 +719,7 @@ export function TeamForm({
 
             <div className="space-y-2" hidden={isWorkflow}>
               <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-medium">{draft.mode === "native" ? "Primary agent and subagents" : "Agents in order"}</p>
+                <p className="text-sm font-medium">{draft.mode === "native" ? "Lead agent first, then its helpers" : "Agents in order"}</p>
                 <Button
                   type="button"
                   size="sm"
@@ -781,7 +830,7 @@ export function TeamForm({
                     className="font-mono"
                     value={draft.model?.provider ?? ""}
                     onChange={(event) => set("model", { ...draft.model, provider: event.target.value })}
-                    placeholder="openai"
+                    placeholder="e.g. openai"
                   />
                 </Field>
                 <Field label="Team model" htmlFor="team-model-name" optional>
@@ -790,7 +839,7 @@ export function TeamForm({
                     className="font-mono"
                     value={draft.model?.model ?? ""}
                     onChange={(event) => set("model", { ...draft.model, model: event.target.value })}
-                    placeholder="gpt-5"
+                    placeholder="e.g. gpt-5"
                   />
                 </Field>
               </div>
@@ -807,14 +856,14 @@ export function TeamForm({
                           className="font-mono"
                           value={step.model?.provider ?? ""}
                           onChange={(event) => setStep(index, { model: { ...step.model, provider: event.target.value } })}
-                          placeholder="Provider"
+                          placeholder="e.g. openai"
                         />
                         <Input
                           aria-label={`Model for agent ${index + 1}`}
                           className="font-mono"
                           value={step.model?.model ?? ""}
                           onChange={(event) => setStep(index, { model: { ...step.model, model: event.target.value } })}
-                          placeholder="Model"
+                          placeholder="e.g. gpt-5"
                         />
                       </li>
                     ) : null,
@@ -838,7 +887,7 @@ export function TeamForm({
                   className="font-mono"
                   value={draft.repository}
                   onChange={(event) => set("repository", event.target.value)}
-                  placeholder="owner/repo"
+                  placeholder="e.g. owner/repo"
                 />
               </Field>
               <Field label="Base branch" htmlFor="team-branch" optional>
@@ -847,7 +896,7 @@ export function TeamForm({
                   className="font-mono"
                   value={draft.branch}
                   onChange={(event) => set("branch", event.target.value)}
-                  placeholder="main"
+                  placeholder="e.g. main"
                 />
               </Field>
             </div>
@@ -879,7 +928,7 @@ export function TeamForm({
                         draft.repositories.map((entry, i) => (i === index ? { ...entry, repository: event.target.value } : entry)),
                       )
                     }
-                    placeholder="owner/repo"
+                    placeholder="e.g. owner/repo"
                   />
                   <Input
                     aria-label={`Workspace path for repository ${index + 1}`}
@@ -891,7 +940,7 @@ export function TeamForm({
                         draft.repositories.map((entry, i) => (i === index ? { ...entry, path: event.target.value } : entry)),
                       )
                     }
-                    placeholder="Path, such as lib"
+                    placeholder="e.g. lib"
                   />
                   <label className="flex min-h-9 items-center gap-2 text-sm">
                     <Checkbox
@@ -1010,7 +1059,7 @@ export function TeamForm({
                         className="font-mono"
                         value={source.repository ?? ""}
                         onChange={(event) => patchWorkSource({ repository: event.target.value })}
-                        placeholder="owner/repo"
+                        placeholder="e.g. owner/repo"
                       />
                     </Field>
                   ) : (
@@ -1021,7 +1070,7 @@ export function TeamForm({
                           className="font-mono"
                           value={source.project ?? ""}
                           onChange={(event) => patchWorkSource({ project: event.target.value })}
-                          placeholder="group/project"
+                          placeholder="e.g. group/project"
                         />
                       </Field>
                       <Field label="Group" htmlFor="ws-group" optional hint="Use instead of a project.">
@@ -1030,7 +1079,7 @@ export function TeamForm({
                           className="font-mono"
                           value={source.groupId ?? ""}
                           onChange={(event) => patchWorkSource({ groupId: event.target.value })}
-                          placeholder="group"
+                          placeholder="e.g. group"
                         />
                       </Field>
                     </>
@@ -1049,7 +1098,7 @@ export function TeamForm({
                         patchWorkSource({ labels: parseLabels(event.target.value) });
                       }}
                       onBlur={() => setLabelsText(null)}
-                      placeholder="agent-ready"
+                      placeholder="e.g. agent-ready"
                     />
                   </Field>
                   <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
@@ -1160,7 +1209,7 @@ export function TeamForm({
                         ),
                       )
                     }
-                    placeholder="Review the open pull requests and report what needs attention."
+                    placeholder="e.g. Write this week's summary and say what needs attention."
                   />
                 </Field>
               </div>

@@ -9,6 +9,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { AgentForm } from "@/components/agents/agent-form";
+import { GuidedComposer } from "@/components/composer/guided-composer";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { confirmNavigation } from "@/lib/navigation-guard";
 import { PageHeader } from "@/components/ui/page-header";
 import { api } from "@/lib/api";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
@@ -17,6 +21,12 @@ import { errorMessage } from "@orbit/api-client";
 import type { AgentDefinition } from "@orbit/contracts";
 import { RoleGate } from "@/components/role-gate";
 
+/**
+ * New agent: Guided setup first, the full form (Agent Studio) as "Set everything myself".
+ * `?form=1` opens the form directly and `?composer=1` opens it with a guided draft.
+ */
+type View = "loading" | "guided" | "form";
+
 export default function NewAgentPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -24,6 +34,8 @@ export default function NewAgentPage() {
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
   const [returnToWork, setReturnToWork] = useState(false);
   const [prefill, setPrefill] = useState<AgentDefinition | undefined>();
+  // Not known until the query string is read: showing either screen first would flash.
+  const [view, setView] = useState<View>("loading");
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     setReturnToWork(params.get("returnTo") === "work");
@@ -32,8 +44,29 @@ export default function NewAgentPage() {
         const raw = window.sessionStorage.getItem("orbit:composer:agent");
         if (raw) setPrefill(JSON.parse(raw) as AgentDefinition);
       } catch { /* ignore malformed draft */ }
+      setView("form");
+    } else {
+      setView(params.get("form") === "1" ? "form" : "guided");
     }
   }, []);
+
+  /** Switch between the two ways without leaving the page; the address keeps the choice. */
+  function show(next: "guided" | "form", draft?: AgentDefinition) {
+    const params = new URLSearchParams(window.location.search);
+    params.delete("composer");
+    params.delete("form");
+    // A guided draft is kept in this tab's storage, so `composer=1` reopens it after a reload.
+    if (next === "form") params.set(draft ? "composer" : "form", "1");
+    setPrefill(draft);
+    const query = params.toString();
+    window.history.replaceState(null, "", `${window.location.pathname}${query ? `?${query}` : ""}`);
+    setView(next);
+  }
+
+  /** After a guided create: back to Start work when it came from there, else the agent's page. */
+  function openCreated(agentId: string) {
+    router.push(returnToWork ? `/work?createdAgent=${agentId}` : `/agents/${agentId}?created=1`);
+  }
 
   async function handleSubmit(definition: AgentDefinition, commitAccess: CommitAccess) {
     setSubmitting(true);
@@ -56,7 +89,7 @@ export default function NewAgentPage() {
       toast[outcome.tone](outcome.message);
       if (returnToWork && accessSaved) {
         router.push(`/work?createdAgent=${created.id}`);
-      } else if (outcome.href) router.push(outcome.href);
+      } else if (outcome.href) router.push(accessSaved ? `${outcome.href}?created=1` : outcome.href);
     } catch (error) {
       const details = validationDetails(error);
       setServerIssues(details);
@@ -66,12 +99,57 @@ export default function NewAgentPage() {
     }
   }
 
+  const back = returnToWork ? { href: "/work", label: "Start work" } : { href: "/agents", label: "Agents" };
+
+  if (view !== "form") {
+    return (
+      <div className="mx-auto max-w-4xl space-y-6">
+        <PageHeader
+          back={back}
+          title="New agent"
+          description="Guided setup asks a few plain questions and drafts the agent for you to review. It works without a model provider. Nothing is saved until you choose Create."
+          actions={
+            <Button type="button" variant="outline" onClick={() => show("form")}>
+              Set everything myself
+            </Button>
+          }
+        />
+        <RoleGate permission="agents:write" action="create agents">
+          {view === "guided" ? (
+            <Card className="p-3 sm:p-5">
+              <h2 className="mb-4 text-base font-semibold">Guided setup</h2>
+              <GuidedComposer
+                resources={["agent"]}
+                onCreated={openCreated}
+                onApply={(_, rendered) => show("form", rendered as unknown as AgentDefinition)}
+              />
+            </Card>
+          ) : null}
+        </RoleGate>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
-        back={returnToWork ? { href: "/work", label: "Start work" } : { href: "/agents", label: "Agents" }}
-        title="New agent"
-        description="Define who the agent is, what it does and how much it may do alone. Saving creates version 1."
+        back={back}
+        title="Agent Studio: new agent"
+        description="Set everything yourself, one section at a time. Saving creates version 1 as a draft you can test."
+        actions={
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              // The form asks before unsaved work is dropped, as it does for a link.
+              void confirmNavigation("/agents").then((ok) => {
+                if (ok) show("guided");
+              });
+            }}
+          >
+            Use Guided setup
+          </Button>
+        }
       />
       <RoleGate permission="agents:write" action="create agents">
         <AgentForm
@@ -81,6 +159,7 @@ export default function NewAgentPage() {
           submitLabel="Create agent"
           submitting={submitting}
           onSubmit={handleSubmit}
+          cancelHref={returnToWork ? "/work" : "/agents"}
         />
       </RoleGate>
     </div>

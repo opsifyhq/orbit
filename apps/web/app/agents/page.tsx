@@ -412,7 +412,7 @@ function Agents() {
         <EmptyState
           icon={<Bot />}
           title="No agents yet"
-          description="An agent needs instructions and a model to start. It is saved as a draft, so you can test it before activating it."
+          description="Guided setup asks a few plain questions and drafts an agent for you. It is saved as a draft, so you can test it before activating it."
           action={
             canWrite.allowed ? (
               <div className="flex flex-wrap justify-center gap-2">
