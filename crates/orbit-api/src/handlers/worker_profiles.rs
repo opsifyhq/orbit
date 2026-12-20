@@ -689,6 +689,36 @@ pub async fn auth_secrets(
     }))
 }
 
+/// Env names the launcher would refuse at start (`valid_env_name` in the launcher: a
+/// letter or `_`, then letters, digits or `_`), refused when a value is saved for one.
+/// A name stored before this rule and kept with `null` stays, so the profile remains
+/// editable. Empty names are left to [`merge_profile_env`].
+fn validate_env_names(requested: &serde_json::Value) -> Result<(), ApiError> {
+    let Some(requested) = requested.as_object() else {
+        return Ok(());
+    };
+    let valid = |name: &str| {
+        let mut chars = name.chars();
+        matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let issues: Vec<ValidationIssue> = requested
+        .iter()
+        .filter(|(name, value)| value.is_string() && !name.trim().is_empty() && !valid(name))
+        .map(|(name, _)| {
+            ValidationIssue::new(
+                format!("env.{name}"),
+                "must start with a letter or _ and contain only letters, digits and _",
+            )
+        })
+        .collect();
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::validation(issues))
+    }
+}
+
 /// What creating and updating a profile store from a request after the same checks:
 /// target, execution driver, name, agents the caller can see, and the resolved image,
 /// agent scope and resources.
@@ -771,6 +801,7 @@ pub async fn create_profile(
     validate_auth_secret_name(body.auth_secret_name.as_deref())?;
     validate_inline_env_mappings(&body.env_mappings)?;
     let tools = validate_profile_tools(&body.tools)?;
+    validate_env_names(&body.env)?;
     let env = merge_profile_env(None, &body.env)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     require_tool_grant(&access, &[], &tools)?;
@@ -937,6 +968,7 @@ pub async fn update_profile(
         body.auth_secret_name.as_deref(),
     )
     .await?;
+    validate_env_names(&body.env)?;
     let env = merge_profile_env(Some(&existing.env), &body.env)?;
     crate::handlers::env_mappings::validate_profile_mapping_ids(
         &state,

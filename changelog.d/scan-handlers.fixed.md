@@ -84,3 +84,6 @@
   PATCH.
 - Deleting a skill, tool policy, worker profile or access team records its name in the
   audit log.
+- A worker profile env name the launcher would refuse (it must start with a letter or
+  `_` and contain only letters, digits and `_`) is refused with 422 when the profile is
+  saved, instead of failing every launch.

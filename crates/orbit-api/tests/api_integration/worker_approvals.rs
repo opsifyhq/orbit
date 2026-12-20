@@ -4895,6 +4895,70 @@ async fn worker_env_refuses_a_disabled_profile() {
     assert!(!body.to_string().contains("disabled-profile-value"));
 }
 
+/// A worker profile's env names follow the launcher's rule (a letter or `_`, then
+/// letters, digits or `_`), so a name the launcher would refuse at start is refused when
+/// the profile is saved.
+#[tokio::test]
+async fn worker_profile_env_names_follow_the_launchers_rule() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    for name in ["1START", "has-dash", "has space", "dot.name"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/worker-profiles",
+                profile_body(&format!("env-{}", Uuid::now_v7()), json!({ name: "x" })),
+            ),
+        )
+        .await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        );
+        assert_eq!(
+            body["error"]["details"][0]["path"],
+            format!("env.{name}"),
+            "{body}"
+        );
+    }
+    let (status, created) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            profile_body(
+                &format!("env-ok-{}", Uuid::now_v7()),
+                json!({ "_PRIVATE": "a", "Mixed_Case9": "b" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!(
+                "/api/v1/worker-profiles/{}",
+                created["id"].as_str().unwrap()
+            ),
+            json!({ "env": { "_PRIVATE": null, "bad-name": "c" } }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(
+        body["error"]["details"][0]["path"], "env.bad-name",
+        "{body}"
+    );
+}
+
 /// `agentScope: selected` is an allowlist: with no agent on it the profile serves no
 /// agent. Saving one is refused, and a row stored before that claims nothing (it used
 /// to serve every agent).
