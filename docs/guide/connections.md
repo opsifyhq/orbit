@@ -21,10 +21,9 @@ prompt. Open **Connections** in the Connect group of the sidebar (`/connections`
 | Telegram | Listed with `messages.list` and `messages.send`, but the worker has no implementation for it yet, so an agent cannot use it |
 | Generic webhook | Listed with `request.send`, but the worker has no implementation for it yet. A connection can be created and tested, not used by an agent |
 
-Telegram, the generic webhook and the mock connector are not offered with the others. On
-the Connections page they sit under **Not for agents yet**; in Connection Studio a link
-under the services shows them. The mock connector is listed there because it is for the
-demo and for tests only, although the demo agent does use it. You can still create a connection for Telegram or the
+Telegram and the generic webhook are not offered with the others. On the Connections page
+they sit under **Not for agents yet**; in Connection Studio a link under the services
+shows them, together with the mock connector, which is for the demo and for tests. You can still create a connection for Telegram or the
 generic webhook and pass its credential to a run
 through a [worker variable set](worker-profiles.md#worker-variables).
 
