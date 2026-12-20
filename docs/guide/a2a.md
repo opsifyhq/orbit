@@ -34,13 +34,14 @@ Unpublished resources return `404`; the card and JSON-RPC endpoint are both acce
 API:
 
 ```bash
-curl -X POST "$ORBIT/a2a/agents/$AGENT/a2a" \
+curl -X POST "$ORBIT/api/v1/agents/$AGENT/a2a" \
   -H "Authorization: Bearer $ORBIT_TOKEN" \
   -H 'content-type: application/json' \
   -d '{"enabled":true}'
 ```
 
-and the same for `/api/v1/agent-teams/<team-id>/a2a` with `settings:write` plus manage access.
+Publishing an agent needs `agents:write` plus manage access. The same call to
+`/api/v1/agent-teams/<team-id>/a2a` needs `settings:write` plus manage access.
 
 ## LiteLLM
 

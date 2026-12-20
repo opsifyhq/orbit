@@ -427,9 +427,6 @@ Other things found while reading:
 - Harness processes start with a cleared environment. Proxy variables and vendor switches
   reach them only through worker profile environment mappings (N6).
 - The bundled PostgreSQL takes its password as a plain chart value (I8).
-- `docs/development/deployment.md` speaks of six images where the scripts build eight,
-  and says the chart creates namespaced resources only, while the launcher admission
-  policies are cluster-scoped.
 
 ## Decisions still open
 

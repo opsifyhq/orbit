@@ -51,13 +51,13 @@ Every table is scoped by `org_id` unless it is global infrastructure.
 | `skills` | reusable SKILL.md packages |
 | `worker_profiles`, `worker_tokens`, `worker_launches`, `worker_heartbeats` | execution-plane configuration, credentials, launches, liveness |
 | `env_mappings`, `worker_profile_env_mappings` | connection or secret to environment-variable mappings and their use by profiles |
-| `outputs`, `output_deliveries` | result destinations (webhook, Slack, Mattermost, Telegram) and their delivery attempts |
+| `outputs`, `output_deliveries` | result destinations (webhook, Slack, Mattermost, Telegram, S3, SMTP) and their delivery attempts |
 | `custom_roles` | organization-defined permission sets stored by name in `users.role` |
 | `access_teams`, `team_members` | access teams (ownership and visibility groups), not Agent Teams |
 | `api_tokens`, `audit_logs`, `platform_settings` | user tokens, audit trail, platform configuration |
 
-Shareable resources (agents, skills, connections, providers, worker profiles, triggers
-and tool policies) also carry `owner_user_id`, `owner_team_id` and
+Shareable resources (agents, skills, connections, providers, worker profiles, triggers,
+tool policies, Agent Teams and environment mappings) also carry `owner_user_id`, `owner_team_id` and
 `visibility` (`private | team | org`, default `org`). See
 [ADR 0011](../decisions/0011-multi-team-access-model.md).
 
@@ -68,7 +68,8 @@ Migrations live in `crates/orbit-store/migrations` and are append-only.
 ### Organization
 Tenant boundary. `mode = personal | enterprise`. A personal organization is created
 automatically for each user in self-hosted deployments. All queries are scoped by
-`org_id`; enterprise RBAC builds on `users.role` and `policies`.
+`org_id`; enterprise RBAC builds on `users.role` (a built-in or custom role) and access
+teams. The legacy `policies` table plays no part in it.
 
 ### User
 `role` is one of the built-in roles `owner`, `admin`, `operator`, `viewer`, or the name
@@ -186,8 +187,7 @@ the control plane never probes harness internals directly.
 
 ### Provider
 Model provider configuration **separate from harnesses**. `kind ∈
-{openai_compatible, anthropic, harness_managed}` (the database constraint currently
-rejects `anthropic`, see the provider contract page). Secrets are `secret_ref` handles resolved by the
+{openai_compatible, anthropic, harness_managed}`. Secrets are `secret_ref` handles resolved by the
 backend `SecretStore`; API responses redact them (`has_credential: true`).
 
 ### Connector / Connection / Capability / Policy
@@ -325,9 +325,10 @@ Runs receive a relevance-ranked, entry- and byte-bounded selection.
   ownership and visibility. It is separate from an Agent Team.
 - **EnvMapping**: maps a connection or secret to an environment variable for worker
   profiles and Agent Teams; see the execution plane page.
-- **Output**: a result destination with an encrypted credential in `secret_ref` (a webhook
-  URL for Slack/Mattermost/generic webhooks, a bot token for Telegram), with per-execution
-  or per-team-run deliveries.
+- **Output**: a result destination (Slack, Mattermost, generic webhook, Telegram, S3 or
+  SMTP) with an encrypted credential in `secret_ref` (a webhook URL for Slack/Mattermost/
+  generic webhooks, a bot token for Telegram, S3 access keys, an SMTP username and
+  password), with per-execution or per-team-run deliveries.
 
 ## Invariants
 

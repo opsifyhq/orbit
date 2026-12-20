@@ -182,9 +182,6 @@ spec:
   imageTag: ""
   agentScope: selected
   agents: [Docs agent]            # agent names
-  skills: [release-notes]
-  provider: Gateway
-  model: qwen
   envMappings: [shared-github]    # names of reusable environment mappings
   env:
     GITHUB_TOKEN: <set-on-import> # names only; values never leave
@@ -199,7 +196,8 @@ spec:
 
 Environment variables are imported **empty**: set their values afterwards. Updating an
 existing profile keeps the values it already has for variables that are still listed, and
-keeps its auth secret.
+keeps its auth secret. Worker profiles have no skills, provider or model; a `skills`,
+`provider` or `model` key in an older export is ignored.
 
 ### Agent team
 

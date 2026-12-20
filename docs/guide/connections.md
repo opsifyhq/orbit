@@ -14,7 +14,7 @@ prompt. Open **Connections** in the Connect group of the sidebar (`/connections`
 | GitHub | Works through ORBIT's tool broker: issues, pull requests, checks, checkout, commit and push |
 | GitLab | Works through the tool broker: projects, group issues and boards, issues, merge requests, pipelines, checkout, commit and push |
 | Kubernetes | Works through the tool broker; read tools plus restart/delete recovery actions; see [Kubernetes connector](kubernetes-connector.md) |
-| Exchange on-premises | EWS read tools for searching, reading and downloading attachments from an allowed mailbox; see [Exchange connector](exchange-connector.md) |
+| Exchange on-premises | EWS tools through the broker: search, read and download attachments from an allowed mailbox, mark read and move, and send, reply and forward; see [Exchange connector](exchange-connector.md) |
 | S3 / object storage | Amazon S3 or RustFS; object list/get/put/delete/copy through the broker, with bucket/prefix/size allowlists (`allowedBuckets: ["*"]` permits every bucket the credential can reach) |
 | X | `posts.search` hydrates recent posts as untrusted context before a run; `posts.create` publishes posts and replies through the tool broker with a user-context token. See [X connector](x-connector.md) |
 | Mock | A stand-in for development and tests that talks to nothing |
@@ -82,6 +82,9 @@ profile still uses cannot be removed: the page names them (the API answers `409`
 - GitHub and GitLab: a request to `<baseUrl>/user`.
 - Generic webhook: a `HEAD` request to the URL.
 - Kubernetes: lists the namespaces the credential can see.
+- Exchange: a one-item search of the mailbox's inbox over EWS.
+- S3: lists the buckets the credential can see; if that is refused, lists the objects in
+  the default bucket or the first named allowed bucket.
 - Mock: always passes.
 - Any other connector: "ORBIT cannot test <connector> connections yet". The credential is
   checked the first time an agent uses it, and the status does not change.

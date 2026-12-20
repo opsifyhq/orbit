@@ -14,8 +14,9 @@ pub trait EventBus: Send + Sync {
 ```
 
 Drivers: `memory` (tokio broadcast, development and tests) and `nats` (JetStream,
-durable stream `ORBIT`). Selected with `ORBIT_EVENTS_DRIVER`; the API and worker must
-agree.
+durable stream `ORBIT`). Selected with `ORBIT_EVENTS_DRIVER` (default `memory`, which the
+API refuses when `ORBIT_ENV=production`). Only the API uses the bus; workers talk to the
+API and need no driver setting.
 
 `publish` on the NATS driver returns `EventBusError::Unavailable` when the message cannot be
 handed to the client within 3 s (`DEFAULT_PUBLISH_ACK_TIMEOUT`). The JetStream
@@ -145,6 +146,9 @@ database or the event bus directly.
   enqueues deduplicated `team_queue_items`.
 - **Agent runtimes** (every 5s) start the next run of each continuous runtime when its
   interval has passed; see [domain model](domain-model.md).
+- **Work** (every 5s) follows, recovers and starts work from the ledger (ADR 0026).
+- **Self-learning** (every 30s) analyzes finished executions when self-learning is
+  enabled; see [self-learning](../guide/self-learning.md).
 - **Outputs** (every 5s) deliver the results of finished executions to their outputs.
 - **Execution reaper** (every 15s): see above.
 - **Worker termination** (every 15s) refreshes live worker launches through the launcher

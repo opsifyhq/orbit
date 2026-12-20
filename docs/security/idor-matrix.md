@@ -9,7 +9,7 @@ Enforced by `crates/orbit-api/src/access.rs` (`AccessScope`). Invisible resource
 | Agent versions (`/agents/{id}/versions`, `/versions/compare`) | — | parent visibility (404) | restore: `agents:write` + manage, and the review policy (403 `review_required`) | — |
 | Agent memory (`/agents/{id}/memory`, `/memory/{memoryId}`) | via agent visibility | via agent visibility (404) | add/edit/delete/clear: `agents:write` + manage the agent | worker endpoints are bound to the claimed execution and its agent |
 | Skill versions (`/skills/{id}/versions`, `/versions/{v}`, `/versions/compare`) | — | parent visibility (404) | restore: `agents:write` + manage, and the review policy | — |
-| Change proposals (`/change-proposals`, `/agents/{id}/proposals`, `/skills/{id}/proposals`) | view of the agent or skill, filtered in SQL | same (404) | propose: `agents:write` + manage; approve/reject: `approvals:decide` + `agents:write` + manage, no API token while review is on, not the author when a different reviewer is required; withdraw: the author only | approval is refused (409) once the resource moved past the proposal's base version |
+| Change proposals (`/change-proposals`, `/agents/{id}/proposals`, `/skills/{id}/proposals`) | view of the agent or skill, filtered in SQL | same (404) | propose: `agents:write` + **use** of the agent or skill; approve/reject: `approvals:decide` + `agents:write` + manage, no API token while review is on, not the author when a different reviewer is required; withdraw: the author only | approval is refused (409) once the resource moved past the proposal's base version |
 | Agent export / agent executions list | — | parent visibility (404) | — | — |
 | Agent runtime / activate / pause | — | manage (404 if invisible) | manage | — |
 | Skills | yes | yes | yes | the run principal needs **use** of every skill the agent, team or run names; a skill that agents or teams reference cannot be deleted |
@@ -25,15 +25,15 @@ Enforced by `crates/orbit-api/src/access.rs` (`AccessScope`). Invisible resource
 | Team runs (`/team-runs`, `/agent-teams/{id}/runs`) | via agent team | via agent team | — | follow their agent team |
 | Team run step decisions (`/team-runs/{id}/steps/{stepId}/outcome`, `/retry`) | — | — | `executions:create` and **use** of the run's team (404 when the run is invisible) | the step must belong to the run in the path (404 otherwise); only a step that needs attention on a live run (409 otherwise) |
 | Environment mappings (`/env-mappings`) | yes | view | manage (`settings:write`) | **use** required to attach one to a worker profile; mappings a team run names are checked again for the run principal when the worker fetches its context |
-| Outputs (`/outputs`) | visibility of the target agent or team | same (404 when the target is invisible) | manage the target agent or team; an output with no target (organization-wide) is owner/admin only | — |
+| Outputs (`/outputs`) | visibility of the target agent or team | same (404 when the target is invisible) | `settings:write` + manage the target agent or team; an output with no target (organization-wide) needs `settings:write` and the owner/admin role, so in practice an Owner | — |
 | Triggers | yes | yes | yes | create needs **use** on the target agent and its spec references; fire re-checks the owner |
 | Tool policies | yes | yes | yes | — |
 | Executions | via agent | via agent | cancel via agent | events/SSE via agent; an idempotent replay only returns an execution of the target agent (409 otherwise), and keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved |
-| Responsibility work | via responsibility (owner, or organization owner/admin; 404 otherwise) | via responsibility; work of another responsibility is 404 | cancel, reconcile and reopen need `triggers:write` and manage access to the responsibility | cancelling passes to the run; reconcile is refused while the last run has not ended |
+| Responsibility work | via responsibility (owner, or organization owner/admin; 404 otherwise; with team isolation off, everyone who may read agents) | via responsibility; work of another responsibility is 404 | cancel, reconcile and reopen need `triggers:write` and manage access to the responsibility | cancelling passes to the run; reconcile is refused while the last run has not ended |
 | Work (`/api/v1/work`) | all for organization owner/admin or without team isolation; otherwise only work the caller answers for. The record of a team queue item (#739) also needs view of the item's team, and who answers for it is that team's owner | same rule; hidden work is 404 | asking needs `triggers:write`, is done as yourself, and the same key with another request is 409; cancel, reconcile and reopen need `triggers:write` and are for who answers for the work or an organization owner/admin; refused (409) for the record of a team queue item, which is steered in its queue; once the item is gone, reconcile is accepted from the same people | the requester's use of the agent and connections is checked when asking and when an attempt starts |
 | Approvals | via execution → agent | — | decision inherits execution | — |
 | Dashboard summary | agent/execution/approval/connection/trigger counts, recent executions and usage filtered in SQL (`ResourceAccess`, joined via agent) | — | — | pending approvals via execution → agent; pending changes via agent or skill visibility |
-| Access teams | member list | member | lead/owner/admin | — |
+| Access teams | member list | member | create: `settings:write`; rename and delete: `settings:write` + lead/owner/admin; members: `members:read` + lead/owner/admin | — |
 | Team memberships (`GET /api/v1/team-memberships`) | `members:read`; owners/admins get every membership in the org, others only rows of teams they belong to | — | — | — |
 | Team access overview (`GET /api/v1/teams/{team_id}/resources`) | caller must be a member/viewer of that team or org owner/admin; rows filtered by the same `AccessScope` predicate as resource lists, then restricted to resources owned by that team or with no owning team and `org` visibility | `404` for non-members and other orgs | membership changes remain lead/owner/admin; the overview only reports the caller's effective level | `view`/`use`/`manage` derived from `can_view`/`can_use`/`can_manage` |
 | Agent Team queue | team **view** | team **view** | team **use** (enqueue/run/retry/requeue/cancel) | — |
@@ -62,8 +62,8 @@ The team overview deliberately excludes outputs: output rows have no `owner_team
 `visibility` column and are not in `SHAREABLE_RESOURCES`, so they are delivery records rather
 than resources that can be owned by or shared with an access team. The web UI says so instead
 of inventing access data. Team membership reads now require the same team visibility check as
-the overview; writes require team lead or org owner/admin via `AccessScope`, not just a global
-settings permission.
+the overview; writes require `members:read` plus team lead or org owner/admin via
+`AccessScope`. `settings:write` is neither needed nor enough for them.
 
 ## Approvals and secret references (#144)
 

@@ -190,7 +190,7 @@ query string (path `path` or `query`) is a 422.
 | `GET/POST /api/v1/connections`, `PATCH/DELETE /api/v1/connections/{id}` | connections |
 | `GET /api/v1/connections/usage` | what uses each visible connection (agents, agent teams, environment mappings, worker profiles); others are counted in `hidden` |
 | `POST /api/v1/connections/{id}/test` | check a connection; `supported: false` when the connector has no probe |
-| `GET/POST /api/v1/outputs`, `PATCH/DELETE /api/v1/outputs/{id}`, `POST …/test`, `GET …/deliveries` | outputs (webhook, Slack, Mattermost, Telegram) |
+| `GET/POST /api/v1/outputs`, `PATCH/DELETE /api/v1/outputs/{id}`, `POST …/test`, `GET …/deliveries` | outputs (webhook, Slack, Mattermost, Telegram, S3, SMTP) |
 | `GET/POST /api/v1/env-mappings`, `PATCH/DELETE /api/v1/env-mappings/{id}` | environment mappings |
 | **Infrastructure** | |
 | `GET /api/v1/workers` | live worker heartbeats |
@@ -199,7 +199,7 @@ query string (path `path` or `query`) is a 422.
 | `POST /api/v1/worker-profiles/{id}/{enable,disable,token,launch}` | profile lifecycle |
 | `POST /api/v1/worker-profiles/{id}/bootstrap` | generated Docker, Compose or Kubernetes manifests; issues one additional worker token for the profile and leaves existing tokens alone |
 | `GET /api/v1/worker-profiles/{id}/env-mappings` | environment mappings attached to a profile |
-| `GET /api/v1/worker-launches`, `GET/DELETE /api/v1/worker-launches/{id}` | launcher-managed workers (`archived`) |
+| `GET /api/v1/worker-launches`, `GET/DELETE /api/v1/worker-launches/{id}` | launcher-managed workers (`includeInactive`) |
 | `POST /api/v1/worker-launches/{id}/{stop,archive,unarchive}`, `GET …/logs` | stop, archive or restore a launch, read its logs |
 | `GET /api/v1/worker-profiles/auth-secrets` | allowed harness auth Secret names (`patterns`) and the ones already bound (`inUse`) |
 | `GET/POST /api/v1/worker-tokens`, `DELETE /api/v1/worker-tokens/{id}` | list / issue / revoke scoped worker tokens |

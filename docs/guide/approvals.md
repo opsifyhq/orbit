@@ -215,7 +215,8 @@ By default the person who started a run can approve its requests. Turn on the fo
 setting to stop that: with `approvalsRequireDifferentApprover` on, the user who requested
 an execution cannot approve or reject the approvals it raises (403 "approvals require a
 different approver"). The setting is off by default, and the web app has no control for it
-yet. Set it through the API with the `settings:write` permission:
+yet. Set it through the API as an Owner, or with a role that has every permission
+(`settings:write` alone gets 403):
 
 ```bash
 curl -X PUT "$API/api/v1/settings/approvals" \
@@ -232,8 +233,10 @@ at level 3 or 4; it never raises the level. See [Agent teams](agent-teams.md#aut
 ## API
 
 - `GET /api/v1/approvals`: query `status` (`pending`, `approved`, `rejected`, `expired`,
-  or `decided` for every status but `pending`, newest decision first), `executionId` and
-  `limit` (50 by default, at most 200).
+  or `decided` for every status but `pending`, newest decision first), `executionId`,
+  `limit` (100 by default, 1 to 500) and `cursor` (the previous page's `nextCursor`). The
+  response is a page (`items`, `nextCursor`, `total`) over the newest 500 matching
+  requests.
 - `POST /api/v1/approvals/{id}/approve` and `.../reject` accept `{"comment": "...", "note": "..."}`.
   For a GitHub change approval `comment` must be the confirmation `reviewed <SHA>`; `note`
   (at most 2000 characters) is the reviewer's own text and is returned as `reviewNote`.

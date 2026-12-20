@@ -1,6 +1,7 @@
 # Harnesses
 
-A harness is the agent runtime a worker starts for a run (OpenCode, Pi, the mock harness).
+A harness is the agent runtime a worker starts for a run (OpenCode, Pi, Claude Code, the mock
+harness).
 ORBIT does not run agents itself: a harness adapter on a worker does. **Harnesses** in the
 Infrastructure group of the sidebar (`/harnesses`) shows the registered adapters and which
 workers offer them. The page is read-only; adapters are built into ORBIT, not added here.
@@ -41,7 +42,7 @@ start workers for a harness ([Workers and profiles](worker-profiles.md)).
 The harness is chosen per run, not stored as the agent's identity. See
 [Agents](agents.md#harness-and-placement) for the order: the harness sent with the run,
 then a trigger's or an older agent version's harness, then the installation default from
-**Settings → Policies → Default harness**.
+**Settings → General → Default harness**.
 
 ## API
 

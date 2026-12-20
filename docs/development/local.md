@@ -219,23 +219,29 @@ given. The default is `/usr/local/bin/orbit-worker`.
 # infrastructure only
 docker compose -f deploy/compose/compose.dev.yaml up -d
 cp .env.example .env
+export ORBIT_DATABASE_URL=postgres://orbit:orbit@localhost:5432/orbit
+export ORBIT_NATS_URL=nats://localhost:4222
 
 cargo run -p orbit-api-server   # terminal 1
-cargo run -p orbit-worker       # terminal 2
+cargo run -p orbit-worker       # terminal 2 (needs ORBIT_WORKER_TOKEN)
 pnpm install && pnpm --filter @orbit/web dev   # terminal 3
 ```
 
+The worker refuses to start without `ORBIT_WORKER_TOKEN`; issue one as in
+[Fast iteration](#fast-iteration-without-rebuilding-rust-images).
+
 Auth in dev: `ORBIT_AUTH_MODE=dev`, user `dev@orbit.local` with role `owner`.
-Set `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS=true` to omit `Authorization` headers.
+Requests without an `Authorization` header are accepted by default
+(`ORBIT_DEV_AUTH_ALLOW_ANONYMOUS`, default `true`); set it to `false` to require the dev token.
 
 ## Migrations
 
 ```bash
 cargo install sqlx-cli --no-default-features --features postgres
 export DATABASE_URL=postgres://orbit:orbit@localhost:5432/orbit
-sqlx migrate add -r <name>          # new migration (in crates/orbit-store/migrations)
-sqlx migrate run
-sqlx migrate info
+sqlx migrate add <name> --source crates/orbit-store/migrations
+sqlx migrate run --source crates/orbit-store/migrations
+sqlx migrate info --source crates/orbit-store/migrations
 ```
 
 Migrations are embedded in the binaries and applied automatically at startup
