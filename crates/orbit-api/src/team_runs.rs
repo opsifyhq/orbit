@@ -286,10 +286,7 @@ async fn native_subagents(
     for (index, step) in definition.steps.iter().enumerate().skip(1) {
         let agent = state.store.get_agent(org_id, step.agent_id).await?;
         let version = state.store.get_current_version(org_id, &agent).await?;
-        let mut spec: orbit_domain::AgentSpec = serde_json::from_value(version.spec.clone())
-            .map_err(|error| {
-                ApiError::internal(format!("stored agent spec is invalid: {error}"))
-            })?;
+        let mut spec = crate::handlers::parse_spec(&version)?;
         let model_override = definition.model_override(index).cloned();
         if let Some(override_model) = &model_override {
             override_model.apply(&mut spec.model);
@@ -405,10 +402,7 @@ pub(crate) async fn effective_team_autonomy(
             }
             let agent = state.store.get_agent(org_id, step.agent_id).await?;
             let version = state.store.get_current_version(org_id, &agent).await?;
-            let sub: orbit_domain::AgentSpec =
-                serde_json::from_value(version.spec).map_err(|error| {
-                    ApiError::internal(format!("stored agent spec is invalid: {error}"))
-                })?;
+            let sub = crate::handlers::parse_spec(&version)?;
             governed.push((
                 agent.id,
                 Some(agent.name),
@@ -524,7 +518,8 @@ pub(crate) async fn auto_launch_step(
     step: &TeamStep,
     auth: Option<&AuthContext>,
 ) -> Result<(), ApiError> {
-    if !definition.auto_launch {
+    // A step stopped because its run ended while it started (#393) needs no worker.
+    if !definition.auto_launch || step.status != "running" {
         return Ok(());
     }
     let (Some(profile_id), Some(execution_id)) = (definition.worker_profile_id, step.execution_id)
@@ -833,8 +828,7 @@ pub(crate) async fn start_step_with(
     } = start;
     let agent = state.store.get_agent(run.org_id, agent_id).await?;
     let version = state.store.get_current_version(run.org_id, &agent).await?;
-    let mut spec: orbit_domain::AgentSpec = serde_json::from_value(version.spec.clone())
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let mut spec = crate::handlers::parse_spec(&version)?;
 
     // Apply the step's (or the team's) model override. Preflight checks the provider of
     // the overridden model, and the override travels with the execution so the worker
@@ -891,7 +885,8 @@ pub(crate) async fn start_step_with(
         },
     };
     // Shared execution preflight (#140), re-evaluated for every step with the identity
-    // that requested the run (falling back to the team owner).
+    // that requested the run, falling back to the team owner and then the step agent's
+    // owner: the identity the worker's context is later served for.
     let team = state.store.get_agent_team(run.org_id, run.team_id).await?;
     let team_connections = team_connection_ids(definition);
     match crate::preflight::evaluate_background(&crate::preflight::BackgroundPreflight {
@@ -904,6 +899,7 @@ pub(crate) async fn start_step_with(
                 .map(|contract| contract.authority.owner)
                 .or(run.requested_by),
             team.owner_user_id,
+            agent.owner_user_id,
         ],
         agent: &agent,
         spec: &spec,
@@ -1140,8 +1136,8 @@ pub(crate) async fn start_step_with(
             }
         }
     }
-    if let Some(step) = &workflow {
-        return Ok(state
+    let created = if let Some(step) = &workflow {
+        state
             .store
             .create_workflow_step(orbit_store::agent_teams::NewWorkflowStep {
                 run_id: run.id,
@@ -1157,23 +1153,42 @@ pub(crate) async fn start_step_with(
                 attempt: step.attempt as i32,
                 activated_by: &step.activated_by,
             })
-            .await?);
-    }
-    let created = state
+            .await?
+    } else {
+        state
+            .store
+            .create_team_step(
+                run.id,
+                run.org_id,
+                step_index as i32,
+                &agent.name,
+                agent.id,
+                version.id,
+                &definition.skills,
+                &execution.input,
+                Some(execution.id),
+            )
+            .await?
+    };
+    // The run may have been cancelled (or the team deleted) while this step was being
+    // created; the cancel's sweep can have missed the new execution, so stop it here
+    // (#393). The returned step is then `cancelled` and is not launched.
+    match state
         .store
-        .create_team_step(
-            run.id,
-            run.org_id,
-            step_index as i32,
-            &agent.name,
-            agent.id,
-            version.id,
-            &definition.skills,
-            &execution.input,
-            Some(execution.id),
-        )
-        .await?;
-    Ok(created)
+        .settle_step_of_ended_run(run.org_id, run.id, created.id, execution.id)
+        .await?
+    {
+        None => Ok(created),
+        Some(settled) => {
+            tracing::info!(run_id = %run.id, execution_id = %execution.id, "team run ended while its step started; step stopped");
+            if let Some(execution) = &settled.execution {
+                announce_cancel(state, run.org_id, std::slice::from_ref(execution)).await;
+            }
+            settled
+                .step
+                .ok_or_else(|| ApiError::conflict("the team run ended while its step started"))
+        }
+    }
 }
 
 /// How long a replica may hold the per-run advance lease before another may take over.
@@ -1436,14 +1451,7 @@ pub(crate) async fn finalize_run(
     else {
         return Ok(());
     };
-    crate::team_outcomes::close_queue_loop(
-        state,
-        &updated,
-        status,
-        updated.output.as_ref(),
-        updated.error.as_deref(),
-    )
-    .await
+    crate::team_outcomes::close_queue_loop(state, &updated, status, updated.error.as_deref()).await
 }
 
 /// Same terminal transition as `finalize_run`, but closes the queue item terminal without
@@ -1466,7 +1474,6 @@ async fn finalize_run_no_retry(
         state,
         &updated,
         status,
-        updated.output.as_ref(),
         updated.error.as_deref(),
     )
     .await
@@ -1562,14 +1569,7 @@ pub(crate) async fn fail_run_after_launch_error(
 /// Apply the outcome of one terminal run again, as the reconciler does for each run
 /// whose queue item is still open.
 pub async fn replay_outcome(state: &AppState, run: &TeamRun) -> anyhow::Result<()> {
-    crate::team_outcomes::close_queue_loop(
-        state,
-        run,
-        &run.status,
-        run.output.as_ref(),
-        run.error.as_deref(),
-    )
-    .await
+    crate::team_outcomes::close_queue_loop(state, run, &run.status, run.error.as_deref()).await
 }
 
 /// Retry queue outcomes that were never applied (terminal run, item still `running`) and
@@ -1893,7 +1893,8 @@ async fn release_failed_claim(
     message: &str,
 ) {
     if let Some(run) = run {
-        // A workflow run may have started several steps; stop them all.
+        // Every execution of the run, of a pipeline or of a workflow: queued ones are
+        // cancelled outright, started ones are asked to stop.
         match state
             .store
             .request_team_run_cancel(run.org_id, run.id)
@@ -1902,20 +1903,6 @@ async fn release_failed_claim(
             Ok(cancelled) => crate::team_runs::announce_cancel(state, run.org_id, &cancelled).await,
             Err(error) => {
                 tracing::warn!(%error, run_id = %run.id, "failed to cancel executions of aborted team run")
-            }
-        }
-        let key = format!("team:{}:0", run.id);
-        if let Ok(Some(execution)) = state
-            .store
-            .get_execution_by_idempotency_key(run.org_id, &key)
-            .await
-        {
-            if let Err(error) = state
-                .store
-                .request_execution_cancel(run.org_id, execution.id)
-                .await
-            {
-                tracing::warn!(%error, execution_id = %execution.id, "failed to cancel execution of aborted team run");
             }
         }
         if let Err(error) = state

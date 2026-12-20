@@ -97,7 +97,9 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
             slug: "exchange".into(),
             name: "Exchange on-premises".into(),
             version: "0.1.0".into(),
-            description: "Read and search mail on an on-premises Exchange server through EWS.".into(),
+            description: "Search, read, send, reply to, forward, mark and move mail on an on-premises \
+                 Exchange server through EWS."
+                .into(),
             auth: vec![AuthMethod::Basic],
             webhooks: false,
             capabilities: vec![
@@ -178,7 +180,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                     "allowedFolders": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Folders the agent may search; empty means inbox only"
+                        "description": "Folders the agent may work in: they bound search, the move target and the item tools (mail.attachments.get excepted); empty means inbox only"
                     },
                     "maxResults": { "type": "integer", "minimum": 1, "maximum": 100, "default": 25 },
                     "maxAttachmentBytes": { "type": "integer", "minimum": 1, "default": 10485760 },

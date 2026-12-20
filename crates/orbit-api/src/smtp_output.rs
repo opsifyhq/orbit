@@ -4,12 +4,15 @@
 //! server certificate; custom roots come from the same CA bundle variables as the HTTP
 //! clients (`SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS`).
 
-use std::path::Path;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 
 use lettre::message::{header::ContentType, Mailbox};
-use lettre::transport::smtp::authentication::Credentials;
-use lettre::transport::smtp::client::{Certificate, Tls, TlsParameters};
-use lettre::{Message, SmtpTransport, Transport};
+use lettre::transport::smtp::authentication::{Credentials, DEFAULT_MECHANISMS};
+use lettre::transport::smtp::client::{Certificate, SmtpConnection, TlsParameters};
+use lettre::transport::smtp::extension::ClientId;
+use lettre::Message;
+use orbit_security::{OutboundError, OutboundPolicy};
 use serde::Deserialize;
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -85,7 +88,7 @@ impl Settings {
             return Err("host must be a hostname without spaces".into());
         }
         let from = parse_mailbox(&raw.from, "from")?;
-        let mut to = parse_mailboxes(raw.to, "to")?;
+        let to = parse_mailboxes(raw.to, "to")?;
         if to.is_empty() {
             return Err("at least one recipient is required".into());
         }
@@ -104,8 +107,6 @@ impl Settings {
             .as_deref()
             .map(|value| parse_mailbox(value, "replyTo"))
             .transpose()?;
-        to.extend(cc.iter().cloned());
-        to.extend(bcc.iter().cloned());
         let port = raw.port.unwrap_or(match raw.security {
             Security::Tls => 465,
             Security::Starttls => 587,
@@ -178,7 +179,51 @@ pub struct SendError {
     pub retryable: bool,
 }
 
-pub fn send(settings: &Settings, credential: &Credential, text: &str) -> Result<(), SendError> {
+/// Resolve the SMTP host once and vet every address with the outbound policy, as the
+/// HTTP clients' resolver does. [`send`] connects to these addresses and never looks
+/// the name up again, so it cannot resolve to another address between the check and
+/// the connection (DNS rebinding).
+pub async fn vetted_addresses(
+    host: &str,
+    port: u16,
+    policy: &OutboundPolicy,
+) -> Result<Vec<SocketAddr>, OutboundError> {
+    let url = reqwest::Url::parse(&format!("https://{host}:{port}/"))
+        .map_err(|_| OutboundError::Invalid)?;
+    let name = url.host_str().ok_or(OutboundError::Invalid)?;
+    let literal = name.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = literal.parse::<IpAddr>() {
+        policy.check_ip(ip, false)?;
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    // A host listed by name may resolve anywhere, as for the HTTP clients.
+    let listed = policy.lists_url(url.as_str());
+    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((name, port))
+        .await
+        .map_err(|_| OutboundError::Dns)?
+        .collect();
+    if addresses.is_empty() {
+        return Err(OutboundError::Dns);
+    }
+    for address in &addresses {
+        policy.check_ip(address.ip(), listed)?;
+    }
+    Ok(addresses)
+}
+
+/// The command timeout lettre's SMTP transport uses by default.
+const SMTP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Send `text` to the server at `addresses` (from [`vetted_addresses`], tried in
+/// order), with TLS checked against the configured host name. This is the flow of
+/// lettre's `SmtpTransport` without its name lookup: connect, STARTTLS when required,
+/// authenticate, send.
+pub fn send(
+    settings: &Settings,
+    credential: &Credential,
+    text: &str,
+    addresses: &[SocketAddr],
+) -> Result<(), SendError> {
     let mut builder = Message::builder()
         .from(settings.from.clone())
         .subject(settings.subject.clone());
@@ -202,24 +247,31 @@ pub fn send(settings: &Settings, credential: &Credential, text: &str) -> Result<
             retryable: false,
         })?;
 
-    let mut transport = SmtpTransport::builder_dangerous(settings.host.clone())
-        .port(settings.port)
-        .credentials(Credentials::new(
-            credential.username.clone(),
-            credential.password.clone(),
-        ));
-    if settings.security != Security::None {
-        let parameters = tls_parameters(&settings.host).map_err(|message| SendError {
-            message,
-            retryable: false,
-        })?;
-        transport = transport.tls(match settings.security {
-            Security::Starttls => Tls::Required(parameters),
-            Security::Tls => Tls::Wrapper(parameters),
-            Security::None => unreachable!(),
+    let parameters = match settings.security {
+        Security::None => None,
+        Security::Starttls | Security::Tls => {
+            Some(tls_parameters(&settings.host).map_err(|message| SendError {
+                message,
+                retryable: false,
+            })?)
+        }
+    };
+    let wrapper = parameters
+        .as_ref()
+        .filter(|_| settings.security == Security::Tls);
+    let hello = ClientId::default();
+    let credentials = Credentials::new(credential.username.clone(), credential.password.clone());
+    let delivered = SmtpConnection::connect(addresses, Some(SMTP_TIMEOUT), &hello, wrapper, None)
+        .and_then(|mut connection| {
+            if let (Security::Starttls, Some(parameters)) = (settings.security, &parameters) {
+                connection.starttls(parameters, &hello)?;
+            }
+            connection.auth(DEFAULT_MECHANISMS, &credentials)?;
+            let sent = connection.send(email.envelope(), &email.formatted());
+            connection.abort();
+            sent
         });
-    }
-    transport.build().send(&email).map(|_| ()).map_err(|error| {
+    delivered.map(|_| ()).map_err(|error| {
         let retryable = !(error.is_permanent() || error.is_client() || error.is_tls());
         let status = error
             .status()
@@ -293,9 +345,6 @@ pub fn validate_credential(secret: &str) -> Result<(), String> {
     Credential::parse(secret).map(|_| ())
 }
 
-#[allow(dead_code)]
-fn _path_marker(_: &Path) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,6 +359,7 @@ mod tests {
             "from": "orbit@example.test",
             "to": ["ops@example.test"],
             "cc": ["lead@example.test"],
+            "bcc": ["audit@example.test"],
             "subject": "Run finished"
         }))
         .unwrap()
@@ -353,6 +403,8 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         let received = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         let received_for_thread = received.clone();
+        let recipients = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let recipients_for_thread = recipients.clone();
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -384,6 +436,12 @@ mod tests {
                         .write_all(b"235 authentication successful\r\n")
                         .unwrap();
                 } else if command.starts_with("MAIL FROM") || command.starts_with("RCPT TO") {
+                    if command.starts_with("RCPT TO") {
+                        recipients_for_thread
+                            .lock()
+                            .unwrap()
+                            .push(line.trim_end().to_ascii_lowercase());
+                    }
                     stream.write_all(b"250 OK\r\n").unwrap();
                 } else if command.starts_with("DATA") {
                     in_data = true;
@@ -402,11 +460,67 @@ mod tests {
             username: "orbit".into(),
             password: "secret".into(),
         };
-        send(&settings(port), &credential, "result text").unwrap();
+        // The connection goes to the vetted address. The configured name is used for
+        // TLS only and never looked up: `.invalid` does not resolve.
+        let mut settings = settings(port);
+        settings.host = "smtp.invalid".into();
+        let address = SocketAddr::from(([127, 0, 0, 1], port));
+        send(&settings, &credential, "result text", &[address]).unwrap();
         let message = received.lock().unwrap().clone();
         assert!(message.contains("Subject: Run finished"));
         assert!(message.contains("result text"));
-        assert!(message.contains("ops@example.test"));
-        assert!(message.contains("lead@example.test"));
+        // Each address in its own header, once; the Bcc address in no header at all.
+        let headers = message.split("\r\n\r\n").next().unwrap();
+        assert!(headers.contains("To: ops@example.test\r\n"), "{headers}");
+        assert!(headers.contains("Cc: lead@example.test\r\n"), "{headers}");
+        assert_eq!(headers.matches("lead@example.test").count(), 1, "{headers}");
+        assert!(!headers.contains("audit@example.test"), "{headers}");
+        // Every address, the Bcc one included, is still a recipient of the envelope.
+        let mut envelope = recipients.lock().unwrap().clone();
+        envelope.sort();
+        assert_eq!(
+            envelope,
+            [
+                "rcpt to:<audit@example.test>",
+                "rcpt to:<lead@example.test>",
+                "rcpt to:<ops@example.test>"
+            ]
+        );
+    }
+
+    /// The SMTP host is resolved once, through the outbound policy, and the addresses
+    /// it returns are the ones `send` connects to.
+    #[tokio::test]
+    async fn the_host_is_resolved_once_through_the_outbound_policy() {
+        let strict = OutboundPolicy::new(false, "");
+        let loopback = OutboundPolicy::new(false, "127.0.0.1");
+        assert!(matches!(
+            vetted_addresses("127.0.0.1", 25, &strict).await,
+            Err(OutboundError::Blocked)
+        ));
+        assert_eq!(
+            vetted_addresses("127.0.0.1", 2525, &loopback)
+                .await
+                .unwrap(),
+            [SocketAddr::from(([127, 0, 0, 1], 2525))]
+        );
+        assert!(matches!(
+            vetted_addresses("169.254.169.254", 25, &loopback).await,
+            Err(OutboundError::Blocked)
+        ));
+        // A name is resolved here, and each of its addresses is checked.
+        assert!(matches!(
+            vetted_addresses("localhost", 25, &strict).await,
+            Err(OutboundError::Blocked)
+        ));
+        let listed = OutboundPolicy::new(false, "localhost");
+        let addresses = vetted_addresses("localhost", 2525, &listed).await.unwrap();
+        assert!(!addresses.is_empty());
+        assert!(
+            addresses
+                .iter()
+                .all(|address| address.ip().is_loopback() && address.port() == 2525),
+            "{addresses:?}"
+        );
     }
 }

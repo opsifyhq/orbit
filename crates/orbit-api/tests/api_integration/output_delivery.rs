@@ -346,6 +346,114 @@ async fn smtp_output_created_like_the_web_form_sends_a_test_message() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 }
 
+/// The web form sends `smtpCredential` in a PATCH when the password is rotated or an
+/// output switches to SMTP; it is a write-only key, not an unknown field.
+#[tokio::test]
+async fn smtp_output_credential_can_be_rotated_with_a_patch() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/outputs",
+            smtp_form_body(&format!("smtp-rotate-{}", Uuid::now_v7()), 2525),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let old_reference = app
+        .store
+        .get_output(app.org_id, id)
+        .await
+        .unwrap()
+        .secret_ref;
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/outputs/{id}"),
+            json!({
+                "smtpCredential": json!({ "username": "orbit", "password": "rotated" }).to_string()
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("rotated"), "{body}");
+    let output = app.store.get_output(app.org_id, id).await.unwrap();
+    let stored = app
+        .store
+        .get_secret_value(&output.secret_ref)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(stored.expose().contains("rotated"));
+    // The replaced credential is not left behind.
+    assert_ne!(output.secret_ref, old_reference);
+    assert!(app
+        .store
+        .get_secret_value(&old_reference)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+/// The stored SMTP username and password are sent to the configured server with SMTP
+/// AUTH, so pointing an output at another host, port or transport security needs the
+/// credential again in the same save (like connection URLs, #321).
+#[tokio::test]
+async fn smtp_output_endpoint_changes_need_the_credential_again() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/outputs",
+            smtp_form_body(&format!("smtp-move-{}", Uuid::now_v7()), 2525),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let path = format!("/api/v1/outputs/{id}");
+    let config = body["config"].clone();
+    let with = |field: &str, value: Value| {
+        let mut config = config.clone();
+        config[field] = value;
+        json!({ "config": config })
+    };
+    for (field, value) in [
+        ("host", json!("smtp.example.test")),
+        ("port", json!(587)),
+        ("security", json!("starttls")),
+    ] {
+        let (status, body) = send(&app.router, patch_json(&path, with(field, value))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{field}: {body}");
+        assert_eq!(
+            body["error"]["details"][0]["path"], "smtpCredential",
+            "{body}"
+        );
+    }
+    let stored = app.store.get_output(app.org_id, id).await.unwrap();
+    assert_eq!(stored.config["host"], "127.0.0.1");
+
+    // Other settings keep the stored credential; a new endpoint with one is saved.
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, with("subject", json!("Renamed"))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut moved = with("host", json!("smtp.example.test"));
+    moved["smtpCredential"] =
+        json!(json!({ "username": "orbit", "password": "moved" }).to_string());
+    let (status, body) = send(&app.router, patch_json(&path, moved)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["config"]["host"], "smtp.example.test");
+}
+
 #[tokio::test]
 async fn s3_output_created_like_the_web_form_delivers() {
     let Some(app) = delivery_app().await else {
@@ -706,6 +814,28 @@ async fn new_output_does_not_backfill_old_runs() {
     // A run that finishes after creation is delivered.
     finished_execution(&app).await;
     deliver_pending(&app.state).await;
+    assert_eq!(hook.count(), 1);
+}
+
+/// A webhook named by host resolves under the app's own outbound policy (AGENTS.md,
+/// connector rule 3), the one its URL was checked against, and not under a policy
+/// read from the environment.
+#[tokio::test]
+async fn webhook_host_names_resolve_under_the_injected_outbound_policy() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    app.state.outbound = orbit_security::OutboundPolicy::new(false, "localhost");
+    app.router = build_router(app.state.clone());
+    let hook = start_hook().await;
+    let named = Hook {
+        url: hook.url.replace("127.0.0.1", "localhost"),
+        ..hook.clone()
+    };
+    let output = make_output(&app, &named, "webhook").await;
+    orbit_api::output_delivery::deliver(&app.state, &output, "done", None, None)
+        .await
+        .expect("the host the policy exempts is reached");
     assert_eq!(hook.count(), 1);
 }
 

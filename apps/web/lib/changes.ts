@@ -23,6 +23,8 @@ export const changeKeys = {
   /** Prefix of every proposal list. */
   lists: ["change-proposals"] as const,
   list: (params: Record<string, unknown>) => ["change-proposals", params] as const,
+  /** Prefix of every proposal detail. */
+  details: ["change-proposal"] as const,
   detail: (id: string) => ["change-proposal", id] as const,
   skillVersions: (id: string) => ["skills", id, "versions"] as const,
   compare: (resource: ChangeResource, id: string, from: number, to?: number) =>

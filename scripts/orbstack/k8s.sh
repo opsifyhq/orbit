@@ -8,7 +8,7 @@
 #   scripts/orbstack/k8s.sh stop     stop OrbStack's cluster (`orb stop k8s`)
 #
 # Everything is pinned to the `orbstack` kube context; the script refuses any other, so it
-# can never touch the microk8s cluster or anything else in your kubeconfig.
+# can never touch another cluster or anything else in your kubeconfig.
 # SKIP_BUILD=1 reuses the images already tagged orbit.local/<name>:dev.
 # Note: `orb start k8s` and `orb stop k8s` restart OrbStack's Docker engine, so every running
 # container (other projects too) restarts once. Volumes and containers are kept.
@@ -56,10 +56,12 @@ require_cluster() {
 
 build_images() {
   echo "==> Building images (native architecture, tag ${PREFIX}/<name>:${TAG})"
-  for component in api worker web launcher; do
+  # Every image the chart and the launcher reference: worker-tools for profiles that add
+  # tools, worker-claude for Claude Code profiles.
+  for component in api worker web launcher worker-tools; do
     docker build -f "deploy/docker/${component}.Dockerfile" -t "${PREFIX}/orbit-${component}:${TAG}" .
   done
-  for component in worker-opencode worker-pi; do
+  for component in worker-opencode worker-pi worker-claude; do
     docker build -f "deploy/docker/${component}.Dockerfile" \
       --build-arg "WORKER_BASE=${PREFIX}/orbit-worker:${TAG}" \
       -t "${PREFIX}/orbit-${component}:${TAG}" .

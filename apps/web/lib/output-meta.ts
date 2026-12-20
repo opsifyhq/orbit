@@ -117,3 +117,23 @@ export function outputInput(output: OutputView, patch: Partial<OutputInput> = {}
     ...patch,
   };
 }
+
+/**
+ * Whether a credential made of two parts (SMTP username and password, S3 access key id
+ * and secret, with an optional session token as `extra`) is incomplete. Without a stored
+ * credential both parts are needed. With one, leaving every part empty keeps it, and any
+ * typed part replaces it, so both are needed again.
+ */
+export function credentialPairMissing(first: string, second: string, stored: boolean, extra = ""): boolean {
+  const typed = [first, second, extra].some((part) => part.trim() !== "");
+  const complete = first.trim() !== "" && second.trim() !== "";
+  return (!stored || typed) && !complete;
+}
+
+/**
+ * Only an owner or admin may manage an output for every agent (`outputs.rs`). A custom
+ * role counts as neither, as in the API.
+ */
+export function canSendToEveryAgent(role: string | null | undefined): boolean {
+  return role === "owner" || role === "admin";
+}

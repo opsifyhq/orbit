@@ -14,7 +14,7 @@ prompt. Open **Connections** in the Connect group of the sidebar (`/connections`
 | GitHub | Works through ORBIT's tool broker: issues, pull requests, checks, checkout, commit and push |
 | GitLab | Works through the tool broker: projects, group issues and boards, issues, merge requests, pipelines, checkout, commit and push |
 | Kubernetes | Works through the tool broker; read tools plus restart/delete recovery actions; see [Kubernetes connector](kubernetes-connector.md) |
-| Exchange on-premises | EWS read tools for searching, reading and downloading attachments from an allowed mailbox; see [Exchange connector](exchange-connector.md) |
+| Exchange on-premises | EWS tools through the broker: search, read and download attachments from an allowed mailbox, mark read and move, and send, reply and forward; see [Exchange connector](exchange-connector.md) |
 | S3 / object storage | Amazon S3 or RustFS; object list/get/put/delete/copy through the broker, with bucket/prefix/size allowlists (`allowedBuckets: ["*"]` permits every bucket the credential can reach) |
 | X | `posts.search` hydrates recent posts as untrusted context before a run; `posts.create` publishes posts and replies through the tool broker with a user-context token. See [X connector](x-connector.md) |
 | Mock | A stand-in for development and tests that talks to nothing |
@@ -75,13 +75,16 @@ Agent teams can also attach connections for all their steps
 ## Test a connection
 
 A connection page (`/connections/<id>`) has **Test**, **Edit**, **Export as YAML** and
-**Remove connection**. A connection that an agent, agent team, environment mapping or worker
-profile still uses cannot be removed: the page names them (the API answers `409` with them in
-`details`, path `usedBy`). **Test** contacts the service with the stored credential:
+**Remove connection**. A connection that an agent, agent team, environment mapping, worker
+profile or responsibility still uses cannot be removed: the page names them (the API answers
+`409` with them in `details`, path `usedBy`). **Test** contacts the service with the stored credential:
 
 - GitHub and GitLab: a request to `<baseUrl>/user`.
 - Generic webhook: a `HEAD` request to the URL.
 - Kubernetes: lists the namespaces the credential can see.
+- Exchange: a one-item search of the mailbox's inbox over EWS.
+- S3: lists the buckets the credential can see; if that is refused, lists the objects in
+  the default bucket or the first named allowed bucket.
 - Mock: always passes.
 - Any other connector: "ORBIT cannot test <connector> connections yet". The credential is
   checked the first time an agent uses it, and the status does not change.
@@ -95,9 +98,10 @@ requests go through the outbound network policy
 ([Providers](providers.md#outbound-network-policy)).
 
 Testing needs the `connections:write` permission and use of the connection, because it
-sends the stored credential. When you edit a connection's `baseUrl`, `cloneBaseUrl`, `url`
-or Kubernetes `apiServer`, enter the credential again in the same save: ORBIT does not
-send a stored credential to a new endpoint.
+sends the stored credential. When you edit a connection's `baseUrl`, `cloneBaseUrl`, `url`,
+Kubernetes `apiServer`, Exchange `ewsUrl` or S3 `endpoint`, enter the credential again in
+the same save: ORBIT does not send a stored credential to a new endpoint. The same fields
+are checked against the outbound network policy when the connection is saved.
 
 ## X search vs posting auth
 
@@ -120,8 +124,10 @@ can be linked and survives the back button.
 Each row shows the capabilities the connection allows, counted riskiest first (act outside
 ORBIT, change data, read only; a capability the catalogue does not describe is counted as
 "unknown effect"), why the last check failed, and **Used by**: the agents, agent teams,
-environment mappings and worker profiles that use it. These are the same ones that stop it
-being removed. Ones you cannot see are counted, not named.
+environment mappings, worker profiles and responsibilities that use it (a mapping also
+when it names the connection's stored credential). These are the same ones that stop it
+being removed. Ones you cannot see are counted, not named; responsibilities are named
+without a link.
 
 Select rows to change their access in bulk. Only rows in the current view are changed.
 
@@ -150,7 +156,7 @@ Revoke the token separately at the provider, especially if workers already recei
   message as the connection's `lastCheckMessage` (at most 500 characters); a passing test
   clears it. It is never part of an export.
 - `GET /api/v1/connections/usage`: for each connection in use, `usedBy` (`kind` is `agent`,
-  `agent_team`, `environment` or `worker_profile`, with `id` and `name`) and `hidden`, the
-  number of users the caller may not see. Needs `connections:read`.
+  `agent_team`, `environment`, `worker_profile` or `responsibility`, with `id` and `name`)
+  and `hidden`, the number of users the caller may not see. Needs `connections:read`.
 - `agentTools` on each connector is `true` when agents can call it as tools through the
   broker.

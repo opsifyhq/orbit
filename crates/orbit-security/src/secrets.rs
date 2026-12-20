@@ -65,8 +65,8 @@ pub trait SecretStore: Send + Sync {
 
 /// AES-256-GCM envelope used by the default PostgreSQL secret store.
 ///
-/// Format: `v1:<base64url(nonce || ciphertext)>`, with the secret reference bound as
-/// associated data so ciphertext cannot be moved between rows.
+/// Format: `v1:<base64(nonce || ciphertext)>` (standard alphabet, padded), with the
+/// secret reference bound as associated data so ciphertext cannot be moved between rows.
 pub struct SecretCipher {
     cipher: Aes256Gcm,
 }
@@ -144,61 +144,6 @@ impl fmt::Debug for SecretCipher {
     }
 }
 
-/// In-memory store for tests and single-process development.
-#[derive(Default, Debug)]
-pub struct MemorySecretStore {
-    cipher: Option<SecretCipher>,
-    entries: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
-}
-
-impl MemorySecretStore {
-    pub fn new(cipher: Option<SecretCipher>) -> Self {
-        Self {
-            cipher,
-            entries: Default::default(),
-        }
-    }
-}
-
-#[async_trait::async_trait]
-impl SecretStore for MemorySecretStore {
-    async fn put(&self, reference: &str, value: SecretValue) -> Result<(), SecurityError> {
-        let stored = match &self.cipher {
-            Some(cipher) => cipher.encrypt(reference, &value)?,
-            None => value.expose().to_string(),
-        };
-        self.entries
-            .lock()
-            .expect("secret store lock")
-            .insert(reference.to_string(), stored);
-        Ok(())
-    }
-
-    async fn get(&self, reference: &str) -> Result<Option<SecretValue>, SecurityError> {
-        let stored = self
-            .entries
-            .lock()
-            .expect("secret store lock")
-            .get(reference)
-            .cloned();
-        match stored {
-            None => Ok(None),
-            Some(value) => match &self.cipher {
-                Some(cipher) => Ok(Some(cipher.decrypt(reference, &value)?)),
-                None => Ok(Some(SecretValue::new(value))),
-            },
-        }
-    }
-
-    async fn delete(&self, reference: &str) -> Result<(), SecurityError> {
-        self.entries
-            .lock()
-            .expect("secret store lock")
-            .remove(reference);
-        Ok(())
-    }
-}
-
 pub fn new_secret_ref(prefix: &str) -> String {
     format!("{prefix}/{}", uuid::Uuid::now_v7())
 }
@@ -230,20 +175,5 @@ mod tests {
             .encrypt("provider/a", &SecretValue::new("value"))
             .unwrap();
         assert!(cipher.decrypt("provider/b", &sealed).is_err());
-    }
-
-    #[tokio::test]
-    async fn memory_store_roundtrip() {
-        let store = MemorySecretStore::new(Some(cipher()));
-        store
-            .put("conn/1", SecretValue::new("token"))
-            .await
-            .unwrap();
-        assert_eq!(
-            store.get("conn/1").await.unwrap().unwrap().expose(),
-            "token"
-        );
-        store.delete("conn/1").await.unwrap();
-        assert!(store.get("conn/1").await.unwrap().is_none());
     }
 }

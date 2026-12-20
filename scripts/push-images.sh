@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# Push ORBIT images to the private registry.
-# Usage: REGISTRY=192.168.1.201:5000 TAG=0.1.0 ./scripts/push-images.sh
+# Push the images scripts/build-images.sh tagged for REGISTRY.
+# Usage: REGISTRY=registry.example.com:5000 [TAG=<version>] ./scripts/push-images.sh
+# TAG defaults to the chart appVersion, as in build-images.sh.
 set -euo pipefail
 
-REGISTRY="${REGISTRY:-192.168.1.201:5000}"
-TAG="${TAG:-0.1.0}"
+REGISTRY="${REGISTRY:?set REGISTRY to the registry the images were built for, e.g. registry.example.com:5000}"
 # Some environments have the registry trusted under a DNS name while the cluster pulls
 # by IP. PUSH_REGISTRY lets you push through the trusted name; the repository path is
 # identical.
 PUSH_REGISTRY="${PUSH_REGISTRY:-${REGISTRY}}"
 
 cd "$(dirname "$0")/.."
+
+TAG="${TAG:-$(awk '/^appVersion:/ {gsub(/[",]/, "", $2); print $2; exit}' deploy/helm/orbit/Chart.yaml)}"
+if [[ -z "${TAG}" ]]; then
+  echo "ERROR: set TAG, or check appVersion in deploy/helm/orbit/Chart.yaml." >&2
+  exit 1
+fi
 
 echo "==> Pushing ORBIT images via ${PUSH_REGISTRY} (cluster pulls ${REGISTRY})"
 for component in api worker web worker-opencode worker-pi worker-claude launcher worker-tools; do

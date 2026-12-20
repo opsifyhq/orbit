@@ -26,3 +26,11 @@ test("an access change refreshes the resource's real list and detail queries (#4
     assert.ok(!keys.some((key) => key[0] === resource && resource.includes("_")), `${resource}: no snake_case key`);
   }
 });
+
+test("refreshing a run's record does not reread its whole event history", () => {
+  const id = "22222222-2222-2222-2222-222222222222";
+  // The run page invalidates the record on cancel, approval and the end of the run; the
+  // events are read page by page from seq 0 and continued by the stream instead.
+  assert.ok(!covers([queryKeys.execution(id)], queryKeys.executionEvents(id)));
+  assert.ok(covers([queryKeys.execution(id)], queryKeys.executionArtifacts(id)));
+});

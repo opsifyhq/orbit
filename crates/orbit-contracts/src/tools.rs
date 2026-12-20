@@ -1,9 +1,9 @@
-//! Command-line tools a worker reports having (ADR 0018, step 1).
+//! Command-line tools a worker reports having (ADR 0018).
 //!
 //! A worker looks for these binaries on its `PATH` once at startup and reports the ones
-//! it finds, with their versions, on every heartbeat. Nothing is filtered on the report
-//! yet: it tells operators what each worker can run. Slugs are stable identifiers; a
-//! later tool catalog reuses them.
+//! it finds, with their versions, on every heartbeat. Operators see what each worker can
+//! run, and a worker only claims runs whose required tools (the agent's `requiredTools`
+//! plus those its skills declare) it reported. Slugs are stable identifiers.
 
 use serde::{Deserialize, Serialize};
 

@@ -32,8 +32,8 @@ contract.
 
 The control plane never embeds an agent loop. The worker owns the adapter instances
 (`HarnessAdapter`, `crates/orbit-contracts`): the mock harness runs in-process in
-`orbit-worker`, OpenCode and Pi run as supervised subprocesses in a per-execution
-workspace. Workers themselves run as a local process, a container or a Kubernetes pod,
+`orbit-worker`; OpenCode, Pi and Claude Code run as supervised subprocesses in a
+per-execution workspace. Workers themselves run as a local process, a container or a Kubernetes pod,
 started by hand or by the launcher (`services/launcher`); the worker's own container
 dispatcher (`services/worker/src/dispatch.rs`) can start one container per execution.
 
@@ -49,7 +49,7 @@ dispatcher (`services/worker/src/dispatch.rs`) can start one container per execu
 | web | container, port 3000 | Deployment + Service + Ingress |
 | PostgreSQL | container | external or bundled (opt-in) |
 | NATS JetStream | container | external or bundled (opt-in) |
-| Harness processes | mock in-process; OpenCode/Pi as subprocess in a per-execution workspace | Pod/Job per worker; Job per single execution via the launcher |
+| Harness processes | mock in-process; OpenCode/Pi/Claude Code as subprocess in a per-execution workspace | Pod/Job per worker; Job per single execution via the launcher |
 
 ## 3. Code structure
 
@@ -62,13 +62,16 @@ ORBIT is a Rust workspace with a Next.js frontend:
 | `crates/orbit-store` | PostgreSQL repositories and migrations |
 | `crates/orbit-events` | Event bus (in-memory and NATS JetStream) |
 | `crates/orbit-security` | Authentication, permissions, secret encryption, licensing |
-| `crates/orbit-harness` | Harness adapters (mock, OpenCode, Pi), process supervision, workspace confinement |
+| `crates/orbit-harness` | Harness adapters (mock, OpenCode, Pi, Claude Code), process supervision, workspace confinement |
 | `crates/orbit-kubernetes` | Kubernetes client behind the connector: inspection plus restart/delete recovery |
+| `crates/orbit-s3` | S3 client (Amazon S3, RustFS) for the S3 connector and S3 outputs |
+| `crates/orbit-exchange` | Exchange on-premises (EWS) client behind the Exchange connector |
 | `crates/orbit-api` | HTTP API (handlers, routes, OpenAPI, background loops) |
 | `services/api` | `orbit-api`: the control-plane binary |
 | `services/worker` | `orbit-worker`: the execution-plane binary and its tool broker |
 | `services/launcher` | `orbit-launcher`: starts and stops workers; the only component with the Docker socket or workload RBAC |
 | `services/license-cli` | Offline license signing tool (ADR 0010) |
+| `services/mcp` | `orbit-mcp`: optional control-plane MCP server for external clients (not the worker's tool broker) |
 | `apps/web` | Next.js web app |
 | `packages/api-client` | Generated OpenAPI client and document |
 | `packages/contracts` | Zod agent-definition schemas used by the web app |

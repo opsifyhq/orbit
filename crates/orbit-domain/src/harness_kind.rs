@@ -86,7 +86,8 @@ impl FromStr for HarnessKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ImplementationStatus {
-    /// Implemented and exercised by contract tests.
+    /// Implemented, exercised by contract tests and tested against the real harness
+    /// (AGENTS.md rule 6).
     Available,
     /// Contract implemented, real execution not yet certified against the harness.
     Scaffolded,

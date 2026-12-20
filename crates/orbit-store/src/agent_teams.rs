@@ -79,7 +79,7 @@ impl Store {
                    OR CASE WHEN $5::bool AND owner_team_id IS NOT NULL
                         THEN owner_team_id = ANY($4)
                         ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($4)) END)
+                             OR (visibility = 'team' AND owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
             ORDER BY created_at DESC
             "#,
         )
@@ -397,7 +397,7 @@ impl Store {
                    OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
                         THEN t.owner_team_id = ANY($5)
                         ELSE t.visibility = 'org'
-                             OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) END)
+                             OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
             ORDER BY r.created_at DESC, r.id DESC
             LIMIT $8
             "#,
@@ -432,7 +432,7 @@ impl Store {
                    OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
                         THEN t.owner_team_id = ANY($5)
                         ELSE t.visibility = 'org'
-                             OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) END)
+                             OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
             "#,
         )
         .bind(org_id)
@@ -561,7 +561,6 @@ impl Store {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Move a `running` run to a terminal status. `None` when it was no longer running.
     /// Request cancellation of every live execution of one team run. Queued executions
     /// are cancelled outright (no worker has them); claimed ones get `cancel_requested`
     /// and are stopped by their worker. Returns the executions that were changed.
@@ -590,6 +589,10 @@ impl Store {
 
     /// Running team runs that were started for a piece of work which is settled or
     /// gone: nothing follows them, and while they stand the team counts as busy.
+    ///
+    /// The work id is compared as a uuid, so the primary key finds the work. Only the
+    /// text a uuid prints as is cast, which is what the text comparison matched before;
+    /// any other value matches no work and cannot fail the query.
     pub async fn team_work_runs_without_work(&self, limit: i64) -> StoreResult<Vec<TeamRun>> {
         Ok(sqlx::query_as::<_, TeamRun>(
             "SELECT r.* FROM team_runs r \
@@ -597,7 +600,10 @@ impl Store {
                    AND jsonb_exists(r.input, 'workContract') \
                    AND r.input->'payload'->>'workId' IS NOT NULL \
                    AND NOT EXISTS (SELECT 1 FROM work_items w \
-                       WHERE w.id::text = r.input->'payload'->>'workId' AND w.state <> 'settled') \
+                       WHERE w.id = CASE WHEN r.input->'payload'->>'workId' \
+                               ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' \
+                             THEN (r.input->'payload'->>'workId')::uuid END \
+                         AND w.state <> 'settled') \
                  ORDER BY r.created_at LIMIT $1",
         )
         .bind(limit.clamp(1, 500))
@@ -686,8 +692,9 @@ impl Store {
         .await?)
     }
 
-    /// End a running team run. Steps still `running` are closed in the same statement
-    /// (#431): a finished run must never show a live step, whichever path ended it.
+    /// Move a `running` run to a terminal status. `None` when it was no longer running.
+    /// Steps still `running` are closed in the same statement (#431): a finished run
+    /// must never show a live step, whichever path ended it.
     pub async fn finish_team_run(
         &self,
         run_id: Uuid,

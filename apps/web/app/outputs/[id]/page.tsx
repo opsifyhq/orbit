@@ -19,7 +19,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
@@ -37,6 +36,7 @@ import { useAgentTeams, useAllAgents, useOutputs } from "@/lib/queries";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
+import { LoadFailure } from "@/components/load-failure";
 
 export default function OutputPage() {
   const params = useParams<{ id: string }>();
@@ -83,14 +83,14 @@ export default function OutputPage() {
   }
   if (!output) {
     return (
-      <EmptyState
-        title="Output not found"
-        description={outputs.error ? errorMessage(outputs.error) : "It may have been deleted, or you cannot see it."}
-        action={
-          <Button asChild>
-            <Link href="/outputs">Back to outputs</Link>
-          </Button>
-        }
+      <LoadFailure
+        noun="output"
+        error={outputs.error}
+        // The list loaded without it: deleted, or not visible to this caller.
+        status={outputs.isSuccess ? 404 : undefined}
+        back={{ href: "/outputs", label: "Back to outputs" }}
+        onRetry={() => void outputs.refetch()}
+        retrying={outputs.isFetching}
       />
     );
   }

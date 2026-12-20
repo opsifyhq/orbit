@@ -159,6 +159,25 @@ fn normalize_metadata(metadata: Option<Value>) -> Result<Value, ApiError> {
     Ok(value)
 }
 
+/// The agent, if the caller may manage it: 404 when it is not visible, 403 when it is
+/// visible but not manageable. One agent read and one access scope.
+async fn load_managed_agent(
+    state: &AppState,
+    auth: &AuthContext,
+    agent_id: Uuid,
+) -> Result<orbit_store::Agent, ApiError> {
+    let agent = state.store.get_agent(auth.org_id, agent_id).await?;
+    crate::access::AccessScope::load(state, auth)
+        .await?
+        .require_manage(
+            "agent",
+            agent.owner_user_id,
+            agent.owner_team_id,
+            &agent.visibility,
+        )?;
+    Ok(agent)
+}
+
 async fn agent_memory_config(
     state: &AppState,
     auth: &AuthContext,
@@ -179,13 +198,20 @@ pub async fn list_memory(
     auth.require(Permission::AgentsRead)?;
     let agent = crate::handlers::load_visible_agent(&state, &auth, agent_id).await?;
     let config = agent_memory_config(&state, &auth, &agent).await?;
-    if let Some(kind) = query.kind.as_deref().filter(|kind| !kind.is_empty()) {
+    // An empty filter (`?kind=`) is no filter, for the check and for the store alike.
+    let kind = query
+        .kind
+        .as_deref()
+        .map(str::trim)
+        .filter(|kind| !kind.is_empty());
+    if let Some(kind) = kind {
         validate_kind(kind, "kind")?;
     }
-    let limit = query.limit.unwrap_or(100).clamp(1, 500) as usize;
+    // Out of range is a 400, not a silent clamp (#443).
+    let limit = super::limit_i64(query.limit.map(i64::from), 100)? as usize;
     let mut entries = state
         .store
-        .list_memory(auth.org_id, agent_id, query.kind.as_deref(), 500)
+        .list_memory(auth.org_id, agent_id, kind, 500)
         .await?;
     if let Some(days) = config.retention_days {
         let cutoff = Utc::now() - Duration::days(days);
@@ -215,14 +241,7 @@ pub async fn create_memory(
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateMemoryRequest>,
 ) -> Result<(StatusCode, Json<MemoryEntryView>), ApiError> {
     auth.require(Permission::AgentsWrite)?;
-    let agent = crate::handlers::load_visible_agent(&state, &auth, agent_id).await?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
-    access.require_manage(
-        "agent",
-        agent.owner_user_id,
-        agent.owner_team_id,
-        &agent.visibility,
-    )?;
+    let agent = load_managed_agent(&state, &auth, agent_id).await?;
     validate_kind(&body.kind, "kind")?;
     validate_content(&body.content)?;
     let metadata = normalize_metadata(body.metadata)?;
@@ -265,14 +284,7 @@ pub async fn update_memory(
     crate::extract::ApiJson(body): crate::extract::ApiJson<UpdateMemoryRequest>,
 ) -> Result<Json<MemoryEntryView>, ApiError> {
     auth.require(Permission::AgentsWrite)?;
-    let agent = crate::handlers::load_visible_agent(&state, &auth, agent_id).await?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
-    access.require_manage(
-        "agent",
-        agent.owner_user_id,
-        agent.owner_team_id,
-        &agent.visibility,
-    )?;
+    load_managed_agent(&state, &auth, agent_id).await?;
     let existing = state
         .store
         .get_memory_entry(auth.org_id, agent_id, memory_id)
@@ -308,14 +320,7 @@ pub async fn delete_memory(
     Path((agent_id, memory_id)): Path<(Uuid, Uuid)>,
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::AgentsWrite)?;
-    let agent = crate::handlers::load_visible_agent(&state, &auth, agent_id).await?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
-    access.require_manage(
-        "agent",
-        agent.owner_user_id,
-        agent.owner_team_id,
-        &agent.visibility,
-    )?;
+    load_managed_agent(&state, &auth, agent_id).await?;
     state
         .store
         .delete_memory(auth.org_id, agent_id, memory_id)
@@ -339,14 +344,7 @@ pub async fn clear_memory(
     Path(agent_id): Path<Uuid>,
 ) -> Result<Json<ClearMemoryResponse>, ApiError> {
     auth.require(Permission::AgentsWrite)?;
-    let agent = crate::handlers::load_visible_agent(&state, &auth, agent_id).await?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
-    access.require_manage(
-        "agent",
-        agent.owner_user_id,
-        agent.owner_team_id,
-        &agent.visibility,
-    )?;
+    load_managed_agent(&state, &auth, agent_id).await?;
     let deleted = state.store.delete_all_memory(auth.org_id, agent_id).await?;
     audit::record(
         &state,

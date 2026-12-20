@@ -178,6 +178,12 @@ async fn a_responsibility_is_versioned_paused_and_retired_over_http() {
             "",
         ),
         (
+            // A seconds field: frozen versions may hold one, new versions may not.
+            with(spec.clone(), "/occurs/cron", json!("0 0 * * * *")),
+            "spec.occurs",
+            "5-field",
+        ),
+        (
             with(spec.clone(), "/actor/id", json!(Uuid::now_v7())),
             "spec.actor",
             "does not exist",

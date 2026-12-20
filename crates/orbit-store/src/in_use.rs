@@ -20,13 +20,18 @@ pub struct AgentDeleteImpact {
     pub removes: Vec<String>,
 }
 
+/// Records that name the provider. `credential_aliases` adds environment mappings and
+/// worker profile mappings that name its stored credential (`secretRef`/`secretKey`):
+/// they do not stop working when the provider is disabled, only when its delete removes
+/// the credential, so only the delete asks for them.
 pub(crate) async fn provider_used_by(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     provider_id: Uuid,
+    credential_aliases: bool,
 ) -> StoreResult<Vec<String>> {
     let query = r#"
-        WITH target AS (SELECT name FROM providers WHERE org_id = $1 AND id = $2)
+        WITH target AS (SELECT name, secret_ref FROM providers WHERE org_id = $1 AND id = $2)
         SELECT label FROM (
             SELECT 'agent ' || a.name AS label
             FROM agents a
@@ -44,6 +49,18 @@ pub(crate) async fn provider_used_by(
             SELECT 'worker profile ' || p.name
             FROM worker_profiles p, target t
             WHERE p.org_id = $1 AND p.provider = t.name
+            UNION
+            SELECT 'environment mapping ' || e.name
+            FROM env_mappings e, target t
+            WHERE e.org_id = $1 AND $4
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.mappings) = 'array' THEN e.mappings ELSE '[]'::jsonb END) m
+                    WHERE t.secret_ref IN (m->>'secretRef',m->>'secretKey'))
+            UNION
+            SELECT 'worker profile ' || p.name
+            FROM worker_profiles p, target t
+            WHERE p.org_id = $1 AND $4
+              AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m
+                    WHERE t.secret_ref IN (m->>'secretRef',m->>'secretKey'))
         ) used
         ORDER BY label
         LIMIT $3
@@ -52,6 +69,7 @@ pub(crate) async fn provider_used_by(
         .bind(org_id)
         .bind(provider_id)
         .bind(IN_USE_LIMIT)
+        .bind(credential_aliases)
         .fetch_all(&mut **tx)
         .await?)
 }
@@ -113,8 +131,40 @@ pub(crate) async fn connection_used_by(
         .await?)
 }
 
-/// Agent teams (pipeline steps or workflow nodes) and worker profiles scoped to the agent.
-/// Team run history is protected separately by the `team_steps` foreign key.
+/// Agent teams and worker profiles that attach the environment mapping. Teams name it in
+/// their definition (`envMappingIds`), which no foreign key protects; the profile link
+/// table would cascade and silently drop the mapping from the profile.
+pub(crate) async fn env_mapping_used_by(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    mapping_id: Uuid,
+) -> StoreResult<Vec<String>> {
+    let query = r#"
+        SELECT label FROM (
+            SELECT 'agent team ' || tm.name AS label
+            FROM agent_teams tm
+            WHERE tm.org_id = $1 AND tm.definition -> 'envMappingIds' ? $2::text
+            UNION
+            SELECT 'worker profile ' || p.name
+            FROM worker_profiles p
+            JOIN worker_profile_env_mappings link ON link.profile_id = p.id
+            WHERE p.org_id = $1 AND link.env_mapping_id = $2
+        ) used
+        ORDER BY label
+        LIMIT $3
+        "#;
+    Ok(sqlx::query_scalar(query)
+        .bind(org_id)
+        .bind(mapping_id)
+        .bind(IN_USE_LIMIT)
+        .fetch_all(&mut **tx)
+        .await?)
+}
+
+/// Agent teams (pipeline steps or workflow nodes), worker profiles scoped to the agent,
+/// responsibilities that are not retired and act through it, and an execution of it that
+/// is still active (the delete would remove it mid-run). Team run history is protected
+/// separately by the `team_steps` foreign key.
 pub(crate) async fn agent_used_by(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
@@ -137,6 +187,11 @@ pub(crate) async fn agent_used_by(
             JOIN responsibility_versions rv ON rv.responsibility_id = r.id AND rv.version = r.current_version
             WHERE r.org_id = $1 AND r.state <> 'retired'
               AND rv.spec -> 'actor' ->> 'id' = $2::text
+            UNION
+            SELECT 'active execution (finish or cancel it first)'
+            WHERE EXISTS (SELECT 1 FROM executions x
+                          WHERE x.org_id = $1 AND x.agent_id = $2
+                            AND x.status IN ('queued','dispatched','running','awaiting_approval'))
         ) used
         ORDER BY label
         LIMIT $3

@@ -339,7 +339,8 @@ Other tests in the same file cover:
 
 **In the Pi image, on a network with no route out.** The commands ran directly in
 `orbit-worker-pi` (arm64, built locally), with the offline settings, on the recorder
-network from #708. They did not run through the worker binary.
+network from #708. They did not run through the worker binary. The redacted record is
+`scripts/review/offline-checks/record-local.jsonl`.
 
 | Command | Result | Lookups and connections |
 |---|---|---|
@@ -427,9 +428,6 @@ Other things found while reading:
 - Harness processes start with a cleared environment. Proxy variables and vendor switches
   reach them only through worker profile environment mappings (N6).
 - The bundled PostgreSQL takes its password as a plain chart value (I8).
-- `docs/development/deployment.md` speaks of six images where the scripts build eight,
-  and says the chart creates namespaced resources only, while the launcher admission
-  policies are cluster-scoped.
 
 ## Decisions still open
 

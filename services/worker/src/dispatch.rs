@@ -2,7 +2,8 @@
 //!
 //! Instead of running the harness inside the long-lived worker process, the parent
 //! claims the execution and starts a short-lived container running `orbit-worker` in
-//! single-execution mode. The child connects to PostgreSQL/NATS, runs exactly one
+//! single-execution mode. Like any worker, the child talks only to the control plane's
+//! worker API (no database, NATS or master key, ADR 0008): it runs exactly one
 //! execution (including its own tool broker/MCP bridge), writes events and exits.
 //!
 //! Docker socket access is root-equivalent. This driver is for single-user/homelab
@@ -37,7 +38,7 @@ fn rewrite_host(url: &str) -> String {
     }
     url.replace("//localhost:", "//host.docker.internal:")
         .replace("//127.0.0.1:", "//host.docker.internal:")
-        // postgres URLs put credentials before the host: user:pass@localhost:5432
+        // A URL with credentials puts them before the host: user:pass@localhost:8080
         .replace("@localhost:", "@host.docker.internal:")
         .replace("@127.0.0.1:", "@host.docker.internal:")
 }
@@ -220,18 +221,12 @@ pub async fn run(
     if !status.success() {
         let message = format!("per-execution container exited with {status}");
         tracing::warn!(execution_id = %execution.id, %message, "container execution failed");
-        let current = state.client.context(execution.id).await?;
-        if !matches!(
-            orbit_domain::ExecutionStatus::parse(&current.execution.status),
-            Some(status) if status.is_terminal()
-        ) {
-            crate::runner::fail_execution(
-                state,
-                execution,
-                HarnessError::new(HarnessErrorKind::ExecutionFailed, message),
-            )
-            .await?;
-        }
+        crate::runner::fail_unless_ended(
+            state,
+            execution,
+            HarnessError::new(HarnessErrorKind::ExecutionFailed, message),
+        )
+        .await?;
     } else {
         tracing::info!(execution_id = %execution.id, "per-execution container finished");
     }
@@ -248,7 +243,8 @@ fn tools_volume(value: Option<&str>) -> Option<String> {
 
 /// CPU and memory limits for per-execution containers (`ORBIT_DISPATCH_CPUS`,
 /// `ORBIT_DISPATCH_MEMORY`, in `docker run` syntax). `0` disables a limit; an invalid
-/// value keeps the default so a typo never removes it.
+/// value keeps the default so a typo never removes it. A CPU value below `0.01`, which
+/// Docker refuses, is invalid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DispatchLimits {
     cpus: Option<String>,
@@ -256,6 +252,8 @@ struct DispatchLimits {
 }
 
 const DEFAULT_DISPATCH_CPUS: &str = "2";
+/// Docker's smallest `--cpus`, in millicores.
+const MIN_DISPATCH_CPU_MILLIS: f64 = orbit_domain::DOCKER_MIN_CPU_MILLIS as f64;
 const DEFAULT_DISPATCH_MEMORY: &str = "2g";
 
 impl DispatchLimits {
@@ -275,7 +273,7 @@ impl DispatchLimits {
             cpus: read("ORBIT_DISPATCH_CPUS", DEFAULT_DISPATCH_CPUS, |value| {
                 value
                     .parse::<f64>()
-                    .is_ok_and(|cpus| cpus > 0.0 && cpus.is_finite())
+                    .is_ok_and(|cpus| cpus.is_finite() && cpus * 1000.0 >= MIN_DISPATCH_CPU_MILLIS)
             }),
             memory: read("ORBIT_DISPATCH_MEMORY", DEFAULT_DISPATCH_MEMORY, |value| {
                 let digits = value.trim_end_matches(['b', 'k', 'm', 'g']);
@@ -314,7 +312,6 @@ fn dispatch_base_args(
     args
 }
 
-/// Variables whose values must not appear in the docker CLI's argv (visible in `ps`).
 /// Grace on top of timeout and approval budget for container start-up and teardown.
 const BACKSTOP_GRACE_SECONDS: u64 = 180;
 
@@ -330,6 +327,7 @@ fn dispatch_backstop(timeout_seconds: u64, approval_budget_seconds: u64) -> Dura
     )
 }
 
+/// Variables whose values must not appear in the docker CLI's argv (visible in `ps`).
 const SECRET_ENV: &[&str] = &["ORBIT_WORKER_TOKEN"];
 
 /// Split container env into `docker run` arguments and the secret values that must be
@@ -445,13 +443,24 @@ mod docker_env_tests {
             }
         );
         assert_eq!(
+            limits(&[("ORBIT_DISPATCH_CPUS", "0.01")]).cpus.as_deref(),
+            Some("0.01")
+        );
+        assert_eq!(
             limits(&[("ORBIT_DISPATCH_CPUS", "0"), ("ORBIT_DISPATCH_MEMORY", "0")]),
             DispatchLimits {
                 cpus: None,
                 memory: None
             }
         );
-        for (cpus, memory) in [("-1", "1gg"), ("lots", "--privileged"), ("NaN", "g")] {
+        // Docker refuses `--cpus` below 0.01: such a value keeps the default too.
+        for (cpus, memory) in [
+            ("-1", "1gg"),
+            ("lots", "--privileged"),
+            ("NaN", "g"),
+            ("0.005", "1gg"),
+            ("1e-3", "g"),
+        ] {
             assert_eq!(
                 limits(&[
                     ("ORBIT_DISPATCH_CPUS", cpus),

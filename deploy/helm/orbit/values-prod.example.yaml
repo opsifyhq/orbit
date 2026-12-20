@@ -50,8 +50,6 @@ worker:
   replicas: 2
   concurrency: 8
   pollIntervalMs: 500
-  # Not read by current workers: schedules run in orbit-api and each trigger fire is
-  # claimed atomically, so every API replica may schedule.
   harnesses: mock
 
 opencodeWorker:

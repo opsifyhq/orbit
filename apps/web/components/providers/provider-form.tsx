@@ -40,6 +40,7 @@ import {
   explainTestError,
   fieldOfPath,
   parseModels,
+  sectionOfPath,
   latencyLabel,
   plural,
   type DraftField,
@@ -72,14 +73,6 @@ interface FormIssue {
   section: SectionId;
   field?: DraftField;
   message: string;
-}
-
-function sectionOfPath(path: string): SectionId {
-  if (/^(name|credential|config\.(baseUrl|harness|provider))/.test(path)) return "connection";
-  if (/^config\.(model|settings)/.test(path)) return "models";
-  if (/^config\.(contextWindow|maxOutputTokens|compat)/.test(path)) return "limits";
-  if (/^kind/.test(path)) return "type";
-  return "connection";
 }
 
 /**
@@ -522,6 +515,7 @@ export function ProviderForm({
                     label="Provider name in the harness"
                     htmlFor="provider-harness-name"
                     hint="The name the harness's own configuration gives this provider."
+                    error={errorOf("harnessProvider")}
                   >
                     <Input
                       id="provider-harness-name"

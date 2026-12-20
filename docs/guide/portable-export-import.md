@@ -64,7 +64,11 @@ Rules that hold for every kind:
   credential (`token`, `secret`, `password`, `apiKey`, `authorization`, `privateKey`,
   `webhookUrl`, `secretRef`, `authSecretName`, `credential`, ...) and every value that looks
   like one (`orbit_sk_...`, `ghp_...`, `glpat-...`, `xoxb-...`, PEM blocks, URLs with
-  `user:password@`). Model parameters such as `maxTokens` are not credentials and are kept.
+  `user:password@`). Model parameters such as `maxTokens`, flags under such a name
+  (`skip_special_tokens: false`) and the token ids of known parameters (`stop_token_ids`,
+  `eos_token_id`) are not credentials and are kept; any other number under such a name
+  (`"password": 12345678`) is removed. An update keeps the stored value of each removed
+  key that the document leaves out, so an import never wipes a credential.
   Free text (agent instructions, skill content, team instructions) is not scanned, so read
   it before sharing.
 - **References use names, never ids.** A skill is its `slug`, an agent its `name`, a
@@ -182,9 +186,6 @@ spec:
   imageTag: ""
   agentScope: selected
   agents: [Docs agent]            # agent names
-  skills: [release-notes]
-  provider: Gateway
-  model: qwen
   envMappings: [shared-github]    # names of reusable environment mappings
   env:
     GITHUB_TOKEN: <set-on-import> # names only; values never leave
@@ -199,7 +200,8 @@ spec:
 
 Environment variables are imported **empty**: set their values afterwards. Updating an
 existing profile keeps the values it already has for variables that are still listed, and
-keeps its auth secret.
+keeps its auth secret. Worker profiles have no skills, provider or model; a `skills`,
+`provider` or `model` key in an older export is ignored.
 
 ### Agent team
 

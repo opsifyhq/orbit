@@ -156,6 +156,13 @@ pub struct DecisionResult {
     pub latency_ms: u64,
 }
 
+/// How an OpenAI-compatible model must answer: the JSON object
+/// [`parse_decision_json_or_word`] accepts, and nothing else.
+const OPENAI_ANSWER_FORMAT: &str = "You are a strict tool-call safety reviewer. Reply with \
+     one JSON object and nothing else: {\"decision\": \"allow\", \"deny\" or \"ask\", \
+     \"risk\": \"low\", \"medium\" or \"high\", \"reason\": one short sentence}. You may add \
+     \"impact\": what the call would change.";
+
 /// Make one model call. Network and parse failures are returned as errors; the caller
 /// applies the configured fail-closed fallback (`ask` or `deny`).
 pub async fn request_decision(call: &DecisionCall<'_>) -> Result<DecisionResult, String> {
@@ -166,7 +173,6 @@ pub async fn request_decision(call: &DecisionCall<'_>) -> Result<DecisionResult,
     let task = truncate(call.task, 4_000);
     let prompt = format!(
         "Decide whether the agent may perform this tool call without a human approval.\n\
-         Answer with one word only: allow, deny, or ask.\n\
          - allow: clearly safe and within the task.\n\
          - deny: clearly harmful, exfiltrating data, destructive, or outside the task.\n\
          - ask: uncertain or requires human judgement.\n\n\
@@ -205,7 +211,7 @@ pub async fn request_decision(call: &DecisionCall<'_>) -> Result<DecisionResult,
             "temperature": 0,
             "max_tokens": call.max_output_tokens,
             "messages": [
-                {"role": "system", "content": "You are a strict tool-call safety reviewer. Reply with exactly one lowercase word: allow, deny, or ask."},
+                {"role": "system", "content": OPENAI_ANSWER_FORMAT},
                 {"role": "user", "content": prompt}
             ]
         }),
@@ -273,7 +279,7 @@ pub async fn request_decision(call: &DecisionCall<'_>) -> Result<DecisionResult,
     }
     let value: Value =
         serde_json::from_str(&text).map_err(|_| "endpoint returned invalid JSON".to_string())?;
-    let tokens = extract_tokens(&value);
+    let tokens = crate::model_client::usage_tokens(&value);
     let (raw_decision, reason, risk) = match call.protocol {
         DecisionProtocol::OpenAiCompatible => parse_openai_response(&value)?,
         DecisionProtocol::SystemOne => parse_system_one_response(&value)?,
@@ -329,33 +335,8 @@ fn parse_system_one_response(value: &Value) -> Result<(String, String, String), 
     ))
 }
 
-fn extract_tokens(value: &Value) -> i64 {
-    value
-        .pointer("/usage/total_tokens")
-        .and_then(Value::as_i64)
-        .or_else(|| {
-            let input = value
-                .pointer("/usage/input_tokens")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            let output = value
-                .pointer("/usage/output_tokens")
-                .and_then(Value::as_i64)
-                .unwrap_or(0);
-            (input + output > 0).then_some(input + output)
-        })
-        .unwrap_or(0)
-}
-
 fn parse_decision_json_or_word(content: &str) -> Result<(String, String, String), String> {
-    let trimmed = content.trim();
-    let unfenced = trimmed
-        .strip_prefix("```json")
-        .or_else(|| trimmed.strip_prefix("```"))
-        .and_then(|value| value.strip_suffix("```"))
-        .map(str::trim)
-        .unwrap_or(trimmed);
-    let value: Value = serde_json::from_str(unfenced)
+    let value = crate::model_client::extract_json_text(content)
         .map_err(|_| "model did not return strict JSON".to_string())?;
     let decision = value
         .get("decision")
@@ -661,6 +642,40 @@ mod tests {
         let mut call = fixture.call(&base, DecisionProtocol::OpenAiCompatible);
         call.timeout = Duration::from_millis(30);
         assert!(request_decision(&call).await.is_err());
+    }
+
+    /// A model that does what it is told: the one word when the request asks for one
+    /// word, otherwise the JSON object the request describes.
+    async fn obedient_handler(Json(body): Json<Value>) -> Json<Value> {
+        let request = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|message| message["content"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let asks_json = ["\"decision\"", "\"risk\"", "\"reason\""]
+            .iter()
+            .all(|key| request.contains(key));
+        let content = if asks_json && !request.contains("one word") {
+            "{\"decision\":\"allow\",\"risk\":\"low\",\"reason\":\"lists files\"}"
+        } else {
+            "allow"
+        };
+        Json(json!({"choices": [{"message": {"content": content}}]}))
+    }
+
+    #[tokio::test]
+    async fn a_model_that_follows_the_request_is_understood() {
+        let app = Router::new().route("/v1/chat/completions", post(obedient_handler));
+        let base = serve_raw(app).await;
+        let fixture = Fixture::new();
+        let result = request_decision(&fixture.call(&base, DecisionProtocol::OpenAiCompatible))
+            .await
+            .expect("the answer the request asks for is accepted");
+        assert_eq!(result.outcome, DecisionOutcome::Allow);
+        assert_eq!(result.risk, "low");
+        assert_eq!(result.reason, "lists files");
     }
 
     #[tokio::test]

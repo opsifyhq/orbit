@@ -346,6 +346,111 @@ async fn execution_lifecycle_and_events() {
     assert!(summary.executions_24h >= 1);
 }
 
+/// The dashboard counts an enabled trigger only for a caller who can see what it runs,
+/// as the trigger list shows it: a spec-managed or API-created trigger keeps the
+/// organization's visibility after its agent or team goes private.
+#[tokio::test]
+async fn dashboard_counts_only_triggers_of_agents_and_teams_the_caller_sees() {
+    use orbit_store::access::ResourceAccess;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, owner) = seed_org(&store).await;
+    let other = store
+        .ensure_user(
+            org,
+            "dashboard-other@test.local",
+            "Other",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap()
+        .id;
+    let (agent, _) = store
+        .create_agent(org, Some(owner), &definition("Counted"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(org, "Counted team", "", &serde_json::json!({}), Some(owner))
+        .await
+        .unwrap();
+    store
+        .create_team_trigger(
+            org,
+            team.id,
+            "schedule",
+            serde_json::json!({ "cron": "0 * * * *", "task": "t" }),
+            true,
+        )
+        .await
+        .unwrap();
+    let count = |user| {
+        let store = &store;
+        async move {
+            store
+                .dashboard_summary(org, Some(&ResourceAccess::new(user, false, vec![])))
+                .await
+                .unwrap()
+                .enabled_triggers
+        }
+    };
+    assert_eq!((count(owner).await, count(other).await), (2, 2));
+    for table in ["agents", "agent_teams"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET visibility = 'private', owner_user_id = $2 WHERE id = $1"
+        )))
+        .bind(if table == "agents" { agent.id } else { team.id })
+        .bind(owner)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    assert_eq!((count(owner).await, count(other).await), (2, 0));
+}
+
+/// Every API request authenticates its token, so its use is written at most once a
+/// minute, as a worker token's is (#447).
+#[tokio::test]
+async fn api_token_use_is_written_at_most_once_a_minute() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let issued = orbit_security::issue_api_token();
+    let token = store
+        .create_api_token(org, user, "cli", &issued.prefix, &issued.hash, &[], None)
+        .await
+        .unwrap();
+    let last_used = || async {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT last_used_at FROM api_tokens WHERE id = $1",
+        )
+        .bind(token.id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
+    assert!(store.touch_api_token(token.id).await.unwrap());
+    let first = last_used().await;
+    assert!(first.is_some());
+    for _ in 0..5 {
+        assert!(!store.touch_api_token(token.id).await.unwrap());
+    }
+    assert_eq!(
+        last_used().await,
+        first,
+        "a use within a minute was written"
+    );
+    // A minute later the next use is written again.
+    sqlx::query("UPDATE api_tokens SET last_used_at = now() - interval '61 seconds' WHERE id = $1")
+        .bind(token.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(store.touch_api_token(token.id).await.unwrap());
+    assert!(last_used().await > first);
+}
+
 #[tokio::test]
 async fn worker_tokens_are_hashed_scoped_and_revocable() {
     let Some(store) = test_store().await else {
@@ -377,7 +482,23 @@ async fn worker_tokens_are_hashed_scoped_and_revocable() {
     for _ in 0..5 {
         assert!(!store.touch_worker_token(record.id).await.unwrap());
     }
+    // Found by id in its own organization only.
+    assert_eq!(
+        store.get_worker_token(org, record.id).await.unwrap().id,
+        record.id
+    );
+    let (other, _) = seed_org(&store).await;
+    assert!(matches!(
+        store.get_worker_token(other, record.id).await,
+        Err(orbit_store::StoreError::NotFound(_))
+    ));
     store.revoke_worker_token(org, record.id).await.unwrap();
+    assert!(store
+        .get_worker_token(org, record.id)
+        .await
+        .unwrap()
+        .revoked_at
+        .is_some());
     assert!(store
         .find_worker_token_by_hash(&issued.hash)
         .await
@@ -909,7 +1030,10 @@ async fn orphaned_executions_are_failed_and_approvals_expired() {
     assert_eq!(reaped.len(), 1, "only the orphan should be reaped");
     assert_eq!(reaped[0].id, orphan.id);
     assert_eq!(reaped[0].status, "failed");
-    assert_eq!(reaped[0].error.as_ref().unwrap()["code"], "worker_lost");
+    assert_eq!(
+        reaped[0].error,
+        Some(orbit_store::workers::worker_lost_error())
+    );
 
     assert_eq!(
         store.get_execution(org, healthy.id).await.unwrap().status,
@@ -1649,7 +1773,18 @@ async fn custom_roles_round_trip() {
     let Some(store) = test_store().await else {
         return;
     };
-    let (org, user) = seed_org(&store).await;
+    let (org, _owner) = seed_org(&store).await;
+    // The seeded owner is the only active owner and keeps the role.
+    let user = store
+        .ensure_user(
+            org,
+            "release-manager@test.local",
+            "Release Manager",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap()
+        .id;
     let role = store
         .create_custom_role(
             org,
@@ -1768,18 +1903,183 @@ async fn team_output_enqueue_uses_the_partial_unique_index() {
         )
         .await
         .unwrap();
-    assert_eq!(store.enqueue_team_output_deliveries().await.unwrap(), 1);
+    // Enqueueing is installation-wide, and a pass of another test that shares the
+    // database may take this run first: count this output's rows, not the pass.
+    let deliveries = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM output_deliveries WHERE org_id = $1 AND output_id = $2",
+        )
+        .bind(org)
+        .bind(output.id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
+    store.enqueue_team_output_deliveries().await.unwrap();
+    assert_eq!(deliveries().await, 1);
     // The second pass overlaps the cursor but must dedupe via the partial unique index.
-    assert_eq!(store.enqueue_team_output_deliveries().await.unwrap(), 0);
-    let deliveries: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM output_deliveries WHERE org_id = $1 AND output_id = $2",
-    )
-    .bind(org)
-    .bind(output.id)
-    .fetch_one(store.pool())
+    store.enqueue_team_output_deliveries().await.unwrap();
+    assert_eq!(deliveries().await, 1);
+}
+
+/// Archiving a finished run touches its `updated_at`. Once its delivery has been pruned,
+/// that must not put the run back in front of its outputs: it was delivered already.
+#[tokio::test]
+async fn archiving_a_delivered_run_does_not_deliver_it_again() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Archived Delivery Agent"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(
+            org,
+            &format!("Team {}", uuid::Uuid::now_v7()),
+            "archived delivery",
+            &serde_json::json!({ "steps": [] }),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let output = |name: &'static str, agent: Option<uuid::Uuid>, team: Option<uuid::Uuid>| {
+        let store = &store;
+        async move {
+            store
+                .create_output(
+                    org,
+                    &format!("{name}-{}", uuid::Uuid::now_v7()),
+                    "webhook",
+                    agent,
+                    team,
+                    &["succeeded".to_string()],
+                    "secret://output/archived",
+                    None,
+                    None,
+                    None,
+                    true,
+                    &serde_json::json!({}),
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let agent_output = output("agent", Some(agent.id), None).await;
+    let team_output = output("team", None, Some(team.id)).await;
+
+    let execution = store
+        .create_execution(NewExecution {
+            org_id: org,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: HarnessKind::Mock,
+            trigger_source: TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: serde_json::json!({ "task": "archived" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 300,
+            requested_by: Some(user),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    store
+        .claim_execution(execution.id, "worker-archived")
+        .await
+        .unwrap();
+    store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap();
+    store
+        .finish_execution(
+            execution.id,
+            ExecutionStatus::Succeeded,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(
+            org,
+            team.id,
+            &serde_json::json!({ "task": "t" }),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    store
+        .finish_team_run(run.id, "succeeded", None, None)
+        .await
+        .unwrap();
+
+    // Enqueueing is global: count only this test's outputs.
+    let count = |output: uuid::Uuid| {
+        let store = &store;
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM output_deliveries WHERE output_id = $1",
+            )
+            .bind(output)
+            .fetch_one(store.pool())
+            .await
+            .unwrap()
+        }
+    };
+    store.enqueue_output_deliveries().await.unwrap();
+    store.enqueue_team_output_deliveries().await.unwrap();
+    assert_eq!(count(agent_output.id).await, 1);
+    assert_eq!(count(team_output.id).await, 1);
+
+    // Both were delivered, and the retention pass has pruned the records since.
+    sqlx::query("DELETE FROM output_deliveries WHERE output_id = ANY($1)")
+        .bind(vec![agent_output.id, team_output.id])
+        .execute(store.pool())
+        .await
+        .unwrap();
+    // Archive these two runs only, with the statements the retention pass runs: the
+    // archive is installation-wide and would reach other tests' runs.
+    let archived = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "{} AND id = $2",
+        orbit_store::executions::ARCHIVE_EXECUTIONS_SQL
+    )))
+    .bind(chrono::Utc::now() + chrono::Duration::seconds(5))
+    .bind(execution.id)
+    .execute(store.pool())
     .await
     .unwrap();
-    assert_eq!(deliveries, 1);
+    assert_eq!(archived.rows_affected(), 1);
+    sqlx::query(
+        "UPDATE team_runs SET archived_at = now(), updated_at = now() \
+         WHERE id = $1 AND archived_at IS NULL",
+    )
+    .bind(run.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+
+    store.enqueue_output_deliveries().await.unwrap();
+    store.enqueue_team_output_deliveries().await.unwrap();
+    assert_eq!(
+        count(agent_output.id).await,
+        0,
+        "an archived execution was queued for delivery again"
+    );
+    assert_eq!(
+        count(team_output.id).await,
+        0,
+        "an archived team run was queued for delivery again"
+    );
 }
 
 #[tokio::test]
@@ -2078,7 +2378,14 @@ async fn delivery_parts_resume_and_pruning_keep_live_rows() {
     };
 
     // A pending row and a terminal one of the right age: only the latter is pruned.
-    let cutoff = chrono::Utc::now() + chrono::Duration::seconds(1);
+    // Pruning is installation-wide, so this row is made old and the cutoff lies before
+    // the rows of every other test that shares the database.
+    sqlx::query("UPDATE output_deliveries SET created_at = '2000-01-01T00:00:00Z' WHERE id = $1")
+        .bind(job.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let cutoff: chrono::DateTime<chrono::Utc> = "2000-01-02T00:00:00Z".parse().unwrap();
     store
         .prune_output_deliveries_before(cutoff, 10)
         .await
@@ -2101,7 +2408,6 @@ async fn delivery_parts_resume_and_pruning_keep_live_rows() {
         )
         .await
         .unwrap());
-    // Pruning is installation-wide; the shared test database has other expired rows.
     let pruned = store
         .prune_output_deliveries_before(cutoff, 100_000)
         .await
@@ -5032,6 +5338,16 @@ async fn hard_deleting_an_agent_removes_its_history_but_not_team_run_history() {
         .await
         .unwrap();
     let execution = queued_execution(&store, org, user, &agent, &version).await;
+    // A queued execution is still active: the delete waits until it settles.
+    assert!(matches!(
+        store.check_delete_agent(org, agent.id).await,
+        Err(orbit_store::StoreError::InUse { .. })
+    ));
+    sqlx::query("UPDATE executions SET status = 'succeeded', finished_at = now() WHERE id = $1")
+        .bind(execution.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
     let secret_ref = format!("output/{}", uuid::Uuid::now_v7());
     store
         .put_secret(
@@ -6591,6 +6907,25 @@ async fn provider_rename_updates_current_agent_and_team_references() {
         )
         .await
         .unwrap();
+    let workflow = store
+        .create_agent_team(
+            org,
+            "Provider workflow",
+            "",
+            &serde_json::json!({
+                "mode": "workflow",
+                "workflow": {
+                    "nodes": [
+                        { "id": "first", "agentId": agent.id, "model": { "provider": provider.name } },
+                        { "id": "second", "agentId": agent.id, "model": { "provider": "Other" } }
+                    ],
+                    "edges": []
+                }
+            }),
+            Some(user),
+        )
+        .await
+        .unwrap();
 
     store
         .update_provider(org, provider.id, Some("Renamed Gateway"), None, None, None)
@@ -6613,6 +6948,227 @@ async fn provider_rename_updates_current_agent_and_team_references() {
         stored_team.definition["steps"][0]["model"]["provider"],
         "Renamed Gateway"
     );
+    // A workflow node names its provider too, and in-use checks count it.
+    let nodes = store
+        .get_agent_team(org, workflow.id)
+        .await
+        .unwrap()
+        .definition["workflow"]["nodes"]
+        .clone();
+    assert_eq!(nodes[0]["model"]["provider"], "Renamed Gateway");
+    assert_eq!(nodes[1]["model"]["provider"], "Other");
+}
+
+/// An environment mapping, or a worker profile's own env mappings, can name a provider's
+/// stored credential directly; deleting the provider deletes that credential.
+#[tokio::test]
+async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _user) = seed_org(&store).await;
+    let reference = format!("secret://provider/{}", uuid::Uuid::now_v7());
+    let provider = store
+        .create_provider(
+            org,
+            "Aliased Gateway",
+            "openai_compatible",
+            &serde_json::json!({ "baseUrl": "http://localhost:8000/v1", "model": "qwen" }),
+            Some(&reference),
+            true,
+        )
+        .await
+        .unwrap();
+    let mapping = store
+        .create_env_mapping(
+            org,
+            "Gateway key",
+            "",
+            &serde_json::json!([{ "envVar": "GATEWAY_KEY", "secretRef": reference }]),
+        )
+        .await
+        .unwrap();
+    let profile = store
+        .create_worker_profile(
+            org,
+            "Gateway worker",
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "test",
+            "all",
+            &[],
+            None,
+            None,
+            None,
+            &serde_json::json!({}),
+            &serde_json::json!([{ "envVar": "GATEWAY_KEY", "secretKey": reference }]),
+            &serde_json::json!({}),
+            false,
+            false,
+            false,
+            false,
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+
+    // Disabling the provider leaves the credential, so its usage (shown when it is
+    // disabled) does not name them; the delete, which removes it, refuses.
+    assert!(store
+        .provider_used_by(org, provider.id)
+        .await
+        .unwrap()
+        .is_empty());
+    let refused = store.delete_provider(org, provider.id).await.unwrap_err();
+    let orbit_store::StoreError::InUse { used_by, .. } = refused else {
+        panic!("expected in use, got {refused:?}");
+    };
+    assert_eq!(
+        used_by,
+        [
+            "environment mapping Gateway key",
+            "worker profile Gateway worker"
+        ]
+    );
+
+    store.delete_env_mapping(org, mapping.id).await.unwrap();
+    store.delete_worker_profile(org, profile.id).await.unwrap();
+    store.delete_provider(org, provider.id).await.unwrap();
+}
+
+/// A permanent delete cascades to the agent's executions, so it waits until none of
+/// them is still queued, running or waiting for a decision.
+#[tokio::test]
+async fn agent_delete_refuses_while_an_execution_is_active() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Busy agent"))
+        .await
+        .unwrap();
+    let execution = queued_execution(&store, org, user, &agent, &version).await;
+    for status in ["queued", "dispatched", "running", "awaiting_approval"] {
+        sqlx::query("UPDATE executions SET status = $2 WHERE id = $1")
+            .bind(execution.id)
+            .bind(status)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let refused = store.delete_agent(org, agent.id).await.unwrap_err();
+        let orbit_store::StoreError::InUse { used_by, .. } = refused else {
+            panic!("{status}: expected in use, got {refused:?}");
+        };
+        assert_eq!(
+            used_by,
+            ["active execution (finish or cancel it first)"],
+            "{status}"
+        );
+        assert_eq!(
+            store
+                .agent_delete_impact(org, agent.id)
+                .await
+                .unwrap()
+                .used_by,
+            used_by
+        );
+    }
+    sqlx::query("UPDATE executions SET status = 'succeeded', finished_at = now() WHERE id = $1")
+        .bind(execution.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    store.delete_agent(org, agent.id).await.unwrap();
+}
+
+/// An organization keeps an active owner: the last one can be neither demoted nor
+/// deactivated, and two owners removing each other at once leave one of them.
+#[tokio::test]
+async fn the_last_active_owner_is_kept() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, owner) = seed_org(&store).await;
+    let last = |result: Result<orbit_store::User, orbit_store::StoreError>| match result {
+        Err(orbit_store::StoreError::Conflict(message)) => message,
+        other => panic!("expected a conflict, got {other:?}"),
+    };
+    assert_eq!(
+        last(store.set_user_role_name(org, owner, "admin").await),
+        "the organization needs at least one active owner"
+    );
+    assert_eq!(
+        last(store.set_user_status(org, owner, "disabled").await),
+        "the organization needs at least one active owner"
+    );
+    // The built-in role setter (OIDC role sync) is guarded the same way.
+    assert_eq!(
+        last(store.set_user_role(org, owner, UserRole::Viewer).await),
+        "the organization needs at least one active owner"
+    );
+    let kept = store.get_user(org, owner).await.unwrap();
+    assert_eq!(
+        (kept.role.as_str(), kept.status.as_str()),
+        ("owner", "active")
+    );
+    // Staying an owner, or becoming active, is never refused.
+    store.set_user_role_name(org, owner, "owner").await.unwrap();
+    store.set_user_status(org, owner, "active").await.unwrap();
+
+    // With a second owner, one may go; a disabled owner does not count.
+    let second = store
+        .ensure_user(org, "second-owner@test.local", "Second", UserRole::Owner)
+        .await
+        .unwrap()
+        .id;
+    store
+        .set_user_status(org, second, "disabled")
+        .await
+        .unwrap();
+    last(store.set_user_role_name(org, owner, "operator").await);
+    store
+        .set_user_role_name(org, second, "viewer")
+        .await
+        .unwrap();
+    store
+        .set_user_role_name(org, second, "owner")
+        .await
+        .unwrap();
+    store.set_user_status(org, second, "active").await.unwrap();
+    store.set_user_role_name(org, owner, "admin").await.unwrap();
+    store.set_user_role_name(org, owner, "owner").await.unwrap();
+
+    // Each removes the other at the same moment: one change wins.
+    for _ in 0..10 {
+        let (a, b) = tokio::join!(
+            store.set_user_status(org, owner, "disabled"),
+            store.set_user_status(org, second, "disabled")
+        );
+        assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM users WHERE org_id = $1 AND role = 'owner' AND status = 'active'",
+        )
+        .bind(org)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(active, 1);
+        store.set_user_status(org, owner, "active").await.unwrap();
+        store.set_user_status(org, second, "active").await.unwrap();
+        let (a, b) = tokio::join!(
+            store.set_user_role_name(org, owner, "admin"),
+            store.set_user_role_name(org, second, "admin")
+        );
+        assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+        store.set_user_role_name(org, owner, "owner").await.unwrap();
+        store
+            .set_user_role_name(org, second, "owner")
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]
@@ -11403,20 +11959,30 @@ async fn task_facts_follow_identity_visibility_and_the_window() {
     // and pruning has no organization: a prune test running now would delete them, so
     // they are written and read while none runs.
     let _unpruned = AUDIT_PRUNE_TESTS.lock().await;
-    for (actor, item_id, minute) in [
-        ("user", first, 35),
-        ("system", first, 36),
-        ("user", far, 37),
+    // The loose item was cancelled by a person before its attempt. It was queued
+    // before that (the other items keep the time they were made).
+    sqlx::query("UPDATE team_queue_items SET created_at = $2 WHERE id = $1")
+        .bind(loose)
+        .bind(at(10))
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (actor, action, item_id, minute) in [
+        ("user", "team_queue.retried", first, 35),
+        ("system", "team_queue.retried", first, 36),
+        ("user", "team_queue.retried", far, 37),
+        ("user", "team_queue.cancelled", loose, 15),
     ] {
         sqlx::query(
             "INSERT INTO audit_logs (org_id, actor_type, action, target_type, target_id, metadata, created_at)
-             VALUES ($1, $2, 'team_queue.retried', 'agent_team', $3, $4, $5)",
+             VALUES ($1, $2, $6, 'agent_team', $3, $4, $5)",
         )
         .bind(org)
         .bind(actor)
         .bind(open.id)
         .bind(json!({"itemId": item_id}))
         .bind(at(minute))
+        .bind(action)
         .execute(&pool)
         .await
         .unwrap();
@@ -11563,6 +12129,17 @@ async fn task_facts_follow_identity_visibility_and_the_window() {
     assert!(later.iter().all(|task| task.key != one));
     assert_eq!(measured(None, 20, until, None).await.len(), 1);
     assert_eq!(measured(None, 21, until, None).await.len(), 0);
+    // Only the tasks with an attempt in the window are read, and nothing about them
+    // changes. From minute 18 the loose item's task still counts the cancel at 15,
+    // before its attempt at 20. Through the closed team, the issue starts at minute
+    // 60, and the open team's attempt at 0 still marks it partial.
+    let from_18 = measured(None, 18, until, None).await;
+    assert_eq!(from_18.len(), 1);
+    assert_eq!(&from_18[0], by_hand);
+    assert_eq!(by_hand.interventions, 1);
+    let closed_from_50 = measured(None, 50, until, Some(closed.id)).await;
+    assert_eq!(closed_from_50, only_closed);
+    assert!(closed_from_50[0].partial);
     // A window that ends at minute 100 does not hold the end of the second attempt,
     // the reads of the code host or the verdict, which all came later.
     let early = measured(None, -1, at(100), None).await;
@@ -12351,4 +12928,262 @@ async fn the_ledger_follows_a_team_queue_without_writing_it() {
     .await
     .unwrap();
     assert_eq!(actors, vec![some("team-queue")]);
+}
+
+/// A holder whose outcome lease expired and was taken over must not clear the new
+/// holder's lease when it finally releases its own.
+#[tokio::test]
+async fn a_stale_outcome_lease_holder_cannot_release_the_new_one() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(
+            org,
+            &format!("Team {}", uuid::Uuid::now_v7()),
+            "outcome lease",
+            &serde_json::json!({ "steps": [] }),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(
+            org,
+            team.id,
+            &serde_json::json!({ "task": "t" }),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let first = store.claim_team_run_outcome(run.id).await.unwrap().unwrap();
+    assert!(store
+        .claim_team_run_outcome(run.id)
+        .await
+        .unwrap()
+        .is_none());
+    // The first holder stalls past the lease; a second caller takes it over.
+    sqlx::query(
+        "UPDATE team_runs SET outcome_claimed_at = now() - interval '1 hour' WHERE id = $1",
+    )
+    .bind(run.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let second = store.claim_team_run_outcome(run.id).await.unwrap().unwrap();
+    // The first holder now releases what it believes is its lease.
+    assert!(!store.release_team_run_outcome(run.id, first).await.unwrap());
+    assert!(
+        store
+            .claim_team_run_outcome(run.id)
+            .await
+            .unwrap()
+            .is_none(),
+        "the stale holder released the new holder's lease"
+    );
+    // The holder of the lease releases it, and the run can be claimed again.
+    assert!(store
+        .release_team_run_outcome(run.id, second)
+        .await
+        .unwrap());
+    assert!(store
+        .claim_team_run_outcome(run.id)
+        .await
+        .unwrap()
+        .is_some());
+}
+
+/// Settled schedule occurrences are deleted once old, in bounded batches. A pending
+/// occurrence stays whatever its age.
+#[tokio::test]
+async fn old_settled_schedule_occurrences_are_pruned() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _) = seed_org(&store).await;
+    let trigger = uuid::Uuid::now_v7();
+    let insert = |scheduled: &'static str, finished: Option<&'static str>| {
+        let store = &store;
+        async move {
+            sqlx::query(
+                "INSERT INTO schedule_occurrences
+                     (org_id, trigger_id, scheduled_at, agent_id, outcome, reason, finished_at)
+                 VALUES ($1, $2, $3::timestamptz, $4, $5, $6, $7::timestamptz)",
+            )
+            .bind(org)
+            .bind(trigger)
+            .bind(scheduled)
+            .bind(uuid::Uuid::now_v7())
+            .bind(finished.map(|_| "skipped"))
+            .bind(finished.map(|_| "agent_inactive"))
+            .bind(finished)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        }
+    };
+    // Settled long ago (two), settled recently, and pending since long ago.
+    insert("2000-01-01T00:00:00Z", Some("2000-01-01T00:00:01Z")).await;
+    insert("2000-01-02T00:00:00Z", Some("2000-01-02T00:00:01Z")).await;
+    insert("2000-03-01T00:00:00Z", Some("2000-03-01T00:00:01Z")).await;
+    insert("2000-01-03T00:00:00Z", None).await;
+    let cutoff = "2000-02-01T00:00:00Z".parse().unwrap();
+    assert_eq!(
+        store
+            .prune_schedule_occurrences_before(cutoff, 1)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        store
+            .prune_schedule_occurrences_before(cutoff, 10)
+            .await
+            .unwrap(),
+        1
+    );
+    let left: Vec<(chrono::DateTime<chrono::Utc>, Option<String>)> = sqlx::query_as(
+        "SELECT scheduled_at, outcome FROM schedule_occurrences
+         WHERE trigger_id = $1 ORDER BY scheduled_at",
+    )
+    .bind(trigger)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    let at = |value: &str| value.parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+    assert_eq!(
+        left,
+        vec![
+            (at("2000-01-03T00:00:00Z"), None),
+            (at("2000-03-01T00:00:00Z"), Some("skipped".into())),
+        ]
+    );
+}
+
+/// The database digests an artifact's content as the API does, also for text that is
+/// not ASCII, so an intact artifact is found intact without reading its content.
+#[tokio::test]
+async fn artifact_content_digests_match_the_digest_the_api_writes() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Digest Agent"))
+        .await
+        .unwrap();
+    let execution = store
+        .create_execution(NewExecution {
+            org_id: org,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: HarnessKind::Mock,
+            trigger_source: TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: serde_json::json!({ "task": "digest" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 300,
+            requested_by: Some(user),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    store
+        .claim_execution(execution.id, "worker-digest")
+        .await
+        .unwrap();
+    store
+        .mark_execution_running(execution.id, None)
+        .await
+        .unwrap();
+    let mut stored = Vec::new();
+    for (name, content) in [
+        ("ascii", "plain report"),
+        ("unicode", "Bericht: Größe 5 µm, 東京 ✓\n"),
+    ] {
+        let digest = orbit_contracts::artifact::digest_of(content);
+        let written = store
+            .store_artifact(&orbit_store::artifacts::NewArtifact {
+                org_id: org,
+                execution_id: execution.id,
+                agent_id: agent.id,
+                team_run_id: None,
+                step_node: None,
+                step_attempt: None,
+                work: None,
+                name,
+                kind: "report",
+                version: 1,
+                digest: &digest,
+                content,
+            })
+            .await
+            .unwrap();
+        let orbit_store::artifacts::ArtifactWrite::Stored(artifact) = written else {
+            panic!("{name} was not stored: {written:?}");
+        };
+        stored.push((artifact.id, digest));
+    }
+    let digests = store
+        .execution_artifact_content_digests(org, execution.id)
+        .await
+        .unwrap();
+    assert_eq!(digests, stored.into_iter().collect());
+    let (other, _) = seed_org(&store).await;
+    assert!(store
+        .execution_artifact_content_digests(other, execution.id)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+/// The completion comment of a run without a delivery policy is recorded once; the
+/// first time stays.
+#[tokio::test]
+async fn a_run_records_its_completion_comment_once() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(
+            org,
+            &format!("Team {}", uuid::Uuid::now_v7()),
+            "outcome comment",
+            &serde_json::json!({ "steps": [] }),
+            Some(user),
+        )
+        .await
+        .unwrap();
+    let run = store
+        .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    let posted_at = || async {
+        sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>(
+            "SELECT outcome_comment_posted_at FROM team_runs WHERE id = $1",
+        )
+        .bind(run.id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap()
+    };
+    assert!(!store.team_run_outcome_comment_posted(run.id).await.unwrap());
+    store.record_team_run_outcome_comment(run.id).await.unwrap();
+    assert!(store.team_run_outcome_comment_posted(run.id).await.unwrap());
+    let first = posted_at().await;
+    assert!(first.is_some());
+    store.record_team_run_outcome_comment(run.id).await.unwrap();
+    assert_eq!(posted_at().await, first);
+    // A run that does not exist has posted nothing.
+    assert!(!store
+        .team_run_outcome_comment_posted(uuid::Uuid::now_v7())
+        .await
+        .unwrap());
 }

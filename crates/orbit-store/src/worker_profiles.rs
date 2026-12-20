@@ -18,7 +18,7 @@ impl Store {
                    OR CASE WHEN $5::bool AND owner_team_id IS NOT NULL
                         THEN owner_team_id = ANY($4)
                         ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($4)) END)
+                             OR (visibility = 'team' AND owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
             ORDER BY name ASC
             "#,
         )

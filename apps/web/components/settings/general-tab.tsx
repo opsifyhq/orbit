@@ -14,6 +14,7 @@ import { Select } from "@/components/ui/select";
 import { request } from "@/lib/http";
 import { useHarnesses, useMe } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
+import { hasPermission } from "@/lib/access";
 
 /** Installation-wide defaults: harness, decision policies that have their own pages, change review. */
 export function GeneralTab() {
@@ -77,7 +78,7 @@ function PolicyPageLink({
 function DefaultHarnessSection() {
   const queryClient = useQueryClient();
   const me = useMe();
-  const canManage = me.data?.permissions.includes("settings:write") ?? false;
+  const canManage = hasPermission(me.data?.permissions, "settings:write");
   const harnesses = useHarnesses();
   const settings = useQuery({
     queryKey: ["harness-settings"],

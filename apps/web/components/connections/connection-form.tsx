@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { ChevronLeft, Plug } from "lucide-react";
+import { Plug } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -20,22 +20,19 @@ import {
 } from "@/components/ui/section-nav";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { CheckboxField } from "@/components/ui/checkbox";
 import { ChoiceCard } from "@/components/ui/choice-card";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { setConfigField } from "@/lib/connection-config";
+import { applyUrl, connectionSectionOfPath, setConfigField, urlFromConfig } from "@/lib/connection-config";
 import {
   EFFECT_GROUPS,
   URL_CONNECTORS,
-  applyUrl,
   defaultConfig,
   allowedKubernetesResources,
   urlError,
-  urlFromConfig,
   type Capability,
   type ConfigSchema,
   type ConnectionInput,
@@ -45,7 +42,6 @@ import { tallyEffects, tallySummary } from "@/lib/connection-list";
 import type { ConnectionView } from "@/lib/types";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { kubernetesAuthMode as authModeOf, kubernetesCredentialIssue } from "@/lib/kubernetes-credential";
-import { cn } from "@/lib/utils";
 
 const KUBERNETES_CONFIG_KEYS = new Set([
   "authMode",
@@ -126,12 +122,15 @@ function FormSection({
   active,
   go,
   description,
+  keepMounted,
   children,
 }: {
   id: SectionId;
   active: SectionId;
   go: (id: SectionId) => void;
   description: string;
+  /** Hide instead of unmounting, for a section whose own state Save still reads. */
+  keepMounted?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -141,6 +140,7 @@ function FormSection({
       title={SECTION_TITLES[id]}
       description={description}
       onGo={go}
+      keepMounted={keepMounted}
       {...sectionNeighbours(SECTION_ORDER, SECTION_TITLES, id)}
     >
       {children}
@@ -161,6 +161,7 @@ export function ConnectionForm({
   submitting,
   onSubmit,
   cancelHref,
+  serverIssues = [],
 }: {
   connection?: ConnectionView;
   connectors: Connector[];
@@ -169,6 +170,8 @@ export function ConnectionForm({
   submitting?: boolean;
   onSubmit: ResourceSubmit<ConnectionInput>;
   cancelHref: string;
+  /** What the API refused on the last save, placed in the section that shows it. */
+  serverIssues?: Array<{ path: string; message: string }>;
 }) {
   const editing = Boolean(connection);
   const firstSlug =
@@ -186,6 +189,8 @@ export function ConnectionForm({
   const [configText, setConfigText] = useState(JSON.stringify(startConfig, null, 2));
   const [configError, setConfigError] = useState<string | null>(null);
   const [url, setUrl] = useState(urlFromConfig(firstSlug, startConfig));
+  // What the URL field was filled with: Save writes it into the config only once it changed.
+  const [startUrl, setStartUrl] = useState(url);
   // Access is stored separately; keep pending access edits in the unsaved state too.
   const [accessDirty, setAccessDirty] = useState(false);
   const accessRef = useRef<ResourceAccessHandle>(null);
@@ -257,7 +262,8 @@ export function ConnectionForm({
     const config = defaultConfig(slug);
     setConfigText(JSON.stringify(config, null, 2));
     setConfigError(null);
-    setUrl(slug === "gitlab" ? "https://gitlab.com" : "");
+    setUrl(urlFromConfig(slug, config));
+    setStartUrl(urlFromConfig(slug, config));
   }
 
   function setSchemaField(key: string, value: string) {
@@ -304,7 +310,19 @@ export function ConnectionForm({
   if (credentialIssue) issues.push({ section: "account", message: credentialIssue });
   if (configError) issues.push({ section: "account", message: configError });
   const [showIssues, setShowIssues] = useState(false);
-  const issueCount = (id: SectionId) => (showIssues ? issues.filter((issue) => issue.section === id).length : 0);
+  // What the API refused stays listed until the form changes or the next save.
+  const [refused, setRefused] = useState<Issue[]>([]);
+  useEffect(() => {
+    if (!serverIssues.length) return;
+    const placed = serverIssues.map((issue) => ({ section: connectionSectionOfPath(issue.path), message: issue.message }));
+    setRefused(placed);
+    setShowIssues(true);
+    go(placed[0].section);
+    // Keyed on the server answer alone: only a new one re-opens a section.
+  }, [serverIssues]);
+  useEffect(() => setRefused([]), [connectorSlug, name, credential, scopes, configText, url, namespaceText]);
+  const shownIssues = [...issues, ...refused];
+  const issueCount = (id: SectionId) => (showIssues ? shownIssues.filter((issue) => issue.section === id).length : 0);
 
   // ------------------------------------------------------------------ sections
   const [active, setActive] = useState<SectionId>(editing || initialConnector ? "account" : "service");
@@ -340,7 +358,7 @@ export function ConnectionForm({
       return;
     }
     const commitAccess = async (id?: string) => (await accessRef.current?.save(id)) ?? true;
-    const config = usesUrl ? applyUrl(connectorSlug, parsedConfig ?? {}, url) : { ...(parsedConfig ?? {}) };
+    const config = usesUrl ? applyUrl(connectorSlug, parsedConfig ?? {}, url, startUrl) : { ...(parsedConfig ?? {}) };
     if (isKubernetes) {
       config.namespaces = splitNamespaces(namespaceText);
       // Derived from the selected capabilities on every save, unless Advanced config holds
@@ -395,10 +413,10 @@ export function ConnectionForm({
   );
 
   const sectionIssues = (id: SectionId) =>
-    showIssues && issues.some((issue) => issue.section === id) ? (
+    showIssues && shownIssues.some((issue) => issue.section === id) ? (
       <Callout tone="danger" title="Fix before saving">
         <ul className="list-disc space-y-0.5 pl-4">
-          {issues
+          {shownIssues
             .filter((issue) => issue.section === id)
             .map((issue) => (
               <li key={issue.message}>{issue.message}</li>
@@ -416,9 +434,9 @@ export function ConnectionForm({
         <aside className="hidden lg:sticky lg:top-6 lg:block">
           {sectionNav}
           <div className="mt-4 space-y-2 border-t pt-4">
-            {showIssues && issues.length ? (
+            {showIssues && shownIssues.length ? (
               <p className="text-[13px] text-destructive" role="status">
-                {issues.length} {issues.length === 1 ? "issue needs" : "issues need"} fixing.
+                {shownIssues.length} {shownIssues.length === 1 ? "issue needs" : "issues need"} fixing.
               </p>
             ) : null}
             <Button onClick={() => void submit()} loading={submitting} size="lg" className="w-full">
@@ -470,7 +488,12 @@ export function ConnectionForm({
 
           <FormSection id="account" active={active} go={go} description={`The ${connector?.name ?? "service"} account ORBIT uses, and how to reach it.`}>
             {sectionIssues("account")}
-            <Field label="Name" htmlFor="connection-name" hint="Shown when choosing a connection for an agent or team.">
+            <Field
+              label="Name"
+              htmlFor="connection-name"
+              error={showIssues && !name.trim() ? "Enter a name." : undefined}
+              hint="Shown when choosing a connection for an agent or team."
+            >
               <Input id="connection-name" value={name} placeholder={`Team ${connector?.name ?? "GitHub"}`} onChange={(event) => setName(event.target.value)} />
             </Field>
             {usesUrl ? (
@@ -480,7 +503,7 @@ export function ConnectionForm({
                 error={showIssues ? badUrl : undefined}
                 hint={
                   connectorSlug === "gitlab"
-                    ? "The base URL. ORBIT adds /api/v4 for API calls and uses the same host for git clone and push."
+                    ? "The base URL. ORBIT adds /api/v4 for API calls. Git clone and push use the same host unless Advanced config sets cloneBaseUrl."
                     : "The endpoint ORBIT sends signed JSON to."
                 }
               >
@@ -789,29 +812,20 @@ export function ConnectionForm({
           </FormSection>
 
           {/* Kept mounted while hidden so its pending edits are still saved with the connection. */}
-          <div className={cn(active !== "sharing" && "hidden")}>
-            <Card id="section-sharing" className="scroll-mt-20" aria-labelledby="section-sharing-title">
-              <CardHeader>
-                <h2 id="section-sharing-title" className="text-[15px] font-semibold leading-6">
-                  {SECTION_TITLES.sharing}
-                </h2>
-                <p className="text-[13px] text-muted-foreground">Who can see this connection and use it for agents. Saved together with the connection.</p>
-              </CardHeader>
-              <CardContent className="space-y-5">
-                <ResourceAccessFields
-                  ref={accessRef}
-                  resource="connections"
-                  resourceId={connection?.id}
-                  onDirtyChange={setAccessDirty}
-                />
-                <div className="flex items-center justify-between gap-3 border-t pt-4">
-                  <Button type="button" variant="ghost" onClick={() => go("advanced")}>
-                    <ChevronLeft /> {SECTION_TITLES.advanced}
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
+          <FormSection
+            id="sharing"
+            active={active}
+            go={go}
+            keepMounted
+            description="Who can see this connection and use it for agents. Saved together with the connection."
+          >
+            <ResourceAccessFields
+              ref={accessRef}
+              resource="connections"
+              resourceId={connection?.id}
+              onDirtyChange={setAccessDirty}
+            />
+          </FormSection>
         </div>
       </div>
 

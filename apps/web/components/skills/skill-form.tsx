@@ -3,7 +3,7 @@
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { ChevronLeft, FilePlus2, FileText, Trash2, Upload } from "lucide-react";
+import { FilePlus2, FileText, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -20,7 +20,6 @@ import {
 } from "@/components/ui/section-nav";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -123,12 +122,15 @@ function FormSection({
   active,
   go,
   description,
+  keepMounted,
   children,
 }: {
   id: SectionId;
   active: SectionId;
   go: (id: SectionId) => void;
   description: string;
+  /** Hide instead of unmounting, for a section whose own state Save still reads. */
+  keepMounted?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -138,6 +140,7 @@ function FormSection({
       title={SECTION_TITLES[id]}
       description={description}
       onGo={go}
+      keepMounted={keepMounted}
       {...sectionNeighbours(SECTION_ORDER, SECTION_TITLES, id)}
     >
       {children}
@@ -664,32 +667,21 @@ export function SkillForm({
           </FormSection>
 
           {/* Kept mounted while hidden so its pending edits are still saved with the skill. */}
-          <div className={cn(active !== "access-control" && "hidden")}>
-            <Card id="section-access-control" className="scroll-mt-20" aria-labelledby="section-access-control-title">
-              <CardHeader>
-                <h2 id="section-access-control-title" className="text-[15px] font-semibold leading-6">
-                  {SECTION_TITLES["access-control"]}
-                </h2>
-                <p className="text-[13px] text-muted-foreground">
-                  Who can see this skill and attach it to agents. Saved together with the skill.
-                </p>
-              </CardHeader>
-              <CardContent className="space-y-5">
-                {sectionIssues("access-control")}
-                <ResourceAccessFields
-                  ref={accessRef}
-                  resource="skills"
-                  resourceId={skill?.id}
-                  onDirtyChange={setAccessDirty}
-                />
-                <div className="flex items-center justify-between gap-3 border-t pt-4">
-                  <Button type="button" variant="ghost" onClick={() => go("tools")}>
-                    <ChevronLeft /> {SECTION_TITLES.tools}
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          </div>
+          <FormSection
+            id="access-control"
+            active={active}
+            go={go}
+            keepMounted
+            description="Who can see this skill and attach it to agents. Saved together with the skill."
+          >
+            {sectionIssues("access-control")}
+            <ResourceAccessFields
+              ref={accessRef}
+              resource="skills"
+              resourceId={skill?.id}
+              onDirtyChange={setAccessDirty}
+            />
+          </FormSection>
         </div>
       </div>
 

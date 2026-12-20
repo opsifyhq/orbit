@@ -28,6 +28,8 @@ crates/orbit-contracts/ Harness/provider/connector/event contracts (traits + DTO
 crates/orbit-store/    PostgreSQL repositories + SQL migrations
 crates/orbit-events/   Event bus (memory + NATS JetStream)
 crates/orbit-kubernetes/ Kubernetes connector client (inspection and controlled recovery for agents)
+crates/orbit-s3/       S3 client (Amazon S3, RustFS) for the S3 connector and S3 outputs
+crates/orbit-exchange/ Exchange on-premises (EWS) client for the Exchange connector
 crates/orbit-security/ Auth abstractions, permissions, secret encryption
 crates/orbit-harness/  Harness registry + adapters (mock, opencode, pi and claude_code available)
 crates/orbit-api/      HTTP router, handlers, OpenAPI, SSE
@@ -66,9 +68,9 @@ cargo audit                  # CI also runs pnpm audit --audit-level=high
 # containers + Kubernetes (set the registry and target explicitly)
 # Compose needs --env-file .env and ORBIT_WORKER_TOKEN; see docs/development/local.md
 docker compose --env-file .env -f deploy/compose/compose.yaml up --build
-REGISTRY="${REGISTRY:?}" TAG=0.1.0 ./scripts/build-images.sh
-REGISTRY="${REGISTRY:?}" TAG=0.1.0 ./scripts/push-images.sh
-KUBE_CONTEXT="${KUBE_CONTEXT:?}" REGISTRY="${REGISTRY:?}" INGRESS_HOST="${INGRESS_HOST:?}" NAMESPACE=orbit TAG=0.1.0 ./scripts/deploy.sh
+REGISTRY="${REGISTRY:?}" TAG=<version> ./scripts/build-images.sh   # TAG defaults to the chart appVersion
+REGISTRY="${REGISTRY:?}" TAG=<version> ./scripts/push-images.sh
+KUBE_CONTEXT="${KUBE_CONTEXT:?}" REGISTRY="${REGISTRY:?}" INGRESS_HOST="${INGRESS_HOST:?}" NAMESPACE=orbit TAG=<version> ./scripts/deploy.sh
 helm lint deploy/helm/orbit
 helm template orbit deploy/helm/orbit -f deploy/helm/orbit/values.yaml
 ```
@@ -103,7 +105,7 @@ command or a developer's default context.
 |---|---|---|
 | 0 | Foundation, contracts, DB, API, worker, docs, containers, Helm | Complete (deployment smoke-tested) |
 | 1 | Agent CRUD/Studio, OpenCode adapter verified, executions | OpenCode v2.3.0 + Pi v1.5.2 verified; platform-provider mapping done |
-| 2 | Connectors invocation, Telegram/GitLab, webhooks, approvals, Claude Code | GitHub, GitLab and Kubernetes run through the tool broker with approvals; GitHub commit, push and pull request creation ran once against a live repository (#618, `docs/development/github-smoke.md`), other GitHub writes need live verification; X `posts.search` hydrates run context and `posts.create` posts through the broker (#265); Telegram **output delivery** works (#268), but Telegram connector tools are not implemented; webhook outputs deliver, while the generic webhook connector is manifest-only; inbound webhooks not started; Claude Code adapter and policy hook verified against Claude Code 2.1.337 (#41: policy, approval and resume with a scripted model; a real-model run on macOS arm64) |
+| 2 | Connectors invocation, Telegram/GitLab, webhooks, approvals, Claude Code | GitHub, GitLab and Kubernetes run through the tool broker with approvals; S3 and Exchange (EWS) tools are also served by the tool broker; GitHub commit, push and pull request creation ran once against a live repository (#618, `docs/development/github-smoke.md`), other GitHub writes need live verification; X `posts.search` hydrates run context and `posts.create` posts through the broker (#265); Telegram **output delivery** works (#268), but Telegram connector tools are not implemented; webhook outputs deliver, while the generic webhook connector is manifest-only; inbound webhooks not started; Claude Code adapter and policy hook verified against Claude Code 2.1.337 (#41: policy, approval and resume with a scripted model; a real-model run on macOS arm64) |
 | 3 | Long-running agents, Pi, memory, scheduling hardening | Pi + skills + worker profiles + memory + scheduling hardening + K8s Jobs mode done; long-running harness instances (#88, opt-in with `ORBIT_WORKER_INSTANCES`) work for mock and OpenCode 2.3.0, with runtime restart, phases and failover between workers (tested with the mock harness); Pi not started |
 | 4 | Enterprise RBAC, shared connections, quotas, marketplace | Custom roles, access teams, sharing and offline licensing done; shared connections, quotas and marketplace not started |
 
@@ -133,17 +135,21 @@ command or a developer's default context.
 
 ## Adding a connector (Phase 2+)
 
-The `Connector` trait in `crates/orbit-contracts/src/connector.rs` is a target contract for
-third-party connectors; the built-in connectors are not trait objects.
+A `Connector` trait for third-party connectors is a proposed contract
+(`docs/architecture/provider-connector-contract.md`); it is not in the code yet.
+`crates/orbit-contracts/src/connector.rs` holds the manifest and capability types, and the
+built-in connectors are served by the worker's tool broker.
 
 1. Add a `ConnectorManifest` (slug, auth, capabilities with effects, config schema) to
    `builtin_manifests()` in `crates/orbit-api/src/connectors.rs`; bootstrap seeds it into
    PostgreSQL.
-2. Extend `services/worker/src/broker.rs`: add the slug to the binding filter, a tool-spec
-   match arm and a `ConnectorClient` match arm, and implement the client in
-   `services/worker/src/<name>.rs` using the connection config and leased credential.
-3. Check URL-typed config fields in `validate_connection_urls` and, when a probe exists,
-   `probe_connection` (`crates/orbit-api/src/handlers/catalog.rs`); use
+2. Extend `services/worker/src/broker.rs`: add the slug to `BROKER_CONNECTORS`
+   (`crates/orbit-contracts/src/worker.rs`), a tool-spec match arm and a `ConnectorClient`
+   match arm, and implement the client in `services/worker/src/<name>.rs` using the
+   connection config and leased credential.
+3. Check URL-typed config fields in `validate_connection_config` (add the field to
+   `CONNECTION_URL_FIELDS`) and, when a probe exists, `probe_connection`
+   (`crates/orbit-api/src/handlers/catalog.rs`); use
    `orbit_security::guarded_client_with_policy` with `state.outbound` (the API's outbound
    policy) for every HTTP call, so tests can inject a policy instead of setting environment
    variables.

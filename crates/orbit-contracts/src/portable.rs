@@ -494,11 +494,61 @@ const SENSITIVE_KEYS: [&str; 21] = [
     "secretkey",
 ];
 
+/// Whole keys (normalised like [`SENSITIVE_KEYS`]) that name token *budgets or counts*,
+/// which are model parameters, not credentials. Only exact matches are exempt, so
+/// `accessTokens` or `apiTokens` are still redacted.
+const TOKEN_BUDGET_KEYS: [&str; 20] = [
+    "maxtokens",
+    "maxoutputtokens",
+    "maxinputtokens",
+    "maxcompletiontokens",
+    "maxnewtokens",
+    "maxtotaltokens",
+    "maxtokensperexecution",
+    "mintokens",
+    "budgettokens",
+    "tokenlimit",
+    "tokenbudget",
+    "tokencount",
+    "inputtokens",
+    "outputtokens",
+    "totaltokens",
+    "prompttokens",
+    "completiontokens",
+    "cachedtokens",
+    "reasoningtokens",
+    "estimatedtokenssaved",
+];
+
+/// Whole keys (normalised like [`SENSITIVE_KEYS`]) of model request parameters whose names
+/// look like credentials but whose numbers are token ids, counts or limits (vLLM, SGLang,
+/// TGI and the Anthropic text completion API): their numbers and lists of numbers survive
+/// an export and provider validation. Text under them is still removed.
+const TOKEN_PARAMETER_KEYS: [&str; 14] = [
+    "minnewtokens",
+    "maxtokenstosample",
+    "maxthinkingtokens",
+    "topntokens",
+    "stoptokenids",
+    "allowedtokenids",
+    "eostokenid",
+    "bostokenid",
+    "padtokenid",
+    "decoderstarttokenid",
+    "truncateprompttokens",
+    "skipspecialtokens",
+    "addspecialtokens",
+    "spacesbetweenspecialtokens",
+];
+
+fn normalized_key(key: &str) -> String {
+    key.to_ascii_lowercase().replace(['-', '_'], "")
+}
+
 pub fn sensitive_key(key: &str) -> bool {
-    let mut key = key.to_ascii_lowercase().replace(['-', '_'], "");
-    // Token *budgets* are model parameters, not credentials (`maxTokens`, ...).
-    for benign in ["tokens", "tokenlimit", "tokenbudget", "tokencount"] {
-        key = key.replace(benign, "");
+    let key = normalized_key(key);
+    if TOKEN_BUDGET_KEYS.contains(&key.as_str()) {
+        return false;
     }
     SENSITIVE_KEYS.iter().any(|needle| key.contains(needle))
 }
@@ -536,8 +586,35 @@ pub fn secret_like_value(text: &str) -> bool {
     false
 }
 
-/// Remove sensitive keys and secret-looking values from `value`, recording the
-/// JSON path of everything removed in `removed`.
+/// True when `value` is text or contains text at any depth. A credential is text, so a
+/// number or flag under a credential-like name (`skip_special_tokens`) is not one.
+pub(crate) fn holds_text(value: &Value) -> bool {
+    match value {
+        Value::String(_) => true,
+        Value::Array(items) => items.iter().any(holds_text),
+        Value::Object(map) => map.values().any(holds_text),
+        _ => false,
+    }
+}
+
+/// Whether an export leaves out `key` with this `value`: a sensitive name, unless the value
+/// is a flag or the numbers of a known model parameter ([`TOKEN_PARAMETER_KEYS`]). A number
+/// can be a credential (`"password": 12345678`), so other values go. An import keeps
+/// exactly these from the stored config when a document has none, and provider
+/// validation refuses them in a config.
+pub fn stripped_on_export(key: &str, value: &Value) -> bool {
+    if !sensitive_key(key) {
+        return false;
+    }
+    match value {
+        Value::Bool(_) => false,
+        _ if holds_text(value) => true,
+        _ => !TOKEN_PARAMETER_KEYS.contains(&normalized_key(key).as_str()),
+    }
+}
+
+/// Remove what [`stripped_on_export`] names and secret-looking values from `value`,
+/// recording the JSON path of everything removed in `removed`.
 pub fn strip_secrets(value: &mut Value, path: &str, removed: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
@@ -548,7 +625,10 @@ pub fn strip_secrets(value: &mut Value, path: &str, removed: &mut Vec<String>) {
                 } else {
                     format!("{path}.{key}")
                 };
-                if sensitive_key(&key) {
+                if map
+                    .get(&key)
+                    .is_some_and(|value| stripped_on_export(&key, value))
+                {
                     map.remove(&key);
                     removed.push(child_path);
                 } else if let Some(child) = map.get_mut(&key) {
@@ -792,16 +872,10 @@ pub fn parse_upload(text: &str, filename: &str) -> Result<ParsedBundle, Vec<Vali
     }
 }
 
+/// [`orbit_domain::try_slugify`], empty when the value has no ASCII letters or digits
+/// (a skill import then reports the slug as invalid; an export picks its own file name).
 pub fn slugify(value: &str) -> String {
-    let mut slug = String::new();
-    for ch in value.to_lowercase().chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch);
-        } else if !slug.ends_with('-') {
-            slug.push('-');
-        }
-    }
-    slug.trim_matches('-').to_string()
+    orbit_domain::try_slugify(value).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -834,6 +908,106 @@ mod tests {
         assert!(removed.contains(&"list[0].value".to_string()));
     }
 
+    /// Under a credential-like name only flags, and the numbers of known model parameters
+    /// (`stop_token_ids`), survive an export: a number can be a credential too
+    /// (`"password": 12345678`). Text is removed under every such name.
+    #[test]
+    fn only_flags_and_known_parameters_are_kept_under_credential_names() {
+        let mut value = serde_json::json!({
+            "requestParams": {
+                "skip_special_tokens": false,
+                "stop_token_ids": [128001, 128009],
+                "eos_token_id": 2,
+                "tokenTtl": 3600,
+                "password": 12345678,
+                "apiKey": 1234567890,
+                "secretPin": [1, 2, 3, 4],
+                "credentials": { "enabled": true },
+                "sendAuthorization": true,
+                "api_key": "abc",
+                "auth": { "token": "x" },
+                "note": "sk-live-value"
+            }
+        });
+        let mut removed = Vec::new();
+        strip_secrets(&mut value, "", &mut removed);
+        assert_eq!(
+            value["requestParams"],
+            serde_json::json!({
+                "skip_special_tokens": false,
+                "stop_token_ids": [128001, 128009],
+                "eos_token_id": 2,
+                "sendAuthorization": true,
+                "auth": {},
+                "note": "[redacted]"
+            })
+        );
+        removed.sort();
+        assert_eq!(
+            removed,
+            [
+                "requestParams.apiKey",
+                "requestParams.api_key",
+                "requestParams.auth.token",
+                "requestParams.credentials",
+                "requestParams.note",
+                "requestParams.password",
+                "requestParams.secretPin",
+                "requestParams.tokenTtl",
+            ]
+        );
+        // Text under a known parameter's name is still removed.
+        assert!(stripped_on_export(
+            "stop_token_ids",
+            &serde_json::json!("abc")
+        ));
+        assert!(!stripped_on_export(
+            "stop_token_ids",
+            &serde_json::json!([1])
+        ));
+        assert!(!stripped_on_export("region", &serde_json::json!(1)));
+    }
+
+    #[test]
+    fn token_budgets_are_kept_but_token_credentials_are_not() {
+        for key in [
+            "accessTokens",
+            "refresh_tokens",
+            "authTokens",
+            "apiTokens",
+            "x-auth-tokens",
+            "tokens",
+            "token",
+            "bearerTokens",
+        ] {
+            assert!(sensitive_key(key), "{key} must be redacted");
+        }
+        for key in [
+            "maxTokens",
+            "max_tokens",
+            "maxOutputTokens",
+            "max_completion_tokens",
+            "budget_tokens",
+            "maxTokensPerExecution",
+            "minTokens",
+            "tokenLimit",
+            "tokenBudget",
+            "tokenCount",
+            "inputTokens",
+            "outputTokens",
+        ] {
+            assert!(!sensitive_key(key), "{key} is a budget, not a credential");
+        }
+        let mut value = serde_json::json!({
+            "model": { "params": { "max_tokens": 100 } },
+            "config": { "accessTokens": ["a"], "maxOutputTokens": 10 }
+        });
+        redact(&mut value);
+        assert_eq!(value["model"]["params"]["max_tokens"], 100);
+        assert_eq!(value["config"]["maxOutputTokens"], 10);
+        assert!(value["config"].get("accessTokens").is_none());
+    }
+
     #[test]
     fn skill_markdown_round_trips() {
         let md = skill_to_markdown(
@@ -852,6 +1026,23 @@ mod tests {
         assert_eq!(doc.spec["content"], "# Steps\n\nDo it.\n");
         assert!(doc.spec.get("requiredTools").is_none());
         assert!(!md.contains("metadata"));
+    }
+
+    #[test]
+    fn derived_skill_slugs_are_valid_slugs() {
+        let long = format!(
+            "---\nname: {}\n---\nbody\n",
+            "Very long skill name ".repeat(5)
+        );
+        let parsed = parse_upload(&long, "SKILL.md").unwrap();
+        let slug = parsed.documents[0].spec["slug"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(orbit_domain::is_valid_slug(&slug), "{slug}");
+        assert_eq!(slugify("  Docs -- Writer!  "), "docs-writer");
+        // No letters or digits: empty, so callers can refuse it or pick their own name.
+        assert_eq!(slugify("!!!"), "");
     }
 
     #[test]

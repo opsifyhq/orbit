@@ -169,15 +169,6 @@ impl LicenseStatus {
             .collect()
     }
 
-    /// Whole days left in the grace window, clamped at zero. `None` outside grace.
-    pub fn grace_days_remaining(&self) -> Option<i64> {
-        if !self.grace {
-            return None;
-        }
-        self.grace_ends_at
-            .map(|end| (end - Utc::now()).num_days().max(0))
-    }
-
     pub fn limit(&self, limit: &str) -> Option<u64> {
         if !self.valid {
             return None;
@@ -605,19 +596,14 @@ mod tests {
     }
 
     #[test]
-    fn grace_countdown_is_positive_while_expiry_days_are_negative() {
+    fn grace_window_follows_an_expired_license() {
         let signing = SigningKey::from_bytes(&[12u8; 32]);
         let status =
             verifier_for(&signing, "test").verify(&token_for(&signing, "test", claims(-1, 30)));
         assert!(status.valid);
         assert!(status.grace);
         assert!(status.days_remaining.expect("days") <= 0);
-        assert!(status.grace_ends_at.is_some());
-        let days = status.grace_days_remaining().expect("grace days");
-        assert!(
-            (1..=30).contains(&days),
-            "unexpected grace countdown: {days}"
-        );
+        assert!(status.grace_ends_at.expect("grace end") > Utc::now());
     }
 
     #[test]
@@ -627,7 +613,6 @@ mod tests {
             verifier_for(&signing, "test").verify(&token_for(&signing, "test", claims(-40, 30)));
         assert!(!status.valid);
         assert!(!status.grace);
-        assert_eq!(status.grace_days_remaining(), None);
         assert!(status.days_remaining.expect("days") < 0);
         assert!(status.available_features.is_empty());
         assert_eq!(status.tier, "community");

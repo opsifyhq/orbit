@@ -54,17 +54,31 @@ fn keygen(args: &[String]) -> anyhow::Result<()> {
         private_key: encode(&signing.to_bytes()),
         public_key: encode(&signing.verifying_key().to_bytes()),
     };
-    let mut file = std::fs::File::create(&out).context("create key file")?;
-    file.write_all(serde_json::to_string_pretty(&key)?.as_bytes())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o600))?;
-    }
+    write_key_file(out.as_ref(), &serde_json::to_string_pretty(&key)?)?;
     println!("wrote {out}");
     println!("kid: {}", key.kid);
     println!("public key (base64url): {}", key.public_key);
     println!("Keep the private key offline; only embed/share the public key.");
+    Ok(())
+}
+
+/// Write a new key file, readable by its owner only from the start (0600 on Unix). An
+/// existing file is never replaced: overwriting a signing key loses it for good.
+fn write_key_file(out: &std::path::Path, contents: &str) -> anyhow::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(out).with_context(|| {
+        format!(
+            "create key file {} (an existing key file is never replaced)",
+            out.display()
+        )
+    })?;
+    file.write_all(contents.as_bytes())?;
     Ok(())
 }
 
@@ -125,4 +139,28 @@ fn decode(value: &str) -> anyhow::Result<Vec<u8>> {
     base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(value.trim())
         .context("invalid base64url value")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A second `keygen` with the same `--out` must not replace a signing key, and the key
+    /// file is private from the moment it exists.
+    #[test]
+    fn key_file_is_created_private_and_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.json");
+        write_key_file(&path, "first").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let error = write_key_file(&path, "second").unwrap_err();
+        let io = error.root_cause().downcast_ref::<std::io::Error>().unwrap();
+        assert_eq!(io.kind(), std::io::ErrorKind::AlreadyExists, "{error:#}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+    }
 }

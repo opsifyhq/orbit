@@ -28,7 +28,7 @@ impl AuthMode {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DevAuthConfig {
     pub email: String,
     pub display_name: String,
@@ -38,6 +38,20 @@ pub struct DevAuthConfig {
     pub allow_anonymous: bool,
     /// Convenience bearer token accepted in dev mode (`orbit-dev-token` by default).
     pub dev_token: String,
+}
+
+impl std::fmt::Debug for DevAuthConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DevAuthConfig")
+            .field("email", &self.email)
+            .field("display_name", &self.display_name)
+            .field("org_slug", &self.org_slug)
+            .field("org_name", &self.org_name)
+            .field("role", &self.role)
+            .field("allow_anonymous", &self.allow_anonymous)
+            .field("dev_token", &"[redacted]")
+            .finish()
+    }
 }
 
 impl Default for DevAuthConfig {
@@ -54,7 +68,7 @@ impl Default for DevAuthConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct OidcConfig {
     pub issuer: String,
     pub audience: String,
@@ -90,6 +104,34 @@ pub struct OidcConfig {
     pub clock_skew_seconds: u64,
 }
 
+impl std::fmt::Debug for OidcConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OidcConfig")
+            .field("issuer", &self.issuer)
+            .field("audience", &self.audience)
+            .field("jwks_url", &self.jwks_url)
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[redacted]"),
+            )
+            .field("redirect_uri", &self.redirect_uri)
+            .field("scopes", &self.scopes)
+            .field("auto_provision", &self.auto_provision)
+            .field("default_role", &self.default_role)
+            .field("role_claim", &self.role_claim)
+            .field("email_claim", &self.email_claim)
+            .field("group_roles", &self.group_roles)
+            .field("team_groups", &self.team_groups)
+            .field("auto_create_teams", &self.auto_create_teams)
+            .field("require_mapped_group", &self.require_mapped_group)
+            .field("sync_roles", &self.sync_roles)
+            .field("require_verified_email", &self.require_verified_email)
+            .field("clock_skew_seconds", &self.clock_skew_seconds)
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
     pub mode: AuthMode,
@@ -121,7 +163,7 @@ impl AuthConfig {
             org_name: env_or("ORBIT_DEV_ORG_NAME", "ORBIT Development"),
             role: UserRole::from_str(&env_or("ORBIT_DEV_USER_ROLE", "owner"))
                 .map_err(SecurityError::Config)?,
-            allow_anonymous: env_bool("ORBIT_DEV_AUTH_ALLOW_ANONYMOUS", true),
+            allow_anonymous: env_bool("ORBIT_DEV_AUTH_ALLOW_ANONYMOUS", true)?,
             dev_token: env_or("ORBIT_DEV_TOKEN", "orbit-dev-token"),
         };
 
@@ -155,20 +197,20 @@ impl AuthConfig {
                         .split_whitespace()
                         .map(str::to_string)
                         .collect(),
-                    auto_provision: env_bool("ORBIT_OIDC_AUTO_PROVISION", true),
+                    auto_provision: env_bool("ORBIT_OIDC_AUTO_PROVISION", true)?,
                     default_role: UserRole::from_str(&env_or("ORBIT_OIDC_DEFAULT_ROLE", "viewer"))
                         .map_err(SecurityError::Config)?,
                     role_claim: env_or("ORBIT_OIDC_ROLE_CLAIM", "groups"),
                     email_claim: env_or("ORBIT_OIDC_EMAIL_CLAIM", "email"),
                     group_roles: parse_group_roles(&env_or("ORBIT_OIDC_GROUP_ROLES", ""))?,
                     team_groups: parse_team_groups(&env_or("ORBIT_OIDC_TEAM_GROUPS", ""))?,
-                    auto_create_teams: env_bool("ORBIT_OIDC_AUTO_CREATE_TEAMS", false),
-                    require_mapped_group: env_bool("ORBIT_OIDC_REQUIRE_MAPPED_GROUP", false),
-                    sync_roles: env_bool("ORBIT_OIDC_SYNC_ROLES", false),
+                    auto_create_teams: env_bool("ORBIT_OIDC_AUTO_CREATE_TEAMS", false)?,
+                    require_mapped_group: env_bool("ORBIT_OIDC_REQUIRE_MAPPED_GROUP", false)?,
+                    sync_roles: env_bool("ORBIT_OIDC_SYNC_ROLES", false)?,
                     require_verified_email: env_bool(
                         "ORBIT_OIDC_REQUIRE_VERIFIED_EMAIL",
                         DEFAULT_REQUIRE_VERIFIED_EMAIL,
-                    ),
+                    )?,
                     clock_skew_seconds: env_or("ORBIT_OIDC_CLOCK_SKEW_SECONDS", "60")
                         .parse()
                         .unwrap_or(60),
@@ -180,7 +222,7 @@ impl AuthConfig {
             mode,
             dev,
             oidc,
-            allow_api_tokens: env_bool("ORBIT_ALLOW_API_TOKENS", true),
+            allow_api_tokens: env_bool("ORBIT_ALLOW_API_TOKENS", true)?,
         })
     }
 }
@@ -264,10 +306,32 @@ fn env_or(key: &str, default: &str) -> String {
 /// user needs `email_verified: true` unless an operator turns this off (#325).
 pub const DEFAULT_REQUIRE_VERIFIED_EMAIL: bool = true;
 
-fn env_bool(key: &str, default: bool) -> bool {
-    std::env::var(key)
-        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"))
-        .unwrap_or(default)
+fn env_bool(key: &str, default: bool) -> Result<bool, SecurityError> {
+    parse_env_bool(key, std::env::var(key).ok().as_deref(), default)
+}
+
+/// A boolean setting in any case (`true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`); unset
+/// keeps the default. Anything else stops startup, as an unknown auth mode does: read as
+/// `false`, a value such as `True` switched verified-email checking off. A blank value is
+/// refused too: older releases read it as `false`, so keeping the default would turn
+/// `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS=` into anonymous access and `ORBIT_ALLOW_API_TOKENS=`
+/// back into accepting API tokens.
+fn parse_env_bool(key: &str, value: Option<&str>, default: bool) -> Result<bool, SecurityError> {
+    let Some(value) = value.map(str::trim) else {
+        return Ok(default);
+    };
+    if value.is_empty() {
+        return Err(SecurityError::Config(format!(
+            "{key} is set but empty; set it to true or false, or unset it for the default"
+        )));
+    }
+    match value.to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        _ => Err(SecurityError::Config(format!(
+            "{key} must be true or false (also 1/0, yes/no, on/off)"
+        ))),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -576,12 +640,23 @@ pub fn generate_api_token() -> (String, String) {
 }
 
 /// One-time token material returned on creation.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssuedApiToken {
     pub token: String,
     pub hash: String,
     pub prefix: String,
+}
+
+/// Shows the prefix and hash, never the token.
+impl std::fmt::Debug for IssuedApiToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IssuedApiToken")
+            .field("token", &"[redacted]")
+            .field("hash", &self.hash)
+            .field("prefix", &self.prefix)
+            .finish()
+    }
 }
 
 pub fn issue_api_token() -> IssuedApiToken {
@@ -672,6 +747,80 @@ fn parse_team_groups(value: &str) -> Result<Vec<(String, String, String)>, Secur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Debug output of a newly issued token shows its prefix, never the token.
+    #[test]
+    fn issued_token_debug_redacts_the_token() {
+        for issued in [issue_api_token(), issue_worker_token()] {
+            let rendered = format!("{issued:?}");
+            assert!(!rendered.contains(&issued.token), "{rendered}");
+            assert!(rendered.contains(&issued.prefix), "{rendered}");
+        }
+    }
+
+    /// Debug output of the auth configuration never carries the dev token or the OIDC
+    /// client secret.
+    #[test]
+    fn auth_config_debug_redacts_secrets() {
+        let dev = DevAuthConfig {
+            dev_token: "dev-token-value".into(),
+            ..Default::default()
+        };
+        let rendered = format!("{dev:?}");
+        assert!(!rendered.contains("dev-token-value"), "{rendered}");
+        assert!(rendered.contains("dev@orbit.local"), "{rendered}");
+        let oidc = OidcConfig {
+            issuer: "https://idp.example.test".into(),
+            audience: "orbit".into(),
+            jwks_url: "https://idp.example.test/jwks".into(),
+            client_id: "orbit".into(),
+            client_secret: Some("client-secret-value".into()),
+            redirect_uri: String::new(),
+            scopes: Vec::new(),
+            auto_provision: true,
+            default_role: UserRole::Viewer,
+            role_claim: "groups".into(),
+            email_claim: "email".into(),
+            group_roles: Vec::new(),
+            team_groups: Vec::new(),
+            auto_create_teams: false,
+            require_mapped_group: false,
+            sync_roles: false,
+            require_verified_email: true,
+            clock_skew_seconds: 60,
+        };
+        let rendered = format!("{oidc:?}");
+        assert!(!rendered.contains("client-secret-value"), "{rendered}");
+        assert!(rendered.contains("https://idp.example.test"), "{rendered}");
+    }
+
+    /// Booleans read the same in any case: `True` must not switch verified-email checking
+    /// off. Unset keeps the default. A blank value is refused like any other value that is
+    /// not a boolean: releases before read `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS=` as `false`,
+    /// and keeping the default (`true`) would have allowed anonymous access.
+    #[test]
+    fn env_booleans_ignore_case_and_refuse_other_values() {
+        for value in ["1", "true", "True", "TRUE", "yes", "Yes", "on", " true "] {
+            assert!(parse_env_bool("K", Some(value), false).unwrap(), "{value}");
+        }
+        for value in ["0", "false", "False", "NO", "off"] {
+            assert!(!parse_env_bool("K", Some(value), true).unwrap(), "{value}");
+        }
+        assert!(parse_env_bool("K", None, true).unwrap());
+        for value in ["", " "] {
+            let error = parse_env_bool("ORBIT_DEV_AUTH_ALLOW_ANONYMOUS", Some(value), true)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("ORBIT_DEV_AUTH_ALLOW_ANONYMOUS is set but empty"),
+                "{error}"
+            );
+        }
+        for value in ["maybe", "ture", "enabled"] {
+            let error = parse_env_bool("ORBIT_X", Some(value), true).unwrap_err();
+            assert!(error.to_string().contains("ORBIT_X must be true or false"));
+        }
+    }
 
     #[test]
     fn hashes_and_verifies_tokens() {

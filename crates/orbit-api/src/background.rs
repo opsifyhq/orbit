@@ -231,12 +231,15 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
         "retention",
         &state,
         |retention_state| async move {
-            // Run shortly after start, then daily.
+            // Run shortly after start, then every 6 hours.
             let mut ticker = tokio::time::interval(Duration::from_secs(6 * 3600));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 ticker.tick().await;
                 archive_old_runs(&retention_state).await;
+                if let Err(error) = retention_state.store.prune_schedule_occurrences().await {
+                    tracing::warn!(%error, "schedule occurrence pruning failed");
+                }
             }
         },
     ));
@@ -540,10 +543,13 @@ pub async fn dispatch_occurrence(
         }
     };
     let started = work.iter().any(|piece| piece.attempts.is_some());
-    state
+    let finished = state
         .store
         .finish_occurrence(pending, reason, &work)
         .await?;
+    if let Some(stopped) = finished.stopped {
+        return Ok(stopped);
+    }
     Ok(if started { "work_admitted" } else { reason })
 }
 
@@ -556,23 +562,73 @@ async fn scheduler_tick(state: &AppState) -> anyhow::Result<()> {
         Ok(count) => tracing::warn!(count, "repaired schedule triggers with no next run"),
         Err(error) => tracing::warn!(%error, "schedule trigger repair failed"),
     }
+    let mut failed = FailedFires::default();
     for _ in 0..MAX_TRIGGER_BATCHES_PER_TICK {
         state.store.claim_due_triggers(TRIGGER_CLAIM_SIZE).await?;
         // Drain even on a tick with no new claims. A previous replica may have
         // advanced a whole batch without dispatching any of its occurrences.
-        for _ in 0..TRIGGER_CLAIM_SIZE {
-            if state.shutdown.is_cancelled() {
-                return Ok(());
-            }
-            let Some(pending) = state.store.next_pending_fire(None).await? else {
-                return Ok(());
-            };
-            if let Err(error) = dispatch_pending(state, pending).await {
-                tracing::warn!(%error,"scheduled trigger failed");
-            }
+        if !dispatch_pending_batch(state, None, &mut failed).await? {
+            break;
         }
     }
     Ok(())
+}
+
+/// The occurrences whose dispatch failed during one scheduler tick and stayed pending
+/// (a temporary storage failure, or an outcome that could not be stored). Create one
+/// per tick and pass it to every [`dispatch_pending_batch`] of that tick.
+///
+/// A failed occurrence is still the oldest, so the next pick returns it again. Rather
+/// than end the tick there, which kept every other due schedule waiting behind it, the
+/// pick is kept open: its row stays locked, and `next_pending_fire` skips locked rows
+/// and returns the next occurrence. Dropping this at the end of the tick releases the
+/// rows, so the next tick retries them. A held pick keeps a pool connection idle in
+/// its transaction, beside the up to four a dispatch uses (its own pick, the agent and
+/// licence locks, a query), so at most [`MAX_HELD_FAILED_FIRES`] is held; at the next
+/// failure the tick ends as before.
+#[derive(Default)]
+pub struct FailedFires {
+    keys: std::collections::HashSet<(Uuid, chrono::DateTime<Utc>)>,
+    held: Vec<PendingFire>,
+}
+
+/// Failed occurrences one tick steps past. The pool (10 connections by default) is
+/// shared with every other loop, and a second failure in one tick points to a storage
+/// problem rather than to one occurrence.
+const MAX_HELD_FAILED_FIRES: usize = 1;
+
+/// Dispatch up to `TRIGGER_CLAIM_SIZE` pending schedule occurrences, oldest first, of
+/// `org`, or of every organization (the scheduler). Tests pass their own organization,
+/// so they do not fire the occurrences of the tests beside them. Returns `false` when
+/// the tick should end: nothing is pending, the scheduler is shutting down, or more
+/// occurrences failed than [`FailedFires`] holds back.
+pub async fn dispatch_pending_batch(
+    state: &AppState,
+    org: Option<Uuid>,
+    failed: &mut FailedFires,
+) -> anyhow::Result<bool> {
+    for _ in 0..TRIGGER_CLAIM_SIZE {
+        if state.shutdown.is_cancelled() {
+            return Ok(false);
+        }
+        let Some(pending) = state.store.next_pending_fire(org).await? else {
+            return Ok(false);
+        };
+        let occurrence = (pending.trigger_id, pending.scheduled_at);
+        if failed.keys.contains(&occurrence) {
+            if failed.held.len() >= MAX_HELD_FAILED_FIRES {
+                return Ok(false);
+            }
+            // Keep it locked for the rest of the tick and pick the next one.
+            failed.held.push(pending);
+            continue;
+        }
+        if let Err(error) = dispatch_pending(state, pending).await {
+            tracing::warn!(%error, "scheduled trigger failed");
+            failed.keys.insert(occurrence);
+        }
+    }
+    Ok(true)
 }
 
 pub use orbit_store::triggers::FireOutcome;

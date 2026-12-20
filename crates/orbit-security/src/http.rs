@@ -1,7 +1,7 @@
 //! HTTP client helpers that honour custom CA certificates.
 
 use std::collections::BTreeSet;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 /// Build a `reqwest::Client` that trusts the built-in roots **and** any CA bundle
@@ -295,8 +295,8 @@ impl OutboundPolicy {
         let literal = host.trim_start_matches('[').trim_end_matches(']');
         match literal.parse::<IpAddr>() {
             Ok(ip) => {
-                let ip = ip.to_canonical();
-                !is_hard_blocked(ip) && self.allowed.iter().any(|e| e.matches_ip(ip))
+                let reached = reached_ip(ip);
+                !is_hard_blocked(reached) && self.listed(ip.to_canonical(), reached)
             }
             Err(_) => self.host_allowed(host),
         }
@@ -304,11 +304,12 @@ impl OutboundPolicy {
 
     /// Check a resolved address. `host_exempt` is true when the hostname was allowlisted.
     pub fn check_ip(&self, ip: IpAddr, host_exempt: bool) -> Result<(), OutboundError> {
-        let ip = ip.to_canonical();
+        let written = ip.to_canonical();
+        let ip = reached_ip(ip);
         if is_hard_blocked(ip) {
             return Err(OutboundError::Blocked);
         }
-        let explicitly_allowed = host_exempt || self.allowed.iter().any(|e| e.matches_ip(ip));
+        let explicitly_allowed = host_exempt || self.listed(written, ip);
         if explicitly_allowed {
             return Ok(());
         }
@@ -322,6 +323,33 @@ impl OutboundPolicy {
             return Err(OutboundError::Blocked);
         }
         Ok(())
+    }
+}
+
+impl OutboundPolicy {
+    /// Whether a listed range holds the address as written or the IPv4 address it reaches.
+    fn listed(&self, written: IpAddr, reached: IpAddr) -> bool {
+        self.allowed
+            .iter()
+            .any(|entry| entry.matches_ip(written) || entry.matches_ip(reached))
+    }
+}
+
+/// The address a connection to `ip` ends up at, for the policy: an IPv6 address that
+/// carries an IPv4 address (IPv4-mapped `::ffff:0:0/96`, NAT64 `64:ff9b::/96` with the
+/// address in the last 32 bits, 6to4 `2002::/16` with it in bits 16 to 47) is judged as
+/// that IPv4 address, so `64:ff9b::7f00:1` is loopback.
+fn reached_ip(ip: IpAddr) -> IpAddr {
+    let IpAddr::V6(v6) = ip.to_canonical() else {
+        return ip.to_canonical();
+    };
+    let (segments, o) = (v6.segments(), v6.octets());
+    if segments[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        IpAddr::V4(Ipv4Addr::new(o[12], o[13], o[14], o[15]))
+    } else if segments[0] == 0x2002 {
+        IpAddr::V4(Ipv4Addr::new(o[2], o[3], o[4], o[5]))
+    } else {
+        IpAddr::V6(v6)
     }
 }
 
@@ -367,17 +395,28 @@ fn is_private(ip: IpAddr) -> bool {
 
 /// Resolve and vet the target of `url`. Returns the generic [`OutboundError`] category.
 pub async fn check_outbound_url(url: &str, policy: &OutboundPolicy) -> Result<(), OutboundError> {
+    resolve_outbound_url(url, policy).await.map(|_| ())
+}
+
+/// Resolve and vet the target of `url`, and return the addresses that passed, with the
+/// URL's port, for a client that resolves on its own (curl `--resolve`) to be pinned to.
+/// An address-literal host is checked and returned as it is.
+pub async fn resolve_outbound_url(
+    url: &str,
+    policy: &OutboundPolicy,
+) -> Result<Vec<SocketAddr>, OutboundError> {
     let parsed = reqwest::Url::parse(url.trim()).map_err(|_| OutboundError::Invalid)?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err(OutboundError::Invalid);
     }
     let host = parsed.host_str().ok_or(OutboundError::Invalid)?;
+    let port = parsed.port_or_known_default().unwrap_or(80);
     let literal = host.trim_start_matches('[').trim_end_matches(']');
     if let Ok(ip) = literal.parse::<IpAddr>() {
-        return policy.check_ip(ip, false);
+        policy.check_ip(ip, false)?;
+        return Ok(vec![SocketAddr::new(ip, port)]);
     }
     let exempt = policy.host_allowed(host);
-    let port = parsed.port_or_known_default().unwrap_or(80);
     let addrs = tokio::net::lookup_host((host, port))
         .await
         .map_err(|_| OutboundError::Dns)?
@@ -387,7 +426,8 @@ pub async fn check_outbound_url(url: &str, policy: &OutboundPolicy) -> Result<()
     }
     addrs
         .iter()
-        .try_for_each(|addr| policy.check_ip(addr.ip(), exempt))
+        .try_for_each(|addr| policy.check_ip(addr.ip(), exempt))?;
+    Ok(addrs)
 }
 
 /// DNS resolver that refuses to hand out blocked addresses, closing the gap between
@@ -532,6 +572,43 @@ mod tests {
         }
     }
 
+    /// NAT64 (64:ff9b::/96) and 6to4 (2002::/16) addresses reach the IPv4 address they
+    /// carry, so they are judged as that address.
+    #[test]
+    fn ipv6_addresses_that_carry_ipv4_are_judged_as_the_ipv4_address() {
+        let p = OutboundPolicy::default();
+        for blocked in [
+            "64:ff9b::7f00:1",
+            "64:ff9b::a9fe:a9fe",
+            "2002:7f00:1::",
+            "2002:a9fe:a9fe::1",
+            "2002:a9fe:a9fe:1:2:3:4:5",
+        ] {
+            assert_eq!(
+                p.check_ip(ip(blocked), false),
+                Err(OutboundError::Blocked),
+                "{blocked}"
+            );
+        }
+        assert!(p.check_ip(ip("64:ff9b::808:808"), false).is_ok());
+        assert!(p.check_ip(ip("2002:808:808::1"), false).is_ok());
+        let strict = OutboundPolicy::new(false, "");
+        for private in ["64:ff9b::a00:1", "2002:c0a8:1::1"] {
+            assert_eq!(
+                strict.check_ip(ip(private), false),
+                Err(OutboundError::Blocked),
+                "{private}"
+            );
+        }
+        // The metadata address stays refused, whatever the allowlist says.
+        let listed = OutboundPolicy::new(true, "169.254.0.0/16,64:ff9b::/96");
+        assert_eq!(
+            listed.check_ip(ip("64:ff9b::a9fe:a9fe"), false),
+            Err(OutboundError::Blocked)
+        );
+        assert!(!listed.lists_url("http://[64:ff9b::a9fe:a9fe]/"));
+    }
+
     #[test]
     fn strict_policy_blocks_private_ranges() {
         let p = OutboundPolicy::new(false, "");
@@ -636,6 +713,28 @@ mod tests {
         )
         .await
         .is_ok());
+    }
+
+    /// The vetted addresses come back with the URL's port, for a client to be pinned to.
+    #[tokio::test]
+    async fn resolve_returns_the_vetted_addresses_with_the_port() {
+        let p = OutboundPolicy::default();
+        assert_eq!(
+            resolve_outbound_url("https://10.1.2.3/EWS", &p).await,
+            Ok(vec!["10.1.2.3:443".parse().unwrap()])
+        );
+        let allow = OutboundPolicy::new(true, "localhost");
+        let addrs = resolve_outbound_url("http://localhost:9/", &allow)
+            .await
+            .unwrap();
+        assert!(!addrs.is_empty());
+        assert!(addrs
+            .iter()
+            .all(|addr| addr.ip().is_loopback() && addr.port() == 9));
+        assert_eq!(
+            resolve_outbound_url("http://localhost:9/", &p).await,
+            Err(OutboundError::Blocked)
+        );
     }
 
     #[tokio::test]

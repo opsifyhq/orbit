@@ -53,16 +53,6 @@ fn field<'a>(yaml: &'a serde_yaml::Value, key: &str) -> Option<&'a str> {
     yaml.get(key).and_then(|value| value.as_str())
 }
 
-fn slugify(value: &str) -> String {
-    value
-        .to_lowercase()
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string()
-}
-
 fn name_from_filename(filename: &str) -> Option<String> {
     let stem = filename
         .rsplit('/')
@@ -73,6 +63,24 @@ fn name_from_filename(filename: &str) -> Option<String> {
         None
     } else {
         Some(stem.replace(['-', '_'], " "))
+    }
+}
+
+/// A YAML escape such as `"\0"` decodes to NUL only when the frontmatter is parsed, after
+/// the JSON extractor's check (#438). PostgreSQL text cannot store one, so a stored field
+/// with it is refused here instead of failing the insert with a storage error.
+fn refuse_nul(fields: &[(&str, &str)]) -> Result<(), ApiError> {
+    let issues: Vec<ValidationIssue> = fields
+        .iter()
+        .filter(|(_, value)| value.contains('\0'))
+        .map(|(path, _)| {
+            ValidationIssue::new(*path, "text must not contain NUL characters (\\u0000)")
+        })
+        .collect();
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::validation(issues))
     }
 }
 
@@ -104,6 +112,11 @@ pub async fn import_markdown(
                 })?;
             let description = field(&frontmatter, "description").unwrap_or("");
             let model = field(&frontmatter, "model").unwrap_or("").trim();
+            refuse_nul(&[
+                ("name", &name),
+                ("description", description),
+                ("model", model),
+            ])?;
             let model = if model.is_empty() {
                 serde_json::json!({ "management": "harness", "params": {} })
             } else if let Some((provider, id)) = model.split_once('/') {
@@ -193,17 +206,17 @@ pub async fn import_markdown(
                         "SKILL.md frontmatter name is required",
                     )])
                 })?;
-            let slug = field(&frontmatter, "slug")
-                .map(slugify)
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| slugify(&name));
-            if slug.is_empty() {
+            let Some(slug) = field(&frontmatter, "slug")
+                .and_then(orbit_domain::try_slugify)
+                .or_else(|| orbit_domain::try_slugify(&name))
+            else {
                 return Err(ApiError::validation(vec![ValidationIssue::new(
                     "slug",
                     "skill name must contain letters or digits",
                 )]));
-            }
+            };
             let description = field(&frontmatter, "description").unwrap_or("");
+            refuse_nul(&[("name", &name), ("description", description)])?;
             let skill = state
                 .store
                 .create_skill(
@@ -264,6 +277,9 @@ mod tests {
             Some("docs agent")
         );
         assert_eq!(name_from_filename("SKILL.md"), None);
-        assert_eq!(slugify("Docs Agent!"), "docs-agent");
+        assert_eq!(
+            orbit_domain::try_slugify("Docs Agent!").as_deref(),
+            Some("docs-agent")
+        );
     }
 }

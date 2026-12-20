@@ -35,6 +35,8 @@ pub(crate) struct GitlabIntentState {
     pub(crate) page_size: usize,
     /// A read whose path ends with the text answers with this status.
     pub(crate) fail: Option<(String, u16)>,
+    /// The same for a write. The write is still recorded as sent, and changes nothing.
+    pub(crate) fail_write: Option<(String, u16)>,
     /// When set, the token every read must carry; reads without it are listed.
     pub(crate) token: Option<String>,
     pub(crate) untokened: Vec<String>,
@@ -110,6 +112,17 @@ impl GitlabIntentFixture {
                     state
                         .writes
                         .push((method.to_string(), path.clone(), body.clone()));
+                    if let Some((_, status)) = state
+                        .fail_write
+                        .as_ref()
+                        .filter(|(end, _)| path.ends_with(end))
+                    {
+                        return (
+                            StatusCode::from_u16(*status).unwrap(),
+                            axum::Json(json!({"message": "fixture"})),
+                        )
+                            .into_response();
+                    }
                 } else {
                     state.reads.push(path.clone());
                     if state.token.is_some() && state.token != sent {

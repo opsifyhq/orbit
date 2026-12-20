@@ -73,24 +73,30 @@ pub struct UpdateOidcRequest {
 }
 
 /// Overlay the keys present in `patch` onto the stored settings object and parse the
-/// result. Absent keys keep their stored value (or the serde default when nothing is
-/// stored yet). Errors describe the first malformed field.
+/// result. Absent keys keep their stored value or, when nothing is stored yet, the
+/// defaults `GET /api/v1/settings/oidc` shows ([`oidc_defaults`] of `env`). Errors
+/// describe the first malformed field.
 fn merge_oidc_settings(
     stored: Option<serde_json::Value>,
     patch: serde_json::Value,
+    env: Option<&orbit_security::OidcConfig>,
 ) -> Result<OidcSettings, ValidationIssue> {
     let serde_json::Value::Object(patch) = patch else {
         return Err(ValidationIssue::new("settings", "must be an object"));
     };
     let mut merged = match stored {
         Some(serde_json::Value::Object(map)) => map,
-        _ => serde_json::Map::new(),
+        _ => match serde_json::to_value(oidc_defaults(env)) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        },
     };
     for (key, value) in patch {
         merged.insert(key, value);
     }
-    serde_json::from_value(serde_json::Value::Object(merged))
-        .map_err(|e| ValidationIssue::new("settings", e.to_string()))
+    serde_json::from_value(serde_json::Value::Object(merged)).map_err(|e| {
+        ValidationIssue::new("settings", crate::extract::redact_values(&e.to_string()))
+    })
 }
 
 #[utoipa::path(get, path = "/api/v1/settings/oidc", tag = "settings", responses((status = 200, body = OidcSettings)))]
@@ -99,30 +105,78 @@ pub async fn get_oidc(
     Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<OidcSettings>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
-    let value = state
-        .store
-        .get_platform_setting("oidc")
-        .await?
-        .unwrap_or_else(|| serde_json::json!({}));
-    let settings: OidcSettings = serde_json::from_value(value).unwrap_or(OidcSettings {
-        issuer: String::new(),
-        client_id: String::new(),
-        redirect_uri: String::new(),
-        scopes: "openid profile email".into(),
-        audience: String::new(),
-        jwks_url: String::new(),
-        auto_provision: true,
-        default_role: "viewer".into(),
-        role_claim: "groups".into(),
-        email_claim: "email".into(),
-        group_roles: Default::default(),
-        team_groups: Default::default(),
-        auto_create_teams: false,
-        require_mapped_group: false,
-        sync_roles: false,
-        require_verified_email: orbit_security::DEFAULT_REQUIRE_VERIFIED_EMAIL,
-    });
-    Ok(Json(settings))
+    let stored = state.store.get_platform_setting("oidc").await?;
+    Ok(Json(oidc_settings_or_defaults(
+        stored,
+        state.auth.oidc.as_ref(),
+    )))
+}
+
+/// The stored OIDC settings, or the defaults ([`oidc_defaults`] of `env`) when nothing
+/// is stored or the stored value does not parse. Every field has a serde default, so
+/// parsing `{}` in place of "nothing stored" gave empty scopes and claims and
+/// `autoProvision: false`, not these defaults.
+fn oidc_settings_or_defaults(
+    stored: Option<serde_json::Value>,
+    env: Option<&orbit_security::OidcConfig>,
+) -> OidcSettings {
+    stored
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_else(|| oidc_defaults(env))
+}
+
+/// The OIDC settings in effect when nothing is stored: the configuration from the
+/// environment (`ORBIT_OIDC_*`) when there is one, otherwise the built-in defaults. A
+/// first save merges onto these, so saving some fields does not turn, for example,
+/// `ORBIT_OIDC_AUTO_PROVISION=false` back on, and changing a trust field from its
+/// environment value needs full authority.
+fn oidc_defaults(env: Option<&orbit_security::OidcConfig>) -> OidcSettings {
+    match env {
+        Some(env) => OidcSettings {
+            issuer: env.issuer.clone(),
+            client_id: env.client_id.clone(),
+            redirect_uri: env.redirect_uri.clone(),
+            scopes: env.scopes.join(" "),
+            audience: env.audience.clone(),
+            jwks_url: env.jwks_url.clone(),
+            auto_provision: env.auto_provision,
+            default_role: env.default_role.as_str().into(),
+            role_claim: env.role_claim.clone(),
+            email_claim: env.email_claim.clone(),
+            group_roles: env
+                .group_roles
+                .iter()
+                .map(|(group, role)| (group.clone(), role.as_str().into()))
+                .collect(),
+            team_groups: env
+                .team_groups
+                .iter()
+                .map(|(group, team, role)| (group.clone(), format!("{team}:{role}")))
+                .collect(),
+            auto_create_teams: env.auto_create_teams,
+            require_mapped_group: env.require_mapped_group,
+            sync_roles: env.sync_roles,
+            require_verified_email: env.require_verified_email,
+        },
+        None => OidcSettings {
+            issuer: String::new(),
+            client_id: String::new(),
+            redirect_uri: String::new(),
+            scopes: "openid profile email".into(),
+            audience: String::new(),
+            jwks_url: String::new(),
+            auto_provision: true,
+            default_role: "viewer".into(),
+            role_claim: "groups".into(),
+            email_claim: "email".into(),
+            group_roles: Default::default(),
+            team_groups: Default::default(),
+            auto_create_teams: false,
+            require_mapped_group: false,
+            sync_roles: false,
+            require_verified_email: orbit_security::DEFAULT_REQUIRE_VERIFIED_EMAIL,
+        },
+    }
 }
 
 /// Validate OIDC settings. Returns field-level issues; `None`-free means valid.
@@ -198,13 +252,16 @@ fn oidc_audit_summary(settings: &OidcSettings) -> serde_json::Value {
     serde_json::json!({
         "issuer": settings.issuer,
         "clientId": settings.client_id,
+        "redirectUri": settings.redirect_uri,
+        "scopes": settings.scopes,
         "jwksUrl": settings.jwks_url,
         "audience": settings.audience,
         "autoProvision": settings.auto_provision,
         "defaultRole": settings.default_role,
         "roleClaim": settings.role_claim,
-        "groupRoles": settings.group_roles,
-        "teamGroups": settings.team_groups,
+        "emailClaim": settings.email_claim,
+        "groupRoles": settings.group_roles.len(),
+        "teamGroups": settings.team_groups.len(),
         "autoCreateTeams": settings.auto_create_teams,
         "requireMappedGroup": settings.require_mapped_group,
         "syncRoles": settings.sync_roles,
@@ -231,13 +288,14 @@ pub async fn update_oidc(
         .clone()
         .and_then(|value| serde_json::from_value::<OidcSettings>(value).ok());
     let before = previous.as_ref().map(oidc_audit_summary);
-    let merged = merge_oidc_settings(stored_before, body.settings)
+    let env = state.auth.oidc.as_ref();
+    let merged = merge_oidc_settings(stored_before, body.settings, env)
         .map_err(|issue| ApiError::validation(vec![issue]))?;
     let issues = validate_oidc(&state, &merged);
     if !issues.is_empty() {
         return Err(ApiError::validation(issues));
     }
-    let trust_changes = changed_oidc_trust_fields(previous.as_ref(), &merged);
+    let trust_changes = changed_oidc_trust_fields(previous.as_ref(), &merged, env);
     if !trust_changes.is_empty() {
         require_full_authority(
             &auth,
@@ -247,7 +305,10 @@ pub async fn update_oidc(
             ),
         )?;
     }
-    require_oidc_role_ceiling(&auth, previous.as_ref(), &merged)?;
+    // Nothing stored counts as the settings in effect, as for the trust fields: a role
+    // the environment already maps sign-ins to is not a change.
+    let baseline = previous.clone().unwrap_or_else(|| oidc_defaults(env));
+    require_oidc_role_ceiling(&auth, Some(&baseline), &merged)?;
     let value = serde_json::to_value(&merged).map_err(|e| ApiError::bad_request(e.to_string()))?;
     let stored = state
         .store
@@ -272,17 +333,17 @@ pub async fn update_oidc(
 /// lets the new identity provider link never-signed-in accounts (Owners included) by
 /// email, and team mappings can grant access-team roles the role ceiling does not cover.
 /// Returns the API names of the fields that change; nothing stored yet counts as the
-/// defaults.
+/// defaults a first save merges onto ([`oidc_defaults`] of `env`).
 fn changed_oidc_trust_fields(
     previous: Option<&OidcSettings>,
     next: &OidcSettings,
+    env: Option<&orbit_security::OidcConfig>,
 ) -> Vec<&'static str> {
     let defaults;
     let previous = match previous {
         Some(previous) => previous,
         None => {
-            defaults = serde_json::from_value::<OidcSettings>(serde_json::json!({}))
-                .expect("every OIDC setting has a default");
+            defaults = oidc_defaults(env);
             &defaults
         }
     };
@@ -371,7 +432,7 @@ fn require_oidc_role_ceiling(
 /// Organization-wide switches that weaken isolation or approval controls need every
 /// permission (an Owner, or a custom role that grants all of them), not just
 /// `settings:write` (#324).
-fn require_full_authority(auth: &AuthContext, what: &str) -> Result<(), ApiError> {
+pub(crate) fn require_full_authority(auth: &AuthContext, what: &str) -> Result<(), ApiError> {
     let all: Vec<String> = Permission::all_for(orbit_domain::UserRole::Owner)
         .into_iter()
         .map(str::to_string)
@@ -775,6 +836,147 @@ pub async fn update_work(
 }
 
 #[cfg(test)]
+mod oidc_defaults_tests {
+    use super::oidc_settings_or_defaults;
+
+    /// A wrongly typed value may be a credential in the wrong field: the error names its
+    /// kind, never the value (rule 4).
+    #[test]
+    fn a_wrongly_typed_setting_is_not_echoed() {
+        let issue = super::merge_oidc_settings(
+            None,
+            serde_json::json!({ "autoProvision": "sk-misplaced-value" }),
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            !issue.message.contains("sk-misplaced-value"),
+            "{}",
+            issue.message
+        );
+        assert!(
+            issue.message.contains("invalid type: string"),
+            "{}",
+            issue.message
+        );
+    }
+
+    /// A first save that sends only some fields keeps the defaults `GET` showed for the
+    /// rest: it used to merge onto `{}`, which stored `autoProvision: false`, empty
+    /// scopes and claims, and so turned provisioning off at the next sign-in.
+    #[test]
+    fn a_first_partial_save_keeps_the_defaults() {
+        let merged = super::merge_oidc_settings(
+            None,
+            serde_json::json!({ "issuer": "https://idp.example.test" }),
+            None,
+        )
+        .unwrap();
+        let defaults = oidc_settings_or_defaults(None, None);
+        assert_eq!(merged.issuer, "https://idp.example.test");
+        assert!(merged.auto_provision);
+        assert_eq!(merged.scopes, defaults.scopes);
+        assert_eq!(merged.default_role, defaults.default_role);
+        assert_eq!(merged.role_claim, defaults.role_claim);
+        assert_eq!(merged.email_claim, defaults.email_claim);
+        assert_eq!(
+            merged.require_verified_email,
+            defaults.require_verified_email
+        );
+    }
+
+    #[test]
+    fn nothing_stored_reads_as_the_defaults() {
+        let settings = oidc_settings_or_defaults(None, None);
+        assert_eq!(settings.scopes, "openid profile email");
+        assert!(settings.auto_provision);
+        assert_eq!(settings.default_role, "viewer");
+        assert_eq!(settings.role_claim, "groups");
+        assert_eq!(settings.email_claim, "email");
+        assert_eq!(
+            settings.require_verified_email,
+            orbit_security::DEFAULT_REQUIRE_VERIFIED_EMAIL
+        );
+        let stored = oidc_settings_or_defaults(
+            Some(serde_json::json!({
+                "issuer": "https://idp.example.test",
+                "scopes": "openid",
+            })),
+            None,
+        );
+        assert_eq!(stored.issuer, "https://idp.example.test");
+        assert_eq!(stored.scopes, "openid");
+        assert_eq!(
+            oidc_settings_or_defaults(Some(serde_json::json!("not settings")), None).scopes,
+            "openid profile email"
+        );
+    }
+
+    /// With OIDC configured in the environment and nothing stored, `GET` shows the
+    /// environment's values and a first partial save merges onto them: it used to merge
+    /// onto the built-in defaults, so saving only the issuer stored `autoProvision:
+    /// true` over `ORBIT_OIDC_AUTO_PROVISION=false`, without counting as a change of
+    /// that trust field.
+    #[test]
+    fn nothing_stored_reads_as_the_environment() {
+        let env = orbit_security::OidcConfig {
+            issuer: "https://idp.example.test".into(),
+            audience: "orbit-api".into(),
+            jwks_url: "https://idp.example.test/jwks".into(),
+            client_id: "orbit-web".into(),
+            client_secret: Some("not-shown".into()),
+            redirect_uri: "https://orbit.example.test/auth/callback".into(),
+            scopes: vec!["openid".into(), "email".into()],
+            auto_provision: false,
+            default_role: orbit_domain::UserRole::Operator,
+            role_claim: "roles".into(),
+            email_claim: "preferred_username".into(),
+            group_roles: vec![("admins".into(), orbit_domain::UserRole::Admin)],
+            team_groups: vec![("ops".into(), "platform".into(), "member".into())],
+            auto_create_teams: true,
+            require_mapped_group: true,
+            sync_roles: true,
+            require_verified_email: false,
+            clock_skew_seconds: 60,
+        };
+        let shown = oidc_settings_or_defaults(None, Some(&env));
+        assert_eq!(shown.issuer, "https://idp.example.test");
+        assert_eq!(shown.audience, "orbit-api");
+        assert_eq!(shown.client_id, "orbit-web");
+        assert_eq!(shown.scopes, "openid email");
+        assert!(!shown.auto_provision);
+        assert_eq!(shown.default_role, "operator");
+        assert_eq!(shown.role_claim, "roles");
+        assert_eq!(shown.email_claim, "preferred_username");
+        assert_eq!(shown.group_roles["admins"], "admin");
+        assert_eq!(shown.team_groups["ops"], "platform:member");
+        assert!(shown.auto_create_teams && shown.require_mapped_group && shown.sync_roles);
+        assert!(!shown.require_verified_email);
+        assert!(!serde_json::to_string(&shown).unwrap().contains("not-shown"));
+
+        let merged = super::merge_oidc_settings(
+            None,
+            serde_json::json!({ "issuer": "https://idp.example.test" }),
+            Some(&env),
+        )
+        .unwrap();
+        assert!(!merged.auto_provision);
+        assert_eq!(merged.default_role, "operator");
+        assert!(super::changed_oidc_trust_fields(None, &merged, Some(&env)).is_empty());
+        let enabled = super::merge_oidc_settings(
+            None,
+            serde_json::json!({ "autoProvision": true }),
+            Some(&env),
+        )
+        .unwrap();
+        assert_eq!(
+            super::changed_oidc_trust_fields(None, &enabled, Some(&env)),
+            vec!["autoProvision"]
+        );
+    }
+}
+
+#[cfg(test)]
 mod verified_email_tests {
     use super::*;
     use orbit_security::{AuthConfig, AuthMode, DevAuthConfig, OidcConfig};
@@ -920,7 +1122,7 @@ mod ceiling_tests {
     #[test]
     fn trust_fields_need_full_authority() {
         let before = settings("viewer", &[]);
-        assert!(changed_oidc_trust_fields(Some(&before), &before.clone()).is_empty());
+        assert!(changed_oidc_trust_fields(Some(&before), &before.clone(), None).is_empty());
         type Edit = fn(&mut OidcSettings);
         let edits: [(&str, Edit); 13] = [
             ("issuer", |s| s.issuer = "https://evil.example.com".into()),
@@ -954,18 +1156,26 @@ mod ceiling_tests {
         for (field, edit) in edits {
             let mut next = before.clone();
             edit(&mut next);
-            assert_eq!(changed_oidc_trust_fields(Some(&before), &next), vec![field]);
+            assert_eq!(
+                changed_oidc_trust_fields(Some(&before), &next, None),
+                vec![field]
+            );
         }
         // Whitespace-only differences are not a change.
         let mut next = before.clone();
         next.issuer = format!(" {} ", before.issuer);
-        assert!(changed_oidc_trust_fields(Some(&before), &next).is_empty());
+        assert!(changed_oidc_trust_fields(Some(&before), &next, None).is_empty());
         // Role mappings and scopes stay under the #324 ceiling instead.
         let mut next = settings("operator", &[("ops", "viewer")]);
         next.scopes = "openid email".into();
-        assert!(changed_oidc_trust_fields(Some(&before), &next).is_empty());
-        // Nothing stored yet: configuring an issuer is a change.
-        assert_eq!(changed_oidc_trust_fields(None, &before), vec!["issuer"]);
+        assert!(changed_oidc_trust_fields(Some(&before), &next, None).is_empty());
+        // Nothing stored yet: a first save that configures an issuer changes it alone.
+        let first = merge_oidc_settings(None, serde_json::json!({ "issuer": before.issuer }), None)
+            .unwrap();
+        assert_eq!(
+            changed_oidc_trust_fields(None, &first, None),
+            vec!["issuer"]
+        );
     }
 
     #[test]

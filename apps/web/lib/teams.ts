@@ -92,15 +92,21 @@ export function deleteAgentTeam(teamId: string): Promise<void> {
   return request<void>(`/api/v1/agent-teams/${teamId}`, { method: "DELETE" });
 }
 
+/**
+ * Start a run. Pass the same `idempotencyKey` for a retry or a double click of one attempt:
+ * the API then returns the run the first request created instead of starting a second.
+ */
 export function startTeamRun(
   teamId: string,
   task: string,
   repository?: string,
   autoApprove = false,
   harness?: string,
+  idempotencyKey?: string,
 ): Promise<TeamRunDetail> {
   return request<TeamRunDetail>(`/api/v1/agent-teams/${teamId}/runs`, {
     method: "POST",
+    headers: idempotencyKey ? { "idempotency-key": idempotencyKey } : undefined,
     body: JSON.stringify({
       task,
       payload: repository?.trim() ? { repository: repository.trim() } : {},
@@ -212,11 +218,14 @@ export function listTeamQueue(teamId: string): Promise<TeamQueueItem[]> {
   );
 }
 
+/** A queue item as `enqueue` returns it: `created` is false when its key was already queued. */
+export type EnqueuedItem = components["schemas"]["EnqueuedItem"];
+
 export function enqueueTeamItems(
   teamId: string,
   items: Array<{ externalKey: string; repository?: string; payload?: Record<string, unknown> }>,
-): Promise<TeamQueueItem[]> {
-  return request<TeamQueueItem[]>(`/api/v1/agent-teams/${teamId}/queue`, {
+): Promise<EnqueuedItem[]> {
+  return request<EnqueuedItem[]>(`/api/v1/agent-teams/${teamId}/queue`, {
     method: "POST",
     body: JSON.stringify({ items }),
   });

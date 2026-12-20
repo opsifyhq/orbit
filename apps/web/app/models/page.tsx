@@ -219,7 +219,7 @@ function ModelsList() {
 
       {/* With nothing to filter, the empty state stands alone. */}
       {noProviders ? null : (
-      <ListToolbar wrap>
+      <ListToolbar>
         <SearchField
           value={search}
           onChange={(value) => setParams({ q: value })}

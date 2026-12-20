@@ -17,7 +17,8 @@ use orbit_store::ExecutionRecord;
 
 use crate::audit;
 use crate::dto::{
-    CreateExecutionRequest, EventListQuery, ExecutionEventPage, ExecutionListQuery, ExecutionPage,
+    CreateExecutionRequest, EventListQuery, EventStreamQuery, ExecutionEventPage,
+    ExecutionListQuery, ExecutionPage,
 };
 use crate::error::ApiError;
 use crate::handlers::{limit, parse_spec};
@@ -106,17 +107,12 @@ fn event_filter(query: &EventListQuery) -> Result<EventFilter, ApiError> {
     })
 }
 
-#[utoipa::path(get, path = "/api/v1/executions", tag = "executions", params(ExecutionListQuery), responses((status = 200, body = ExecutionPage)))]
-pub async fn list_executions(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthContext>,
-    Query(query): Query<ExecutionListQuery>,
-) -> Result<Json<ExecutionPage>, ApiError> {
-    auth.require(Permission::ExecutionsRead)?;
-    // One status, or several separated by commas ("failed,timed_out"): the groups people
-    // think in (in flight, failed) span more than one status.
-    let status = match query.status.as_deref().map(str::trim) {
-        None | Some("") => None,
+/// One status, or several separated by commas ("failed,timed_out"): the groups people
+/// think in (in flight, failed) span more than one status. An unknown status is a 400;
+/// an empty filter is none.
+fn status_filter(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    match raw.map(str::trim) {
+        None | Some("") => Ok(None),
         Some(raw) => {
             let mut statuses = Vec::new();
             for part in raw
@@ -128,9 +124,19 @@ pub async fn list_executions(
                     .ok_or_else(|| ApiError::bad_request(format!("unknown status '{part}'")))?;
                 statuses.push(parsed.as_str());
             }
-            Some(statuses.join(","))
+            Ok(Some(statuses.join(",")))
         }
-    };
+    }
+}
+
+#[utoipa::path(get, path = "/api/v1/executions", tag = "executions", params(ExecutionListQuery), responses((status = 200, body = ExecutionPage)))]
+pub async fn list_executions(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Query(query): Query<ExecutionListQuery>,
+) -> Result<Json<ExecutionPage>, ApiError> {
+    auth.require(Permission::ExecutionsRead)?;
+    let status = status_filter(query.status.as_deref())?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let store_access = access.store_access();
     let (items, next_cursor, total) = state
@@ -207,6 +213,7 @@ pub async fn list_agent_executions(
     Query(query): Query<ExecutionListQuery>,
 ) -> Result<Json<ExecutionPage>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
+    let status = status_filter(query.status.as_deref())?;
     super::load_visible_agent(&state, &auth, agent_id).await?;
     let (items, next_cursor, total) = state
         .store
@@ -214,7 +221,7 @@ pub async fn list_agent_executions(
             auth.org_id,
             limit(query.limit)?,
             query.cursor.as_deref(),
-            query.status.as_deref(),
+            status.as_deref(),
             Some(agent_id),
             query.archived,
             None,
@@ -229,7 +236,7 @@ pub async fn list_agent_executions(
 
 /// Manually start an execution. Returns 202 with the queued execution.
 #[utoipa::path(post, path = "/api/v1/agents/{agent_id}/executions", tag = "executions",
-    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this execution. Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422.")),
+    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this execution, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key replays the execution created by the first request; reusing it for a different agent is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422.")),
     request_body = CreateExecutionRequest,
     responses((status = 202, body = ExecutionRecord, description = "The execution was queued, or an execution with this idempotency key already exists and is replayed"), (status = 429, description = "Concurrency or rate limit reached"))
 )]
@@ -243,9 +250,6 @@ pub async fn execute_agent(
     auth.require(Permission::ExecutionsCreate)?;
 
     let agent = state.store.get_agent(auth.org_id, agent_id).await?;
-    if agent.status == "archived" {
-        return Err(ApiError::bad_request("archived agents cannot be executed"));
-    }
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     access.require_use(
         "agent",
@@ -253,6 +257,11 @@ pub async fn execute_agent(
         agent.owner_team_id,
         &agent.visibility,
     )?;
+    // Only after the access check: someone who cannot see the agent learns nothing
+    // about it, archived or not.
+    if agent.status == "archived" {
+        return Err(ApiError::bad_request("archived agents cannot be executed"));
+    }
     let version = state.store.get_current_version(auth.org_id, &agent).await?;
     let spec = parse_spec(&version)?;
     let task = if body.task.trim().is_empty() {
@@ -336,7 +345,19 @@ pub async fn execute_agent(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string)
         .or(body.idempotency_key.clone())
-        .filter(|key| !key.trim().is_empty() && key.len() <= 200);
+        .filter(|key| !key.trim().is_empty());
+    // A longer key was dropped silently before, so a retry created a second execution.
+    if idempotency_key
+        .as_ref()
+        .is_some_and(|key| key.len() > MAX_IDEMPOTENCY_KEY_BYTES)
+    {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new(
+                "idempotencyKey",
+                format!("an idempotency key is at most {MAX_IDEMPOTENCY_KEY_BYTES} bytes"),
+            ),
+        ]));
+    }
 
     // Keys the platform generates for its own executions share the per-organization
     // namespace. A caller must not be able to claim one, which would both replay another
@@ -469,8 +490,11 @@ pub async fn execute_agent(
     Ok((StatusCode::ACCEPTED, Json(execution)))
 }
 
+/// The longest idempotency key a client may send.
+const MAX_IDEMPOTENCY_KEY_BYTES: usize = 200;
+
 /// Prefixes of idempotency keys the platform generates (team steps, scheduled triggers,
-/// continuous runtimes and reruns).
+/// continuous runtimes, reruns and work runs).
 const RESERVED_IDEMPOTENCY_PREFIXES: [&str; 5] =
     ["team:", "trigger:", "runtime:", "rerun:", "work:"];
 
@@ -516,13 +540,13 @@ pub async fn cancel_execution(
 }
 
 /// Server-Sent Events stream: snapshot, replay of persisted events, then tail.
-#[utoipa::path(get, path = "/api/v1/executions/{execution_id}/events/stream", tag = "executions", responses((status = 200, description = "SSE stream of execution events")))]
+#[utoipa::path(get, path = "/api/v1/executions/{execution_id}/events/stream", tag = "executions", params(EventStreamQuery), responses((status = 200, description = "SSE stream of execution events")))]
 pub async fn stream_execution_events(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(execution_id): Path<Uuid>,
     headers: HeaderMap,
-    Query(query): Query<EventListQuery>,
+    Query(query): Query<EventStreamQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
     require_execution_view(&state, &auth, execution_id).await?;
@@ -547,8 +571,9 @@ pub async fn stream_execution_events(
             let execution = match store.get_execution(org_id, execution_id).await {
                 Ok(execution) => execution,
                 Err(err) => {
+                    // The envelope's message: a storage error's own text is not sent.
                     yield Ok(Event::default().event("error").data(
-                        serde_json::json!({ "message": err.to_string() }).to_string(),
+                        serde_json::json!({ "message": ApiError::from(err).message }).to_string(),
                     ));
                     break;
                 }
@@ -576,8 +601,9 @@ pub async fn stream_execution_events(
                 }
                 Ok(_) => {}
                 Err(err) => {
+                    // The envelope's message: a storage error's own text is not sent.
                     yield Ok(Event::default().event("error").data(
-                        serde_json::json!({ "message": err.to_string() }).to_string(),
+                        serde_json::json!({ "message": ApiError::from(err).message }).to_string(),
                     ));
                     break;
                 }
@@ -646,8 +672,7 @@ pub async fn rerun_execution(
         .store
         .get_agent_version_by_id(auth.org_id, original.agent_version_id)
         .await?;
-    let spec: orbit_domain::AgentSpec = serde_json::from_value(version.spec)
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let spec = super::parse_spec(&version)?;
     let harness_kind = original
         .harness_kind
         .parse::<orbit_domain::HarnessKind>()

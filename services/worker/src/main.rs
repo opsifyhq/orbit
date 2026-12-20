@@ -1,3 +1,4 @@
+mod body;
 mod broker;
 mod checks;
 mod claude_hook;
@@ -97,8 +98,9 @@ impl WorkerConfig {
             workspace_root: std::env::var("ORBIT_WORKSPACE_ROOT")
                 .unwrap_or_else(|_| "/tmp/orbit-workspaces".into()),
             harnesses: std::env::var("ORBIT_WORKER_HARNESSES")
-                // Only harnesses with an available adapter: a worker that claimed planned
-                // ones (claude_code, generic) could only fail those runs (#452).
+                // The default leaves out claude_code, whose CLI only the worker-claude
+                // image ships, and the planned generic harness: a worker that claimed a
+                // harness it cannot run could only fail those runs (#452).
                 .unwrap_or_else(|_| "mock,opencode,pi".into())
                 .split(',')
                 .map(|value| value.trim().to_string())

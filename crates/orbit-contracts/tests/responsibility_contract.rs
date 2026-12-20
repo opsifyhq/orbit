@@ -231,3 +231,16 @@ fn an_occurrence_stays_inside_its_version() {
     assert!(spec.occurrence(zero, source, subject, attempt).is_err());
     assert!(matches!(spec.occurs, Occurs::Source { .. }));
 }
+
+/// Frozen versions are parsed again when an occurrence runs. Older validation stored
+/// cadences with a seconds field; they must keep parsing (the API refuses them in new
+/// versions, and they run at most once a minute).
+#[test]
+fn a_frozen_cadence_with_seconds_still_parses() {
+    let mut spec = file("responsibility-v1/scheduled-report.json");
+    spec["occurs"]["cron"] = json!("0 0 * * * *");
+    let parsed = ResponsibilitySpec::parse(&spec).unwrap_or_else(|refusal| panic!("{refusal}"));
+    assert_eq!(parsed.cadence().map(|(cron, _)| cron), Some("0 0 * * * *"));
+    spec["occurs"]["cron"] = json!("every day");
+    assert!(ResponsibilitySpec::parse(&spec).is_err());
+}

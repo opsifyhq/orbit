@@ -93,8 +93,16 @@ async fn reported_host(
         std::time::Duration::from_secs(5),
         state.outbound.clone(),
     );
+    // Never ask anonymously for a connection that names a credential the secret store
+    // no longer has.
     let credential = match &c.credential_ref {
-        Some(reference) => state.store.get_secret_value(reference).await?,
+        Some(reference) => Some(
+            state
+                .store
+                .get_secret_value(reference)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("credential is missing"))?,
+        ),
         None => None,
     };
     let body = crate::work_sources::http_json(

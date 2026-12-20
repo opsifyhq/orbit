@@ -9,6 +9,8 @@ pub mod subjects {
     pub const EXECUTION_UPDATED: &str = "orbit.execution.updated";
     pub const EXECUTION_EVENT: &str = "orbit.execution.event";
     pub const EXECUTION_CANCEL: &str = "orbit.execution.cancel";
+    // Reserved, like EXECUTION_DISPATCHED: defined for the contract, but nothing
+    // publishes these yet (docs/architecture/events.md).
     pub const TRIGGER_FIRED: &str = "orbit.trigger.fired";
     pub const CONNECTOR_EVENT: &str = "orbit.connector.event";
     pub const AGENT_EVENT: &str = "orbit.agent.event";
@@ -82,8 +84,8 @@ impl OrbitEvent {
     }
 }
 
-/// Subject filter for bus subscriptions. A trailing `*` matches one token, a trailing
-/// `>` matches the remainder (NATS semantics).
+/// Subject filter for bus subscriptions. `*` matches one token, a trailing `>` matches
+/// one or more remaining tokens (NATS semantics).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubjectFilter {
     pattern: String,
@@ -117,7 +119,8 @@ fn match_tokens(pattern: &[&str], subject: &[&str]) -> bool {
         return subject.is_empty();
     }
     match pattern[0] {
-        ">" => true,
+        // NATS: `>` matches one or more remaining tokens, never none.
+        ">" => !subject.is_empty(),
         "*" => !subject.is_empty() && match_tokens(&pattern[1..], &subject[1..]),
         token => {
             !subject.is_empty() && token == subject[0] && match_tokens(&pattern[1..], &subject[1..])
@@ -137,6 +140,16 @@ mod tests {
         let one = SubjectFilter::new("orbit.execution.*");
         assert!(one.matches("orbit.execution.requested"));
         assert!(!one.matches("orbit.execution.event.deep"));
+    }
+
+    #[test]
+    fn full_wildcard_needs_at_least_one_token() {
+        let rest = SubjectFilter::new("orbit.execution.>");
+        assert!(rest.matches("orbit.execution.requested"));
+        assert!(rest.matches("orbit.execution.event.deep"));
+        assert!(!rest.matches("orbit.execution"));
+        assert!(!SubjectFilter::all().matches("orbit"));
+        assert!(SubjectFilter::new(">").matches("orbit"));
     }
 
     #[test]

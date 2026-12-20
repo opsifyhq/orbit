@@ -5,7 +5,6 @@ export const dynamic = "force-dynamic";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
@@ -55,6 +54,7 @@ import { copyText } from "@/lib/browser";
 import { agentSpecSchema, hasUnsupportedNetwork } from "@orbit/contracts";
 import { queryKeys, unwrap, useAgent, useAgentVersions, useExecutions, useOutputs, useSkills } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
+import { useHashTab } from "@/lib/use-hash-tab";
 import { useConfirmAgentDelete } from "@/components/agents/use-confirm-agent-delete";
 import { deleteFailureMessage } from "@/lib/delete-impact";
 import { canRestartRuntime, runtimePhase, runtimeReason, runtimeTone } from "@/lib/runtime-phase";
@@ -66,11 +66,7 @@ const AGENT_TABS = ["overview", "executions", "versions", "memory", "definition"
 type AgentTab = (typeof AGENT_TABS)[number];
 
 /** "#configuration" was the Definition tab's old hash; links to it still open the tab. */
-function tabFromHash(hash: string): AgentTab {
-  const value = hash.replace(/^#/, "");
-  if (value === "configuration") return "definition";
-  return (AGENT_TABS as readonly string[]).includes(value) ? (value as AgentTab) : "overview";
-}
+const AGENT_TAB_ALIASES = { configuration: "definition" } as const;
 
 export default function AgentDetailPage() {
   const params = useParams<{ id: string }>();
@@ -86,17 +82,7 @@ export default function AgentDetailPage() {
   const executions = useExecutions({ agentId, limit: 20 });
 
   // The open tab lives in the URL hash so a link or reload returns to it.
-  const [tab, setTab] = useState<AgentTab>("overview");
-  useEffect(() => {
-    const sync = () => setTab(tabFromHash(window.location.hash));
-    sync();
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
-  }, []);
-  function selectTab(next: string) {
-    setTab(next as AgentTab);
-    window.history.replaceState(null, "", next === "overview" ? window.location.pathname : `#${next}`);
-  }
+  const [tab, selectTab] = useHashTab<AgentTab>(AGENT_TABS, "overview", AGENT_TAB_ALIASES);
 
   const runtime = useQuery({
     queryKey: ["agent-runtime", agentId],

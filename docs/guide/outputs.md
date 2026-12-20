@@ -105,7 +105,9 @@ Example API body:
 ```
 
 `to`, `cc` and `bcc` accept an array or one address. The SMTP host is checked by the
-outbound policy before connecting. Authentication is required; an anonymous IP relay is
+outbound policy before connecting. The stored username and password are sent only to the
+server they were entered for: an update that changes the host, port or security mode must
+send `smtpCredential` again, or it is refused. Authentication is required; an anonymous IP relay is
 not supported by this first slice.
 
 ## Telegram bot setup
@@ -144,15 +146,17 @@ curl -X POST "$API/api/v1/outputs" \
 
 - `kind`: `slack`, `mattermost`, `webhook`, `telegram`, `s3` or `smtp`
 - `agentId` or `teamId`: set one, not both (the API returns a validation error for
-  both). With neither, the output applies to every execution in the organization, and only
-  an owner or admin may create or change it.
+  both). With neither, the output applies to every execution in the organization, and
+  creating or changing it needs `settings:write` and the owner or admin role: in practice an
+  Owner, because the built-in Admin lacks `settings:write`.
 - `teamId` fires once when the team run finishes, not per child execution.
 - `events`: `succeeded`, `failed`, `cancelled` (default: all three)
 - `webhookUrl`: write-only for webhook kinds; encrypted at rest and never returned
 - `botToken`: write-only for Telegram; encrypted at rest, never returned, logged or published
   in an event. On `PATCH`, omit it to keep the stored token; changing the kind requires a new
   credential for that kind.
-- `smtpCredential`: write-only JSON `{username,password}` for SMTP; encrypted at rest.
+- `smtpCredential`: write-only JSON `{username,password}` for SMTP; encrypted at rest. On
+  `PATCH`, omit it to keep the stored one, except when the host, port or security changes.
 - `chatId` / `messageThreadId`: numeric Telegram destination. Both are returned by the API;
   only `chatId` is required.
 - `template`: an optional note added under the run summary (plain text, no placeholders)
@@ -267,7 +271,8 @@ curl "$API/api/v1/outputs/$OUTPUT_ID/deliveries?limit=50" \
   -H "Authorization: Bearer $ORBIT_TOKEN"
 ```
 
-Newest first; `limit` is 1–200 (default 50). Each item has `status`, `attempts`,
+Newest first, over the newest 500 deliveries; `limit` is 1–500 (default 50) and `cursor`
+is the previous page's `nextCursor`. Each item has `status`, `attempts`,
 `responseStatus`, `error` (never the webhook URL or bot token), `nextAttemptAt` for a
 pending delivery, and the run: `executionId` or `teamRunId`, `task` and `agentName`.
 `GET /api/v1/outputs` adds `lastDelivery` (the same fields without the run) to each output

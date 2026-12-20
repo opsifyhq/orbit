@@ -60,6 +60,12 @@ test("people events have their own labels", () => {
   assert.equal(auditActionLabel("settings.harness.update", humanize), "Default harness changed");
 });
 
+test("tests of a stored credential read as the pages name them", () => {
+  const humanize = (value: string) => value;
+  assert.equal(auditActionLabel("provider.tested", humanize), "Model provider tested");
+  assert.equal(auditActionLabel("connection.tested", humanize), "Connection checked");
+});
+
 test("there are separate filters for access teams and agent teams", () => {
   const labels = new Map(AUDIT_AREAS.map((area) => [area.value, area.label]));
   assert.equal(labels.get("access_team"), "Access teams");

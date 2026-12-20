@@ -136,9 +136,10 @@ pub async fn record_verdict(
     Path((team_id, item_id)): Path<(Uuid, Uuid)>,
     Json(body): Json<TaskVerdictRequest>,
 ) -> Result<(StatusCode, Json<TaskVerdictResponse>), ApiError> {
-    // A verdict is a reviewer's decision, as an approval is.
+    // A verdict is a reviewer's decision, as an approval is, on the team's work: it
+    // needs use access to the team, not only sight of it.
     auth.require(Permission::ApprovalsDecide)?;
-    crate::handlers::teams::require_team_view(&state, &auth, team_id).await?;
+    crate::handlers::teams::require_team_use(&state, &auth, team_id).await?;
     let item = state
         .store
         .get_team_queue_item(auth.org_id, item_id)

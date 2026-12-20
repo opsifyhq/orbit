@@ -33,6 +33,7 @@ use orbit_store::TeamRun;
 use serde_json::{json, Value};
 
 use crate::state::AppState;
+use crate::work_sources::encode_segment as encode;
 
 /// Merge requests read per source branch: this many pages of 100. More is ambiguous.
 const PAGES: usize = 3;
@@ -94,18 +95,6 @@ async fn get(client: &reqwest::Client, url: &str, token: &str) -> Result<Answer,
         next_page,
         body,
     })
-}
-
-fn encode(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 /// A merge request as the list reports it. `None` when a field this check needs is

@@ -22,14 +22,20 @@ rejects proposed changes to agents and skills ([change review](change-review.md)
 
 `settings:write` is not limited to "platform settings". It also gates worker profiles,
 launches and worker tokens, agent team create/update/delete, outputs, tool policies,
-environment mappings, access teams and their members, changing a resource's visibility
-(`/sharing`), API tokens (create and revoke), adding, deactivating and reactivating people,
-user role changes, custom roles, the access policy and sign-in group mappings under
-**Access → Policy**, and the settings under **Settings** (sign-in, default harness,
-approvals policy). The
+environment mappings, creating, renaming and deleting access teams, changing a resource's
+visibility (`/sharing`), API tokens (create and revoke), custom roles, the access policy
+and sign-in group mappings under **Access → Policy**, and the settings under **Settings**
+(sign-in, default harness, approvals policy). The
 built-in Admin and Operator roles cannot do these things; owners can, and so can a custom
 role that includes `settings:write`. Per-resource manage checks (owner, team Manager,
-owner/admin) apply on top.
+owner/admin) apply on top. Strict team isolation, the approval and work settings and the
+OIDC trust fields need every permission: an Owner, or a custom role that grants all of
+them.
+
+People and access team members are not behind `settings:write`. Adding, deactivating and
+reactivating people and changing their organization role need `members:write`, which the
+built-in Admin holds. Changing an access team's members needs `members:read` plus being
+that team's Manager or an organization owner/admin.
 
 Permissions are checked in handlers with `auth.require(Permission::…)`. The platform
 evaluates them from the stored role; custom roles carry an explicit permission array.
@@ -81,9 +87,19 @@ and `visibility`:
 
 | Visibility | Visible to |
 |---|---|
-| `private` | owner and org owner/admin |
+| `private` | owner, Managers (`lead`) of the owning access team, and org owner/admin |
 | `team` | members of the owning access team, plus owner/admin |
 | `org` | every member of the organization |
+
+The table applies as written only when a resource has no owning team or strict team
+isolation is off. With isolation on (the default), the owning team decides whatever the
+visibility: every member of that team sees the resource, Managers and Contributors can use
+it, and members of other teams do not see it even when it is `org`. New resources belong to
+the **Default** team unless you choose another (environment mappings start with no owning
+team), and every user joins Default, so a `private` resource owned by Default is still
+visible to everyone in it. With isolation off, the owning team's Managers also see the
+resource whatever its visibility. See
+[strict team isolation](access-teams.md#strict-team-isolation).
 
 `GET/PATCH /api/v1/sharing/{resource}/{id}` reads and changes sharing; mutations require
 the `resource_permissions` feature and manage access, and are audited. Worker profiles

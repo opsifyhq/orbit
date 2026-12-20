@@ -201,6 +201,8 @@ pub async fn create_agent(
 /// policy hook (`orbitMcp`) or point at a shared server are the platform's, not the agent
 /// author's, and are rejected. Everything else goes through the adapter's own
 /// `validate_config`, so the contract's promise that harness config is validated holds.
+/// A fixed harness that cannot take a platform provider also refuses platform model
+/// management.
 pub(crate) async fn validate_harness_config(
     state: &AppState,
     spec: &orbit_domain::AgentSpec,
@@ -215,6 +217,11 @@ pub(crate) async fn validate_harness_config(
         }
     }
     if let Some(harness) = &spec.harness {
+        issues.extend(crate::preflight::unsupported_model_issue(
+            &state.registry,
+            harness.kind,
+            spec,
+        ));
         if !harness.config.is_null() {
             configs.push((
                 "spec.harness.config".into(),
@@ -396,7 +403,7 @@ pub struct DeleteAgentQuery {
     pub hard: Option<bool>,
 }
 
-#[utoipa::path(delete, path = "/api/v1/agents/{agent_id}", tag = "agents", params(DeleteAgentQuery), responses((status = 200, body = AgentDetail), (status = 204), (status = 409, description = "A permanent delete is refused while agent teams or worker profiles use the agent; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
+#[utoipa::path(delete, path = "/api/v1/agents/{agent_id}", tag = "agents", params(DeleteAgentQuery), responses((status = 200, body = AgentDetail), (status = 204), (status = 409, description = "A permanent delete is refused while agent teams, worker profiles or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
 pub async fn delete_agent(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,

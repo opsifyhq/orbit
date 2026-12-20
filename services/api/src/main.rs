@@ -47,7 +47,7 @@ async fn main() -> anyhow::Result<()> {
     let bus = orbit_api::metrics::MeteredBus::wrap(bus, metrics.clone());
     let registry = Arc::new(HarnessRegistry::builtin());
 
-    let initialized = initialize(&store, &registry, &config, bus.as_ref())
+    let initialized = initialize(&store, &registry, &config)
         .await
         .context("bootstrap failed")?;
 

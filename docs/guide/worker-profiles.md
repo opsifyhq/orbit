@@ -12,8 +12,8 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 | `image` / `imageTag` | Execution-plane image. Empty tag defaults to `ORBIT_IMAGE_TAG`, which the chart sets to the release version (never `latest` in a release install) |
 | `target` / `executionDriver` | `local`, `docker`, `kubernetes` (default `docker`); `process` or `docker` (default `process`). Kubernetes worker pods have no Docker socket, so the editor offers only `process` there |
 | `agentScope` | `all` (dynamic: new agents included) or `selected` |
-| `agentIds` | Allowlist when scope is `selected` |
-| `authSecretName` | Existing Secret with harness auth (OpenCode/Pi). Must be allowed by the installer (`launcher.authSecrets`, default `orbit-opencode-auth*,orbit-pi-auth*`). Binding a new Secret takes an Owner or Admin; other profile editors can keep, clear or reuse a Secret already bound to a profile they manage. See [Kubernetes launcher](../development/kubernetes-launcher.md) |
+| `agentIds` | Allowlist when scope is `selected`. `selected` needs at least one agent: saving or importing it with none is a 422. A profile stored that way by an older release serves no agent and claims nothing until you choose agents or switch to `all` |
+| `authSecretName` | Existing Secret with harness auth (OpenCode/Pi). Must be allowed by the installer (`launcher.authSecrets`, default `orbit-opencode-auth*,orbit-pi-auth*`). Binding a new Secret needs `settings:write` and the owner or admin role, so in practice an Owner (the built-in Admin lacks `settings:write`); other profile editors can keep, clear or reuse a Secret already bound to a profile they manage. See [Kubernetes launcher](../development/kubernetes-launcher.md) |
 | `env` | Static env. Values are write-only: responses list names as `{ "NAME": { "hasValue": true } }` and never return a value |
 | `envMappings` | Connection/secret → env mappings (inline). References only (`envVar` plus `connectionId`, `secretKey` or `secretRef`); other keys are rejected |
 | `envMappingIds` | Reusable environment mappings shared across profiles |
@@ -57,7 +57,10 @@ mapping to a secret or connection for real credentials.
 
 Validated as Kubernetes quantities, request ≤ limit; defaults are applied when omitted.
 The launcher sets container resources on the Deployment/Job and `--cpus/--memory` for the
-Docker driver. **Worker CPU/memory belong here, not in the agent definition.**
+Docker driver. Docker refuses a CPU limit below `10m` (0.01 CPU), so a `docker` profile
+cannot save, import or launch one, and its bootstrap output is refused. Another target keeps
+such a limit in its Kubernetes manifest; its Docker and Compose snippets then set no CPU
+limit and say so in a note. **Worker CPU/memory belong here, not in the agent definition.**
 
 ## Environments
 
@@ -91,7 +94,9 @@ an agent team ([agent teams](agent-teams.md)). Inline mappings on a profile over
 attached mappings for the same env var. Changes to a mapping or to a profile require a
 worker relaunch; the Workers UI asks whether to relaunch now or save only (running agents
 may be interrupted). API: `GET/POST /api/v1/env-mappings`,
-`PATCH/DELETE /api/v1/env-mappings/{id}`. Changing them needs `settings:write`.
+`PATCH/DELETE /api/v1/env-mappings/{id}`. Changing them needs `settings:write`. A mapping
+that an agent team or worker profile still attaches cannot be deleted (the API answers `409`
+with them in `details`, path `usedBy`); detach it first.
 
 ## Workers page
 
@@ -125,8 +130,8 @@ run. A profile-bound token still narrows this further to its harness, target and
 
 At startup a worker also looks on its `PATH` for the command-line tools ORBIT knows
 (`git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `nc`, `kubectl`, `helm`, `tofu`, `python3`,
-`node`) and reports each one it finds, with its version, on every heartbeat. A tool counts
-wherever it came from: the image, a custom image or a mounted volume. Each version check
+`node`, `cargo`) and reports each one it finds, with its version, on every heartbeat. A
+tool counts wherever it came from: the image, a custom image or a mounted volume. Each version check
 runs with a three-second timeout and an empty environment apart from `PATH`, so it never
 sees the worker's credentials. The worker sends the same list with each claim, and a run
 that requires a tool goes only to a worker that reported it (see
@@ -214,8 +219,9 @@ profile can add more from a small catalog of pinned, checksum-verified tools
   lists slugs and classes; the default is `utility`. Set `utility,infrastructure` or `all`
   to offer the rest. The API rejects other tools on save, and the launcher refuses them
   again at launch.
-- **Who can add infrastructure tools.** Only an Owner or Admin can add one to a profile.
-  Other editors can keep or remove it.
+- **Who can add infrastructure tools.** Adding one needs `settings:write` and the owner or
+  admin role, so in practice an Owner (the built-in Admin lacks `settings:write`). Other
+  editors can keep or remove it.
 - **How they arrive.** The launcher copies the selected tools from the
   `orbit-worker-tools` image into a volume mounted read-only at `/opt/orbit/bin`, first
   on `PATH`. On Kubernetes an init container does the copy; on Docker a one-shot
@@ -248,12 +254,10 @@ from the tools workers report: `git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `n
 - **The screens say what is missing.**
   - A queued run whose matching live workers all lack a tool shows "No worker has the
     tools this run needs" and names them.
-  - The worker editor's Extra command-line tools group warns when a skill on the
-    profile, or an agent it is limited to, needs a tool the profile does not add. For a
+  - The worker editor's Extra command-line tools group warns when an agent the profile
+    is limited to, or a skill on that agent, needs a tool the profile does not add. For a
     profile with its own image it only asks you to check, since ORBIT cannot see what the
     image holds until a worker reports it.
-- **Skills on a worker profile are not part of the copy.** Which profile takes a run is
-  not known when the run is created, so the editor warning covers them.
 
 > **Warning:** infrastructure tools act with any credential the worker holds (an
 > environment mapping or a harness auth Secret), outside connector capabilities and

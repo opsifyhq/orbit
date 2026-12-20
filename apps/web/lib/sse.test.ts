@@ -74,3 +74,20 @@ test("the caller's abort ends the stream quietly", async () => {
   await finished;
   assert.deepEqual(errors, []);
 });
+
+test("a stream resumes after the given seq with the API's query name", async () => {
+  const urls: string[] = [];
+  globalThis.fetch = (async (url: unknown) => {
+    urls.push(String(url));
+    return new Response("event: done\ndata: {}\n\n", {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  }) as typeof fetch;
+  await streamExecutionEvents("exec-1", { afterSeq: 42, onEvent: () => undefined });
+  await streamExecutionEvents("exec-1", { onEvent: () => undefined });
+  // `EventListQuery` is camelCase on the server: `after_seq` is ignored and replays from 0.
+  assert.equal(new URL(urls[0], "http://example.test").searchParams.get("afterSeq"), "42");
+  assert.equal(new URL(urls[0], "http://example.test").searchParams.has("after_seq"), false);
+  assert.equal(new URL(urls[1], "http://example.test").search, "");
+});

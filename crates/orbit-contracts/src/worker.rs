@@ -1,7 +1,10 @@
-//! Contracts for worker runtime termination reasons shared by the launcher and the API.
+//! Worker contracts shared by the worker, the launcher and the API: the connectors the
+//! tool broker serves, what keeps a worker from guaranteeing broker-only access to a code
+//! host (isolation findings, #703), and why a worker container stopped.
 //!
-//! These values are deliberately non-secret: pod/container name, restart count, exit code
-//! and termination time. Container env, command lines and logs never belong here.
+//! These values are deliberately non-secret: a finding names a place, never a value, and
+//! a termination carries pod/container name, restart count, exit code and termination
+//! time. Container env, command lines and logs never belong here.
 
 use serde::{Deserialize, Serialize};
 

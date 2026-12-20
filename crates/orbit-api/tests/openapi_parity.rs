@@ -71,6 +71,25 @@ fn openapi_documents_routed_operations_and_schemas() {
         assert_schema(&doc, name);
     }
 
+    // A team PATCH is a merge patch: no field is required, and expectedUpdatedAt is
+    // part of the body.
+    let team_patch = &path(&doc, "/api/v1/agent-teams/{team_id}")["patch"]["requestBody"]
+        ["content"]["application/json"]["schema"];
+    assert!(
+        team_patch["required"]
+            .as_array()
+            .is_none_or(|required| required.is_empty()),
+        "{team_patch}"
+    );
+    assert!(
+        team_patch["properties"]["expectedUpdatedAt"].is_object(),
+        "{team_patch}"
+    );
+    assert!(
+        team_patch["properties"]["steps"].is_object(),
+        "{team_patch}"
+    );
+
     let kinds = doc["components"]["schemas"]["ProviderKind"]["enum"]
         .as_array()
         .expect("ProviderKind must be an enum schema");
@@ -92,6 +111,7 @@ fn openapi_documents_routed_operations_and_schemas() {
 fn every_operation_declares_the_shared_error_response() {
     let doc = spec();
     let reference = json!({ "$ref": "#/components/responses/ErrorResponse" });
+    let envelope = json!({ "$ref": "#/components/schemas/ErrorEnvelope" });
     assert_eq!(
         doc["components"]["responses"]["ErrorResponse"]["content"]["application/json"]["schema"],
         json!({ "$ref": "#/components/schemas/ErrorEnvelope" })
@@ -112,15 +132,29 @@ fn every_operation_declares_the_shared_error_response() {
                 .as_object()
                 .unwrap_or_else(|| panic!("{method} {path_name} has no responses object"));
             for status in ["400", "401", "403", "404", "409", "422", "429"] {
-                assert_eq!(
-                    responses.get(status),
-                    Some(&reference),
-                    "{method} {path_name} must reference ErrorResponse for {status}"
+                let response = responses.get(status);
+                // A handler that documents the status keeps its description, with the
+                // envelope as the body.
+                let documented = response.is_some_and(|response| {
+                    response["description"].is_string()
+                        && response["content"]["application/json"]["schema"] == envelope
+                });
+                assert!(
+                    response == Some(&reference) || documented,
+                    "{method} {path_name} must declare the error envelope for {status}"
                 );
             }
         }
     }
     assert!(operations > 100, "expected the full router in the document");
+    // The shared response no longer overwrites what a handler wrote.
+    let delete_agent = &doc["paths"]["/api/v1/agents/{agent_id}"]["delete"]["responses"]["409"];
+    assert!(
+        delete_agent["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("usedBy")),
+        "{delete_agent}"
+    );
 }
 
 #[test]
@@ -229,4 +263,45 @@ fn team_run_and_connector_binding_wire_responses_deserialize() {
         binding.connection_id,
         Some(uuid::Uuid::parse_str(connection_id).unwrap())
     );
+}
+
+/// Query parameters the handlers read are declared, and a PATCH that merges onto the
+/// stored resource documents a body with no required field.
+#[test]
+fn declared_parameters_and_partial_bodies_match_the_handlers() {
+    let doc = spec();
+    let names = |path: &str| -> Vec<String> {
+        doc["paths"][path]["get"]["parameters"]
+            .as_array()
+            .map(|params| {
+                params
+                    .iter()
+                    .filter_map(|param| param["name"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert!(names("/api/v1/executions/{execution_id}/events/stream").contains(&"afterSeq".into()));
+    let policies = names("/api/v1/tool-policies");
+    for name in ["agentId", "limit", "cursor"] {
+        assert!(policies.contains(&name.to_string()), "{policies:?}");
+    }
+    for path in [
+        "/api/v1/agent-teams/{team_id}",
+        "/api/v1/worker-profiles/{profile_id}",
+        "/api/v1/tool-policies/{policy_id}",
+        "/api/v1/teams/{team_id}",
+    ] {
+        let body =
+            &doc["paths"][path]["patch"]["requestBody"]["content"]["application/json"]["schema"];
+        assert!(body["properties"].is_object(), "{path}: {body}");
+        assert!(
+            body["required"].as_array().is_none_or(Vec::is_empty),
+            "{path} requires {}",
+            body["required"]
+        );
+    }
+    let expected = &doc["paths"]["/api/v1/agent-teams/{team_id}"]["patch"]["requestBody"]
+        ["content"]["application/json"]["schema"]["properties"]["expectedUpdatedAt"]["type"];
+    assert_eq!(expected, &json!(["string", "null"]));
 }

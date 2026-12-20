@@ -114,11 +114,19 @@ async fn resolve_api_token(state: &AppState, token: &str) -> Result<AuthContext,
         }
         bounded
     };
-    let store = state.store.clone();
-    let token_id = record.id;
-    tokio::spawn(async move {
-        let _ = store.touch_api_token(token_id).await;
-    });
+    // Only when the stored time is stale, as for worker tokens (`worker_auth.rs`): the
+    // store throttles the write too, but this also saves a task and a query on most
+    // requests (#447).
+    let stale = record
+        .last_used_at
+        .is_none_or(|used| chrono::Utc::now() - used > chrono::Duration::seconds(60));
+    if stale {
+        let store = state.store.clone();
+        let token_id = record.id;
+        tokio::spawn(async move {
+            let _ = store.touch_api_token(token_id).await;
+        });
+    }
     Ok(AuthContext {
         user_id: user.id,
         org_id: user.org_id,
@@ -172,16 +180,44 @@ async fn resolve_oidc(state: &AppState, token: Option<&str>) -> Result<AuthConte
                 oidc.sync_roles,
                 !identity.groups.is_empty(),
             ) {
-                tracing::info!(
-                    user_id = %user.id,
-                    from = %user.role,
-                    to = %new_role.as_str(),
-                    "syncing OIDC role from group mapping"
-                );
-                state
-                    .store
-                    .set_user_role(user.org_id, user.id, new_role)
-                    .await?
+                // The store refuses to take the owner role from the last active owner.
+                // That owner signs in with the role kept, so the organization is not
+                // left without an owner and the owner is not locked out; a later request
+                // tries again. Every request of an OIDC user comes through here, so the
+                // case is found with a plain read first: only a change that can go
+                // ahead takes the owner rows' locks.
+                let last_owner = user.role == "owner"
+                    && user.status == "active"
+                    && state
+                        .store
+                        .count_other_active_owners(user.org_id, user.id)
+                        .await?
+                        == 0;
+                if last_owner {
+                    note_kept_owner(user.id, new_role);
+                    user
+                } else {
+                    tracing::info!(
+                        user_id = %user.id,
+                        from = %user.role,
+                        to = %new_role.as_str(),
+                        "syncing OIDC role from group mapping"
+                    );
+                    match state
+                        .store
+                        .set_user_role(user.org_id, user.id, new_role)
+                        .await
+                    {
+                        Ok(updated) => updated,
+                        // Another owner left between the read and the lock (the store's
+                        // only conflict here).
+                        Err(orbit_store::StoreError::Conflict(_)) => {
+                            note_kept_owner(user.id, new_role);
+                            user
+                        }
+                        Err(err) => return Err(err.into()),
+                    }
+                }
             } else {
                 user
             }
@@ -409,9 +445,6 @@ pub fn oidc_public_config(state: &AppState) -> serde_json::Value {
     }
 }
 
-/// Role an existing user should be changed to on OIDC login, if any. Only a matched group
-/// mapping may change the stored role; unmapped groups, an absent claim or sync being off
-/// leave it (including admin-assigned and custom roles) untouched.
 /// Email-based linking to an existing user needs a non-false `email_verified` claim; with
 /// `require_verified_email` the claim must be present and true.
 fn may_link_by_email(email_verified: Option<bool>, require_verified_email: bool) -> bool {
@@ -421,6 +454,9 @@ fn may_link_by_email(email_verified: Option<bool>, require_verified_email: bool)
     }
 }
 
+/// Role an existing user should be changed to on OIDC login, if any. Only a matched group
+/// mapping may change the stored role; unmapped groups, an absent claim or sync being off
+/// leave it (including admin-assigned and custom roles) untouched.
 fn synced_role(
     current: &str,
     mapped: Option<UserRole>,
@@ -431,9 +467,42 @@ fn synced_role(
     (sync_roles && has_groups && current != mapped.as_str()).then_some(mapped)
 }
 
+/// Records that role sync kept the last active owner's role: a warning the first time
+/// for a user in this process, a debug line after that, since every request of that
+/// owner gets here.
+fn note_kept_owner(user_id: uuid::Uuid, to: UserRole) {
+    if first_kept_owner_notice(user_id) {
+        tracing::warn!(
+            %user_id,
+            to = %to.as_str(),
+            "kept the OIDC user's owner role: the organization needs an active owner"
+        );
+    } else {
+        tracing::debug!(%user_id, to = %to.as_str(), "kept the OIDC user's owner role");
+    }
+}
+
+fn first_kept_owner_notice(user_id: uuid::Uuid) -> bool {
+    static NOTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<uuid::Uuid>>> =
+        std::sync::OnceLock::new();
+    NOTED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(user_id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kept_owner_is_warned_about_once_per_user() {
+        let (first, second) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+        assert!(first_kept_owner_notice(first));
+        assert!(!first_kept_owner_notice(first));
+        assert!(first_kept_owner_notice(second));
+    }
 
     #[test]
     fn team_sync_takes_the_highest_role_in_any_order() {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Play } from "lucide-react";
@@ -24,6 +24,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { teamMode } from "@/components/teams/team-parts";
+import { randomId } from "@/lib/browser";
 import { autonomyName } from "@/lib/presentation";
 import { queryKeys, useHarnesses } from "@/lib/queries";
 import { startTeamRun } from "@/lib/teams";
@@ -48,6 +49,12 @@ export function RunTeamDialog({
   const [repository, setRepository] = useState("");
   const [harness, setHarness] = useState("");
   const [autoApprove, setAutoApprove] = useState(false);
+  // Identifies this attempt to start a run: a retry or a double click returns the first
+  // run. Renewed when the dialog opens and whenever what is being started changes.
+  const runKey = useRef(randomId());
+  useEffect(() => {
+    runKey.current = randomId();
+  }, [open, task, repository, harness, autoApprove]);
   const fixedAutonomy = team.definition.autonomy?.mode === "fixed";
   const fixedLevel = team.definition.autonomy?.level ?? 2;
 
@@ -63,7 +70,8 @@ export function RunTeamDialog({
   }
 
   const run = useMutation({
-    mutationFn: () => startTeamRun(team.id, task.trim(), repository, autoApprove, harness || undefined),
+    mutationFn: () =>
+      startTeamRun(team.id, task.trim(), repository, autoApprove, harness || undefined, runKey.current),
     onSuccess: (result) => {
       toast.success("Run started");
       setOpen(false);

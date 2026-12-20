@@ -69,7 +69,6 @@ struct Current {
     descriptor: Json<SourceDescriptor>,
     worker_profile_id: Option<Uuid>,
     position: Option<Json<Position>>,
-    paused: bool,
 }
 
 impl IntakeOperator {
@@ -113,8 +112,7 @@ async fn lock(
     source: Uuid,
 ) -> StoreResult<Current> {
     sqlx::query_as::<_, Current>(
-        "SELECT version, sequence, descriptor, worker_profile_id, position, \
-                paused_at IS NOT NULL AS paused \
+        "SELECT version, sequence, descriptor, worker_profile_id, position \
          FROM intake_sources WHERE id = $1 AND org_id = $2 FOR UPDATE",
     )
     .bind(source)
@@ -138,7 +136,18 @@ impl Store {
     ) -> StoreResult<bool> {
         by.check()?;
         let mut tx = self.begin().await?;
-        if lock(&mut tx, org_id, source).await?.paused == paused {
+        // Only whether it is paused: the configuration is not needed here, and a stored
+        // descriptor this release cannot read must not stop a pause.
+        let paused_now: bool = sqlx::query_scalar(
+            "SELECT paused_at IS NOT NULL FROM intake_sources \
+             WHERE id = $1 AND org_id = $2 FOR UPDATE",
+        )
+        .bind(source)
+        .bind(org_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("intake source".into()))?;
+        if paused_now == paused {
             return Ok(false);
         }
         sqlx::query(

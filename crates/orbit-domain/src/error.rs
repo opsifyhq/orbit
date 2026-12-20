@@ -40,5 +40,3 @@ impl DomainError {
         }
     }
 }
-
-pub type DomainResult<T> = Result<T, DomainError>;

@@ -75,6 +75,17 @@ impl PendingOccurrence {
     }
 }
 
+/// What [`Store::finish_occurrence`] recorded.
+#[derive(Debug, Clone)]
+pub struct FinishedOccurrence {
+    /// The work admitted with the occurrence.
+    pub work_ids: Vec<Uuid>,
+    /// Set when the responsibility had stopped by the time the occurrence was finished
+    /// (`responsibility_paused`, `responsibility_retired` or `responsibility_missing`):
+    /// the occurrence ended as skipped with this reason and no work was admitted.
+    pub stopped: Option<&'static str>,
+}
+
 /// Work that one occurrence stands for: one piece for each resource in scope.
 #[derive(Debug, Clone)]
 pub struct OccurrenceWork {
@@ -172,8 +183,8 @@ async fn insert_version(
 /// End every occurrence that still waits. Called when a responsibility stops, so that
 /// nothing claimed before the stop starts after it.
 ///
-/// An occurrence the dispatcher holds at this moment is left to it: the dispatcher
-/// reads the state again and ends that occurrence itself.
+/// An occurrence the dispatcher holds at this moment is left to it: finishing it reads
+/// the state again under the responsibility's row lock and ends it with the reason.
 async fn end_waiting(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
@@ -444,7 +455,8 @@ impl Store {
     /// is skipped and found on the next tick. Safe on every replica.
     ///
     /// Times that should have occurred and did not (the API was down, the scheduler
-    /// was behind) are recorded as `skipped`/`missed_tick` and none is run late.
+    /// was behind) are recorded as `skipped`/`missed_tick`. Only the oldest time that
+    /// came due is claimed to run, late; the later missed ones are not run.
     pub async fn claim_due_responsibilities(&self, limit: i64) -> StoreResult<u64> {
         let mut tx = self.pool.begin().await?;
         let due: Vec<(Uuid, Uuid, i32, Value, DateTime<Utc>)> = sqlx::query_as(
@@ -542,15 +554,36 @@ impl Store {
     /// transaction: the occurrence and its work are recorded together or not at all,
     /// and a replay admits nothing twice. Work this build runs is queued and the
     /// occurrence ends as started; work it does not run is settled as refused with
-    /// `reason`, and an occurrence with none to run ends as skipped. Returns the
-    /// work's ids.
+    /// `reason`, and an occurrence with none to run ends as skipped.
+    ///
+    /// The dispatcher decided without a lock, and a pause or retire that commits after
+    /// it read the state passes over the occurrence it holds. So the state is read
+    /// again here under the responsibility's row lock: a stop that committed first
+    /// ends the occurrence as skipped with its reason and admits nothing, and one
+    /// that comes later waits for this transaction.
     pub async fn finish_occurrence(
         &self,
         pending: PendingOccurrence,
         reason: &str,
         work: &[OccurrenceWork],
-    ) -> StoreResult<Vec<Uuid>> {
+    ) -> StoreResult<FinishedOccurrence> {
         let mut tx = pending.tx;
+        let state: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM responsibilities WHERE id = $1 FOR NO KEY UPDATE",
+        )
+        .bind(pending.responsibility_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let stopped = match state.as_deref() {
+            Some("active") => None,
+            Some("paused") => Some("responsibility_paused"),
+            Some(_) => Some("responsibility_retired"),
+            None => Some("responsibility_missing"),
+        };
+        let (reason, work) = match stopped {
+            Some(stopped) => (stopped, &[][..]),
+            None => (reason, work),
+        };
         let started = work.iter().any(|piece| piece.attempts.is_some());
         let (outcome, action) = if started {
             ("started", "responsibility.occurrence_started")
@@ -591,22 +624,28 @@ impl Store {
         .bind(outcome)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
-            "INSERT INTO audit_logs (org_id, actor_type, action, target_type, target_id, metadata) \
-             VALUES ($1, 'system', $4, 'responsibility', $2, $3)",
+        crate::audit::insert_audit_log(
+            &mut *tx,
+            pending.org_id,
+            &crate::models::AuditLogEntry {
+                actor_type: "system".into(),
+                actor_id: None,
+                actor_email: None,
+                action: action.into(),
+                target_type: Some("responsibility".into()),
+                target_id: Some(pending.responsibility_id),
+                metadata: json!({
+                    "reason": if started { "work_admitted" } else { reason },
+                    "scheduledAt": pending.scheduled_at,
+                    "version": pending.version,
+                    "workIds": work_ids,
+                }),
+                request_id: None,
+                ip_address: None,
+            },
         )
-        .bind(pending.org_id)
-        .bind(pending.responsibility_id)
-        .bind(json!({
-            "reason": if started { "work_admitted" } else { reason },
-            "scheduledAt": pending.scheduled_at,
-            "version": pending.version,
-            "workIds": work_ids,
-        }))
-        .bind(action)
-        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(work_ids)
+        Ok(FinishedOccurrence { work_ids, stopped })
     }
 }

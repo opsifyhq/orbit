@@ -92,7 +92,8 @@ pub struct CreateTeamRequest {
     /// Schedule triggers for automatic team runs. Team triggers are schedule-only.
     #[serde(default)]
     pub triggers: Vec<TriggerSpec>,
-    /// Per-step wall-clock timeout; defaults to 1 hour for team runs.
+    /// Per-step wall-clock timeout in seconds. When omitted, each step uses its agent's
+    /// own timeout, but at least 3600 seconds.
     #[serde(default)]
     pub timeout_seconds: Option<u64>,
     /// Team-wide autonomy policy. Omitted/follow_primary keeps each step agent's own level.
@@ -726,6 +727,13 @@ async fn validate_team_request(
             ));
         }
     }
+    // The team's harness is parsed when its steps start; an unknown one is refused here
+    // instead of being stored.
+    if let Some(harness) = &body.harness {
+        if let Err(issue) = crate::preflight::parse_harness_issue("harness", harness) {
+            issues.push(issue);
+        }
+    }
     validate_native_primary(
         state,
         auth.org_id,
@@ -829,12 +837,54 @@ pub async fn create_team(
     Ok((StatusCode::CREATED, Json(team)))
 }
 
+/// The PATCH body of an agent team, for the OpenAPI document only: the fields of
+/// [`CreateTeamRequest`], none required (one left out keeps its stored value), plus
+/// `expectedUpdatedAt`. The handler merges the raw JSON (`merge_team_patch`), so the
+/// schema is derived from the create request rather than kept as a second copy.
+pub struct UpdateTeamRequest;
+
+impl utoipa::PartialSchema for UpdateTeamRequest {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{
+            KnownFormat, ObjectBuilder, Schema, SchemaFormat, SchemaType, Type,
+        };
+        use utoipa::openapi::RefOr;
+        let mut schema = <CreateTeamRequest as utoipa::PartialSchema>::schema();
+        if let RefOr::T(Schema::Object(object)) = &mut schema {
+            object.required.clear();
+            // `null` is accepted, as leaving it out is (`merge_team_patch`).
+            object.properties.insert(
+                "expectedUpdatedAt".into(),
+                ObjectBuilder::new()
+                    .schema_type(SchemaType::from_iter([Type::String, Type::Null]))
+                    .format(Some(SchemaFormat::KnownFormat(KnownFormat::DateTime)))
+                    .description(Some(
+                        "The team's updatedAt as read; a write over a later change is a 409.",
+                    ))
+                    .into(),
+            );
+        }
+        schema
+    }
+}
+
+impl utoipa::ToSchema for UpdateTeamRequest {
+    fn schemas(
+        schemas: &mut Vec<(
+            String,
+            utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+        )>,
+    ) {
+        <CreateTeamRequest as utoipa::ToSchema>::schemas(schemas);
+    }
+}
+
 /// Partial update: fields left out keep their stored value, an explicit `null` clears an
 /// optional field. Send `expectedUpdatedAt` (the team's `updatedAt` as read) to refuse a
 /// write over someone else's change with 409.
 #[utoipa::path(
     patch, path = "/api/v1/agent-teams/{team_id}", tag = "agent-teams",
-    request_body = CreateTeamRequest,
+    request_body(content = inline(UpdateTeamRequest), description = "Any fields of a team to change, and optionally expectedUpdatedAt"),
     responses(
         (status = 200, body = orbit_store::AgentTeam),
         (status = 409, description = "the team changed after `expectedUpdatedAt`"),
@@ -849,7 +899,7 @@ pub async fn update_team(
     auth.require(Permission::SettingsWrite)?;
     let stored = require_team_manage(&state, &auth, team_id).await?;
     let (body, expected_updated_at) = merge_team_patch(&stored, patch)?;
-    replace_team(&state, &auth, team_id, body, expected_updated_at)
+    replace_managed_team(&state, &auth, stored, body, expected_updated_at)
         .await
         .map(Json)
 }
@@ -860,11 +910,24 @@ pub(crate) async fn replace_team(
     state: &AppState,
     auth: &AuthContext,
     team_id: Uuid,
-    mut body: CreateTeamRequest,
+    body: CreateTeamRequest,
     expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> Result<AgentTeam, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let stored = require_team_manage(state, auth, team_id).await?;
+    replace_managed_team(state, auth, stored, body, expected_updated_at).await
+}
+
+/// [`replace_team`] for a team the caller was already checked to manage (`stored`), so
+/// PATCH does not read the team and the access scope a second time.
+async fn replace_managed_team(
+    state: &AppState,
+    auth: &AuthContext,
+    stored: AgentTeam,
+    mut body: CreateTeamRequest,
+    expected_updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<AgentTeam, ApiError> {
+    let team_id = stored.id;
     let expected_updated_at = expected_updated_at.or(body.expected_updated_at);
     let ValidatedTeam {
         definition,
@@ -959,8 +1022,10 @@ fn merge_team_patch(
                 } else {
                     path
                 };
+                // The kind of value, never the value: it may be a credential.
                 return Err(ApiError::validation(vec![ValidationIssue::new(
-                    path, message,
+                    path,
+                    crate::extract::redact_values(&message),
                 )]));
             }
         }
@@ -1350,19 +1415,12 @@ pub async fn verify_run_delivery(
 ) -> Result<Json<GithubDeliveryVerification>, ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     let run = state.store.get_team_run(auth.org_id, run_id).await?;
+    require_team_use(&state, &auth, run.team_id).await?;
     if !matches!(run.status.as_str(), "succeeded" | "failed" | "cancelled") {
         return Err(ApiError::conflict(
             "only terminal team runs can be verified",
         ));
     }
-    let team = state.store.get_agent_team(auth.org_id, run.team_id).await?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
-    access.require_use(
-        "agent team",
-        team.owner_user_id,
-        team.owner_team_id,
-        &team.visibility,
-    )?;
     let result = match crate::gitlab_delivery::reader(&run) {
         crate::gitlab_delivery::Reader::Bound(binding) => {
             crate::gitlab_delivery::verify_run(&state, &run, &binding).await
@@ -1376,7 +1434,7 @@ pub async fn verify_run_delivery(
             )))
         }
     }
-    .map_err(|error| ApiError::internal(error.to_string()))?
+    .map_err(|error| super::read_failed(error, "delivery verification"))?
     .ok_or_else(|| ApiError::not_found("delivery verification"))?;
     crate::audit::record(
         &state,
@@ -1447,6 +1505,8 @@ pub async fn rerun_run(
 ) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     let original = state.store.get_team_run(auth.org_id, run_id).await?;
+    // Checked before anything about the run is said or written.
+    let team = require_team_use(&state, &auth, original.team_id).await?;
     if !matches!(
         original.status.as_str(),
         "succeeded" | "failed" | "cancelled"
@@ -1460,7 +1520,7 @@ pub async fn rerun_run(
     // which allows exactly one rerun.
     let hold = crate::recovery::run_hold(&state, &original)
         .await
-        .map_err(|error| ApiError::internal(error.to_string()))?;
+        .map_err(|error| super::read_failed(error, "the recovery check"))?;
     let recovered = match hold {
         None => false,
         Some(hold) => {
@@ -1476,7 +1536,7 @@ pub async fn rerun_run(
             true
         }
     };
-    let started = rerun_checked(&state, &auth, original.clone(), recovered).await;
+    let started = rerun_checked(&state, &auth, &team, original.clone(), recovered).await;
     if started.is_err() && recovered {
         // The start did not happen: the resolution still allows one.
         if let Err(error) = state.store.restore_absence_resolution(original.id).await {
@@ -1489,20 +1549,11 @@ pub async fn rerun_run(
 async fn rerun_checked(
     state: &AppState,
     auth: &AuthContext,
+    team: &AgentTeam,
     original: orbit_store::TeamRun,
     recovered: bool,
 ) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
-    let team = state
-        .store
-        .get_agent_team(auth.org_id, original.team_id)
-        .await?;
     let access = crate::access::AccessScope::load(state, auth).await?;
-    access.require_use(
-        "agent team",
-        team.owner_user_id,
-        team.owner_team_id,
-        &team.visibility,
-    )?;
     if state.store.belongs_to_completed_item(&original).await? {
         return Err(ApiError::conflict(
             "This queue item is complete. Create a new work item for another delivery.",
@@ -1515,7 +1566,7 @@ async fn rerun_checked(
         state,
         auth.org_id,
         &access,
-        &team,
+        team,
         &step_agent_ids,
         &crate::team_runs::team_connection_ids(&definition),
     )
@@ -1682,6 +1733,25 @@ pub async fn create_run(
         }
     }
     validate_requested_repositories(&definition, &body.payload)?;
+    // The run's harness is parsed when its steps start, after the run is stored and
+    // audited. An unknown or unavailable one is refused before, as for an execution.
+    // Checked in the order step creation picks it: the run payload's `harnessOverride`
+    // (set below from `harness`, or sent by older clients in the payload), then the
+    // team's harness.
+    let payload_override = body
+        .payload
+        .get("harnessOverride")
+        .and_then(serde_json::Value::as_str);
+    if let Some(harness) = body
+        .harness
+        .as_deref()
+        .or(body.harness_override.as_deref())
+        .or(payload_override)
+        .or(definition.harness.as_deref())
+    {
+        let kind = crate::preflight::parse_harness("harness", harness)?;
+        crate::preflight::require_harness_available(&state, auth.org_id, kind).await?;
+    }
     let requested_task = body.task.trim();
     let configured_instructions = definition.instructions.trim();
     if requested_task.is_empty() && configured_instructions.is_empty() {

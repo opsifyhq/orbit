@@ -12,6 +12,11 @@ const executionModeSchema = z.enum(["on_demand", "long_running"]);
 const placementTargetSchema = z.enum(["auto", "local", "docker", "kubernetes"]);
 const modelManagementSchema = z.enum(["harness", "platform"]);
 
+/** Caps `AgentSpec::validate` (orbit-domain) enforces; checked on save, not on read. */
+export const MAX_AGENT_CONSTRAINTS = 50;
+export const MAX_AGENT_TRIGGERS = 20;
+const EVENT_SUBJECT = /^[A-Za-z0-9._>*-]{1,200}$/;
+
 const cronSchema = z
   .string()
   .trim()
@@ -71,7 +76,12 @@ export const agentSpecSchema = z.object({
       type: harnessKindSchema,
       executionMode: executionModeSchema.default("on_demand"),
       placement: placementTargetSchema.default("auto"),
-      config: z.record(z.string(), z.unknown()).default({}),
+      // A harness without a config is stored and returned with `config: null` (so its
+      // checksum stays as it was); read it as `{}`.
+      config: z
+        .record(z.string(), z.unknown())
+        .nullish()
+        .transform((config) => config ?? {}),
     })
     .optional(),
   model: z
@@ -130,6 +140,26 @@ export const agentDefinitionSchema = z.object({
   }).refine((spec) => !hasUnsupportedNetwork(spec.resources.network), {
     path: ["resources", "network"],
     message: "Enforce isolation on the worker network before removing unsupported egress restrictions.",
+  }).superRefine((spec, ctx) => {
+    if (spec.instructions.constraints.length > MAX_AGENT_CONSTRAINTS) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["instructions", "constraints"],
+        message: `at most ${MAX_AGENT_CONSTRAINTS} constraints`,
+      });
+    }
+    if (spec.triggers.length > MAX_AGENT_TRIGGERS) {
+      ctx.addIssue({ code: "custom", path: ["triggers"], message: `at most ${MAX_AGENT_TRIGGERS} triggers per agent` });
+    }
+    spec.triggers.forEach((trigger, index) => {
+      if (trigger.type === "event" && trigger.subject && !EVENT_SUBJECT.test(trigger.subject)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["triggers", index, "subject"],
+          message: "use at most 200 letters, digits and . _ - > * in the event subject",
+        });
+      }
+    });
   }),
 });
 export type AgentDefinition = z.infer<typeof agentDefinitionSchema>;

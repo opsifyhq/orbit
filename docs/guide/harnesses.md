@@ -1,6 +1,7 @@
 # Harnesses
 
-A harness is the agent runtime a worker starts for a run (OpenCode, Pi, the mock harness).
+A harness is the agent runtime a worker starts for a run (OpenCode, Pi, Claude Code, the mock
+harness).
 ORBIT does not run agents itself: a harness adapter on a worker does. **Harnesses** in the
 Infrastructure group of the sidebar (`/harnesses`) shows the registered adapters and which
 workers offer them. The page is read-only; adapters are built into ORBIT, not added here.
@@ -29,6 +30,11 @@ The card also says whether the harness is enabled and its health (with the time 
 last report when there is one; hover for the message). Health comes from the heartbeats of
 live workers that offer the harness, not from a check the API runs itself.
 
+A harness without platform providers (Claude Code) cannot use an ORBIT provider model. A
+run on it of an agent whose model ORBIT manages is refused, and an agent that pins it as
+its harness cannot be saved with such a model. Set **Who manages the model** to **The
+harness**, or run the agent on OpenCode or Pi.
+
 ## Workers
 
 Below the harnesses, **Workers** says how many live workers are reporting in and which
@@ -41,7 +47,7 @@ start workers for a harness ([Workers and profiles](worker-profiles.md)).
 The harness is chosen per run, not stored as the agent's identity. See
 [Agents](agents.md#harness-and-placement) for the order: the harness sent with the run,
 then a trigger's or an older agent version's harness, then the installation default from
-**Settings → Policies → Default harness**.
+**Settings → General → Default harness**.
 
 ## API
 

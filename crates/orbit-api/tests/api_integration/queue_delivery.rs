@@ -285,6 +285,44 @@ async fn concurrent_queue_start_creates_exactly_one_run() {
     assert!(stored.team_run_id.is_some());
 }
 
+/// Cancelling a queue item stops its run, so it needs executions:cancel like
+/// POST /team-runs/{id}/cancel; a token that may only start runs cannot stop one.
+#[tokio::test]
+async fn cancelling_a_queue_item_needs_the_cancel_permission() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (item, run) = start_queue_run(&app, team, "gh#cancel-permission").await;
+    let owner = owner_user(&app).await;
+    let starter = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "starter",
+        &["executions:create", "harnesses:read"],
+    )
+    .await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agent-teams/{team}/queue/{item}/cancel"),
+            &starter,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert_ne!(
+        app.store
+            .get_team_run(app.org_id, run)
+            .await
+            .unwrap()
+            .status,
+        "cancelled"
+    );
+}
+
 /// #299: cancelling a queue item must stop its step execution, not only the run row,
 /// and the item cannot start a second run while that execution is still stopping.
 #[tokio::test]
@@ -2086,6 +2124,199 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
         .is_none());
 }
 
+/// A team without a delivery policy has no verified GitLab merge request, so its
+/// completion note names none. Links in the agent's output are the agent's own
+/// statement and are not posted under ORBIT's name.
+#[tokio::test]
+async fn a_legacy_gitlab_completion_note_repeats_no_link_from_the_output() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let gitlab = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+    let (team, _) = gitlab.team(&app, None).await;
+    let (status, body, item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#31"),
+        json!({"task": "do it"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let output = json!({
+        "summary": "done",
+        "links": [
+            "https://gitlab.example.test/acme/platform/api/-/merge_requests/9",
+            "https://attacker.example.test/merge_requests/1"
+        ]
+    });
+    app.store
+        .finish_team_run(run, "succeeded", Some(&output), None)
+        .await
+        .unwrap()
+        .unwrap();
+    reconcile_own_outcomes(&app).await.unwrap();
+    let notes: Vec<Value> = gitlab
+        .writes()
+        .into_iter()
+        .filter(|(method, path, _)| method == "POST" && path.ends_with("/issues/31/notes"))
+        .map(|(_, _, body)| body)
+        .collect();
+    assert_eq!(
+        notes,
+        vec![json!({"body": "ORBIT agent team completed this issue."})]
+    );
+    assert_eq!(gitlab.labels(31), ["keep", "agent-done"]);
+    let item = app
+        .store
+        .get_team_queue_item(app.org_id, item)
+        .await
+        .unwrap();
+    assert_eq!(item.status, "succeeded");
+}
+
+/// A pass that finds the run's outcome lease taken returns at once and leaves the run
+/// to a later pass, instead of holding the outcome reconciler for up to 20 seconds.
+#[tokio::test]
+async fn an_outcome_pass_does_not_wait_for_another_callers_lease() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let gitlab = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+    let (team, _) = gitlab.team(&app, None).await;
+    let (status, body, item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#33"),
+        json!({"task": "do it"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    app.store
+        .finish_team_run(run, "succeeded", Some(&json!({"summary": "done"})), None)
+        .await
+        .unwrap()
+        .unwrap();
+    let lease = app
+        .store
+        .claim_team_run_outcome(run)
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        reconcile_own_outcomes(&app),
+    )
+    .await
+    .expect("the pass waited for another caller's lease")
+    .unwrap();
+    let status = |item: Uuid| {
+        let app = &app;
+        async move {
+            app.store
+                .get_team_queue_item(app.org_id, item)
+                .await
+                .unwrap()
+                .status
+        }
+    };
+    assert_eq!(status(item).await, "running");
+    let notes = || {
+        gitlab
+            .writes()
+            .into_iter()
+            .filter(|(_, path, _)| path.ends_with("/issues/33/notes"))
+            .count()
+    };
+    assert_eq!(notes(), 0);
+
+    // The holder is gone: the next pass applies the outcome.
+    assert!(app
+        .store
+        .release_team_run_outcome(run, lease)
+        .await
+        .unwrap());
+    reconcile_own_outcomes(&app).await.unwrap();
+    assert_eq!(status(item).await, "succeeded");
+    assert_eq!(notes(), 1);
+}
+
+/// While the label writes of a completed run without a delivery policy fail, each
+/// attempt writes the labels again but posts no completion comment. The comment is
+/// posted once, when the code host accepts labels again.
+#[tokio::test]
+async fn a_failed_label_write_does_not_repeat_the_completion_comment() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let gitlab = GitlabIntentFixture::start().await;
+    let project = GitlabIntentFixture::PROJECT;
+    let (team, _) = gitlab.team(&app, None).await;
+    let (status, body, item) = run_queue_item(
+        &app,
+        team,
+        &format!("{project}#32"),
+        json!({"task": "do it"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    let notes = || {
+        gitlab
+            .writes()
+            .into_iter()
+            .filter(|(method, path, _)| method == "POST" && path.ends_with("/issues/32/notes"))
+            .count()
+    };
+    let label_writes = || {
+        gitlab
+            .writes()
+            .into_iter()
+            .filter(|(method, path, _)| method == "PUT" && path.ends_with("/issues/32"))
+            .count()
+    };
+    // The claim wrote labels already.
+    let claimed = label_writes();
+    // The note is accepted; every label write fails.
+    gitlab.state.lock().unwrap().fail_write = Some(("/issues/32".into(), 502));
+    app.store
+        .finish_team_run(run, "succeeded", Some(&json!({"summary": "done"})), None)
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..3 {
+        reconcile_own_outcomes(&app).await.unwrap();
+    }
+    assert_eq!(notes(), 0, "a comment was posted while labels failed");
+    assert_eq!(
+        label_writes() - claimed,
+        3,
+        "each attempt writes the labels again"
+    );
+    let open = app
+        .store
+        .get_team_queue_item(app.org_id, item)
+        .await
+        .unwrap();
+    assert_eq!(open.status, "running");
+
+    // The code host accepts labels again: the outcome completes with one note.
+    gitlab.state.lock().unwrap().fail_write = None;
+    reconcile_own_outcomes(&app).await.unwrap();
+    reconcile_own_outcomes(&app).await.unwrap();
+    assert_eq!(notes(), 1);
+    assert_eq!(gitlab.labels(32), ["keep", "agent-done"]);
+    let closed = app
+        .store
+        .get_team_queue_item(app.org_id, item)
+        .await
+        .unwrap();
+    assert_eq!(closed.status, "succeeded");
+}
+
 /// #695: rows stored before this change read back as they were. A GitLab run without
 /// a policy is closed on how the process ended and shows no delivery result; a
 /// version 1 GitHub run keeps the result its evaluator stored; neither gains a
@@ -2426,23 +2657,37 @@ async fn github_completion_snapshot_survives_edits_and_rerun() {
     );
 }
 
+/// A pull request counts, and is linked, only on the instance of the source's connection:
+/// a stand-in addressed as written and one addressed like a GitHub Enterprise Server
+/// (`/api/v3`). A github.com link is foreign on both.
 #[tokio::test]
 async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
     let Some(app) = test_app_allowing_loopback().await else {
         return;
     };
-    let (team, writes) = github_outcome_fixture(&app).await;
+    for api_path in ["", "/api/v3"] {
+        github_queue_outcomes_on(&app, api_path).await;
+    }
+}
+
+async fn github_queue_outcomes_on(app: &TestApp, api_path: &str) {
+    let (team, writes, instance) = github_outcome_fixture_on(app, api_path).await;
     let store = &app.store;
     let org = app.org_id;
-    let user = owner_user(&app).await;
-    let url = "https://github.com/acme/app/pull/42";
-    for (number, refused, confirmed, replay) in [
-        (1, Some(("harness", "bash")), false, false),
-        (2, Some(("github", "repo.push")), false, true),
-        (3, Some(("harness", "bash")), true, true),
-        (4, None, false, true),
-        (5, None, true, false),
+    let user = owner_user(app).await;
+    let own = format!("{instance}/acme/app/pull/42");
+    let url = own.as_str();
+    let foreign = "https://github.com/acme/app/pull/42";
+    for (number, refused, receipt, replay) in [
+        (1, Some(("harness", "bash")), None, false),
+        (2, Some(("github", "repo.push")), None, true),
+        (3, Some(("harness", "bash")), Some(url), true),
+        (4, None, None, true),
+        (5, None, Some(url), false),
+        (6, Some(("harness", "bash")), Some(foreign), false),
+        (7, None, Some(foreign), false),
     ] {
+        let confirmed = receipt == Some(url);
         let item = store
             .try_enqueue_team_item(
                 org,
@@ -2493,7 +2738,7 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
                 .await
                 .unwrap();
         }
-        if confirmed {
+        if let Some(receipt) = receipt {
             let mut data = json!({"writeId":Uuid::now_v7(),"capability":"pulls.create"});
             store
                 .append_execution_event(
@@ -2506,7 +2751,7 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
                 )
                 .await
                 .unwrap();
-            data["pullUrl"] = json!(url);
+            data["pullUrl"] = json!(receipt);
             for _ in 0..2 {
                 store
                     .append_execution_event(
@@ -2524,7 +2769,7 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
         let output = if number == 3 {
             json!({"summary":"finished"})
         } else {
-            json!({"summary":"finished","urls":[url,url,"https://github.com/acme/app/pull/7"]})
+            json!({"summary":"finished","urls":[url,url,foreign,"https://github.com/acme/app/pull/7"]})
         };
         store
             .finish_execution(
@@ -2557,11 +2802,11 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
                 .unwrap();
         }
         for _ in 0..2 {
-            reconcile_own_outcomes(&app).await.unwrap();
+            reconcile_own_outcomes(app).await.unwrap();
         }
         let stored = store.get_team_queue_item(org, item.id).await.unwrap();
         let history = store.get_team_run(org, run_id).await.unwrap();
-        let path = format!("/repos/acme/app/issues/{number}");
+        let path = format!("{api_path}/repos/acme/app/issues/{number}");
         let mut expected = Vec::new();
         if let Some((_, action)) = refused.filter(|_| !confirmed) {
             assert_eq!(history.status, "failed");
@@ -2574,16 +2819,22 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
             assert_eq!(history.status, "succeeded");
             assert_eq!(stored.status, "succeeded");
             let body = if confirmed {
-                "ORBIT agent team completed this issue.\n\nLinked changes:\n- https://github.com/acme/app/pull/42\n"
+                format!("ORBIT agent team completed this issue.\n\nLinked changes:\n- {url}\n")
             } else {
-                "ORBIT agent team completed this issue."
+                "ORBIT agent team completed this issue.".to_string()
             };
-            expected.push((format!("{path}/comments"), json!({"body":body})));
-            // By name: `keep-me` is never sent, so it cannot be dropped.
-            expected.push((format!("{path}/labels"), json!({"labels":["agent-done"]})));
+            // The claim label goes first and the done label last, so a label write
+            // that keeps failing never posts the comment twice. By name: `keep-me` is
+            // never sent, so it cannot be dropped.
             expected.push((format!("{path}/labels/agent-in-progress"), Value::Null));
+            expected.push((format!("{path}/comments"), json!({"body":body})));
+            expected.push((format!("{path}/labels"), json!({"labels":["agent-done"]})));
         }
-        assert_eq!(std::mem::take(&mut *writes.lock().unwrap()), expected);
+        assert_eq!(
+            std::mem::take(&mut *writes.lock().unwrap()),
+            expected,
+            "item {number} on {instance}{api_path}"
+        );
     }
 }
 
@@ -4248,6 +4499,54 @@ async fn gitlab_board_selection_is_refused_before_polling() {
         .unwrap();
     assert_eq!(queue_keys(&app, github_team).await, [github.key(60)]);
     assert_eq!(github.writes(), [60]);
+}
+
+/// A work source whose connection names a credential that is no longer in the secret
+/// store is not polled. Not one request goes out without the credential, where the
+/// code host would answer for an anonymous caller (or with a 401 that hides the
+/// cause), and the team shows why.
+#[tokio::test]
+async fn a_work_source_whose_credential_is_missing_sends_nothing() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    for provider in ["github", "gitlab"] {
+        let host = ClaimFixture::start(provider).await;
+        let connection = host.connection_for(&app, org, Some("token-not-real")).await;
+        sqlx::query(
+            "DELETE FROM secrets WHERE reference = \
+             (SELECT credential_ref FROM connections WHERE id = $1)",
+        )
+        .bind(connection)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        host.issue(1, &["ready"]);
+        let team = host.team(&app, connection, false).await;
+        let stored = store.get_agent_team(org, team).await.unwrap();
+        let error = orbit_api::dispatcher::dispatch_team_now(&app.state, stored)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("credential is missing"),
+            "{provider}: {error}"
+        );
+        assert!(
+            host.state.lock().unwrap().requests.is_empty(),
+            "{provider}: a request went out without the credential"
+        );
+        let note = store
+            .get_agent_team(org, team)
+            .await
+            .unwrap()
+            .last_poll_error
+            .unwrap();
+        assert!(note.contains("credential is missing"), "{provider}: {note}");
+        assert!(queue_keys(&app, team).await.is_empty());
+    }
 }
 
 /// #657: receipts recorded by the broker are compared with GitHub by one read-only
@@ -10727,6 +11026,44 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     assert_eq!(gitlab.state.lock().unwrap().lookups, lookups + 4);
     save(definition.clone()).await;
 
+    // A credential the secret store no longer has: nothing goes to GitLab without it.
+    // Readiness names the gap and an item is not started.
+    let lookups = gitlab.state.lock().unwrap().lookups;
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT credential_ref FROM connections WHERE id = $1")
+            .bind(connection)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE connections SET credential_ref = $1 WHERE id = $2")
+        .bind(orbit_security::new_secret_ref("connection"))
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body, _) = run_queue_item(&app, team, &format!("{project}#71"), json!({})).await;
+    assert_eq!(gitlab.state.lock().unwrap().lookups, lookups);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("credential is missing"),
+        "{body}"
+    );
+    let view = readiness().await;
+    assert!(
+        problem_codes(&view).contains(&("host".into(), true)),
+        "{view}"
+    );
+    assert!(view.to_string().contains("credential is missing"), "{view}");
+    sqlx::query("UPDATE connections SET credential_ref = $1 WHERE id = $2")
+        .bind(stored)
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     // A connection that names no host: nothing is resolved or sent anywhere, the
     // readiness says what to set, and an item is not started.
     let lookups = gitlab.state.lock().unwrap().lookups;
@@ -13457,8 +13794,9 @@ struct IssueHostState {
     /// `comment-lost` and `labels-lost` apply one write and lose its answer.
     /// `labels-race` lets a person add `urgent` just before one label write. The
     /// others stay until removed: `comment-refused` and `labels-refused` answer 403,
-    /// `remove-down` answers 500 to a GitHub label removal, `no-access` answers 404
-    /// to everything about an issue.
+    /// `add-refused` answers 403 to a label write that adds a label, `remove-down`
+    /// answers 500 to a GitHub label removal, `no-access` answers 404 to everything
+    /// about an issue.
     faults: Vec<&'static str>,
     /// Comment write requests received, per issue, whatever became of them.
     posts: std::collections::BTreeMap<u64, usize>,
@@ -13647,7 +13985,9 @@ impl IssueHost {
                     // GitLab: one request names the labels to add and to remove.
                     ("PUT", []) if gitlab => {
                         state.label_writes.push((issue, body.clone()));
-                        if fault(state, "labels-refused") {
+                        let adds = body.get("add_labels").is_some();
+                        if fault(state, "labels-refused") || (adds && fault(state, "add-refused"))
+                        {
                             return answer(403, json!({"message": "fixture"}));
                         }
                         let list = |name: &str| -> Vec<String> {
@@ -13680,7 +14020,7 @@ impl IssueHost {
                         state
                             .label_writes
                             .push((issue, json!({"add": body["labels"]})));
-                        if fault(state, "labels-refused") {
+                        if fault(state, "labels-refused") || fault(state, "add-refused") {
                             return answer(403, json!({"message": "fixture"}));
                         }
                         let raced = once(state, "labels-race");
@@ -14563,8 +14903,10 @@ async fn issue_sync_is_reconciled_per_operation(gitlab: bool) {
 /// #701, the path that did not change: a team without a completion policy has no
 /// stored decision, so its issue is updated in one pass when the run ends, on both
 /// code hosts. No operations are recorded and there is nothing to repair on its own.
-/// Its known limit is shown here as it is: the comment goes first, so a pass whose
-/// label update fails is repeated with its comment.
+/// The labels the pass takes off go before the comment and the done label after it,
+/// so a refused label update fails the pass before the comment. A posted comment is
+/// recorded on the run, so a pass repeated because its done label was refused writes
+/// only the labels.
 async fn runs_without_a_policy_keep_the_single_pass(gitlab: bool) {
     // This test counts comments while its run is pending; no global pass may replay it.
     let Some(app) = test_app_allowing_loopback().await else {
@@ -14596,8 +14938,8 @@ async fn runs_without_a_policy_keep_the_single_pass(gitlab: bool) {
         }
     };
 
-    // One pass: the comment, then the labels by name. The label the source does not
-    // own stays.
+    // One pass: the claim label off, the comment, the done label, each label by
+    // name. The label the source does not own stays.
     let (run, item) = start(1).await;
     replay(run).await.unwrap();
     let closed = store.get_team_queue_item(app.org_id, item).await.unwrap();
@@ -14632,9 +14974,9 @@ async fn runs_without_a_policy_keep_the_single_pass(gitlab: bool) {
     replay(run).await.unwrap();
     assert_eq!(host.posts(1), 1);
 
-    // The known limit. The label update is refused, so the pass fails as a whole and
-    // the item stays open; each repetition posts the comment again until the labels
-    // can be written.
+    // The label update is refused, so the pass fails before the comment and the item
+    // stays open. A repetition posts nothing until the labels can be written; then
+    // the comment is posted once.
     let (run, item) = start(2).await;
     host.fault("labels-refused");
     assert!(replay(run).await.is_err());
@@ -14646,12 +14988,11 @@ async fn runs_without_a_policy_keep_the_single_pass(gitlab: bool) {
             .status,
         "running"
     );
-    assert_eq!(host.posts(2), 1);
     assert!(replay(run).await.is_err());
-    assert_eq!(host.posts(2), 2, "the comment is repeated with the pass");
+    assert_eq!(host.posts(2), 0, "no comment while the labels are refused");
     host.clear_faults();
     replay(run).await.unwrap();
-    assert_eq!((host.posts(2), host.comments(2).len()), (3, 3));
+    assert_eq!((host.posts(2), host.comments(2).len()), (1, 1));
     assert_eq!(host.labels(2), ["keep", "agent-done"]);
     assert_eq!(
         store
@@ -14662,7 +15003,29 @@ async fn runs_without_a_policy_keep_the_single_pass(gitlab: bool) {
         "succeeded"
     );
     replay(run).await.unwrap();
-    assert_eq!(host.posts(2), 3);
+    assert_eq!(host.posts(2), 1);
+
+    // Only the done label is refused: the claim label is off and the comment posted
+    // by then. Each repetition writes the done label again and posts nothing, also
+    // once the label can be written.
+    let (run, item) = start(3).await;
+    host.fault("add-refused");
+    for _ in 0..3 {
+        assert!(replay(run).await.is_err());
+    }
+    assert_eq!(host.posts(3), 1, "the comment was repeated with the pass");
+    host.clear_faults();
+    replay(run).await.unwrap();
+    assert_eq!((host.posts(3), host.comments(3).len()), (1, 1));
+    assert_eq!(host.labels(3), ["keep", "agent-done"]);
+    assert_eq!(
+        store
+            .get_team_queue_item(app.org_id, item)
+            .await
+            .unwrap()
+            .status,
+        "succeeded"
+    );
     assert_eq!(host.state.lock().unwrap().unexpected, Vec::<String>::new());
 }
 

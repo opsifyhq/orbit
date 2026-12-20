@@ -16,9 +16,15 @@ spec:
       labels:
         {{- include "orbit.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: web
-      {{- with .Values.podAnnotations }}
+      {{- if or .Values.podAnnotations .Values.secrets.create }}
       annotations:
+        {{- if .Values.secrets.create }}
+        {{- /* The web proxy reads dev-token from this Secret: roll it when the Secret changes. */}}
+        checksum/config: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
       {{- end }}
     spec:
       {{- include "orbit.placement" . | nindent 6 }}
@@ -68,9 +74,6 @@ spec:
                 secretKeyRef:
                   name: {{ include "orbit.secretName" . }}
                   key: dev-token
-            {{- end }}
-            {{- if .Values.web.extraEnv }}
-            {{- toYaml .Values.web.extraEnv | nindent 12 }}
             {{- end }}
           volumeMounts:
             {{- if .Values.caCertificates.enabled }}

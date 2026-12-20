@@ -1629,6 +1629,7 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "jsonwebtoken",
  "lettre",
  "orbit-contracts",
  "orbit-domain",
@@ -1692,6 +1693,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "url",
  "utoipa",
  "uuid",
 ]
@@ -1812,6 +1814,7 @@ dependencies = [
  "rand_core 0.6.4",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 name: Read-only issue guide
 on:
   pull_request:
-    branches: [main, codex/622-github-preview]
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read

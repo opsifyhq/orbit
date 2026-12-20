@@ -5,7 +5,7 @@
 
 use serde_json::{json, Value};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GitLabClientConfig {
     pub base_url: String,
     pub token: Option<String>,
@@ -13,6 +13,20 @@ pub struct GitLabClientConfig {
     pub default_project: Option<String>,
     pub group_id: Option<String>,
     pub allowed_groups: Vec<String>,
+}
+
+/// Names the credential it holds, never its value (AGENTS.md rule 4).
+impl std::fmt::Debug for GitLabClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitLabClientConfig")
+            .field("base_url", &self.base_url)
+            .field("token", &self.token.as_ref().map(|_| "[redacted]"))
+            .field("allowed_projects", &self.allowed_projects)
+            .field("default_project", &self.default_project)
+            .field("group_id", &self.group_id)
+            .field("allowed_groups", &self.allowed_groups)
+            .finish()
+    }
 }
 
 fn path_list(config: &Value, key: &str) -> Vec<String> {
@@ -233,10 +247,12 @@ async fn call(
     if !status.is_success() {
         return Err(ReviewError::Refused(status));
     }
-    response
-        .json()
+    crate::body::json(response)
         .await
-        .map_err(|_| ReviewError::Other("unreadable GitLab response".into()))
+        .map_err(|error| match error {
+            crate::body::BodyError::TooLarge => ReviewError::Other(format!("GitLab: {error}")),
+            _ => ReviewError::Other("unreadable GitLab response".into()),
+        })
 }
 
 /// The project a path or id names on this instance: its id and its canonical path.
@@ -282,7 +298,8 @@ pub(crate) async fn branch_head(
 }
 
 /// The source and target branch of a merge request call. Either spelling of a name
-/// is accepted; two spellings that disagree are refused.
+/// is accepted; two spellings that disagree are refused. The broker writes the target
+/// into a call that names none, so none is guessed here.
 pub(crate) fn merge_request_branches(args: &Value) -> Result<(String, String), String> {
     let one = |a: &str, b: &str| match (args[a].as_str(), args[b].as_str()) {
         (Some(x), Some(y)) if x != y => Err(format!("{a} and {b} name different branches")),
@@ -290,7 +307,8 @@ pub(crate) fn merge_request_branches(args: &Value) -> Result<(String, String), S
     };
     let source = one("sourceBranch", "source_branch")?
         .ok_or_else(|| "source branch is required".to_string())?;
-    let target = one("targetBranch", "target_branch")?.unwrap_or("main");
+    let target = one("targetBranch", "target_branch")?
+        .ok_or_else(|| "target branch is required".to_string())?;
     Ok((source.to_owned(), target.to_owned()))
 }
 
@@ -303,19 +321,6 @@ pub(crate) struct MergeTarget<'a> {
     pub base: &'a str,
     pub head: &'a str,
     pub base_sha: &'a str,
-}
-
-impl<'a> MergeTarget<'a> {
-    pub(crate) fn reviewed(p: &'a orbit_contracts::proposal::BoundProposal) -> Self {
-        Self {
-            repository_id: p.repository_id,
-            repository: &p.change.repository,
-            branch: &p.change.branch,
-            base: &p.change.base,
-            head: &p.change.head,
-            base_sha: &p.change.base_sha,
-        }
-    }
 }
 
 /// Open exactly this merge request: the project by id, both branches where they were
@@ -598,44 +603,6 @@ pub async fn invoke(
                 None,
             )
         }
-        "merge_requests.create" => {
-            let project = config.project(args)?;
-            let title = args
-                .get("title")
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .ok_or_else(|| "merge request title is required".to_string())?;
-            let source = args
-                .get("sourceBranch")
-                .or_else(|| args.get("source_branch"))
-                .and_then(Value::as_str)
-                .ok_or_else(|| "source branch is required".to_string())?;
-            let target = args
-                .get("targetBranch")
-                .or_else(|| args.get("target_branch"))
-                .and_then(Value::as_str)
-                .unwrap_or("main");
-            let mut payload = json!({
-                "title": title,
-                "source_branch": source,
-                "target_branch": target,
-            });
-            if let Some(description) = args
-                .get("description")
-                .or_else(|| args.get("body"))
-                .and_then(Value::as_str)
-            {
-                payload["description"] = json!(description);
-            }
-            if let Some(draft) = args.get("draft") {
-                payload["draft"] = draft.clone();
-            }
-            (
-                reqwest::Method::POST,
-                format!("{base}/projects/{}/merge_requests", encode(&project)),
-                Some(payload),
-            )
-        }
         "merge_requests.comment" => {
             let project = config.project(args)?;
             (
@@ -722,10 +689,13 @@ pub async fn invoke(
         .await
         .map_err(|error| format!("GitLab request failed: {error}"))?;
     let status = response.status();
-    let body: Value = response
-        .json()
-        .await
-        .unwrap_or_else(|_| json!({ "message": "empty GitLab response" }));
+    let body: Value = match crate::body::json(response).await {
+        Ok(body) => body,
+        Err(error @ crate::body::BodyError::TooLarge) => {
+            return Err(format!("GitLab returned {status}, but {error}"))
+        }
+        Err(_) => json!({ "message": "empty GitLab response" }),
+    };
     if !status.is_success() {
         let message = body
             .get("message")
@@ -734,7 +704,9 @@ pub async fn invoke(
             .unwrap_or("GitLab API error");
         if status == reqwest::StatusCode::FORBIDDEN {
             return Err(format!(
-                "GitLab API returned 403 Forbidden: {message}. The token needs the 'api'                  scope and at least Reporter access to the project (Developer for notes on                  protected merge requests); a read_api token cannot write."
+                "GitLab API returned 403 Forbidden: {message}. The token needs the 'api' \
+                 scope and at least Reporter access to the project (Developer for notes on \
+                 protected merge requests); a read_api token cannot write."
             ));
         }
         return Err(format!("GitLab API returned {status}: {message}"));
@@ -762,9 +734,7 @@ pub async fn invoke(
             "count": body.as_array().map(Vec::len).unwrap_or(0),
             "mergeRequests": body.as_array().map(|items| items.iter().map(summarize_mr).collect::<Vec<_>>()).unwrap_or_default(),
         }),
-        "merge_requests.get" | "merge_requests.create" | "merge_requests.merge" => {
-            summarize_mr(&body)
-        }
+        "merge_requests.get" | "merge_requests.merge" => summarize_mr(&body),
         "merge_requests.approve" | "merge_requests.comment" => body,
         "pipelines.status" => {
             let latest = body
@@ -848,6 +818,23 @@ fn summarize_pipeline(pipeline: &Value) -> Value {
 mod tests {
     use super::*;
 
+    /// `Debug` names the credential, never its value (AGENTS.md rule 4).
+    #[test]
+    fn debug_output_omits_the_token() {
+        let config = GitLabClientConfig::from_connection(
+            &json!({"defaultProject": "acme/app"}),
+            Some("glpat-secret-value".into()),
+        );
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("glpat-secret-value"), "{printed}");
+        assert!(printed.contains("[redacted]") && printed.contains("acme/app"));
+        let printed = format!(
+            "{:?}",
+            GitLabClientConfig::from_connection(&json!({}), None)
+        );
+        assert!(printed.contains("token: None"), "{printed}");
+    }
+
     #[test]
     fn encodes_project_paths() {
         assert_eq!(encode("group/app"), "group%2Fapp");
@@ -903,6 +890,65 @@ mod tests {
                 .unwrap_err();
             assert!(error.contains("not the connection's groupId"), "{error}");
         }
+    }
+
+    /// A response is read up to a bound. An answer past it is an error that says so,
+    /// not an "empty response" taken for a result.
+    #[tokio::test]
+    async fn an_oversized_answer_is_refused_by_size() {
+        let app = axum::Router::new().fallback(|| async { " ".repeat(9 * 1024 * 1024) });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let http = reqwest::Client::new();
+        let config = connection(json!({ "baseUrl": format!("{url}/api/v4") }));
+        let error = invoke(
+            &http,
+            &config,
+            "issues.list",
+            &json!({"project": "group/app"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
+        let github = crate::github::GitHubClientConfig::from_connection(
+            &json!({ "baseUrl": url }),
+            Some("fixture".into()),
+        );
+        let error = crate::github::invoke(
+            &http,
+            &github,
+            "issues.list",
+            &json!({"owner": "acme", "repo": "app"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("larger than"), "{error}");
+    }
+
+    /// The 403 hint reads as one sentence, without the indentation of the source.
+    #[tokio::test]
+    async fn a_forbidden_answer_names_the_scope_in_plain_text() {
+        let app = axum::Router::new().fallback(|| async {
+            (
+                reqwest::StatusCode::FORBIDDEN,
+                axum::Json(json!({"message": "403 Forbidden"})),
+            )
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/v4", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let config = connection(json!({ "baseUrl": url }));
+        let error = invoke(
+            &reqwest::Client::new(),
+            &config,
+            "issues.list",
+            &json!({"project": "group/app"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.contains("needs the 'api' scope"), "{error}");
+        assert!(!error.contains("  "), "{error}");
     }
 
     #[test]

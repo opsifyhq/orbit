@@ -99,7 +99,7 @@ const MARK: Record<string, string> = { insert: "+", delete: "−", equal: " " };
 function Gap() {
   return (
     <tr>
-      <td colSpan={4} className="bg-subtle px-3 py-1 text-center text-[11px] text-muted-foreground">
+      <td colSpan={4} className="bg-subtle px-3 py-1 text-center text-xs text-muted-foreground">
         ⋯ unchanged lines hidden
       </td>
     </tr>

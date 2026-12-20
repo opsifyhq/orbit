@@ -64,7 +64,7 @@ pub struct CreateWorkerProfileRequest {
     #[serde(default)]
     pub native_tool_permissions: serde_json::Value,
     /// Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's
-    /// workers. Adding an infrastructure tool takes an Owner or Admin.
+    /// workers. Adding an infrastructure tool takes an Owner.
     #[serde(default)]
     pub tools: Vec<String>,
 }
@@ -88,8 +88,30 @@ async fn require_profile_manage(
     Ok(profile)
 }
 
+/// Variables the worker launcher sets for every worker it starts (or for some launches).
+/// A profile may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a profile would
+/// send the worker, with its token, to another host or identity. The launcher refuses the
+/// same names (`RESERVED_WORKER_ENV` in `services/launcher`); keep the two lists equal.
+const RESERVED_WORKER_ENV: [&str; 12] = [
+    "ORBIT_API_URL",
+    "ORBIT_WORKER_TOKEN",
+    "ORBIT_WORKER_ID",
+    "ORBIT_WORKER_PROFILE_ID",
+    "ORBIT_WORKER_HARNESSES",
+    "ORBIT_WORKER_TARGET",
+    "ORBIT_EXECUTION_DRIVER",
+    "ORBIT_SINGLE_EXECUTION_ID",
+    orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+    "ORBIT_WORKSPACE_ROOT",
+    "ORBIT_TOOLS_VOLUME",
+    "HOME",
+];
+
 /// Merge the requested `env` onto what is stored. Strings replace, `null` keeps the stored
-/// value, names that are not sent are dropped. Errors name the variable, never a value.
+/// value, names that are not sent are dropped. A value for a name the launcher sets is
+/// refused; one stored before that rule is kept by `null`, so the profile stays editable
+/// (the launcher refuses to launch it until the name is dropped). Errors name the
+/// variable, never a value.
 pub(crate) fn merge_profile_env(
     existing: Option<&serde_json::Value>,
     requested: &serde_json::Value,
@@ -118,13 +140,24 @@ pub(crate) fn merge_profile_env(
             continue;
         }
         match value {
+            serde_json::Value::String(_) if RESERVED_WORKER_ENV.contains(&name.as_str()) => {
+                issues.push(ValidationIssue::new(
+                    field,
+                    "is set by the worker launcher and cannot be set by a profile",
+                ));
+            }
             serde_json::Value::String(text) => {
                 merged.insert(name.clone(), serde_json::Value::String(text.clone()));
             }
             serde_json::Value::Null => match stored.and_then(|map| map.get(name)) {
-                Some(kept) => {
+                // Older releases stored env as sent, so a kept value may not be a string.
+                Some(kept @ serde_json::Value::String(_)) => {
                     merged.insert(name.clone(), kept.clone());
                 }
+                Some(_) => issues.push(ValidationIssue::new(
+                    field,
+                    "the stored value is not a string; send a string value",
+                )),
                 None => issues.push(ValidationIssue::new(
                     field,
                     "no stored value to keep; send a string value",
@@ -225,7 +258,8 @@ pub(crate) fn validate_auth_secret_name(name: Option<&str>) -> Result<(), ApiErr
 /// Secrets are harness auth at all; it does not say whose. A profile editor may keep the
 /// profile's current Secret or clear it, and may reuse a Secret already bound to another
 /// profile they manage (they can mount it through that profile anyway). Binding any
-/// other Secret, for example another team's, takes an Owner or Admin.
+/// other Secret, for example another team's, takes the owner or admin role on top of
+/// `settings:write`, so in practice an Owner (the built-in Admin lacks `settings:write`).
 pub(crate) async fn require_auth_secret_binding(
     state: &AppState,
     auth: &AuthContext,
@@ -259,7 +293,7 @@ pub(crate) async fn require_auth_secret_binding(
         Ok(())
     } else {
         Err(ApiError::forbidden(format!(
-            "authSecretName '{next}' is not bound to a worker profile you manage; an Owner or Admin must bind a new harness auth Secret"
+            "authSecretName '{next}' is not bound to a worker profile you manage; an Owner must bind a new harness auth Secret"
         )))
     }
 }
@@ -285,8 +319,8 @@ pub(crate) fn validate_profile_tools(tools: &[String]) -> Result<Vec<String>, Ap
 }
 
 /// Infrastructure tools act with whatever credential the worker holds, so adding one
-/// takes the role that binding a new harness auth Secret takes. Keeping or removing one
-/// does not.
+/// takes the role that binding a new harness auth Secret takes (in practice an Owner).
+/// Keeping or removing one does not.
 pub(crate) fn require_tool_grant(
     access: &crate::access::AccessScope,
     previous: &[String],
@@ -306,7 +340,7 @@ pub(crate) fn require_tool_grant(
         Ok(())
     } else {
         Err(ApiError::forbidden(format!(
-            "adding infrastructure tools ({}) to a worker profile takes an Owner or Admin",
+            "adding infrastructure tools ({}) to a worker profile takes an Owner",
             added.join(", ")
         )))
     }
@@ -325,6 +359,14 @@ fn default_tag() -> String {
 fn resolve_agent_scope(requested: Option<&str>, agent_ids: &[Uuid]) -> Result<String, ApiError> {
     match requested.map(str::trim) {
         Some("all") => Ok("all".into()),
+        // An allowlist with no agent on it serves no agent; a profile like that is not
+        // finished (the editor marks it so), and it used to serve every agent.
+        Some("selected") if agent_ids.is_empty() => {
+            Err(ApiError::validation(vec![ValidationIssue::new(
+                "agentIds",
+                "choose at least one agent, or use agentScope 'all'",
+            )]))
+        }
         Some("selected") => Ok("selected".into()),
         Some("") | None => Ok(if agent_ids.is_empty() {
             "all".into()
@@ -362,8 +404,11 @@ pub(crate) fn validate_native_tool_permissions(value: &serde_json::Value) -> Res
     Ok(())
 }
 
+/// A profile's resources with defaults, checked for a worker on `target` (a docker
+/// worker's CPU limit must be one Docker accepts).
 pub(crate) fn resolve_worker_resources(
     value: &serde_json::Value,
+    target: &str,
 ) -> Result<serde_json::Value, ApiError> {
     let resources: orbit_domain::WorkerResources =
         if value.is_null() || value.as_object().is_some_and(|object| object.is_empty()) {
@@ -377,7 +422,7 @@ pub(crate) fn resolve_worker_resources(
             })?
         }
         .with_defaults();
-    let issues = resources.validate();
+    let issues = resources.validate_for_target(target);
     if !issues.is_empty() {
         return Err(ApiError::validation(
             issues
@@ -430,9 +475,17 @@ pub async fn rotate_token(
 ) -> Result<Json<IssuedWorkerToken>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let profile = require_profile_manage(&state, &auth, profile_id).await?;
-    Ok(Json(
-        issue_profile_token(&state, auth.org_id, &profile, true).await?,
-    ))
+    let issued = issue_profile_token(&state, auth.org_id, &profile, true).await?;
+    audit::record(
+        &state,
+        &auth,
+        "worker_token.rotated",
+        Some("worker_token"),
+        Some(issued.token_id),
+        serde_json::json!({ "profileId": profile.id, "name": issued.name }),
+    )
+    .await;
+    Ok(Json(issued))
 }
 
 #[utoipa::path(post, path = "/api/v1/worker-tokens", tag = "workers", request_body = CreateWorkerTokenRequest, responses((status = 201, body = IssuedWorkerToken)))]
@@ -451,12 +504,18 @@ pub async fn create_token(
                 .is_privileged()
             {
                 return Err(ApiError::forbidden(
-                    "only an owner or admin can create an organisation-wide worker token",
+                    "only an Owner can create an organisation-wide worker token",
                 ));
             }
             None
         }
     };
+    if body.name.trim().is_empty() {
+        return Err(ApiError::validation(vec![ValidationIssue::new(
+            "name",
+            "name must not be empty",
+        )]));
+    }
     if let Some(issue) = orbit_domain::name_length_issue("name", &body.name) {
         return Err(ApiError::validation(vec![issue]));
     }
@@ -580,13 +639,7 @@ pub async fn revoke_token(
     Path(token_id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::SettingsWrite)?;
-    let token = state
-        .store
-        .list_worker_tokens(auth.org_id)
-        .await?
-        .into_iter()
-        .find(|token| token.id == token_id)
-        .ok_or_else(|| ApiError::not_found("worker token"))?;
+    let token = state.store.get_worker_token(auth.org_id, token_id).await?;
     match token.profile_id {
         Some(profile_id) => {
             require_profile_manage(&state, &auth, profile_id).await?;
@@ -604,6 +657,15 @@ pub async fn revoke_token(
         .store
         .revoke_worker_token(auth.org_id, token_id)
         .await?;
+    audit::record(
+        &state,
+        &auth,
+        "worker_token.revoked",
+        Some("worker_token"),
+        Some(token_id),
+        serde_json::json!({ "profileId": token.profile_id, "name": token.name }),
+    )
+    .await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -657,37 +719,53 @@ pub async fn auth_secrets(
     }))
 }
 
-#[utoipa::path(post, path = "/api/v1/worker-profiles", tag = "workers", request_body = CreateWorkerProfileRequest, responses((status = 201, body = WorkerProfile)))]
-pub async fn create_profile(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthContext>,
-    crate::extract::ApiJson(body): crate::extract::ApiJson<CreateWorkerProfileRequest>,
-) -> Result<(StatusCode, Json<WorkerProfile>), ApiError> {
-    auth.require(Permission::SettingsWrite)?;
-    validate_native_tool_permissions(&body.native_tool_permissions)?;
-    validate_auth_secret_name(body.auth_secret_name.as_deref())?;
-    validate_inline_env_mappings(&body.env_mappings)?;
-    let tools = validate_profile_tools(&body.tools)?;
-    let env = merge_profile_env(None, &body.env)?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
-    require_tool_grant(&access, &[], &tools)?;
-    require_auth_secret_binding(
-        &state,
-        &auth,
-        &access,
-        None,
-        None,
-        body.auth_secret_name.as_deref(),
-    )
-    .await?;
-    crate::handlers::env_mappings::validate_profile_mapping_ids(
-        &state,
-        &auth,
-        &body.env_mapping_ids,
-    )
-    .await?;
-    // Worker seats are consumed by running launches, not by enabled profile definitions;
-    // launch_profile_internal enforces the limit when a worker is actually started.
+/// Env names the launcher would refuse at start (`valid_env_name` in the launcher: a
+/// letter or `_`, then letters, digits or `_`), refused when a value is saved for one.
+/// A name stored before this rule and kept with `null` stays, so the profile remains
+/// editable. Empty names are left to [`merge_profile_env`].
+fn validate_env_names(requested: &serde_json::Value) -> Result<(), ApiError> {
+    let Some(requested) = requested.as_object() else {
+        return Ok(());
+    };
+    let valid = |name: &str| {
+        let mut chars = name.chars();
+        matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let issues: Vec<ValidationIssue> = requested
+        .iter()
+        .filter(|(name, value)| value.is_string() && !name.trim().is_empty() && !valid(name))
+        .map(|(name, _)| {
+            ValidationIssue::new(
+                format!("env.{name}"),
+                "must start with a letter or _ and contain only letters, digits and _",
+            )
+        })
+        .collect();
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::validation(issues))
+    }
+}
+
+/// What creating and updating a profile store from a request after the same checks:
+/// target, execution driver, name, agents the caller can see, and the resolved image,
+/// agent scope and resources.
+struct ResolvedProfile {
+    harness: HarnessKind,
+    image: String,
+    image_tag: String,
+    agent_scope: String,
+    resources: serde_json::Value,
+}
+
+async fn resolve_profile(
+    state: &AppState,
+    auth: &AuthContext,
+    access: &crate::access::AccessScope,
+    body: &CreateWorkerProfileRequest,
+) -> Result<ResolvedProfile, ApiError> {
     let harness = HarnessKind::from_str_compat(&body.harness_kind)?;
     if !matches!(body.target.as_str(), "local" | "docker" | "kubernetes") {
         return Err(ApiError::validation(vec![ValidationIssue::new(
@@ -732,7 +810,55 @@ pub async fn create_profile(
     // Empty tag follows the current platform image tag at launch time.
     let image_tag = body.image_tag.trim().to_string();
     let agent_scope = resolve_agent_scope(body.agent_scope.as_deref(), &body.agent_ids)?;
-    let resources = resolve_worker_resources(&body.resources)?;
+    let resources = resolve_worker_resources(&body.resources, &body.target)?;
+    Ok(ResolvedProfile {
+        harness,
+        image,
+        image_tag,
+        agent_scope,
+        resources,
+    })
+}
+
+#[utoipa::path(post, path = "/api/v1/worker-profiles", tag = "workers", request_body = CreateWorkerProfileRequest, responses((status = 201, body = WorkerProfile)))]
+pub async fn create_profile(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<CreateWorkerProfileRequest>,
+) -> Result<(StatusCode, Json<WorkerProfile>), ApiError> {
+    auth.require(Permission::SettingsWrite)?;
+    validate_native_tool_permissions(&body.native_tool_permissions)?;
+    validate_auth_secret_name(body.auth_secret_name.as_deref())?;
+    validate_inline_env_mappings(&body.env_mappings)?;
+    let tools = validate_profile_tools(&body.tools)?;
+    validate_env_names(&body.env)?;
+    let env = merge_profile_env(None, &body.env)?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    require_tool_grant(&access, &[], &tools)?;
+    require_auth_secret_binding(
+        &state,
+        &auth,
+        &access,
+        None,
+        None,
+        body.auth_secret_name.as_deref(),
+    )
+    .await?;
+    crate::handlers::env_mappings::validate_profile_mapping_ids(
+        &state,
+        &auth,
+        &body.env_mapping_ids,
+    )
+    .await?;
+    // Worker seats are consumed by running launches, not by enabled profile definitions;
+    // launch_profile_internal enforces the limit when a worker is actually started.
+    let ResolvedProfile {
+        harness,
+        image,
+        image_tag,
+        agent_scope,
+        resources,
+    } = resolve_profile(&state, &auth, &access, &body).await?;
     let profile = state
         .store
         .create_worker_profile(
@@ -817,7 +943,14 @@ fn stored_profile_request(profile: &WorkerProfile, env_mapping_ids: &[Uuid]) -> 
     })
 }
 
-#[utoipa::path(patch, path = "/api/v1/worker-profiles/{profile_id}", tag = "workers", request_body = CreateWorkerProfileRequest, responses((status = 200, body = WorkerProfile)))]
+crate::handlers::partial_body!(
+    /// The PATCH body of a worker profile, for the OpenAPI document only: the fields of
+    /// [`CreateWorkerProfileRequest`], none required (one left out keeps its stored value).
+    UpdateWorkerProfileRequest,
+    CreateWorkerProfileRequest
+);
+
+#[utoipa::path(patch, path = "/api/v1/worker-profiles/{profile_id}", tag = "workers", request_body(content = inline(UpdateWorkerProfileRequest), description = "Any fields of the profile to change"), responses((status = 200, body = WorkerProfile)))]
 pub async fn update_profile(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -829,6 +962,14 @@ pub async fn update_profile(
         .store
         .get_worker_profile(auth.org_id, profile_id)
         .await?;
+    // Access first: a profile the caller cannot see is not found, whatever the patch.
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    access.require_manage(
+        "worker profile",
+        existing.owner_user_id,
+        existing.owner_team_id,
+        &existing.visibility,
+    )?;
     let mut attached_before: Vec<Uuid> = state
         .store
         .list_worker_profile_env_mappings(profile_id)
@@ -847,13 +988,6 @@ pub async fn update_profile(
     validate_auth_secret_name(body.auth_secret_name.as_deref())?;
     validate_inline_env_mappings(&body.env_mappings)?;
     let tools = validate_profile_tools(&body.tools)?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
-    access.require_manage(
-        "worker profile",
-        existing.owner_user_id,
-        existing.owner_team_id,
-        &existing.visibility,
-    )?;
     require_tool_grant(&access, &existing.tools, &tools)?;
     require_auth_secret_binding(
         &state,
@@ -864,6 +998,7 @@ pub async fn update_profile(
         body.auth_secret_name.as_deref(),
     )
     .await?;
+    validate_env_names(&body.env)?;
     let env = merge_profile_env(Some(&existing.env), &body.env)?;
     crate::handlers::env_mappings::validate_profile_mapping_ids(
         &state,
@@ -873,51 +1008,13 @@ pub async fn update_profile(
     .await?;
     // Worker seats are consumed by running launches, not by enabled profile definitions;
     // launch_profile_internal enforces the limit when a worker is actually started.
-    let harness = HarnessKind::from_str_compat(&body.harness_kind)?;
-    if !matches!(body.target.as_str(), "local" | "docker" | "kubernetes") {
-        return Err(ApiError::validation(vec![ValidationIssue::new(
-            "target",
-            "must be local, docker or kubernetes",
-        )]));
-    }
-    if !matches!(body.execution_driver.as_str(), "process" | "docker") {
-        return Err(ApiError::validation(vec![ValidationIssue::new(
-            "executionDriver",
-            "must be process or docker",
-        )]));
-    }
-    let mut issues = Vec::new();
-    if body.name.trim().is_empty() {
-        issues.push(ValidationIssue::new("name", "name is required"));
-    }
-    issues.extend(orbit_domain::name_length_issue("name", &body.name));
-    for agent_id in &body.agent_ids {
-        match state.store.get_agent(auth.org_id, *agent_id).await {
-            Ok(agent)
-                if access.can_view(agent.owner_user_id, agent.owner_team_id, &agent.visibility) => {
-            }
-            Ok(_) => issues.push(ValidationIssue::new(
-                "agentIds",
-                format!("agent '{agent_id}' is not visible to you"),
-            )),
-            Err(_) => issues.push(ValidationIssue::new(
-                "agentIds",
-                format!("unknown agent '{agent_id}'"),
-            )),
-        }
-    }
-    if !issues.is_empty() {
-        return Err(ApiError::validation(issues));
-    }
-    let image = if body.image.trim().is_empty() {
-        crate::images::default_image(harness)
-    } else {
-        body.image.trim().to_string()
-    };
-    // Empty tag follows the current platform image tag at launch time.
-    let image_tag = body.image_tag.trim().to_string();
-    let agent_scope = resolve_agent_scope(body.agent_scope.as_deref(), &body.agent_ids)?;
-    let resources = resolve_worker_resources(&body.resources)?;
+    let ResolvedProfile {
+        harness,
+        image,
+        image_tag,
+        agent_scope,
+        resources,
+    } = resolve_profile(&state, &auth, &access, &body).await?;
     let profile = state
         .store
         .update_worker_profile(
@@ -943,7 +1040,17 @@ pub async fn update_profile(
             body.allow_gh,
             &body.native_tool_permissions,
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            if error.is_unique_violation() {
+                ApiError::conflict(format!(
+                    "worker profile '{}' already exists",
+                    body.name.trim()
+                ))
+            } else {
+                error.into()
+            }
+        })?;
     let profile = state
         .store
         .set_worker_profile_tools(auth.org_id, profile.id, &tools)
@@ -1032,12 +1139,20 @@ pub async fn enable_profile(
 ) -> Result<Json<WorkerProfile>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     require_profile_manage(&state, &auth, profile_id).await?;
-    Ok(Json(
-        state
-            .store
-            .set_worker_profile_enabled(auth.org_id, profile_id, true)
-            .await?,
-    ))
+    let profile = state
+        .store
+        .set_worker_profile_enabled(auth.org_id, profile_id, true)
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "worker_profile.enabled",
+        Some("worker_profile"),
+        Some(profile_id),
+        serde_json::json!({ "name": profile.name }),
+    )
+    .await;
+    Ok(Json(profile))
 }
 
 #[utoipa::path(post, path = "/api/v1/worker-profiles/{profile_id}/disable", tag = "workers", responses((status = 200, body = WorkerProfile)))]
@@ -1048,12 +1163,20 @@ pub async fn disable_profile(
 ) -> Result<Json<WorkerProfile>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     require_profile_manage(&state, &auth, profile_id).await?;
-    Ok(Json(
-        state
-            .store
-            .set_worker_profile_enabled(auth.org_id, profile_id, false)
-            .await?,
-    ))
+    let profile = state
+        .store
+        .set_worker_profile_enabled(auth.org_id, profile_id, false)
+        .await?;
+    audit::record(
+        &state,
+        &auth,
+        "worker_profile.disabled",
+        Some("worker_profile"),
+        Some(profile_id),
+        serde_json::json!({ "name": profile.name }),
+    )
+    .await;
+    Ok(Json(profile))
 }
 
 #[utoipa::path(delete, path = "/api/v1/worker-profiles/{profile_id}", tag = "workers", responses((status = 204), (status = 409)))]
@@ -1079,10 +1202,88 @@ pub async fn delete_profile(
         "worker_profile.deleted",
         Some("worker_profile"),
         Some(profile_id),
-        serde_json::json!({}),
+        serde_json::json!({ "name": profile.name }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A profile's resources with defaults, the Docker `--cpus` and `--memory` values, and a
+/// note when a limit is left out of the Docker and Compose snippets.
+type DockerLimits = (
+    orbit_domain::WorkerResources,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// [`DockerLimits`] for the bootstrap snippets of a profile on `target`. A stored limit
+/// that does not parse is a validation error naming the field: skipping it would print a
+/// command that starts a worker without that limit. The launcher refuses such a launch
+/// too. So is a CPU limit below Docker's minimum on a docker profile; another profile
+/// keeps it for Kubernetes, and its Docker and Compose snippets leave it out with a note.
+fn docker_limits(resources: &serde_json::Value, target: &str) -> Result<DockerLimits, ApiError> {
+    let resources = serde_json::from_value::<orbit_domain::WorkerResources>(resources.clone())
+        .unwrap_or_default()
+        .with_defaults();
+    let mut issues = Vec::new();
+    let mut note = None;
+    let cpu = resources.limits.cpu.as_deref().and_then(|cpu| {
+        let millis = orbit_domain::parse_cpu_millis(cpu);
+        if millis.is_none() {
+            issues.push(ValidationIssue::new(
+                "resources.limits.cpu",
+                "is not a CPU quantity such as 500m or 1; save the profile with a valid value",
+            ));
+        }
+        match millis {
+            Some(millis) if millis >= orbit_domain::DOCKER_MIN_CPU_MILLIS => {
+                Some(format!("{}", millis as f64 / 1000.0))
+            }
+            Some(_) if target == "docker" => {
+                issues.push(ValidationIssue::new(
+                    "resources.limits.cpu",
+                    "is below 10m (0.01 CPU), the least Docker accepts; save the profile with a higher limit",
+                ));
+                None
+            }
+            Some(_) => {
+                note = Some(format!(
+                    "The Docker and Compose snippets set no CPU limit: resources.limits.cpu ({cpu}) is below 10m (0.01 CPU), the least Docker accepts."
+                ));
+                None
+            }
+            None => None,
+        }
+    });
+    let memory = resources.limits.memory.as_deref().and_then(|memory| {
+        let bytes = orbit_domain::parse_memory_bytes(memory);
+        if bytes.is_none() {
+            issues.push(ValidationIssue::new(
+                "resources.limits.memory",
+                "is not a memory quantity such as 256Mi or 1Gi; save the profile with a valid value",
+            ));
+        }
+        bytes.map(|bytes| bytes.to_string())
+    });
+    if issues.is_empty() {
+        Ok((resources, cpu, memory, note))
+    } else {
+        Err(ApiError::validation(issues))
+    }
+}
+
+/// The Compose `cpus` and `mem_limit` lines: Docker's values (`0.5`, bytes), not the
+/// Kubernetes quantities (`500m`, `256Mi`), which Compose does not read.
+fn compose_limits(cpu: Option<&str>, memory: Option<&str>) -> String {
+    let mut lines = String::new();
+    if let Some(cpu) = cpu {
+        lines.push_str(&format!("    cpus: {cpu}\n"));
+    }
+    if let Some(memory) = memory {
+        lines.push_str(&format!("    mem_limit: {memory}\n"));
+    }
+    lines
 }
 
 /// Generate Docker, Compose and Kubernetes snippets for starting a worker by hand.
@@ -1113,7 +1314,19 @@ pub async fn bootstrap(
             "enable the worker profile before generating bootstrap output",
         ));
     }
+    // Before a token is issued: a stored limit Docker cannot read is an error.
+    let (resources, docker_cpu, docker_memory, limits_note) =
+        docker_limits(&profile.resources, &profile.target)?;
     let issued = issue_profile_token(&state, auth.org_id, &profile, false).await?;
+    audit::record(
+        &state,
+        &auth,
+        "worker_token.issued",
+        Some("worker_token"),
+        Some(issued.token_id),
+        serde_json::json!({ "profileId": profile.id, "name": issued.name, "via": "bootstrap" }),
+    )
+    .await;
     let name = profile_workload_name(&profile.harness_kind, profile.id);
     let image_tag = if profile.image_tag.trim().is_empty() {
         crate::images::image_tag()
@@ -1122,26 +1335,10 @@ pub async fn bootstrap(
     };
     let image = format!("{}:{}", profile.image, image_tag);
     let has_auth = profile.auth_secret_name.is_some();
-    let resources: orbit_domain::WorkerResources =
-        serde_json::from_value::<orbit_domain::WorkerResources>(profile.resources.clone())
-            .unwrap_or_default()
-            .with_defaults();
     let cpu_request = resources.requests.cpu.clone().unwrap_or_default();
     let memory_request = resources.requests.memory.clone().unwrap_or_default();
     let cpu_limit = resources.limits.cpu.clone().unwrap_or_default();
     let memory_limit = resources.limits.memory.clone().unwrap_or_default();
-    let docker_cpu = resources
-        .limits
-        .cpu
-        .as_deref()
-        .and_then(orbit_domain::parse_cpu_millis)
-        .map(|millis| format!("{}", millis as f64 / 1000.0));
-    let docker_memory = resources
-        .limits
-        .memory
-        .as_deref()
-        .and_then(orbit_domain::parse_memory_bytes)
-        .map(|bytes| bytes.to_string());
 
     let mut docker_lines = vec![
         format!("docker run --rm --name {name}"),
@@ -1183,7 +1380,7 @@ pub async fn bootstrap(
     let docker = docker_lines.join(" \\\n");
 
     let compose = format!(
-        "services:\n  {name}:\n    image: {image}\n    restart: unless-stopped\n    cpus: {cpu_limit}\n    mem_limit: {memory_limit}\n    extra_hosts:\n      - \"host.docker.internal:host-gateway\"\n    environment:\n      ORBIT_WORKER_PROFILE_ID: {id}\n      ORBIT_WORKER_TOKEN: {token}\n      ORBIT_WORKER_HARNESSES: {harness}\n      ORBIT_WORKER_TARGET: {target}\n      ORBIT_EXECUTION_DRIVER: {driver}\n      ORBIT_API_URL: http://host.docker.internal:8080\n{volumes}{command}",
+        "services:\n  {name}:\n    image: {image}\n    restart: unless-stopped\n{limits}    extra_hosts:\n      - \"host.docker.internal:host-gateway\"\n    environment:\n      ORBIT_WORKER_PROFILE_ID: {id}\n      ORBIT_WORKER_TOKEN: {token}\n      ORBIT_WORKER_HARNESSES: {harness}\n      ORBIT_WORKER_TARGET: {target}\n      ORBIT_EXECUTION_DRIVER: {driver}\n      ORBIT_API_URL: http://host.docker.internal:8080\n{volumes}{command}",
         name = name,
         image = image,
         id = profile.id,
@@ -1191,8 +1388,7 @@ pub async fn bootstrap(
         harness = profile.harness_kind,
         target = profile.target,
         driver = profile.execution_driver,
-        cpu_limit = cpu_limit,
-        memory_limit = memory_limit,
+        limits = compose_limits(docker_cpu.as_deref(), docker_memory.as_deref()),
         volumes = compose_volumes,
         command = compose_command
     );
@@ -1272,6 +1468,7 @@ spec:
             dir = orbit_contracts::WORKER_TOOLS_DIR,
         ));
     }
+    notes.extend(limits_note);
     if has_auth {
         notes.push(format!(
             "Profile references auth secret '{}'.",
@@ -1386,5 +1583,141 @@ mod tool_grant_tests {
         for role in [UserRole::Owner, UserRole::Admin] {
             assert!(require_tool_grant(&scope(role), &[], &slugs(&["kubectl", "tofu"])).is_ok());
         }
+    }
+}
+
+#[cfg(test)]
+mod profile_env_tests {
+    use super::merge_profile_env;
+    use serde_json::json;
+
+    /// A profile may not set a variable the launcher sets for its workers: one such
+    /// as `ORBIT_API_URL` would send the worker and its token to another host. The error
+    /// names the variable, never the value. A value stored before this rule is kept by
+    /// `null` (an edit sends every stored name so), so the profile can still be edited;
+    /// the launcher refuses to launch it until the variable is removed.
+    #[test]
+    fn refuses_the_launchers_worker_variables() {
+        for name in [
+            "ORBIT_API_URL",
+            "ORBIT_WORKER_TOKEN",
+            "ORBIT_WORKER_ID",
+            "ORBIT_SINGLE_EXECUTION_ID",
+            orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+            "HOME",
+        ] {
+            let error = merge_profile_env(None, &json!({ name: "http://elsewhere.example.test" }))
+                .unwrap_err();
+            let rendered = format!("{error:?}");
+            assert!(rendered.contains(&format!("env.{name}")), "{rendered}");
+            assert!(!rendered.contains("elsewhere.example.test"), "{rendered}");
+            let stored = json!({ name: "x", "OK": "y" });
+            assert_eq!(
+                merge_profile_env(Some(&stored), &json!({ name: null, "OK": null })).unwrap(),
+                stored
+            );
+            assert!(merge_profile_env(Some(&stored), &json!({ name: "z" })).is_err());
+            assert_eq!(
+                merge_profile_env(Some(&stored), &json!({ "OK": null })).unwrap(),
+                json!({ "OK": "y" })
+            );
+        }
+        let tuning = json!({ "ORBIT_WORKER_INSTANCES": "2", "ORBIT_LOG_FORMAT": "json" });
+        assert_eq!(merge_profile_env(None, &tuning).unwrap(), tuning);
+    }
+
+    /// An older release stored env as sent. A stored value that is not a string cannot be
+    /// kept with `null` (the launcher refuses it); a string replaces it.
+    #[test]
+    fn a_stored_value_that_is_not_a_string_cannot_be_kept() {
+        let stored = json!({ "PORT": 8080917, "OK": "x" });
+        let error =
+            merge_profile_env(Some(&stored), &json!({ "PORT": null, "OK": null })).unwrap_err();
+        let rendered = format!("{error:?}");
+        assert!(rendered.contains("env.PORT"), "{rendered}");
+        assert!(!rendered.contains("8080917"), "{rendered}");
+        let fixed = merge_profile_env(Some(&stored), &json!({ "PORT": "8080", "OK": null }));
+        assert_eq!(fixed.unwrap(), json!({ "PORT": "8080", "OK": "x" }));
+    }
+}
+
+#[cfg(test)]
+mod docker_limit_tests {
+    use super::{compose_limits, docker_limits};
+    use serde_json::json;
+
+    /// A stored limit Docker cannot read is an error naming the field, not a snippet
+    /// without `--cpus` or `--memory`.
+    #[test]
+    fn limits_that_do_not_parse_are_an_error() {
+        let limits = |cpu: &str, memory: &str| {
+            docker_limits(
+                &json!({ "limits": { "cpu": cpu, "memory": memory } }),
+                "docker",
+            )
+            .map(|(_, cpu, memory, _)| (cpu, memory))
+        };
+        assert_eq!(
+            limits("500m", "256Mi").unwrap(),
+            (Some("0.5".into()), Some("268435456".into()))
+        );
+        for (cpu, memory, field) in [
+            ("lots", "256Mi", "resources.limits.cpu"),
+            ("500m", "12Q", "resources.limits.memory"),
+        ] {
+            let error = format!("{:?}", limits(cpu, memory).unwrap_err());
+            assert!(error.contains(field), "{error}");
+        }
+    }
+
+    /// A docker worker's CPU limit becomes `--cpus`, which Docker refuses below 0.01: such
+    /// a stored limit is refused for a docker profile. A Kubernetes profile keeps it in its
+    /// manifest; its Docker and Compose snippets leave the CPU limit out and say why.
+    #[test]
+    fn a_cpu_limit_below_dockers_minimum_is_not_printed() {
+        let tiny = json!({ "limits": { "cpu": "5m", "memory": "256Mi" } });
+        let error = format!("{:?}", docker_limits(&tiny, "docker").unwrap_err());
+        assert!(error.contains("resources.limits.cpu"), "{error}");
+        assert!(error.contains("10m"), "{error}");
+        let (resources, cpu, memory, note) = docker_limits(&tiny, "kubernetes").unwrap();
+        assert_eq!(resources.limits.cpu.as_deref(), Some("5m"));
+        assert_eq!((cpu, memory), (None, Some("268435456".into())));
+        assert!(note.unwrap().contains("10m"));
+        let (_, cpu, _, note) =
+            docker_limits(&json!({ "limits": { "cpu": "10m" } }), "docker").unwrap();
+        assert_eq!((cpu.as_deref(), note), (Some("0.01"), None));
+    }
+
+    /// Saving a profile applies the same minimum, for a docker target only.
+    #[test]
+    fn a_docker_profile_cannot_save_a_cpu_limit_below_dockers_minimum() {
+        let tiny = json!({ "requests": { "cpu": "5m" }, "limits": { "cpu": "5m" } });
+        let error = format!(
+            "{:?}",
+            super::resolve_worker_resources(&tiny, "docker").unwrap_err()
+        );
+        assert!(error.contains("10m"), "{error}");
+        for target in ["kubernetes", "local"] {
+            assert!(super::resolve_worker_resources(&tiny, target).is_ok());
+        }
+        let least = json!({ "requests": { "cpu": "10m" }, "limits": { "cpu": "10m" } });
+        assert!(super::resolve_worker_resources(&least, "docker").is_ok());
+    }
+
+    /// The Compose snippet gets the values Docker reads, as the `docker run` command does;
+    /// the Kubernetes quantities stay for the Kubernetes snippet.
+    #[test]
+    fn the_compose_snippet_uses_docker_values() {
+        let (resources, cpu, memory, _) = docker_limits(
+            &json!({ "limits": { "cpu": "500m", "memory": "256Mi" } }),
+            "docker",
+        )
+        .unwrap();
+        assert_eq!(resources.limits.cpu.as_deref(), Some("500m"));
+        assert_eq!(
+            compose_limits(cpu.as_deref(), memory.as_deref()),
+            "    cpus: 0.5\n    mem_limit: 268435456\n"
+        );
+        assert_eq!(compose_limits(None, None), "");
     }
 }

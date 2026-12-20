@@ -89,10 +89,6 @@ impl Store {
         insert_audit_log(&self.pool, org_id, &entry).await
     }
 
-    pub async fn record_audit(&self, org_id: Uuid, entry: AuditLogEntry) -> StoreResult<()> {
-        insert_audit_log(&self.pool, org_id, &entry).await
-    }
-
     /// Audit logs use a bigserial id cursor (append-only, monotonic).
     pub async fn list_audit_logs(
         &self,

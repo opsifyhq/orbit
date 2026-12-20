@@ -119,10 +119,9 @@ pub async fn materialize(
             .get("instructions")
             .and_then(Value::as_str)
             .unwrap_or("You are a specialist subagent.");
-        // Native subagents inherit the primary agent's model/provider. Writing a
-        // per-subagent model here would point OpenCode at a provider whose credential was
-        // only resolved for the primary run, which fails with "provider not found" or a
-        // missing API key. Pipeline teams can still use per-step models.
+        // A subagent whose agent has a model of its own gets it (`model:` below, from
+        // the models the control plane resolved for this run's subagents). Any other
+        // subagent inherits the primary agent's model and provider.
         let mut document = String::from("---\n");
         document.push_str(&format!(
             "description: {}\n",

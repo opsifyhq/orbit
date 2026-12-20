@@ -919,3 +919,152 @@ async fn an_edit_moves_the_schedule_and_a_duty_keeps_its_actor_from_being_delete
         .unwrap()
         .is_empty());
 }
+
+/// The dispatcher reads the state without a lock and then finishes the occurrence it
+/// holds. A pause that commits in between passes over the held occurrence, so the
+/// finish must see the pause and admit nothing.
+#[tokio::test]
+async fn a_pause_after_the_dispatcher_decided_admits_no_work() {
+    use orbit_contracts::work::WorkKey;
+    use orbit_contracts::work_contract::{SourceRef, SubjectRef};
+    let Some(world) = world().await else {
+        return;
+    };
+    let duty = world.create("Paused mid-dispatch", "0 * * * *", None).await;
+    let at = a_moment_ago();
+    world.due_at(&duty, at).await;
+    world.claim().await;
+    let pending = world
+        .store
+        .next_pending_occurrence(Some(world.org))
+        .await
+        .unwrap()
+        .expect("the occurrence waits");
+    // The dispatcher has read `active` and decided to start work. The pause commits.
+    assert_eq!(
+        world.change(&duty, ResponsibilityChange::Pause).await,
+        ("paused".into(), 0),
+        "the held occurrence is left to the dispatcher"
+    );
+    let source = SourceRef::Cadence {
+        responsibility: duty.id,
+        occurrence: at.to_rfc3339(),
+    };
+    let subject = SubjectRef::None {};
+    let work = orbit_store::responsibilities::OccurrenceWork {
+        key: WorkKey::of(world.org, &source, &subject, None).unwrap(),
+        source_ref: serde_json::to_value(&source).unwrap(),
+        subject: serde_json::to_value(&subject).unwrap(),
+        title: duty.name.clone(),
+        owner_user_id: world.user,
+        attempts: Some(1),
+    };
+    let finished = world
+        .store
+        .finish_occurrence(pending, "work_contracts_not_run", &[work])
+        .await
+        .unwrap();
+    assert_eq!(finished.stopped, Some("responsibility_paused"));
+    assert!(finished.work_ids.is_empty());
+    let ended = &world.occurrences(&duty).await[0];
+    assert_eq!(
+        (ended.outcome.as_deref(), ended.reason.as_deref()),
+        (Some("skipped"), Some("responsibility_paused"))
+    );
+    let admitted: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM work_items WHERE responsibility_id = $1")
+            .bind(duty.id)
+            .fetch_one(world.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(admitted, 0);
+}
+
+/// The Connectors list's "Used by" reads the same sources as the delete check, which
+/// refuses while a responsibility that is not retired names the connection.
+#[tokio::test]
+async fn connection_usage_lists_the_responsibilities_that_name_it() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let manifest = orbit_contracts::ConnectorManifest {
+        slug: format!("duty-connector-{}", Uuid::now_v7()),
+        name: "Duty".into(),
+        version: "0.1.0".into(),
+        description: String::new(),
+        auth: vec![],
+        webhooks: false,
+        capabilities: vec![],
+        config_schema: json!({}),
+        docs_url: None,
+        builtin: false,
+    };
+    let connector = world
+        .store
+        .upsert_connector_manifest(&manifest)
+        .await
+        .unwrap();
+    let connection = world
+        .store
+        .create_connection(
+            world.org,
+            connector.id,
+            "Duty source",
+            &json!({}),
+            &[],
+            None,
+            Some(world.user),
+        )
+        .await
+        .unwrap();
+    let mut spec = spec(&world, "first", cadence("0 * * * *", None));
+    spec["connections"] = json!([connection.id]);
+    let duty = world
+        .store
+        .create_responsibility(
+            world.org,
+            Some(world.user),
+            &NewResponsibilityVersion {
+                name: "Watches the source",
+                owner_user_id: world.user,
+                agent_id: Some(world.agent),
+                agent_team_id: None,
+                cadence: Some(("0 * * * *", None)),
+                spec: &spec,
+                digest: "digest-1",
+            },
+        )
+        .await
+        .unwrap();
+    let users = |rows: Vec<orbit_store::ConnectionUsageRow>| {
+        rows.into_iter()
+            .filter(|row| row.connection_id == connection.id)
+            .map(|row| (row.kind, row.id, row.name, row.owner_user_id))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        users(world.store.connection_usage(world.org).await.unwrap()),
+        [(
+            "responsibility".to_string(),
+            duty.id,
+            duty.name.clone(),
+            Some(world.user)
+        )]
+    );
+    assert!(matches!(
+        world
+            .store
+            .delete_connection(world.org, connection.id)
+            .await,
+        Err(StoreError::InUse { .. })
+    ));
+
+    // Retired, it no longer counts, here or in the delete check.
+    world.change(&duty, ResponsibilityChange::Retire).await;
+    assert!(users(world.store.connection_usage(world.org).await.unwrap()).is_empty());
+    world
+        .store
+        .delete_connection(world.org, connection.id)
+        .await
+        .unwrap();
+}

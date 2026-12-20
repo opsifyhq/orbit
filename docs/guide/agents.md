@@ -79,7 +79,10 @@ An agent runs when someone starts it, or on a schedule. Only these two start run
 
 - A **manual** run starts from the agent page, [Start work](start-work.md) or the API.
 - A **schedule** trigger fires on its cron expression, but only while the agent is
-  **Active**. A schedule on a Draft, Paused or Archived agent is skipped. A schedule also
+  **Active**. Expressions have the standard five fields (minute to weekday) or are a
+  nickname such as `@daily`; a seconds or year field is refused. A schedule saved with
+  one before this rule keeps running, but at most once a minute, and saving the agent is
+  refused until it has five fields. A schedule on a Draft, Paused or Archived agent is skipped. A schedule also
   skips a tick when the agent is at its concurrent-run limit. After five consecutive
   failures to start a run the trigger is disabled.
 
@@ -125,9 +128,11 @@ longer run or be edited; its versions and execution history are kept. **Restore 
 **Delete permanently** is offered only for archived agents. The confirmation lists what goes
 with the agent (executions, triggers, tool policies, memory, and outputs that are deleted or
 no longer sent for it), and the audit entry records the same list. An agent that an agent
-team or a worker profile still lists, or that agent team runs used, cannot be deleted: the
-page names them so you can remove it there first (the API answers `409` with them in
-`details`, path `usedBy`; `GET /api/v1/agents/{id}/delete-impact` returns both lists).
+team, a worker profile or a responsibility that is not retired still names, that agent team
+runs used, or that has a run still queued, running or waiting for a decision, cannot be
+deleted: the page names them so you can remove it there first (the API answers `409` with
+them in `details`, path `usedBy`; `GET /api/v1/agents/{id}/delete-impact` returns both
+lists).
 Bulk **Delete permanently** in the Agents list (`POST /api/v1/agents/bulk/delete`) also
 deletes only archived agents: any other agent is refused with `conflict` and stays
 selected, so archive it first.
@@ -169,6 +174,8 @@ shows one section at a time; the section rail on the left shows what is missing:
 1. **Identity**: name, description and labels.
 2. **Instructions**: the system instructions and constraints.
 3. **Model**: who manages the model (harness or ORBIT platform provider), provider and model.
+   Claude Code cannot use an ORBIT provider model
+   ([Harnesses](harnesses.md#harness-cards)).
 4. **Connectors and skills**: bind connectors to a saved connection and choose the
    "Allowed capabilities" (see [Connections](connections.md)); attach skills; under
    "Command-line tools", tick the tools the agent runs itself. Studio lists the tools its
@@ -191,7 +198,7 @@ editing". Reload, then make your change again.
 The harness is the execution environment, not the agent's identity. For a run, ORBIT picks
 the harness in this order: the `harness` sent with the request (`harnessOverride` is an
 older name for the same field), then the harness stored on an older agent version, then the
-installation default harness (one setting for the whole installation). The default is set at **Settings → Policies → Default
+installation default harness (one setting for the whole installation). The default is set at **Settings → General → Default
 harness** ([settings](settings.md#general)). If none of these exists, the run is refused with a
 validation error on `harness`.
 

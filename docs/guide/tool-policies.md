@@ -23,7 +23,9 @@ for tool policies in the web app: manage them through the API or an
 | `commandRegex` | `^rm -rf`, `^git push` |
 
 All configured fields must match. Empty matchers match everything (use for a default
-`require_approval`).
+`require_approval`). Unknown matcher keys are refused when a policy is saved or imported,
+so a misspelled key cannot leave a rule that matches every call, and so is a blank
+`commandRegex`.
 
 The `capability` and `connection` matchers only apply to connector tools. Native harness
 tools (`bash`, `edit` and so on) carry no capability or connection, so a rule that sets
@@ -34,6 +36,7 @@ either never matches them, even a `deny` rule. Use `tool`, `effect`, `pathGlob` 
 
 | Case | `deny` / `require_approval` rule | `allow` rule |
 |---|---|---|
+| `pathGlob` set, several paths in the arguments (the working directory included) | matches when **any** path matches | matches only when **every** path matches |
 | `pathGlob` set, no path can be extracted from the arguments | **matches** | does not match |
 | `commandRegex` set, no command can be extracted | **matches** | does not match |
 | `commandRegex` set but not a valid regex | **matches** | does not match |
@@ -51,7 +54,11 @@ Extracted path keys: `path`, `file_path`, `filePath`, `paths`, `files`, `file`,
 `workingDirectory`, `old_path`, `oldPath`, `new_path`, `newPath`, `src`, `dst`, `source`,
 `dest`. `pattern` is a path only for `glob`/`find`/`ls`/`list`; for `grep` it is a content
 regex and is ignored. For `deny`/`require_approval` rules, path-like strings (containing
-`/`, or starting with `~` or `..`) under any other key are inspected as well. Command keys:
+`/`, or starting with `~` or `..`) under any other key are inspected as well. An `allow`
+rule needs a path under one of the keys above, and every string under these keys or a
+key whose last word is `path`, `file`, `dir`, `directory`, `folder`, `cwd` or `root`
+(such as `notebook_path` or `targetDir`), at any depth, must match too. Text such as
+`content`, `old_string` or `command`, and paths under other keys, are not read for it. Command keys:
 `command`, `cmd`, `script`, `commandLine`, `command_line`, `cmdline`, `argv`.
 
 **Limits.** `commandRegex` is a best-effort filter over the command text, not a sandbox:
@@ -69,8 +76,11 @@ require approval at L3/Auto and are denied for writes at L1/L2. Add an explicit
 
 ## Auto mode (Layer 5 decision model)
 
-Auto mode is optional and configured by an owner/admin under **Settings → Platform →
-Auto mode** (`GET/PUT /api/v1/settings/auto-mode`). It runs a decision model in the control
+Auto mode is optional and configured under **Settings → General → Auto mode**
+(`/settings/auto-mode`, `GET/PUT /api/v1/settings/auto-mode`): reading the settings needs
+`settings:read` and changing them `settings:write`. Turning auto mode on, or changing its
+protocol, provider or model while it is on, lets a model approve tool calls in place of a
+person, so it needs full authority: an Owner, or a custom role with every permission. It runs a decision model in the control
 plane for tool calls that reached the **default-ask band**: the deterministic platform and
 tool-policy evaluation returned `require_approval` with no matching rule. Calls denied by
 autonomy, capability grants or an explicit rule, and calls with an explicit
@@ -87,8 +97,9 @@ event and audit entry, with the model request id when the provider returns one. 
 Settings card also shows recent classifier decisions and has a **Test connection** button
 (`POST /api/v1/settings/auto-mode/test`) that sends a harmless synthetic tool call without
 creating an execution. Recent decisions are available at
-`GET /api/v1/settings/auto-mode/status`; per-run details appear in the execution timeline
-and audit log.
+`GET /api/v1/settings/auto-mode/status`: callers with `audit:read` see all of them, others
+only the decisions on executions whose agent they can view. Per-run details appear in the
+execution timeline and audit log.
 
 ## Enforcement
 

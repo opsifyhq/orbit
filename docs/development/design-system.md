@@ -114,8 +114,8 @@ Use cards in a grid only for a catalogue of unlike things (connectors, harnesses
 **Registry lists** (Agents, Agent teams, Skills, Team runs, Connections, Outputs, Model providers, Environments) share `components/ui/resource-list.tsx`:
 `ListToolbar` with `SearchField` (always shown, left) and a `Segmented` filter with counts.
 The toolbar stacks its controls on phones and, from `md` up, puts them on one row that wraps
-onto the next line when they do not fit, so selects never clip (the old `wrap` prop is
-still accepted but does nothing). A `Segmented` control wraps its options on phones; from
+onto the next line when they do not fit, so selects never clip. A `Segmented` control
+wraps its options on phones; from
 `sm` up it scrolls sideways, fading the edge that hides options and keeping the chosen one
 in view (`components/ui/use-scroll-affordance.ts`, which `TabsList` uses too). Pass
 `selected` to `ListRow` to tint a ticked row;
@@ -250,8 +250,8 @@ destinations and "More", which lists every page. `⌘K` / `Ctrl+K` opens the com
 palette (pages, actions, and agents, agent teams, skills, connections, model providers and outputs by name).
 
 The Admin group holds **Access** (people, access teams, roles and the access policy),
-**Settings** (installation-only: sign-in, policies, licence, audit log) and
-**Documentation**. Things about the signed-in person are in the user menu at the bottom of
+**Settings** (installation-only: general policies, sign-in, licence), **Logs** (the audit
+log) and **Documentation**. Things about the signed-in person are in the user menu at the bottom of
 the sidebar: **Your account** (`/account`: details, API tokens, sign out) and the theme.
 
 Adding a page: add it to `NAV_GROUPS` with `keywords` for the palette. Do not add a

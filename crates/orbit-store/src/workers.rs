@@ -337,11 +337,7 @@ impl Store {
             r#"
             UPDATE executions e
             SET status = 'failed',
-                error = jsonb_build_object(
-                    'code', 'worker_lost',
-                    'message', 'worker heartbeat expired; execution outcome is unknown',
-                    'retryable', true
-                ),
+                error = $3,
                 finished_at = now(),
                 updated_at = now()
             WHERE e.status IN ('dispatched', 'running', 'awaiting_approval')
@@ -369,6 +365,7 @@ impl Store {
         )
         .bind(stale_after_seconds as f64)
         .bind(org_id)
+        .bind(worker_lost_error())
         .fetch_all(&mut *tx)
         .await?;
 

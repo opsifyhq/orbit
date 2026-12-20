@@ -118,7 +118,10 @@ auth:
   has groups **and** at least one matches `groupRoles`; the role then becomes the highest
   mapped one. A token without the claim, or whose groups match no mapping, leaves the
   stored role (including manually assigned and custom roles) unchanged. A matching mapping
-  does override manual role changes in ORBIT.
+  does override manual role changes in ORBIT. The one exception is the last active Owner:
+  sync never takes that role away. The login goes on as Owner, and the API logs a warning
+  the first time per user after each start. Once another Owner is active, the next
+  request takes the mapped role.
 - Only groups listed in `groupRoles` grant anything. `defaultRole` is used only when a new
   user is auto-provisioned without a matching group; it is never applied by sync.
 
@@ -172,6 +175,11 @@ Once the platform is reachable, OIDC can also be configured under **Settings →
 the environment configuration in OIDC mode, and applied when the API starts — restart the
 API after saving. `ORBIT_OIDC_CLIENT_SECRET` is never stored by the UI; keep
 confidential-client secrets in the deployment Secret.
+
+Until anything is stored, `GET` shows the `ORBIT_OIDC_*` configuration in effect, and the
+first save starts from it: the stored row then holds those values, group and team
+mappings included, and later changes to the environment variables no longer apply to the
+fields it holds.
 
 `PUT /api/v1/settings/oidc` is a merge: only the fields present in `settings` change, and
 absent fields (role claim, `groupRoles`, `teamGroups`, `autoCreateTeams`,

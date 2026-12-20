@@ -29,21 +29,13 @@ import {
   removeTeamMember,
   type AccessTeam,
 } from "@/lib/access-teams";
-import { api } from "@/lib/api";
-import { unwrap } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
+
+import { useUsers } from "@/components/access/people/data";
 
 import { LicenceNote } from "./licence-note";
 
 type IdpGroup = { group: string; role: string | null };
-
-export function useOrgUsers() {
-  return useQuery({
-    queryKey: ["users"],
-    queryFn: async () =>
-      (unwrap(await api.GET("/api/v1/users", { params: { query: { limit: 500 } } }))).items,
-  });
-}
 
 /** Members of one access team: change a role in place, remove, or add several at once. */
 export function TeamMembers({
@@ -62,7 +54,7 @@ export function TeamMembers({
 }) {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
-  const users = useOrgUsers();
+  const users = useUsers();
   const members = useQuery({
     queryKey: ["access-team-members", teamId],
     queryFn: () => listTeamMembers(teamId),

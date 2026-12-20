@@ -219,24 +219,24 @@ export function GuidedComposer({
 
       {!result ? (
         <div className="overflow-hidden rounded-xl border bg-card">
-          <div className="flex flex-wrap gap-2 border-b bg-muted/30 p-2" role="tablist" aria-label="Guided setup steps">
+          {/* Steps of one form, not tabs: buttons that move between them, the current one marked. */}
+          <nav className="flex flex-wrap gap-2 border-b bg-muted/30 p-2" aria-label="Guided setup steps">
             {STEPS.map((item, index) => (
               <button
                 key={item.id}
                 type="button"
-                role="tab"
-                aria-selected={step === item.id}
+                aria-current={step === item.id ? "step" : undefined}
                 onClick={() => setStep(item.id)}
                 className={cn(
                   "flex min-h-9 flex-1 items-center gap-2 rounded-lg px-3 py-2 text-left text-[13px] transition-colors sm:flex-none",
-                  step === item.id ? "bg-background font-medium text-foreground shadow-sm" : "text-muted-foreground hover:bg-background/60",
+                  step === item.id ? "bg-background font-medium text-foreground ring-1 ring-border" : "text-muted-foreground hover:bg-background/60",
                 )}
               >
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-xs tabular">{index + 1}</span>
                 <span className="truncate">{item.title}</span>
               </button>
             ))}
-          </div>
+          </nav>
           <div className="space-y-4 p-4 sm:p-5">
             <div>
               <h3 className="text-sm font-semibold">{activeStep.title}</h3>

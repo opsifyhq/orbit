@@ -20,7 +20,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
@@ -35,6 +34,7 @@ import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 import { deleteFailureMessage } from "@/lib/delete-impact";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
+import { LoadFailure } from "@/components/load-failure";
 
 function configValue(value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
@@ -88,14 +88,14 @@ export default function ConnectionPage() {
   }
   if (!connection.data) {
     return (
-      <EmptyState
-        title="Connection not found"
-        description={connection.error ? errorMessage(connection.error) : "It may have been removed, or you cannot see it."}
-        action={
-          <Button asChild>
-            <Link href="/connections">Back to connections</Link>
-          </Button>
-        }
+      <LoadFailure
+        noun="connection"
+        error={connection.error}
+        // The list loaded without it: deleted, or not visible to this caller.
+        status={connection.isSuccess ? 404 : undefined}
+        back={{ href: "/connections", label: "Back to connections" }}
+        onRetry={() => void connection.refetch()}
+        retrying={connection.isFetching}
       />
     );
   }
@@ -308,9 +308,13 @@ function UsedByCard({ connectionId }: { connectionId: string }) {
             <ul className="space-y-1.5">
               {used.users.map((user) => (
                 <li key={`${user.kind}-${user.id}`} className="flex min-w-0 items-baseline justify-between gap-3">
-                  <Link href={user.href} className="truncate font-medium underline-offset-4 hover:underline">
-                    {user.name}
-                  </Link>
+                  {user.href ? (
+                    <Link href={user.href} className="truncate font-medium underline-offset-4 hover:underline">
+                      {user.name}
+                    </Link>
+                  ) : (
+                    <span className="truncate font-medium">{user.name}</span>
+                  )}
                   <span className="shrink-0 text-xs text-muted-foreground first-letter:uppercase">{kindWord(user.kind)}</span>
                 </li>
               ))}
@@ -325,7 +329,9 @@ function UsedByCard({ connectionId }: { connectionId: string }) {
             </p>
           </>
         ) : (
-          <p className="text-muted-foreground">Not used by any agent, agent team, environment or worker profile.</p>
+          <p className="text-muted-foreground">
+            Not used by any agent, agent team, environment, worker profile or responsibility.
+          </p>
         )}
       </CardContent>
     </Card>

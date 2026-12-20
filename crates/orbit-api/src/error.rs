@@ -241,10 +241,12 @@ impl From<axum::extract::rejection::JsonRejection> for ApiError {
         // deserialization is a validation error (422). Framework text such as
         // "Failed to deserialize the JSON body into the target type" is not useful to a
         // client, so it is replaced with a stable message (#443).
+        // Every other rejection keeps the code of its status: a missing JSON content type
+        // is 415 `unsupported_media_type`, a body over the limit 413.
         let code = if err.status() == StatusCode::UNPROCESSABLE_ENTITY {
             "validation_error"
         } else {
-            "bad_request"
+            code_for_status(err.status())
         };
         let message = if err.status() == StatusCode::UNPROCESSABLE_ENTITY {
             "the request body has invalid fields".to_string()
@@ -428,6 +430,34 @@ pub async fn not_found_fallback() -> ApiError {
 #[cfg(test)]
 mod transient_tests {
     use super::*;
+
+    /// A rejected JSON body keeps the code of its status: a missing JSON content type is
+    /// 415 `unsupported_media_type`, not `bad_request`.
+    #[tokio::test]
+    async fn a_json_rejection_keeps_the_code_of_its_status() {
+        use axum::extract::FromRequest;
+        async fn reject(content_type: Option<&str>, body: &'static str) -> ApiError {
+            let mut request = axum::http::Request::builder().method("POST").uri("/");
+            if let Some(content_type) = content_type {
+                request = request.header("content-type", content_type);
+            }
+            let request = request.body(axum::body::Body::from(body)).unwrap();
+            ApiError::from(
+                axum::Json::<std::collections::BTreeMap<String, u32>>::from_request(request, &())
+                    .await
+                    .unwrap_err(),
+            )
+        }
+        let error = reject(None, "{}").await;
+        assert_eq!(error.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(error.code, "unsupported_media_type");
+        let error = reject(Some("application/json"), "{").await;
+        assert_eq!(error.status, StatusCode::BAD_REQUEST);
+        assert_eq!(error.code, "bad_request");
+        let error = reject(Some("application/json"), r#"{"a":"x"}"#).await;
+        assert_eq!(error.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error.code, "validation_error");
+    }
 
     #[test]
     fn storage_outages_are_transient_and_keep_the_generic_message() {

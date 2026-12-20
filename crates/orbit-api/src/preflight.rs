@@ -4,11 +4,11 @@
 //! in this module so they cannot drift apart: manual execute, rerun, runtime start and
 //! ticks, scheduled triggers, team runs/steps and queue starts. The checks are:
 //!
-//! 1. the agent is not archived and the identity can **use** it,
+//! 1. the identity can **use** the agent and it is not archived,
 //! 2. the identity can **use** every connection bound in the spec (plus any extra
 //!    connection ids, e.g. a team's shared connections) and the platform-managed model
 //!    provider,
-//! 3. the harness is enabled and `available`,
+//! 3. the harness is enabled and not `planned` (scaffolded adapters may run),
 //! 4. the agent's `autonomy.maxExecutionsPerHour` quota has headroom.
 //!
 //! The quota (and, for manual runs, reruns and triggers, `maxConcurrentExecutions`) is
@@ -257,6 +257,47 @@ pub async fn require_harness_available_at(
     Ok(())
 }
 
+/// The issue for a spec that asks ORBIT to supply the model (`model.management:
+/// platform`) on a harness whose descriptor says it cannot take a platform provider.
+/// Such a harness (Claude Code) would otherwise run its own default model instead of the
+/// configured one, without saying so. Agent saves and runs both refuse it.
+pub(crate) fn unsupported_model_issue(
+    registry: &orbit_harness::HarnessRegistry,
+    harness: HarnessKind,
+    spec: &AgentSpec,
+) -> Option<ValidationIssue> {
+    if spec.model.management != orbit_domain::ModelManagement::Platform {
+        return None;
+    }
+    let supported = registry.get(harness).is_none_or(|adapter| {
+        adapter
+            .descriptor()
+            .capabilities
+            .supports_platform_providers
+    });
+    (!supported).then(|| {
+        ValidationIssue::new(
+            "spec.model.management",
+            format!(
+                "harness '{harness}' cannot use a platform provider; set model management to \
+                 harness or run the agent on a harness that supports platform providers"
+            ),
+        )
+    })
+}
+
+/// Refuse a run that [`unsupported_model_issue`] objects to.
+pub(crate) fn require_supported_model(
+    registry: &orbit_harness::HarnessRegistry,
+    harness: HarnessKind,
+    spec: &AgentSpec,
+) -> Result<(), ApiError> {
+    match unsupported_model_issue(registry, harness, spec) {
+        Some(issue) => Err(ApiError::validation(vec![issue])),
+        None => Ok(()),
+    }
+}
+
 /// Enforce `autonomy.maxExecutionsPerHour` for the agent (`429` when reached).
 pub async fn require_hourly_quota(
     state: &AppState,
@@ -373,15 +414,16 @@ pub struct Preflight<'a> {
 impl Preflight<'_> {
     /// Agent state + use, spec connections/provider use, extra connections use.
     pub async fn authorize_access(&self) -> Result<(), ApiError> {
-        if self.agent.status == "archived" {
-            return Err(ApiError::bad_request("archived agents cannot be executed"));
-        }
+        // Access first: an agent the identity cannot see answers 404 whatever its state.
         self.access.require_use(
             "agent",
             self.agent.owner_user_id,
             self.agent.owner_team_id,
             &self.agent.visibility,
         )?;
+        if self.agent.status == "archived" {
+            return Err(ApiError::bad_request("archived agents cannot be executed"));
+        }
         require_spec_references_use(self.state, self.org_id, self.access, self.spec).await?;
         for (idx, connection_id) in self.extra_connection_ids.iter().enumerate() {
             require_connection_use(
@@ -397,6 +439,7 @@ impl Preflight<'_> {
     }
 
     pub async fn check_harness(&self) -> Result<(), ApiError> {
+        require_supported_model(&self.state.registry, self.harness, self.spec)?;
         require_harness_available(self.state, self.org_id, self.harness).await
     }
 
@@ -460,9 +503,7 @@ pub async fn authorize_team_run(
             &agent.visibility,
         )?;
         let version = state.store.get_current_version(org_id, &agent).await?;
-        let spec: AgentSpec = serde_json::from_value(version.spec).map_err(|error| {
-            ApiError::internal(format!("stored agent spec is invalid: {error}"))
-        })?;
+        let spec = crate::handlers::parse_spec(&version)?;
         require_spec_references_use(state, org_id, access, &spec).await?;
     }
     Ok(())
@@ -527,6 +568,9 @@ pub struct BackgroundPreflight<'a> {
 pub async fn evaluate_background(input: &BackgroundPreflight<'_>) -> BackgroundVerdict {
     // Even legacy unowned schedules without an access scope must respect limits.
     if let Err(error) = require_supported_limits(input.spec) {
+        return BackgroundVerdict::Denied(error);
+    }
+    if let Err(error) = require_supported_model(&input.state.registry, input.harness, input.spec) {
         return BackgroundVerdict::Denied(error);
     }
     let access = match background_access(input.state, input.org_id, input.owners).await {
@@ -647,6 +691,29 @@ pub async fn fail_team_run(
         .store
         .update_team_run(run.id, "failed", None, Some(&message))
         .await?;
-    crate::team_outcomes::close_queue_loop(state, run, "failed", None, Some(&message)).await?;
+    crate::team_outcomes::close_queue_loop(state, run, "failed", Some(&message)).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn platform_models_need_a_harness_that_takes_them() {
+        let registry = orbit_harness::HarnessRegistry::builtin();
+        let mut spec: AgentSpec = serde_json::from_value(serde_json::json!({
+            "model": { "management": "platform", "provider": "p", "model": "m" },
+            "instructions": { "system": "s" }
+        }))
+        .unwrap();
+        let error = require_supported_model(&registry, HarnessKind::ClaudeCode, &spec)
+            .expect_err("Claude Code cannot take a platform provider");
+        assert_eq!(error.details[0].path, "spec.model.management");
+        for harness in [HarnessKind::OpenCode, HarnessKind::Pi, HarnessKind::Mock] {
+            assert!(require_supported_model(&registry, harness, &spec).is_ok());
+        }
+        spec.model.management = orbit_domain::ModelManagement::Harness;
+        assert!(require_supported_model(&registry, HarnessKind::ClaudeCode, &spec).is_ok());
+    }
 }

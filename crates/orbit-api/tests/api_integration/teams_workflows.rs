@@ -3,6 +3,66 @@
 use super::*;
 
 /// #438: team validation names only the fields that are wrong, with the step's index.
+/// A team run's harness is checked as its steps will choose it: a `harnessOverride` in
+/// the run payload (the key step creation reads) wins over the team's harness. A bogus
+/// one is refused at the start, and a usable one is not refused because the team's own
+/// harness is disabled.
+#[tokio::test]
+async fn team_runs_check_the_harness_their_steps_will_use() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO harnesses (id, org_id, kind, name, description, enabled, \
+         implementation_status, capabilities, config) \
+         VALUES ($1, $2, 'opencode', 'OpenCode', '', false, 'available', '{}', '{}')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(app.org_id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let plain = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{plain}/runs"),
+            json!({ "task": "go", "payload": { "harnessOverride": "nonsense" } }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM team_runs WHERE team_id = $1")
+        .bind(plain)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, 0, "the refused run is not stored");
+    let team = make_team(&app, vec![app.agent_id], json!({ "harness": "opencode" })).await;
+    let path = format!("/api/v1/agent-teams/{team}/runs");
+    let (status, body) = send(&app.router, post(&path, json!({ "task": "go" }))).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    let (status, body) = send(
+        &app.router,
+        post(
+            &path,
+            json!({ "task": "go", "payload": { "harnessOverride": "mock" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
 #[tokio::test]
 async fn team_validation_points_at_the_right_field() {
     let Some(app) = test_app(true).await else {
@@ -37,6 +97,82 @@ async fn team_validation_points_at_the_right_field() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["error"]["details"][0]["path"], "steps[1].agentId");
+}
+
+/// A team's harness, and a run's, is checked when it is given: an unknown harness is a
+/// validation error on save and on start, not a run that is stored and then fails.
+#[tokio::test]
+async fn team_and_run_harness_names_are_validated_when_given() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Odd harness", "mode": "pipeline", "harness": "no-such-harness",
+                    "steps": [{ "agentId": app.agent_id }] }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(body["error"]["details"][0]["path"], "harness", "{body}");
+
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    for field in ["harness", "harnessOverride"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{team_id}/runs"),
+                json!({ "task": "go", field: "no-such-harness" }),
+            ),
+        )
+        .await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        );
+        assert_eq!(body["error"]["details"][0]["path"], "harness", "{body}");
+    }
+    let (runs, _, _) = app
+        .store
+        .list_team_runs(app.org_id, None, Some(team_id), None, None, 10, None)
+        .await
+        .unwrap();
+    assert!(runs.is_empty(), "{runs:?}");
+}
+
+/// A wrongly typed value in a team PATCH may be a credential put in the wrong field:
+/// the error names its kind, not the value.
+#[tokio::test]
+async fn team_patch_errors_do_not_echo_values() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team_id}"),
+            json!({ "autoLaunch": "sk-misplaced-value" }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert!(!body.to_string().contains("sk-misplaced-value"), "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "autoLaunch", "{body}");
 }
 
 #[tokio::test]
@@ -396,6 +532,29 @@ async fn terminal_team_run_can_be_rerun_with_its_original_input() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
+/// Someone who cannot use a team learns nothing about its runs from rerun or delivery
+/// verification: both answer not found before saying whether the run is active.
+#[tokio::test]
+async fn a_private_teams_runs_are_not_found_for_rerun_and_verification() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let run_id = start_run(&app, team_id).await;
+    make_private(&app.store, app.org_id, "agent_teams", team_id, owner.id).await;
+    let member = operator(&app, "team-outsider@test.local").await;
+    let token = token_for(&app.store, app.org_id, member.id, "outsider").await;
+    for path in [
+        format!("/api/v1/team-runs/{run_id}/rerun"),
+        format!("/api/v1/team-runs/{run_id}/delivery/verify"),
+    ] {
+        let (status, body) = send(&app.router, auth_post(&path, &token, json!({}))).await;
+        assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+        assert!(!body.to_string().contains("terminal"), "{path}: {body}");
+    }
+}
+
 /// ADR 0023: nothing in this build runs a work contract. A caller cannot give a run
 /// one, and a run that carries one (written by a later release, before a rollback) is
 /// refused where its contract is read. It is never run again as work without a policy.
@@ -588,6 +747,92 @@ async fn advance_resumes_after_step_finished_without_next_step() {
     assert_eq!(app.store.list_team_steps(run_id).await.unwrap().len(), 2);
 }
 
+/// #393: a cancel that lands while the next step is being started, after the run was
+/// seen running and before its execution exists, slips past both of the cancel's
+/// sweeps. The step creator then finds the run ended and stops the step itself.
+#[tokio::test]
+async fn a_cancel_while_a_step_starts_stops_that_step() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let second = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let team = make_team(&app, vec![app.agent_id, second], json!({})).await;
+    let run_id = start_run(&app, team).await;
+    succeed_current_step(&app, run_id).await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+
+    // Hold the second step's agent row. The step's execution refers to it, so its
+    // insert waits for this transaction: after the advance lease was taken on a running
+    // run, before anything of the step exists.
+    let pool = raw_pool().await;
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM agents WHERE id = $1 FOR UPDATE")
+        .bind(second)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+    let state = app.state.clone();
+    let advancing = tokio::spawn(async move { orbit_api::team_runs::advance(&state, run).await });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(holder)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        assert!(
+            !advancing.is_finished() && std::time::Instant::now() < deadline,
+            "the advance never reached the second step's execution"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // The operator cancels now. Both sweeps run before the step's execution exists.
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run_id}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    hold.rollback().await.unwrap();
+    advancing.await.unwrap().unwrap();
+
+    let (status, started): (String, bool) = sqlx::query_as(
+        "SELECT status, cancel_requested FROM executions \
+         WHERE team_run_id = $1 AND team_step_index = 1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (status.as_str(), started),
+        ("cancelled", true),
+        "the step's execution must not wait for a worker"
+    );
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[1].status, "cancelled");
+    assert_eq!(
+        app.store
+            .get_team_run(app.org_id, run_id)
+            .await
+            .unwrap()
+            .status,
+        "cancelled"
+    );
+}
+
 /// #305: a step held back by its agent's hourly quota waits for the quota instead of
 /// failing the run, and fails only when the longer limit window has passed.
 #[tokio::test]
@@ -713,7 +958,100 @@ async fn failed_next_step_start_is_retried_then_fails_the_run() {
         .unwrap();
     let run_now = app.store.get_team_run(app.org_id, run_id).await.unwrap();
     assert_eq!(run_now.status, "failed");
-    assert!(run_now.error.unwrap().contains("could not start step 2"));
+    // The run's error is shown to people: it says what failed, without the parser's
+    // account of the stored document.
+    assert_eq!(
+        run_now.error.as_deref(),
+        Some("could not start step 2: stored agent configuration is invalid")
+    );
+}
+
+/// A step of a team with no owner, in a run nobody asked for by name, is checked as the
+/// step agent's owner, as the worker's context is later: an owner who may not use the
+/// team stops it at the start instead of after the step's execution exists.
+#[tokio::test]
+async fn an_ownerless_teams_step_is_checked_as_the_agents_owner() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let carol = operator(&app, &format!("ownerless-{}@example.test", Uuid::now_v7())).await;
+    let second = create_demo_agent(&app.store, app.org_id, carol.id).await;
+    let team = make_team(&app, vec![app.agent_id, second], json!({})).await;
+    let run_id = start_run(&app, team).await;
+    let pool = raw_pool().await;
+    sqlx::query(
+        "UPDATE agent_teams SET owner_user_id = NULL, owner_team_id = NULL, \
+         visibility = 'private' WHERE id = $1",
+    )
+    .bind(team)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE team_runs SET requested_by = NULL WHERE id = $1")
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET owner_user_id = $2, visibility = 'org' WHERE id = $1")
+        .bind(second)
+        .bind(carol.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    succeed_current_step(&app, run_id).await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    let advanced = orbit_api::team_runs::advance(&app.state, run).await;
+
+    let run_now = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    assert!(
+        steps
+            .iter()
+            .all(|step| step.agent_id != second || step.execution_id.is_none()),
+        "the second step's execution is not created: {advanced:?} {} {:?}",
+        run_now.status,
+        run_now.error
+    );
+    assert_eq!(run_now.status, "failed", "{:?}", run_now.error);
+    assert!(
+        run_now
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("agent team"),
+        "{:?}",
+        run_now.error
+    );
+}
+
+/// A stored agent spec that no longer reads fails a team run's start with a generic
+/// message; the parser's detail goes to the log, not into the response.
+#[tokio::test]
+async fn a_stored_spec_that_does_not_read_is_a_generic_server_error() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = app.store.list_users(app.org_id).await.unwrap()[0].id;
+    let broken = create_demo_agent(&app.store, app.org_id, owner).await;
+    let team = make_team(&app, vec![broken], json!({})).await;
+    sqlx::query("UPDATE agent_versions SET spec = '{}'::jsonb WHERE agent_id = $1")
+        .bind(broken)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/runs"),
+            json!({ "task": "go" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(
+        body["error"]["message"], "stored agent configuration is invalid",
+        "{body}"
+    );
 }
 
 /// #432: PATCH keeps what it does not name, `null` clears, and a stale

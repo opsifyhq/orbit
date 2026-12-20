@@ -1,9 +1,9 @@
 /**
  * Pure validation for the worker profile form. Most rules mirror the API's
- * (`orbit_domain::worker_resources`, `auth_secret`, the env mapping checks), so the form
- * flags what the server would reject before the user saves. A few are the form's own and
- * stricter than the API: a tag in the image field, the Kubernetes + Docker driver pairing,
- * and (in the form) "Selected agents" with none picked, which would claim nothing.
+ * (`orbit_domain::worker_resources`, `auth_secret`, the env mapping checks, "Selected
+ * agents" with none picked), so the form flags what the server would reject before the
+ * user saves. A few are the form's own and stricter than the API: a tag in the image field
+ * and the Kubernetes + Docker driver pairing.
  * No runtime imports, so `node --test` can load it.
  */
 
@@ -280,6 +280,16 @@ export function tagIssue(tag: string): string | null {
     return "A digest after the tag is written @sha256: and 64 lowercase hex digits.";
   }
   return null;
+}
+
+// ---------------------------------------------------------------------------------------
+// Agent scope
+
+/** "Selected agents" with none picked would claim nothing; the API refuses it at `agentIds`. */
+export function agentScopeIssue(scope: string, agentIds: readonly string[]): string | null {
+  return scope === "selected" && agentIds.length === 0
+    ? "Select at least one agent, or let the worker claim all agents."
+    : null;
 }
 
 // ---------------------------------------------------------------------------------------

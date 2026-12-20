@@ -172,7 +172,7 @@ impl Store {
                    OR CASE WHEN $7::bool AND a.owner_team_id IS NOT NULL
                         THEN a.owner_team_id = ANY($6)
                         ELSE a.visibility = 'org'
-                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($6)) END)
+                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($6)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $5 AND lm.role = 'lead') END)
             ORDER BY CASE WHEN $2 = 'decided' THEN ap.decided_at END DESC NULLS LAST,
                      ap.created_at DESC, ap.id DESC
             LIMIT $3

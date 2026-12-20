@@ -133,7 +133,7 @@ impl Store {
                    OR CASE WHEN $5::bool AND owner_team_id IS NOT NULL
                         THEN owner_team_id = ANY($4)
                         ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($4)) END)
+                             OR (visibility = 'team' AND owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
             ORDER BY created_at DESC
             "#,
         )
@@ -250,6 +250,44 @@ impl Store {
         Ok(provider)
     }
 
+    /// Store a probed model catalog in `config.settings.models`, and nothing else, but
+    /// only while the provider still has the config (apart from that catalog) and the
+    /// credential that were probed. Returns whether it was stored: an edit that landed
+    /// while the probe ran keeps its values, and the old endpoint's models are dropped.
+    pub async fn set_probed_provider_models(
+        &self,
+        org_id: Uuid,
+        provider_id: Uuid,
+        probed_config: &Value,
+        probed_secret_ref: Option<&str>,
+        models: &Value,
+    ) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE providers
+            SET config = jsonb_set(
+                    CASE WHEN jsonb_typeof(config) = 'object' THEN config ELSE '{}'::jsonb END,
+                    '{settings}',
+                    CASE WHEN jsonb_typeof(config->'settings') = 'object'
+                         THEN config->'settings' ELSE '{}'::jsonb END
+                        || jsonb_build_object('models', $5::jsonb)
+                ),
+                updated_at = now()
+            WHERE org_id = $1 AND id = $2
+              AND config #- '{settings,models}' = $3::jsonb #- '{settings,models}'
+              AND secret_ref IS NOT DISTINCT FROM $4
+            "#,
+        )
+        .bind(org_id)
+        .bind(provider_id)
+        .bind(probed_config)
+        .bind(probed_secret_ref)
+        .bind(models)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Remember the outcome of a connection test. Does not touch `updated_at`: testing a
     /// provider does not change it.
     pub async fn record_provider_test(
@@ -284,24 +322,28 @@ impl Store {
         Ok(())
     }
 
-    /// The agents, agent teams and worker profiles that name the provider, as the delete
-    /// refusal lists them: at most [`crate::IN_USE_LIMIT`] labels.
+    /// The agents, agent teams and worker profiles that name the provider, whose runs
+    /// fail while it is disabled: at most [`crate::IN_USE_LIMIT`] labels. The delete
+    /// refusal also lists mappings that name its credential.
     pub async fn provider_used_by(
         &self,
         org_id: Uuid,
         provider_id: Uuid,
     ) -> StoreResult<Vec<String>> {
         let mut tx = self.begin().await?;
-        let used_by = crate::in_use::provider_used_by(&mut tx, org_id, provider_id).await?;
+        let used_by = crate::in_use::provider_used_by(&mut tx, org_id, provider_id, false).await?;
         tx.commit().await?;
         Ok(used_by)
     }
 
     /// Delete a provider. Refused with [`StoreError::InUse`] while an agent, agent team or
-    /// worker profile still names it (#434).
+    /// worker profile still names it, or an environment mapping names its credential (#434).
     pub async fn delete_provider(&self, org_id: Uuid, provider_id: Uuid) -> StoreResult<()> {
         let mut tx = self.begin().await?;
-        // Lock the row first so a concurrent save that starts using it waits or fails.
+        // Lock the row first so a concurrent rename or delete waits for this one. Saves
+        // that start naming the provider do not lock it (agent references are checked
+        // on the pool before the save's transaction), so one that commits while this
+        // check runs is not seen by it.
         let found: Option<Uuid> =
             sqlx::query_scalar("SELECT id FROM providers WHERE org_id = $1 AND id = $2 FOR UPDATE")
                 .bind(org_id)
@@ -311,7 +353,7 @@ impl Store {
         if found.is_none() {
             return Err(StoreError::NotFound("provider".into()));
         }
-        let used_by = crate::in_use::provider_used_by(&mut tx, org_id, provider_id).await?;
+        let used_by = crate::in_use::provider_used_by(&mut tx, org_id, provider_id, true).await?;
         StoreError::refuse_in_use("provider", used_by)?;
         sqlx::query("DELETE FROM providers WHERE org_id = $1 AND id = $2")
             .bind(org_id)
@@ -451,7 +493,7 @@ impl Store {
                    OR CASE WHEN $5::bool AND c.owner_team_id IS NOT NULL
                         THEN c.owner_team_id = ANY($4)
                         ELSE c.visibility = 'org'
-                             OR (c.visibility = 'team' AND c.owner_team_id = ANY($4)) END)
+                             OR (c.visibility = 'team' AND c.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = c.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
             ORDER BY c.created_at DESC
             "#,
         )
@@ -548,7 +590,8 @@ impl Store {
     }
 
     /// Delete a connection. Refused with [`StoreError::InUse`] while an active execution, non-archived agent, agent
-    /// team, environment mapping or worker profile still points at it (#434).
+    /// team, environment mapping, worker profile or responsibility that is not retired still
+    /// points at it (#434).
     pub async fn delete_connection(&self, org_id: Uuid, connection_id: Uuid) -> StoreResult<()> {
         let mut tx = self.begin().await?;
         let found: Option<Uuid> = sqlx::query_scalar(
@@ -666,6 +709,14 @@ impl Store {
                   AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m
                     WHERE m ->> 'connectionId' = c.id::text
                        OR c.credential_ref IN (m->>'secretRef',m->>'secretKey'))
+                UNION ALL
+                -- No team or visibility of its own; the API applies the responsibility
+                -- read rule, and 'private' keeps any other reader to owner and admins.
+                SELECT 'responsibility', r.id, r.name, r.owner_user_id, NULL::uuid, 'private'
+                FROM responsibilities r
+                JOIN responsibility_versions rv ON rv.responsibility_id = r.id AND rv.version = r.current_version
+                WHERE r.org_id = $1 AND r.state <> 'retired'
+                  AND rv.spec -> 'connections' @> to_jsonb(c.id::text)
             ) u ON true
             WHERE c.org_id = $1
             ORDER BY c.id, u.kind, u.name
@@ -741,6 +792,20 @@ async fn rename_provider_references(
         if let Some(steps) = definition.get_mut("steps").and_then(Value::as_array_mut) {
             for step in steps {
                 if let Some(model) = step.get_mut("model").and_then(Value::as_object_mut) {
+                    if model.get("provider").and_then(Value::as_str) == Some(old_name) {
+                        model.insert("provider".into(), Value::String(new_name.into()));
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if let Some(nodes) = definition
+            .get_mut("workflow")
+            .and_then(|workflow| workflow.get_mut("nodes"))
+            .and_then(Value::as_array_mut)
+        {
+            for node in nodes {
+                if let Some(model) = node.get_mut("model").and_then(Value::as_object_mut) {
                     if model.get("provider").and_then(Value::as_str) == Some(old_name) {
                         model.insert("provider".into(), Value::String(new_name.into()));
                         changed = true;

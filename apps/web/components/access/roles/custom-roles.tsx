@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@orbit/api-client";
@@ -18,9 +18,9 @@ import { ALL_PERMISSIONS, PERMISSION_GROUPS, hasPermission, permissionLabel } fr
 import { request } from "@/lib/http";
 import { useLicense, useMe } from "@/lib/queries";
 
-import { RoleDialog, customRolesQueryKey, type CustomRole } from "./role-dialog";
+import { useCustomRoles, useUsers } from "@/components/access/people/data";
 
-type UserRow = { id: string; role: string; status: string };
+import { RoleDialog, customRolesQueryKey, type CustomRole } from "./role-dialog";
 
 /** Each permission group a role touches, with the permissions it grants there. */
 function grantedByGroup(permissions: readonly string[]) {
@@ -41,16 +41,10 @@ export function CustomRoles() {
   const confirm = useConfirm();
   const me = useMe();
   const license = useLicense();
-  const roles = useQuery({
-    queryKey: customRolesQueryKey,
-    queryFn: async () => (await request<{ items: CustomRole[] }>("/api/v1/roles?limit=500")).items,
-  });
+  const roles = useCustomRoles();
   // Who has each role, for the counts and the delete warning. Optional: without
   // `members:read` the counts are left out rather than guessed.
-  const users = useQuery({
-    queryKey: ["users"],
-    queryFn: async () => (await request<{ items: UserRow[] }>("/api/v1/users?limit=500")).items,
-  });
+  const users = useUsers();
 
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<CustomRole | null>(null);

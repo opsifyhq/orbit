@@ -11,6 +11,31 @@ pub const EMAIL_LINKED_ELSEWHERE: &str = "this email is already linked to anothe
 pub const EMAIL_NOT_VERIFIED: &str =
     "this email is not verified by the identity provider, so it cannot be linked to an existing user";
 
+/// Why a change that would leave the organization without an active owner is refused.
+const LAST_ACTIVE_OWNER: &str = "the organization needs at least one active owner";
+
+/// Refuse to take `user_id` out of the active owners when no other active owner is left.
+/// The active owners' rows are locked, in id order, until the change commits: two owners
+/// removing each other at the same moment would otherwise each see the other still in
+/// place, and both changes would go through.
+pub(crate) async fn keep_an_active_owner(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org_id: Uuid,
+    user_id: Uuid,
+) -> StoreResult<()> {
+    let owners: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM users WHERE org_id = $1 AND role = 'owner' AND status = 'active' \
+         ORDER BY id FOR UPDATE",
+    )
+    .bind(org_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    if owners == [user_id] {
+        return Err(StoreError::Conflict(LAST_ACTIVE_OWNER.into()));
+    }
+    Ok(())
+}
+
 impl Store {
     // ---------------------------------------------------------------- organizations
 
@@ -266,50 +291,56 @@ impl Store {
         .await?)
     }
 
+    /// How many active owners the organization has besides `user_id`. Read without a
+    /// lock: a caller that would only be refused by the owner guard can skip the change,
+    /// and a change that goes ahead is still checked under the lock.
+    pub async fn count_other_active_owners(&self, org_id: Uuid, user_id: Uuid) -> StoreResult<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM users \
+             WHERE org_id = $1 AND role = 'owner' AND status = 'active' AND id <> $2",
+        )
+        .bind(org_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
+    /// Give a user a built-in role. Taking the owner role from the last active owner is
+    /// refused with a `Conflict`, as for a custom role (`set_user_role_name`).
     pub async fn set_user_role(
         &self,
         org_id: Uuid,
         user_id: Uuid,
         role: UserRole,
     ) -> StoreResult<User> {
-        sqlx::query_as::<_, User>(
-            "UPDATE users SET role = $3, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING *",
-        )
-        .bind(org_id)
-        .bind(user_id)
-        .bind(role.as_str())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| StoreError::NotFound("user".into()))
+        self.set_user_role_name(org_id, user_id, role.as_str())
+            .await
     }
 
     /// Activate or deactivate a user (`active` / `disabled`). A disabled user is refused at
     /// sign-in, on every API request and when a background run would act as them.
+    /// Deactivating the last active owner is refused with a `Conflict`.
     pub async fn set_user_status(
         &self,
         org_id: Uuid,
         user_id: Uuid,
         status: &str,
     ) -> StoreResult<User> {
-        sqlx::query_as::<_, User>(
+        let mut tx = self.pool.begin().await?;
+        if status != "active" {
+            keep_an_active_owner(&mut tx, org_id, user_id).await?;
+        }
+        let user = sqlx::query_as::<_, User>(
             "UPDATE users SET status = $3, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING *",
         )
         .bind(org_id)
         .bind(user_id)
         .bind(status)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?
-        .ok_or_else(|| StoreError::NotFound("user".into()))
-    }
-
-    /// Active owners of an organisation; deactivating or demoting the last one is refused.
-    pub async fn count_active_owners(&self, org_id: Uuid) -> StoreResult<i64> {
-        Ok(sqlx::query_scalar(
-            "SELECT COUNT(*) FROM users WHERE org_id = $1 AND role = 'owner' AND status = 'active'",
-        )
-        .bind(org_id)
-        .fetch_one(&self.pool)
-        .await?)
+        .ok_or_else(|| StoreError::NotFound("user".into()))?;
+        tx.commit().await?;
+        Ok(user)
     }
 
     // ----------------------------------------------------------------- api tokens
@@ -357,12 +388,19 @@ impl Store {
         .await?)
     }
 
-    pub async fn touch_api_token(&self, id: Uuid) -> StoreResult<()> {
-        sqlx::query("UPDATE api_tokens SET last_used_at = now() WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+    /// Record that the token was used. Written at most once a minute, as a worker
+    /// token's use is (#447): every API request authenticates its token, so an
+    /// unconditional write put one row update on every request. Returns whether the
+    /// row was written.
+    pub async fn touch_api_token(&self, id: Uuid) -> StoreResult<bool> {
+        let result = sqlx::query(
+            "UPDATE api_tokens SET last_used_at = now() WHERE id = $1 \
+             AND (last_used_at IS NULL OR last_used_at < now() - interval '60 seconds')",
+        )
+        .bind(id)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     /// API tokens of the organisation; `only_user` restricts the list to one user's tokens.

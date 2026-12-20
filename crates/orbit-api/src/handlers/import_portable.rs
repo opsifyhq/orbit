@@ -31,7 +31,7 @@ use orbit_contracts::portable::{
     ImportItemStatus, ImportMode, ImportReport, PortableDocument, PortableKind, ProviderSpec,
     SkillSpec, ToolPolicySpec, TriggerPortableSpec, UnresolvedReference, WorkerProfileSpec,
 };
-use orbit_contracts::validate_provider_config;
+use orbit_contracts::validate_provider_config_update;
 use orbit_domain::{
     AgentDefinition, ToolPolicyAction, ToolPolicyMatcher, ToolPolicyRule, ValidationIssue,
 };
@@ -466,7 +466,11 @@ async fn translate(
             }
             match parse_provider_kind(&spec.kind) {
                 Ok(provider_kind) => {
-                    let report = validate_provider_config(provider_kind, &config);
+                    // An update may keep a credential-like header stored with the same
+                    // value, as `update_provider` allows.
+                    let stored = stored_provider_config(resolver, &name).await;
+                    let report =
+                        validate_provider_config_update(provider_kind, &config, stored.as_ref());
                     for issue in report.issues {
                         found.issue(format!("spec.config.{}", issue.path), issue.message);
                     }
@@ -509,6 +513,12 @@ async fn translate(
                 if !matches!(scope, "all" | "selected" | "") {
                     found.issue("spec.agentScope", "must be 'all' or 'selected'");
                 }
+                if scope == "selected" && spec.agents.is_empty() {
+                    found.issue(
+                        "spec.agents",
+                        "choose at least one agent, or use agentScope 'all'",
+                    );
+                }
             }
             if let Err(error) = crate::handlers::worker_profiles::validate_native_tool_permissions(
                 &spec.native_tool_permissions,
@@ -516,7 +526,7 @@ async fn translate(
                 found.issues.extend(error.details);
             }
             if let Err(error) =
-                crate::handlers::worker_profiles::resolve_worker_resources(&spec.resources)
+                crate::handlers::worker_profiles::resolve_worker_resources(&spec.resources, &target)
             {
                 found.issues.extend(error.details);
             }
@@ -699,6 +709,22 @@ async fn translate(
                         .await,
                 );
             }
+            if let Some(harness) = &spec.harness {
+                if let Err(issue) = crate::preflight::parse_harness_issue("spec.harness", harness) {
+                    found.issues.push(issue);
+                }
+            }
+            // Team skills are slugs the team's runs use, checked when the team is saved.
+            for (index, skill) in spec.skills.iter().enumerate() {
+                resolver
+                    .resolve(
+                        Ref::Skill,
+                        skill,
+                        &format!("spec.skills[{index}]"),
+                        &mut found.unresolved,
+                    )
+                    .await;
+            }
             let work_source = match spec.work_source.clone() {
                 Some(mut value) => {
                     resolve_connection_field(
@@ -832,10 +858,10 @@ async fn translate(
             let matcher = if spec.matcher.is_null() {
                 ToolPolicyMatcher::default()
             } else {
-                match serde_json::from_value::<ToolPolicyMatcher>(spec.matcher.clone()) {
+                match ToolPolicyMatcher::from_value_strict(&spec.matcher) {
                     Ok(matcher) => matcher,
                     Err(error) => {
-                        found.issue("spec.matcher", error.to_string());
+                        found.issue("spec.matcher", error);
                         ToolPolicyMatcher::default()
                     }
                 }
@@ -879,6 +905,28 @@ async fn translate(
 }
 
 /// `connection: <connector>/<name>` -> `connectionId`.
+/// The stored config of the provider an import of `name` would update, when the caller
+/// can manage it. Otherwise `None`, so a plan never confirms a stored header value that
+/// the caller could not read.
+async fn stored_provider_config(resolver: &Resolver<'_>, name: &str) -> Option<Value> {
+    let store = &resolver.state.store;
+    let id = store
+        .find_resource_id_by_key(resolver.org_id, "providers", name)
+        .await
+        .ok()??;
+    let provider = store.get_provider(resolver.org_id, id).await.ok()?;
+    resolver
+        .access
+        .require_manage(
+            "provider",
+            provider.owner_user_id,
+            provider.owner_team_id,
+            &provider.visibility,
+        )
+        .ok()?;
+    Some(provider.config)
+}
+
 async fn resolve_connection_field(
     resolver: &Resolver<'_>,
     value: &mut Value,
@@ -1150,12 +1198,16 @@ async fn update_checks(
 
 // ----------------------------------------------------------------------- apply
 
-/// Keep credential-shaped keys that exist on the stored config but are (by design)
-/// absent from portable documents, so an update never wipes them.
+/// Keep the credentials of the stored config that portable documents leave out by design
+/// ([`orbit_contracts::portable::stripped_on_export`]), so an update never wipes them. A
+/// flag or a known token parameter under such a name is exported like any setting, so the
+/// document decides it.
 fn preserve_sensitive_keys(existing: &Value, incoming: &mut Value) {
     if let (Some(existing), Some(incoming)) = (existing.as_object(), incoming.as_object_mut()) {
         for (key, value) in existing {
-            if orbit_contracts::portable::sensitive_key(key) && !incoming.contains_key(key) {
+            if orbit_contracts::portable::stripped_on_export(key, value)
+                && !incoming.contains_key(key)
+            {
                 incoming.insert(key.clone(), value.clone());
             }
         }
@@ -1354,6 +1406,18 @@ async fn apply_item(
 
 // ------------------------------------------------------------------------ route
 
+/// Whether any key or text in a value contains a NUL character.
+fn has_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(has_nul),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, value)| key.contains('\0') || has_nul(value)),
+        _ => false,
+    }
+}
+
 fn extract_upload(headers: &HeaderMap, body: &Bytes) -> Result<(String, String), ApiError> {
     let text = std::str::from_utf8(body)
         .map_err(|_| ApiError::bad_request("the upload must be UTF-8 text"))?;
@@ -1433,6 +1497,19 @@ pub async fn import_portable(
     let dry_run = query.dry_run.unwrap_or(false);
     let (filename, content) = extract_upload(&headers, &body)?;
     let mut parsed = parse_upload(&content, &filename).map_err(ApiError::validation)?;
+    // The raw body skips the JSON extractor's NUL check (#438), and a YAML escape such
+    // as "\0" only becomes a NUL when parsed. PostgreSQL text cannot store one, so it is
+    // refused here, before the plan, instead of failing the apply with a storage error.
+    if parsed
+        .documents
+        .iter()
+        .any(|doc| serde_json::to_value(doc).is_ok_and(|value| has_nul(&value)))
+    {
+        return Err(ApiError::validation(vec![ValidationIssue::new(
+            "content",
+            "text must not contain NUL characters (\\u0000)",
+        )]));
+    }
     // Dependencies first; stable within a kind.
     parsed.documents.sort_by_key(|doc| {
         doc.portable_kind()
@@ -1614,4 +1691,43 @@ pub async fn import_portable(
         StatusCode::OK
     };
     Ok((status, Json(report)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preserve_sensitive_keys;
+    use serde_json::json;
+
+    /// Only what an export leaves out under a credential-like name (text, or a number
+    /// that is not a known model parameter) is kept from the stored config when the
+    /// document has none. A flag or a known parameter is in the document: when the
+    /// document leaves it out, it goes.
+    #[test]
+    fn only_keys_an_export_leaves_out_are_kept_from_the_stored_config() {
+        let stored = json!({
+            "apiToken": "stored-secret",
+            "credentials": { "user": "svc", "password": "stored" },
+            "secretPin": 123456,
+            "sendAuthorization": true,
+            "stop_token_ids": [2],
+            "region": "eu",
+        });
+        let mut incoming = json!({ "region": "us" });
+        preserve_sensitive_keys(&stored, &mut incoming);
+        assert_eq!(
+            incoming,
+            json!({
+                "apiToken": "stored-secret",
+                "credentials": { "user": "svc", "password": "stored" },
+                "secretPin": 123456,
+                "region": "us",
+            })
+        );
+        // A value the document carries wins, whatever its name.
+        let mut incoming = json!({ "sendAuthorization": false, "stop_token_ids": [7] });
+        preserve_sensitive_keys(&stored, &mut incoming);
+        assert_eq!(incoming["sendAuthorization"], false);
+        assert_eq!(incoming["stop_token_ids"], json!([7]));
+        assert_eq!(incoming["apiToken"], "stored-secret");
+    }
 }

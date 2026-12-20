@@ -1,8 +1,8 @@
 //! Shared supervision of a harness subprocess.
 //!
-//! Both CLI adapters (OpenCode, Pi) spawn the harness in its own process group and feed
-//! its stdout lines to a harness-specific parser. Everything else lives here so the two
-//! cannot diverge again: group-wide SIGTERM -> grace -> SIGKILL on cancel and timeout, a
+//! The CLI adapters (OpenCode, Pi, Claude Code) spawn the harness in its own process group
+//! and feed its stdout lines to a harness-specific parser. Everything else lives here so
+//! they cannot diverge again: group-wide SIGTERM -> grace -> SIGKILL on cancel and timeout, a
 //! group SIGKILL whenever the run ends (descendants such as bash tool children or an MCP
 //! bridge must not outlive the execution), a bounded wait after stdout EOF, bounded
 //! stderr capture and a drop guard for the case where the caller's future is dropped.
@@ -21,6 +21,60 @@ use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
 use crate::stream;
+
+/// Longest session id a CLI adapter passes on to resume.
+pub(crate) const MAX_SESSION_REF_CHARS: usize = 128;
+
+/// The session id to resume, checked before it goes into argv: letters, digits, `-` and
+/// `_`, starting with a letter or digit, so a CLI can never read it as a flag of its own
+/// (`--session --auto`). The caller supplies it. Surrounding blanks are dropped.
+pub(crate) fn checked_session_ref<'a>(
+    session: &'a str,
+    harness: &str,
+) -> Result<&'a str, HarnessError> {
+    let session = session.trim();
+    let valid = session.len() <= MAX_SESSION_REF_CHARS
+        && session
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+        && session
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if valid {
+        Ok(session)
+    } else {
+        Err(HarnessError::new(
+            HarnessErrorKind::InvalidConfig,
+            format!("the session to resume is not a {harness} session id (letters, digits, '-' and '_', starting with a letter or digit)"),
+        ))
+    }
+}
+
+/// Why a setting cannot be the value of a flag that goes into argv as an argument of its
+/// own (`--agent <value>`, `--model <value>`): a value that starts with `-` would be read
+/// as a flag of the CLI's own, such as OpenCode's `--auto`. `None` when it can.
+pub(crate) fn flag_value_issue(value: &str) -> Option<&'static str> {
+    value
+        .trim_start()
+        .starts_with('-')
+        .then_some("must not start with '-' (the CLI would read it as a flag)")
+}
+
+/// `value` when it can follow `flag` as its own argument ([`flag_value_issue`]).
+pub(crate) fn checked_flag_value<'a>(
+    value: &'a str,
+    flag: &str,
+    harness: &str,
+) -> Result<&'a str, HarnessError> {
+    match flag_value_issue(value) {
+        None => Ok(value),
+        Some(issue) => Err(HarnessError::new(
+            HarnessErrorKind::InvalidConfig,
+            format!("the {harness} {flag} value {issue}"),
+        )),
+    }
+}
 
 /// SIGTERM grace before the group is SIGKILLed.
 const TERM_GRACE: Duration = Duration::from_secs(3);

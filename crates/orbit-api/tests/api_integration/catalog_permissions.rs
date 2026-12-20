@@ -1321,6 +1321,99 @@ async fn disabled_users_tokens_are_rejected() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// An app signing in through a local OIDC provider whose `orbit-viewers` group maps to
+/// Viewer with role sync on, and an OIDC user who is its only active owner: the user,
+/// the suite's own owner (now an admin) and a token whose groups map to Viewer.
+async fn sole_oidc_owner(app: &mut TestApp) -> (orbit_store::User, orbit_store::User, String) {
+    use_oidc(app, |oidc| {
+        oidc.group_roles = vec![("orbit-viewers".into(), UserRole::Viewer)];
+        oidc.sync_roles = true;
+    })
+    .await;
+    let subject = format!("owner-{}", Uuid::now_v7().simple());
+    let owner = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("{subject}@test.local"),
+            "OIDC Owner",
+            UserRole::Owner,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET oidc_issuer = $2, oidc_subject = $3 WHERE id = $1")
+        .bind(owner.id)
+        .bind(OIDC_ISSUER)
+        .bind(&subject)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    // The suite's own owner steps down, so the OIDC user is the only active owner.
+    let fixture_owner = app
+        .store
+        .get_user_by_email(app.org_id, "api@test.local")
+        .await
+        .unwrap()
+        .unwrap();
+    app.store
+        .set_user_role(app.org_id, fixture_owner.id, UserRole::Admin)
+        .await
+        .unwrap();
+    let token = oidc_token(&subject, &["orbit-viewers"]);
+    (owner, fixture_owner, token)
+}
+
+/// OIDC role sync goes through the store's owner guard. A login whose groups map to a
+/// lower role keeps the last active owner's role and still signs in; once another
+/// owner is active, the next login takes the mapped role.
+#[tokio::test]
+async fn oidc_role_sync_keeps_the_last_active_owner() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let (owner, fixture_owner, token) = sole_oidc_owner(&mut app).await;
+    let (status, me) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let kept = app.store.get_user(app.org_id, owner.id).await.unwrap();
+    assert_eq!(kept.role, "owner");
+
+    app.store
+        .set_user_role(app.org_id, fixture_owner.id, UserRole::Owner)
+        .await
+        .unwrap();
+    let (status, me) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let synced = app.store.get_user(app.org_id, owner.id).await.unwrap();
+    assert_eq!(synced.role, "viewer");
+}
+
+/// Every request of an OIDC user runs the role sync. For the last active owner it is
+/// settled with a plain read: the request does not wait for the owner rows' locks,
+/// which a concurrent owner change holds here.
+#[tokio::test]
+async fn oidc_requests_of_the_last_owner_take_no_owner_lock() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let (owner, _, token) = sole_oidc_owner(&mut app).await;
+    let mut held = app.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+        .bind(owner.id)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        send(&app.router, auth_get("/api/v1/me", &token)),
+    )
+    .await;
+    held.rollback().await.unwrap();
+    let (status, me) = answered.expect("the request waited for the owner row lock");
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let kept = app.store.get_user(app.org_id, owner.id).await.unwrap();
+    assert_eq!(kept.role, "owner");
+}
+
 #[tokio::test]
 async fn token_permissions_follow_the_owners_current_role() {
     let Some(app) = test_app(true).await else {
@@ -1466,6 +1559,54 @@ async fn tokens_cannot_be_minted_with_scopes_the_caller_lacks() {
     let mut got: Vec<String> = serde_json::from_value(body["scopes"].clone()).unwrap();
     got.sort();
     assert_eq!(got, ["agents:read", "settings:read", "settings:write"]);
+}
+
+/// `*` resolves to the owner's whole role when the new token is used. A token that holds
+/// only part of that role cannot mint one: the new token would hold more than the caller.
+#[tokio::test]
+async fn a_narrow_token_cannot_mint_a_wildcard_token() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let narrow = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "narrow",
+        &["settings:write"],
+    )
+    .await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/api-tokens",
+            &narrow,
+            json!({ "name": "escalate", "scopes": ["*"] }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(body["error"]["details"][0]["path"], "scopes", "{body}");
+    assert!(body.get("token").is_none(), "{body}");
+
+    // A token that holds the owner's whole role may still ask for `*`.
+    let whole = token_with_scopes(&app.store, app.org_id, owner.id, "whole", &["*"]).await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/api-tokens",
+            &whole,
+            json!({ "name": "wildcard", "scopes": ["*"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
 #[tokio::test]
@@ -1784,6 +1925,7 @@ async fn oidc_settings_update_preserves_absent_fields() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _serial = OIDC_SETTING.lock().await;
     let path = "/api/v1/settings/oidc";
     let (status, body) = send(
         &app.router,
@@ -2447,6 +2589,7 @@ async fn settings_updates_are_validated_enveloped_and_audited() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _serial = OIDC_SETTING.lock().await;
 
     // Malformed bodies use the envelope for all three handlers.
     for path in [
@@ -2549,6 +2692,16 @@ async fn settings_updates_are_validated_enveloped_and_audited() {
         };
         assert_eq!(found, &expected, "{action}");
         assert!(rows[0].request_id.is_some());
+        if action == "settings.oidc.update" {
+            // The claims, scopes and redirect are summarised too; mappings by count. The
+            // setting is platform-wide and other tests change it, so only the fields this
+            // request set have known values.
+            for key in ["emailClaim", "scopes", "redirectUri"] {
+                assert!(after[key].is_string(), "{key}: {after}");
+            }
+            assert_eq!(after["groupRoles"], 1, "{after}");
+            assert!(after["teamGroups"].is_u64(), "{after}");
+        }
     }
 }
 
@@ -3057,6 +3210,18 @@ async fn provider_probe_requires_manage_and_refuses_metadata_addresses() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["ok"], false);
     assert_eq!(body["error"], "endpoint refused (blocked)");
+    // A probe that would send the stored credential upstream is audited, by name.
+    let (rows, _) = app
+        .store
+        .list_audit_logs(app.org_id, 10, None, Some("provider.tested"))
+        .await
+        .unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.target_id == Some(provider.id))
+        .expect("the probe is audited");
+    assert_eq!(row.metadata["name"], "Metadata probe", "{}", row.metadata);
+    assert_eq!(row.metadata["ok"], false, "{}", row.metadata);
 }
 
 #[tokio::test]
@@ -3415,6 +3580,8 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].metadata["deleted"], 1);
     assert_eq!(rows[0].metadata["failed"], 2);
+    // A permanent delete names what it removed.
+    assert_eq!(rows[0].metadata["deletedIds"], json!([archived]));
 }
 
 #[tokio::test]
@@ -3651,6 +3818,27 @@ async fn connection_test_endpoint_is_routed_and_honest_about_unsupported_connect
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["supported"], true);
     assert_eq!(body["ok"], true);
+    let tested = |id: String| {
+        let store = app.store.clone();
+        let org_id = app.org_id;
+        async move {
+            let (rows, _) = store
+                .list_audit_logs(org_id, 50, None, Some("connection.tested"))
+                .await
+                .unwrap();
+            rows.into_iter()
+                .filter(|row| row.target_id.map(|id| id.to_string()) == Some(id.clone()))
+                .collect::<Vec<_>>()
+        }
+    };
+    let audited = tested(mock_id.clone()).await;
+    assert_eq!(audited.len(), 1, "a test that ran is audited");
+    assert_eq!(
+        audited[0].metadata["name"], "mock test",
+        "{}",
+        audited[0].metadata
+    );
+    assert_eq!(audited[0].metadata["ok"], true);
     // `active` is the only status workers accept; the check time proves it ran.
     assert_eq!(status_of(mock_id.clone()).await, "active");
     let (_, list) = send(&app.router, get("/api/v1/connections")).await;
@@ -3706,7 +3894,9 @@ async fn connection_test_endpoint_is_routed_and_honest_about_unsupported_connect
     assert_eq!(body["ok"], false);
     assert!(body["message"].as_str().unwrap().contains("Telegram"));
     assert!(!body.to_string().contains("bot-secret"));
-    assert_eq!(status_of(telegram_id).await, before);
+    assert_eq!(status_of(telegram_id.clone()).await, before);
+    // Nothing was sent, so nothing is audited.
+    assert!(tested(telegram_id).await.is_empty());
 
     // Unknown connection → enveloped 404.
     let (status, body) = send(
@@ -4020,6 +4210,7 @@ async fn settings_write_has_a_ceiling_for_toggles_and_access_teams() {
     let Some(app) = licensed_test_app().await else {
         return;
     };
+    let _serial = OIDC_SETTING.lock().await;
     let fx = d2_fixture(&app).await;
     let m = fx.mallory_token.as_str();
 
@@ -4088,29 +4279,37 @@ async fn settings_write_has_a_ceiling_for_toggles_and_access_teams() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
-    // Mallory is not a lead of Team A: she cannot rename or delete it.
+    // Mallory is not in Team A: to her it does not exist, as in the team list.
     let team_path = format!("/api/v1/teams/{}", fx.team_a);
-    let (status, body) = send(
-        &app.router,
+    let rename = || {
         auth_patch(
             &team_path,
             m,
             json!({ "name": "Taken", "slug": format!("taken-{}", Uuid::now_v7()) }),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    let (status, body) = send(
-        &app.router,
+        )
+    };
+    let delete = || {
         Request::builder()
             .method("DELETE")
             .uri(&team_path)
             .header("authorization", format!("Bearer {m}"))
             .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+            .unwrap()
+    };
+    let (status, body) = send(&app.router, rename()).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let (status, body) = send(&app.router, delete()).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+
+    // As a member who is not a lead she still cannot rename or delete it.
+    app.store
+        .upsert_team_member(fx.team_a, fx.mallory.id, "member")
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, rename()).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = send(&app.router, delete()).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
 
     // As a lead she can rename her own team.
     app.store
@@ -5867,6 +6066,407 @@ async fn in_use_providers_connections_and_agents_refuse_delete() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
+/// A team names its environment mappings in JSON and a worker profile links them through
+/// a table that cascades, so a delete must refuse while either still attaches the mapping.
+#[tokio::test]
+async fn in_use_env_mappings_refuse_delete() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({ "name": format!("attached-{suffix}"),
+                    "mappings": [{ "envVar": "GREETING", "value": "hello" }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    let mapping_id: Uuid = mapping["id"].as_str().unwrap().parse().unwrap();
+    let team_name = format!("Uses mapping {suffix}");
+    let (status, team) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": team_name, "mode": "pipeline",
+                    "steps": [{ "agentId": app.agent_id }],
+                    "envMappingIds": [mapping_id] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let profile_name = format!("Mapping worker {suffix}");
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &profile_name,
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "test",
+            "all",
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!({}),
+            &json!({}),
+            false,
+            false,
+            false,
+            false,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_worker_profile_env_mappings(app.org_id, profile.id, &[mapping_id])
+        .await
+        .unwrap();
+
+    let path = format!("/api/v1/env-mappings/{mapping_id}");
+    let (status, body) = send(&app.router, delete_req(&path)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "conflict");
+    assert_eq!(
+        used_by(&body),
+        [
+            format!("agent team {team_name}"),
+            format!("worker profile {profile_name}")
+        ]
+    );
+    let attached = app
+        .store
+        .list_worker_profile_env_mappings(profile.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        attached.len(),
+        1,
+        "the refused delete keeps the profile link"
+    );
+
+    // Once both let go of it, the delete goes through.
+    let (status, _) = send(
+        &app.router,
+        delete_req(&format!("/api/v1/agent-teams/{team_id}")),
+    )
+    .await;
+    assert!(status.is_success(), "{status}");
+    app.store
+        .set_worker_profile_env_mappings(app.org_id, profile.id, &[])
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, delete_req(&path)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+/// ADR 0011: a lead of the owning access team sees its private resources. With team
+/// isolation off, `can_view` (every GET by id) let the lead see them while every list
+/// hid them. Lists and GETs now agree for a lead, a member and someone outside the team,
+/// with isolation off and on, also for what takes its visibility from such a resource:
+/// a worker profile's launches and an agent's change proposals, listed and counted. The
+/// scope is built directly: isolation is an installation setting, and flipping it would
+/// race other tests.
+#[tokio::test]
+async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
+    use orbit_api::access::AccessScope;
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let owner = operator(&app, &format!("lead-owner-{suffix}@test.local")).await;
+    let lead = operator(&app, &format!("lead-{suffix}@test.local")).await;
+    let member = operator(&app, &format!("lead-member-{suffix}@test.local")).await;
+    let outsider = operator(&app, &format!("lead-outsider-{suffix}@test.local")).await;
+    let team = app
+        .store
+        .create_access_team(app.org_id, "Leads", &format!("leads-{suffix}"), None)
+        .await
+        .unwrap();
+    for (user, role) in [(&lead, "lead"), (&member, "member")] {
+        app.store
+            .upsert_team_member(team.id, user.id, role)
+            .await
+            .unwrap();
+    }
+    let agent = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let skill = app
+        .store
+        .create_skill(
+            app.org_id,
+            &format!("lead-skill-{suffix}"),
+            "Lead skill",
+            "",
+            "# skill",
+            &json!({}),
+        )
+        .await
+        .unwrap()
+        .id;
+    let mapping = app
+        .store
+        .create_env_mapping(app.org_id, &format!("lead-map-{suffix}"), "", &json!([]))
+        .await
+        .unwrap()
+        .id;
+    let agent_team = app
+        .store
+        .create_agent_team(
+            app.org_id,
+            &format!("Lead team {suffix}"),
+            "",
+            &json!({}),
+            Some(owner.id),
+        )
+        .await
+        .unwrap()
+        .id;
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("lead-provider-{suffix}"),
+            "openai_compatible",
+            &json!({ "baseUrl": "http://localhost:9999/v1", "model": "m" }),
+            None,
+            true,
+        )
+        .await
+        .unwrap()
+        .id;
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("lead-profile-{suffix}"),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "dev",
+            "all",
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            false,
+            false,
+            &json!({}),
+        )
+        .await
+        .unwrap()
+        .id;
+    let resources = [
+        ("agents", agent),
+        ("skills", skill),
+        ("env_mappings", mapping),
+        ("agent_teams", agent_team),
+        ("providers", provider),
+        ("worker_profiles", profile),
+    ];
+    // A launch is as visible as its profile.
+    let launch = app
+        .store
+        .create_worker_launch(
+            app.org_id,
+            profile,
+            "lead-launch",
+            "local",
+            "orbit-worker:test",
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap()
+        .id;
+    for (table, id) in resources {
+        app.store
+            .set_resource_visibility(app.org_id, table, id, "private", Some(team.id))
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET owner_user_id = $2 WHERE id = $1"
+        )))
+        .bind(id)
+        .bind(owner.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    }
+    // A pending change proposal on the agent and one on the skill: the proposal list
+    // and the pending count follow the resource's visibility.
+    let proposed = json!({});
+    let mut proposals = Vec::new();
+    for (resource_type, id) in [("agent", agent), ("skill", skill)] {
+        let proposal = app
+            .store
+            .create_change_proposal(&orbit_store::changes::NewChangeProposal {
+                org_id: app.org_id,
+                resource_type,
+                resource_id: id,
+                base_version: 1,
+                proposed: &proposed,
+                reason: "",
+                kind: "edit",
+                restore_from: None,
+                author_type: "user",
+                author_user_id: Some(owner.id),
+                author_email: None,
+                author_token_id: None,
+                client: None,
+            })
+            .await
+            .unwrap();
+        proposals.push(proposal.id);
+    }
+
+    for isolation in [false, true] {
+        for (user, role) in [
+            (&lead, Some("lead")),
+            (&member, Some("member")),
+            (&outsider, None),
+        ] {
+            let scope = AccessScope {
+                user_id: user.id,
+                role: UserRole::Operator,
+                teams: role
+                    .map(|role| [(team.id, role.to_string())].into_iter().collect())
+                    .unwrap_or_default(),
+                team_isolation: isolation,
+            };
+            let access = scope.store_access();
+            let store = &app.store;
+            let org = app.org_id;
+            let listed: Vec<Uuid> = [
+                store
+                    .list_agents(org, 500, None, &Default::default(), Some(&access))
+                    .await
+                    .unwrap()
+                    .0
+                    .into_iter()
+                    .map(|row| row.agent.id)
+                    .collect::<Vec<_>>(),
+                store
+                    .list_skills(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+                store
+                    .list_env_mappings(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+                store
+                    .list_agent_teams(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+                store
+                    .list_providers(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+                store
+                    .list_worker_profiles(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+            ]
+            .concat();
+            let (launches, launch_total) = store
+                .list_visible_worker_launches(org, Some(&access), true, 500, 0)
+                .await
+                .unwrap();
+            for (table, id) in resources {
+                let (owner_user, owner_team, visibility): (Option<Uuid>, Option<Uuid>, String) =
+                    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                        "SELECT owner_user_id, owner_team_id, visibility FROM {table} WHERE id = $1"
+                    )))
+                    .bind(id)
+                    .fetch_one(store.pool())
+                    .await
+                    .unwrap();
+                let viewable = scope.can_view(owner_user, owner_team, &visibility);
+                assert_eq!(
+                    listed.contains(&id),
+                    viewable,
+                    "{table} for {role:?}, isolation {isolation}"
+                );
+                // The lead and, with isolation on, every member of the team see it.
+                let expected = role == Some("lead") || (isolation && role.is_some());
+                assert_eq!(
+                    viewable, expected,
+                    "{table} for {role:?}, isolation {isolation}"
+                );
+                let dependants = match table {
+                    "worker_profiles" => vec![(
+                        "worker launches",
+                        launches.iter().any(|row| row.id == launch),
+                        launch_total,
+                    )],
+                    _ => Vec::new(),
+                };
+                for (what, listed, total) in dependants {
+                    assert_eq!(
+                        listed, viewable,
+                        "{what} for {role:?}, isolation {isolation}"
+                    );
+                    assert_eq!(
+                        total,
+                        i64::from(viewable),
+                        "{what} counted for {role:?}, isolation {isolation}"
+                    );
+                }
+            }
+            let expected = role == Some("lead") || (isolation && role.is_some());
+            let (listed, _, _) = store
+                .list_change_proposals(org, &Default::default(), None, 500, Some(&access))
+                .await
+                .unwrap();
+            let listed: Vec<Uuid> = listed.into_iter().map(|row| row.id).collect();
+            for proposal in &proposals {
+                assert_eq!(
+                    listed.contains(proposal),
+                    expected,
+                    "proposal for {role:?}, isolation {isolation}"
+                );
+            }
+            let pending = store
+                .count_pending_change_proposals(org, Some(&access))
+                .await
+                .unwrap();
+            assert_eq!(
+                pending,
+                if expected { 2 } else { 0 },
+                "pending for {role:?}, isolation {isolation}"
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn bulk_activate_restores_archived_agents_with_a_preview() {
     let _serial = AGENT_COUNT_LOCK.lock().await;
@@ -6202,6 +6802,31 @@ async fn connection_usage_matches_the_delete_check() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    // A responsibility of Bob's acts through it. Responsibilities have no sharing of
+    // their own: with team isolation off everyone who may read agents sees them.
+    let duty_spec = json!({
+        "contract": 1,
+        "actor": { "kind": "agent", "id": shared_agent },
+        "connections": [connection_id],
+        "occurs": { "by": "cadence", "cron": "0 * * * *", "timezone": null },
+        "note": "watch it",
+    });
+    app.store
+        .create_responsibility(
+            app.org_id,
+            Some(bob.id),
+            &orbit_store::responsibilities::NewResponsibilityVersion {
+                name: "Bob duty",
+                owner_user_id: bob.id,
+                agent_id: Some(shared_agent),
+                agent_team_id: None,
+                cadence: Some(("0 * * * *", None)),
+                spec: &duty_spec,
+                digest: "digest-1",
+            },
+        )
+        .await
+        .unwrap();
 
     // The owner sees every user by name; an unused connection is left out.
     let (status, usage) = send(&app.router, get("/api/v1/connections/usage")).await;
@@ -6219,10 +6844,13 @@ async fn connection_usage_matches_the_delete_check() {
         .map(|user| user["kind"].as_str().unwrap())
         .collect();
     kinds.sort();
-    assert_eq!(kinds, vec!["agent", "agent", "environment"]);
+    assert_eq!(
+        kinds,
+        vec!["agent", "agent", "environment", "responsibility"]
+    );
     assert_eq!(row["hidden"], 0);
 
-    // The delete check refuses on the same three.
+    // The delete check refuses on the same four.
     let response = app
         .router
         .clone()
@@ -6279,8 +6907,81 @@ async fn connection_usage_matches_the_delete_check() {
         .iter()
         .find(|row| row["connectionId"] == connection_id.as_str())
         .unwrap_or_else(|| panic!("{usage}"));
-    assert_eq!(row["hidden"], 1, "{row}");
     assert!(!row.to_string().contains(&private_agent.to_string()));
+    // Bob's responsibility follows the responsibility read rule: named with team
+    // isolation off, counted with it on (the default). Tests only ever turn isolation
+    // on, so off after the request means it was off during it.
+    let isolation = app
+        .store
+        .get_platform_setting("team_isolation")
+        .await
+        .unwrap()
+        .is_none_or(|value| value["enabled"] != false);
+    let duty_named = row.to_string().contains("Bob duty");
+    if !isolation {
+        assert!(duty_named, "{row}");
+    }
+    assert_eq!(row["hidden"], if duty_named { 1 } else { 2 }, "{row}");
+
+    // A responsibility is read with `agents:read`: its owner sees it named with a role
+    // that may read connections and agents but not harnesses, whatever the isolation.
+    let role = format!("Duty reader {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["connections:read".into(), "agents:read".into()],
+        )
+        .await
+        .unwrap();
+    let carol = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "carol-usage@test.local",
+            "Carol",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, carol.id, &role)
+        .await
+        .unwrap();
+    app.store
+        .upsert_team_member(owner_team, carol.id, "member")
+        .await
+        .unwrap();
+    app.store
+        .create_responsibility(
+            app.org_id,
+            Some(carol.id),
+            &orbit_store::responsibilities::NewResponsibilityVersion {
+                name: "Carol duty",
+                owner_user_id: carol.id,
+                agent_id: Some(shared_agent),
+                agent_team_id: None,
+                cadence: Some(("0 * * * *", None)),
+                spec: &duty_spec,
+                digest: "digest-1",
+            },
+        )
+        .await
+        .unwrap();
+    let carol_token = token_for(&app.store, app.org_id, carol.id, "carol-usage").await;
+    let (status, usage) = send(
+        &app.router,
+        auth_get("/api/v1/connections/usage", &carol_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    let row = usage
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["connectionId"] == connection_id.as_str())
+        .unwrap_or_else(|| panic!("{usage}"));
+    assert!(row.to_string().contains("Carol duty"), "{row}");
 
     // A failed test keeps its reason; a passing one clears it.
     let connection_uuid: Uuid = connection_id.parse().unwrap();
@@ -6403,6 +7104,58 @@ async fn harness_managed_provider_resolves_to_the_harness_provider_id() {
             "{named}"
         );
     }
+}
+
+/// A disabled provider hands out no credential, whichever model management names it: a
+/// harness-managed agent that names an API provider used to get its key while the same
+/// provider was refused under platform management.
+#[tokio::test]
+async fn a_disabled_provider_hands_no_credential_to_a_harness_managed_run() {
+    let Some(f) = provider_fixture().await else {
+        return;
+    };
+    sqlx::query("UPDATE providers SET enabled = false WHERE org_id = $1 AND name = $2")
+        .bind(f.app.org_id)
+        .bind(&f.provider_name)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    let token = f
+        .app
+        .store
+        .create_worker_token(
+            f.app.org_id,
+            None,
+            "disabled",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let definition: orbit_domain::AgentDefinition =
+        serde_json::from_value(provider_definition("harness", &f.provider_name)).unwrap();
+    let (agent, _) = f
+        .app
+        .store
+        .create_agent(f.app.org_id, Some(f.owner.id), &definition)
+        .await
+        .unwrap();
+    let execution = queued_execution(&f, agent.id, Some(f.owner.id), json!({}), token.id).await;
+    let (status, body) = send(
+        &f.app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{execution}/context"),
+            &issued.token,
+            None,
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    assert!(body.to_string().contains("is disabled"), "{body}");
+    assert!(!body.to_string().contains("sk-victim-secret"), "{body}");
 }
 
 /// Matching a harness-managed provider by its harness id must not let someone else's private
@@ -7056,6 +7809,1337 @@ async fn agent_with_autonomy(app: &TestApp, name: &str, autonomy: Value) -> Uuid
     id
 }
 
+/// A rotated credential is written under a new reference and swapped in only when the
+/// update succeeds. A refused update (here a name conflict) keeps the old key working
+/// and leaves no orphaned secret behind.
+#[tokio::test]
+async fn a_refused_update_neither_rotates_nor_leaks_a_credential() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let pool = raw_pool().await;
+    let secrets = |pool: sqlx::PgPool, org_id: Uuid| async move {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM secrets WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let mut ids = Vec::new();
+    for name in ["first", "second"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/providers",
+                json!({
+                    "name": format!("{name}-{suffix}"),
+                    "kind": "openai_compatible",
+                    "config": { "baseUrl": "http://localhost:9999/v1", "model": "qwen" },
+                    "credential": format!("sk-{name}-original"),
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        ids.push(Uuid::parse_str(body["id"].as_str().unwrap()).unwrap());
+    }
+    let before = app.store.get_provider(app.org_id, ids[0]).await.unwrap();
+    let old_ref = before.secret_ref.clone().unwrap();
+    let count = secrets(pool.clone(), app.org_id).await;
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/providers/{}", ids[0]),
+            json!({ "name": format!("second-{suffix}"), "credential": "sk-first-rotated" }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    let value = app
+        .store
+        .get_secret_value_for_org(app.org_id, &old_ref)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(value.expose(), "sk-first-original");
+    assert_eq!(secrets(pool.clone(), app.org_id).await, count);
+
+    // A successful rotation swaps the reference and removes the old secret.
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/providers/{}", ids[0]),
+            json!({ "credential": "sk-first-rotated" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = app.store.get_provider(app.org_id, ids[0]).await.unwrap();
+    let new_ref = after.secret_ref.unwrap();
+    assert_eq!(
+        app.store
+            .get_secret_value_for_org(app.org_id, &new_ref)
+            .await
+            .unwrap()
+            .unwrap()
+            .expose(),
+        "sk-first-rotated"
+    );
+    if new_ref != old_ref {
+        assert!(app
+            .store
+            .get_secret_value_for_org(app.org_id, &old_ref)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    assert_eq!(secrets(pool.clone(), app.org_id).await, count);
+
+    // The same for a connection.
+    let mut connections = Vec::new();
+    for name in ["first", "second"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/connections",
+                json!({
+                    "connectorSlug": "telegram",
+                    "name": format!("bot-{name}-{suffix}"),
+                    "credential": format!("123456:{name}"),
+                    "scopes": ["messages.list"],
+                }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        connections.push(body["id"].as_str().unwrap().to_string());
+    }
+    let count = secrets(pool.clone(), app.org_id).await;
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/connections/{}", connections[0]),
+            json!({ "name": format!("bot-second-{suffix}"), "credential": "123456:rotated" }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    assert_eq!(secrets(pool.clone(), app.org_id).await, count);
+}
+
+/// The Exchange `ewsUrl` and the S3 `endpoint` are endpoints the credential is sent to,
+/// like `baseUrl`: they are checked against the outbound policy when saved, and a stored
+/// credential does not follow an edited one (#321).
+#[tokio::test]
+async fn exchange_and_s3_endpoints_follow_the_connection_url_rules() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    app.state.outbound = orbit_security::OutboundPolicy::new(true, "192.0.2.0/24").allowlist_only();
+    app.router = build_router(app.state.clone());
+    let paths = |body: &Value| -> Vec<String> {
+        body["error"]["details"]
+            .as_array()
+            .map(|details| {
+                details
+                    .iter()
+                    .map(|d| d["path"].as_str().unwrap_or_default().to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let connection = |slug: &str, config: Value| {
+        json!({
+            "connectorSlug": slug,
+            "name": format!("{slug}-{}", Uuid::now_v7()),
+            "config": config,
+            "credential": "service-account:secret",
+        })
+    };
+
+    // Off the list: refused on save.
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            connection(
+                "exchange",
+                json!({ "ewsUrl": "https://198.51.100.7/EWS/Exchange.asmx", "mailbox": "ops@example.test" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["ewsUrl"], "{body}");
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            connection(
+                "s3",
+                json!({ "provider": "rustfs", "endpoint": "https://198.51.100.8:9000" }),
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["endpoint"], "{body}");
+
+    // On the list: saved. Moving the endpoint without the credential is refused.
+    for (slug, config, field, moved) in [
+        (
+            "exchange",
+            json!({ "ewsUrl": "https://192.0.2.20/EWS/Exchange.asmx", "mailbox": "ops@example.test" }),
+            "ewsUrl",
+            "https://192.0.2.21/EWS/Exchange.asmx",
+        ),
+        (
+            "s3",
+            json!({ "provider": "rustfs", "endpoint": "https://192.0.2.30:9000" }),
+            "endpoint",
+            "https://192.0.2.31:9000",
+        ),
+    ] {
+        let (status, created) = send(
+            &app.router,
+            post("/api/v1/connections", connection(slug, config.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let path = format!("/api/v1/connections/{}", created["id"].as_str().unwrap());
+        let mut edited = config.clone();
+        edited[field] = json!(moved);
+        let (status, body) = send(
+            &app.router,
+            patch_json(&path, json!({ "config": edited.clone() })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{slug}: {body}");
+        assert_eq!(paths(&body), ["credential"], "{slug}: {body}");
+        assert!(body.to_string().contains(field), "{slug}: {body}");
+        let (status, body) = send(
+            &app.router,
+            patch_json(
+                &path,
+                json!({ "config": edited, "credential": "service-account:rotated" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{slug}: {body}");
+    }
+}
+
+/// A skill PATCH applies the name rule of create: a blank name or one longer than the
+/// limit is refused, not stored.
+#[tokio::test]
+async fn skill_updates_apply_the_name_rule_of_create() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let slug = format!("named-{}", Uuid::now_v7().simple());
+    let (status, skill) = send(
+        &app.router,
+        post(
+            "/api/v1/skills",
+            json!({ "name": "Named skill", "slug": slug, "content": "named", "files": {} }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{skill}");
+    let path = format!("/api/v1/skills/{}", skill["id"].as_str().unwrap());
+    for name in [
+        String::new(),
+        "   ".to_string(),
+        "x".repeat(orbit_domain::MAX_NAME_CHARS + 1),
+    ] {
+        let (status, body) = send(&app.router, patch_json(&path, json!({ "name": name }))).await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        );
+        assert_eq!(body["error"]["details"][0]["path"], "name", "{body}");
+    }
+    let (status, stored) = send(&app.router, get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["name"], "Named skill");
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, json!({ "name": "  Renamed skill  " })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Renamed skill");
+}
+
+/// Rotating a connection's or provider's credential writes a new secret and removes the
+/// old one. Environment mappings and worker profile mappings that alias the old secret
+/// follow it to the new one instead of failing with "its secret no longer exists".
+#[tokio::test]
+async fn rotating_a_credential_keeps_the_mappings_that_alias_it() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let (status, connection) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            json!({
+                "connectorSlug": "telegram",
+                "name": format!("aliased-bot-{suffix}"),
+                "credential": "123456:first",
+                "scopes": ["messages.list"],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{connection}");
+    let connection_id = Uuid::parse_str(connection["id"].as_str().unwrap()).unwrap();
+    let (status, provider) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            json!({
+                "name": format!("aliased-gateway-{suffix}"),
+                "kind": "openai_compatible",
+                "config": { "baseUrl": "http://localhost:9999/v1", "model": "qwen" },
+                "credential": "sk-first",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{provider}");
+    let provider_id = Uuid::parse_str(provider["id"].as_str().unwrap()).unwrap();
+    let old_connection_ref = app
+        .store
+        .get_connection(app.org_id, connection_id)
+        .await
+        .unwrap()
+        .credential_ref
+        .unwrap();
+    let old_provider_ref = app
+        .store
+        .get_provider(app.org_id, provider_id)
+        .await
+        .unwrap()
+        .secret_ref
+        .unwrap();
+
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({
+                "name": format!("aliases-{suffix}"),
+                "mappings": [
+                    { "envVar": "BOT_TOKEN", "secretRef": old_connection_ref },
+                    { "envVar": "API_KEY", "secretKey": old_provider_ref },
+                ],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    let mapping_id = Uuid::parse_str(mapping["id"].as_str().unwrap()).unwrap();
+    let (status, profile) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({
+                "name": format!("aliasing-worker-{suffix}"),
+                "harnessKind": "mock",
+                "envMappings": [{ "envVar": "BOT_TOKEN", "secretRef": old_connection_ref }],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{profile}");
+    let profile_id = Uuid::parse_str(profile["id"].as_str().unwrap()).unwrap();
+
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/connections/{connection_id}"),
+            json!({ "credential": "123456:rotated" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/providers/{provider_id}"),
+            json!({ "credential": "sk-rotated" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let new_connection_ref = app
+        .store
+        .get_connection(app.org_id, connection_id)
+        .await
+        .unwrap()
+        .credential_ref
+        .unwrap();
+    let new_provider_ref = app
+        .store
+        .get_provider(app.org_id, provider_id)
+        .await
+        .unwrap()
+        .secret_ref
+        .unwrap();
+    assert_ne!(new_connection_ref, old_connection_ref);
+    assert_ne!(new_provider_ref, old_provider_ref);
+    let value = |reference: String| {
+        let store = app.store.clone();
+        let org_id = app.org_id;
+        async move {
+            store
+                .get_secret_value_for_org(org_id, &reference)
+                .await
+                .unwrap()
+                .map(|value| value.expose().to_string())
+        }
+    };
+    let mapping = app
+        .store
+        .get_env_mapping(app.org_id, mapping_id)
+        .await
+        .unwrap();
+    assert_eq!(mapping.mappings[0]["secretRef"], new_connection_ref);
+    assert_eq!(mapping.mappings[0]["envVar"], "BOT_TOKEN");
+    assert_eq!(mapping.mappings[1]["secretKey"], new_provider_ref);
+    let profile = app
+        .store
+        .get_worker_profile(app.org_id, profile_id)
+        .await
+        .unwrap();
+    assert_eq!(profile.env_mappings[0]["secretRef"], new_connection_ref);
+    assert_eq!(
+        value(new_connection_ref).await.as_deref(),
+        Some("123456:rotated")
+    );
+    assert_eq!(value(new_provider_ref).await.as_deref(), Some("sk-rotated"));
+    assert_eq!(value(old_connection_ref).await, None);
+    assert_eq!(value(old_provider_ref).await, None);
+}
+
+/// Two rotations of one credential that overlap leave the aliasing mappings on the
+/// secret the provider holds. The first rotation's retirement is held back (a test
+/// transaction locks the mapping) while a second rotation replaces and retires the
+/// first one's secret: the first must then repoint to the provider's current secret,
+/// not to its own, which is gone.
+#[tokio::test]
+async fn overlapping_rotations_leave_mappings_on_the_current_secret() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let (status, provider) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            json!({
+                "name": format!("racing-rotation-{suffix}"),
+                "kind": "openai_compatible",
+                "config": { "baseUrl": "http://localhost:9999/v1", "model": "qwen" },
+                "credential": "sk-first",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{provider}");
+    let provider_id = Uuid::parse_str(provider["id"].as_str().unwrap()).unwrap();
+    let current_ref = || {
+        let store = app.store.clone();
+        let org_id = app.org_id;
+        async move {
+            store
+                .get_provider(org_id, provider_id)
+                .await
+                .unwrap()
+                .secret_ref
+                .unwrap()
+        }
+    };
+    let first_ref = current_ref().await;
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({
+                "name": format!("racing-alias-{suffix}"),
+                "mappings": [{ "envVar": "API_KEY", "secretRef": first_ref }],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    let mapping_id = Uuid::parse_str(mapping["id"].as_str().unwrap()).unwrap();
+
+    let mut lock = app.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM env_mappings WHERE id = $1 FOR UPDATE")
+        .bind(mapping_id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let rotate = |credential: &'static str| {
+        let router = app.router.clone();
+        tokio::spawn(async move {
+            send(
+                &router,
+                patch_json(
+                    &format!("/api/v1/providers/{provider_id}"),
+                    json!({ "credential": credential }),
+                ),
+            )
+            .await
+        })
+    };
+    let first = rotate("sk-second");
+    // The first rotation has stored its secret; its retirement waits for the lock.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while current_ref().await == first_ref {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "first rotation stalled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let second = rotate("sk-third");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    lock.rollback().await.unwrap();
+    for rotation in [first, second] {
+        let (status, body) = rotation.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let held = current_ref().await;
+    let mapping = app
+        .store
+        .get_env_mapping(app.org_id, mapping_id)
+        .await
+        .unwrap();
+    assert_eq!(mapping.mappings[0]["secretRef"], held, "{mapping:?}");
+    let value = app
+        .store
+        .get_secret_value_for_org(app.org_id, &held)
+        .await
+        .unwrap()
+        .map(|value| value.expose().to_string());
+    assert_eq!(value.as_deref(), Some("sk-third"));
+    assert!(app
+        .store
+        .get_secret_value_for_org(app.org_id, &first_ref)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+/// Two rotations of one connection's credential that both start from the same stored
+/// credential take turns: each retires the secret it replaced, so the aliasing mapping
+/// ends on the connection's credential and no superseded secret is left behind. The
+/// connection row is held by a test transaction until both rotations are under way.
+#[tokio::test]
+async fn rotations_from_the_same_credential_retire_every_replaced_secret() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let name = format!("racing-bot-{}", Uuid::now_v7().simple());
+    let (status, connection) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            json!({
+                "connectorSlug": "telegram",
+                "name": name,
+                "credential": "123456:first",
+                "scopes": ["messages.list"],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{connection}");
+    let connection_id = Uuid::parse_str(connection["id"].as_str().unwrap()).unwrap();
+    let first_ref = app
+        .store
+        .get_connection(app.org_id, connection_id)
+        .await
+        .unwrap()
+        .credential_ref
+        .unwrap();
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({
+                "name": format!("racing-bot-alias-{}", Uuid::now_v7().simple()),
+                "mappings": [{ "envVar": "BOT_TOKEN", "secretRef": first_ref }],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    let mapping_id = Uuid::parse_str(mapping["id"].as_str().unwrap()).unwrap();
+    let secrets = || {
+        let pool = app.store.pool().clone();
+        let description = format!("connection:{name}");
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT reference FROM secrets WHERE description = $1")
+                .bind(description)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
+
+    let mut hold = app.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM connections WHERE id = $1 FOR UPDATE")
+        .bind(connection_id)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let rotate = |credential: &'static str| {
+        let router = app.router.clone();
+        tokio::spawn(async move {
+            send(
+                &router,
+                patch_json(
+                    &format!("/api/v1/connections/{connection_id}"),
+                    json!({ "credential": credential }),
+                ),
+            )
+            .await
+        })
+    };
+    let rotations = [rotate("123456:second"), rotate("123456:third")];
+    // Both requests are under way once at least one new secret is stored.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while secrets().await.len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "rotations stalled");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    hold.rollback().await.unwrap();
+    for rotation in rotations {
+        let (status, body) = rotation.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let held = app
+        .store
+        .get_connection(app.org_id, connection_id)
+        .await
+        .unwrap()
+        .credential_ref
+        .unwrap();
+    let mapping = app
+        .store
+        .get_env_mapping(app.org_id, mapping_id)
+        .await
+        .unwrap();
+    assert_eq!(mapping.mappings[0]["secretRef"], held, "{mapping:?}");
+    assert_eq!(secrets().await, vec![held]);
+}
+
+/// A probe stores the models it found only on the provider it probed: an edit that lands
+/// while the probe runs keeps its base URL and model, and the old endpoint's catalog is
+/// not written over it.
+#[tokio::test]
+async fn a_probe_does_not_revert_an_edit_made_while_it_ran() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("racing-probe-{}", Uuid::now_v7()),
+            "openai_compatible",
+            &json!({ "baseUrl": format!("http://{address}/v1"), "model": "m1" }),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let edited = json!({ "baseUrl": "http://192.0.2.10/v1", "model": "m9" });
+    let (store, org_id, provider_id, during) =
+        (app.store.clone(), app.org_id, provider.id, edited.clone());
+    let models = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(move || {
+            let (store, during) = (store.clone(), during.clone());
+            async move {
+                // Someone saves a new endpoint while ORBIT waits for this answer.
+                store
+                    .update_provider(org_id, provider_id, None, Some(&during), None, None)
+                    .await
+                    .unwrap();
+                axum::Json(json!({ "data": [{ "id": "m1" }, { "id": "m2" }] }))
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, models).await.unwrap() });
+
+    let path = format!("/api/v1/providers/{}", provider.id);
+    let (status, body) = send(&app.router, post(&format!("{path}/test"), json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["ok"], true, "{body}");
+    let (status, after) = send(&app.router, get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after["config"]["baseUrl"], edited["baseUrl"], "{after}");
+    assert_eq!(after["config"]["model"], "m9", "{after}");
+    assert!(after["config"]["settings"]["models"].is_null(), "{after}");
+}
+
+/// Launching a worker from a profile starts a process with the profile's credentials, so
+/// the direct launch needs manage rights on the profile, like stopping or archiving its
+/// launches: seeing the profile is not enough.
+#[tokio::test]
+async fn launching_a_worker_profile_needs_manage_on_it() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let writer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("launcher-{}@example.test", Uuid::now_v7()),
+            "Writer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Launcher {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &[
+                "settings:read".to_string(),
+                "settings:write".to_string(),
+                "harnesses:read".to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, writer.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, writer.id, "launcher").await;
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("alice's worker {}", Uuid::now_v7()),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "0.1.0",
+            "all",
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            true,
+            true,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    make_private(
+        &app.store,
+        app.org_id,
+        "worker_profiles",
+        profile.id,
+        alice.id,
+    )
+    .await;
+    let path = format!("/api/v1/worker-profiles/{}/launch", profile.id);
+    let (status, body) = send(&app.router, auth_post(&path, &token, json!({}))).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    share_org(&app, "worker_profiles", profile.id).await;
+    let (status, body) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/worker-profiles/{}", profile.id), &token),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the writer sees the profile: {body}"
+    );
+    let (status, body) = send(&app.router, auth_post(&path, &token, json!({}))).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert!(app
+        .store
+        .find_live_launch_for_profile(app.org_id, profile.id)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+/// A provider whose credential reference points at a secret that is gone is not probed
+/// without it: the test is refused and the endpoint is never called.
+#[tokio::test]
+async fn a_provider_with_a_missing_credential_is_not_probed() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let counted = hits.clone();
+    let models = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(move || {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { axum::Json(json!({ "data": [{ "id": "m1" }] })) }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, models).await.unwrap() });
+    let reference = orbit_security::new_secret_ref("provider");
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new("provider-key"),
+            "test provider",
+        )
+        .await
+        .unwrap();
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("missing-key-{}", Uuid::now_v7()),
+            "openai_compatible",
+            &json!({ "baseUrl": format!("http://{address}/v1") }),
+            Some(&reference),
+            true,
+        )
+        .await
+        .unwrap();
+    app.store.delete_secret(&reference).await.unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/providers/{}/test", provider.id),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+/// A patch to a worker profile the caller cannot see is not found, even when the patch
+/// itself is invalid: validation does not run before the access check.
+#[tokio::test]
+async fn an_invalid_patch_to_a_hidden_worker_profile_is_not_found() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let writer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("profile-writer-{}@example.test", Uuid::now_v7()),
+            "Writer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Profile writer {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["settings:read".to_string(), "settings:write".to_string()],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, writer.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, writer.id, "profile-writer").await;
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("hidden worker {}", Uuid::now_v7()),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "0.1.0",
+            "all",
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            true,
+            true,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    make_private(
+        &app.store,
+        app.org_id,
+        "worker_profiles",
+        profile.id,
+        alice.id,
+    )
+    .await;
+    let path = format!("/api/v1/worker-profiles/{}", profile.id);
+    for patch in [
+        json!({ "agentScope": 7 }),
+        json!({ "nativeToolPermissions": { "bash": "sometimes" } }),
+    ] {
+        let (status, body) = send(&app.router, auth_patch(&path, &token, patch)).await;
+        assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    }
+}
+
+/// Renaming a worker profile or an access team onto a name already taken is a conflict
+/// (409), as creating one is, not a 500 storage error.
+#[tokio::test]
+async fn renames_onto_a_taken_name_are_conflicts() {
+    let Some(app) = licensed_test_app().await else {
+        return;
+    };
+    let suffix = Uuid::now_v7();
+    let mut profiles = Vec::new();
+    for name in ["first", "second"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/worker-profiles",
+                profile_body(&format!("{name}-{suffix}"), json!({})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        profiles.push(body["id"].as_str().unwrap().to_string());
+    }
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/worker-profiles/{}", profiles[1]),
+            json!({ "name": format!("first-{suffix}") }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+
+    let mut teams = Vec::new();
+    for name in ["red", "blue"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/teams",
+                json!({ "name": format!("{name} {suffix}"), "slug": format!("{name}-{suffix}") }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        teams.push(body["id"].as_str().unwrap().to_string());
+    }
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/teams/{}", teams[1]),
+            json!({ "slug": format!("red-{suffix}") }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+}
+
+/// The worker list follows worker token visibility: a worker of a profile the caller
+/// cannot see is listed for its harnesses and liveness only, without its host, token,
+/// profile or credential findings.
+#[tokio::test]
+async fn workers_of_hidden_profiles_are_listed_without_their_details() {
+    let Some(app) = licensed_test_app().await else {
+        return;
+    };
+    let fx = d2_fixture(&app).await;
+    let issued = orbit_security::issue_worker_token();
+    app.store
+        .create_worker_token(
+            app.org_id,
+            Some(fx.profile_id),
+            "team-a-host",
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let worker_id = format!("hidden-worker-{}", Uuid::now_v7());
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            "/api/v1/worker/heartbeat",
+            &issued.token,
+            Some(json!({
+                "workerId": worker_id,
+                "harnesses": ["mock"],
+                "target": "local",
+                "hostname": "build-host.example.test",
+                "isolation": [{ "kind": "environment", "codeHosts": ["github"], "location": "GITHUB_TOKEN" }],
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let find = |body: &Value| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|worker| worker["workerId"] == worker_id)
+            .cloned()
+            .expect("listed")
+    };
+    let (status, body) = send(&app.router, get("/api/v1/workers")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let full = find(&body);
+    assert_eq!(full["hostname"], "build-host.example.test", "{full}");
+    assert_eq!(full["tokenName"], "team-a-host", "{full}");
+    assert_eq!(full["isolation"][0]["location"], "GITHUB_TOKEN", "{full}");
+    let (status, body) = send(&app.router, auth_get("/api/v1/workers", &fx.mallory_token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let redacted = find(&body);
+    assert_eq!(redacted["live"], true, "{redacted}");
+    assert_eq!(redacted["harnesses"], json!(["mock"]), "{redacted}");
+    for key in ["hostname", "tokenId", "tokenName", "profileId"] {
+        assert!(redacted[key].is_null(), "{key}: {redacted}");
+    }
+    assert_eq!(redacted["isolation"], json!([]), "{redacted}");
+}
+
+/// A verdict is a decision on the team's work, so it needs use access to the team, not
+/// only sight of it: a viewer of the owning access team cannot record one, even with
+/// approvals:decide.
+#[tokio::test]
+async fn a_task_verdict_needs_use_access_to_the_team() {
+    let Some(app) = licensed_test_app().await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let owners = app
+        .store
+        .create_access_team(
+            app.org_id,
+            "Verdict owners",
+            &format!("verdict-{}", Uuid::now_v7()),
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    app.store
+        .set_resource_visibility(app.org_id, "agent_teams", team, "team", Some(owners))
+        .await
+        .unwrap();
+    let item = app
+        .store
+        .try_enqueue_team_item(
+            app.org_id,
+            team,
+            "acme/app#9",
+            Some("acme/app"),
+            &json!({}),
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let watcher = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("verdict-watcher-{}@test.local", Uuid::now_v7()),
+            "Watcher",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Decider-{}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &[
+                "agents:read".into(),
+                "executions:read".into(),
+                "harnesses:read".into(),
+                "approvals:decide".into(),
+            ],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, watcher.id, &role)
+        .await
+        .unwrap();
+    app.store
+        .upsert_team_member(owners, watcher.id, "viewer")
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, watcher.id, "verdict-watcher").await;
+    let verdict = format!("/api/v1/agent-teams/{team}/queue/{}/verdict", item.id);
+    let (status, body) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/agent-teams/{team}"), &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the watcher sees the team: {body}");
+    let (status, body) = send(
+        &app.router,
+        auth_post(&verdict, &token, json!({ "verdict": "accepted" })),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let recorded: Option<String> =
+        sqlx::query_scalar("SELECT verdict FROM task_verdicts WHERE queue_item_id = $1")
+            .bind(item.id)
+            .fetch_optional(app.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(recorded, None);
+}
+
+/// A delete names what it removed in its audit record, as the create and update do.
+#[tokio::test]
+async fn deletes_name_what_they_removed_in_the_audit() {
+    let Some(app) = licensed_test_app().await else {
+        return;
+    };
+    let suffix = Uuid::now_v7();
+    let created = |path: &'static str, body: Value| {
+        let router = app.router.clone();
+        async move {
+            let (status, body) = send(&router, post(path, body)).await;
+            assert_eq!(status, StatusCode::CREATED, "{path}: {body}");
+            body["id"].as_str().unwrap().to_string()
+        }
+    };
+    let skill = created(
+        "/api/v1/skills",
+        json!({ "name": format!("Gone skill {suffix}"), "slug": format!("gone-{suffix}"), "content": "# Skill" }),
+    )
+    .await;
+    let policy = created(
+        "/api/v1/tool-policies",
+        json!({ "name": format!("Gone rule {suffix}"), "action": "deny", "matcher": { "tool": "bash" } }),
+    )
+    .await;
+    let profile = created(
+        "/api/v1/worker-profiles",
+        profile_body(&format!("Gone profile {suffix}"), json!({})),
+    )
+    .await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/worker-profiles/{profile}/disable"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let team = created(
+        "/api/v1/teams",
+        json!({ "name": format!("Gone team {suffix}"), "slug": format!("gone-team-{suffix}") }),
+    )
+    .await;
+    for (path, action, name) in [
+        (
+            format!("/api/v1/skills/{skill}"),
+            "skill.deleted",
+            format!("Gone skill {suffix}"),
+        ),
+        (
+            format!("/api/v1/tool-policies/{policy}"),
+            "tool_policy.deleted",
+            format!("Gone rule {suffix}"),
+        ),
+        (
+            format!("/api/v1/worker-profiles/{profile}"),
+            "worker_profile.deleted",
+            format!("Gone profile {suffix}"),
+        ),
+        (
+            format!("/api/v1/teams/{team}"),
+            "access_team.deleted",
+            format!("Gone team {suffix}"),
+        ),
+    ] {
+        let request = Request::builder()
+            .method("DELETE")
+            .uri(&path)
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = send(&app.router, request).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{path}: {body}");
+        let (rows, _) = app
+            .store
+            .list_audit_logs(app.org_id, 50, None, Some(action))
+            .await
+            .unwrap();
+        assert!(
+            rows.iter().any(|row| row.metadata["name"] == name.as_str()),
+            "{action} names {name}"
+        );
+    }
+}
+
+/// The OIDC settings are one row for the whole platform: tests that write them or read
+/// what nothing stored looks like take turns.
+static OIDC_SETTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// With OIDC configured in the environment and no settings stored, the settings page
+/// shows the environment's values, and a first save of some fields keeps them: it used
+/// to merge onto built-in defaults, storing `autoProvision: true` over
+/// `ORBIT_OIDC_AUTO_PROVISION=false` without counting as a trust change. A delegated
+/// settings writer may make that first save while the environment maps a group to a
+/// role above theirs, and still may not turn auto-provisioning on.
+#[tokio::test]
+async fn oidc_settings_start_from_the_environment() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let _serial = OIDC_SETTING.lock().await;
+    let mut auth = (*app.state.auth).clone();
+    auth.oidc = Some(orbit_security::OidcConfig {
+        issuer: "https://idp.example.test".into(),
+        audience: "orbit-api".into(),
+        jwks_url: "https://idp.example.test/jwks".into(),
+        client_id: "orbit-web".into(),
+        client_secret: Some("not-a-real-secret".into()),
+        redirect_uri: "https://orbit.example.test/auth/callback".into(),
+        scopes: vec!["openid".into(), "email".into()],
+        auto_provision: false,
+        default_role: UserRole::Viewer,
+        role_claim: "groups".into(),
+        email_claim: "email".into(),
+        group_roles: vec![("idp-admins".into(), UserRole::Admin)],
+        team_groups: Vec::new(),
+        auto_create_teams: false,
+        require_mapped_group: false,
+        sync_roles: false,
+        require_verified_email: true,
+        clock_skew_seconds: 60,
+    });
+    app.state.auth = std::sync::Arc::new(auth);
+    app.router = orbit_api::build_router(app.state.clone());
+    let clear = || async {
+        sqlx::query("DELETE FROM platform_settings WHERE key = 'oidc'")
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+    };
+    clear().await;
+    let path = "/api/v1/settings/oidc";
+
+    let (status, body) = send(&app.router, get(path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["issuer"], "https://idp.example.test", "{body}");
+    assert_eq!(body["autoProvision"], false, "{body}");
+    assert_eq!(body["scopes"], "openid email", "{body}");
+    assert_eq!(
+        body["groupRoles"],
+        json!({ "idp-admins": "admin" }),
+        "{body}"
+    );
+    assert!(!body.to_string().contains("not-a-real-secret"), "{body}");
+
+    let writer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("oidc-writer-{}@example.test", Uuid::now_v7()),
+            "Writer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("OIDC writer {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["settings:read".to_string(), "settings:write".to_string()],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, writer.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, writer.id, "oidc-writer").await;
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "PUT",
+            path,
+            &token,
+            json!({ "settings": { "autoProvision": true } }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert!(body.to_string().contains("autoProvision"), "{body}");
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "PUT",
+            path,
+            &token,
+            json!({ "settings": { "scopes": "openid email profile" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["autoProvision"], false, "{body}");
+    assert_eq!(body["issuer"], "https://idp.example.test", "{body}");
+    let stored = app
+        .store
+        .get_platform_setting("oidc")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored["autoProvision"], false, "{stored}");
+    assert_eq!(stored["scopes"], "openid email profile", "{stored}");
+    clear().await;
+}
+
 /// A user with a custom role that can create teams (settings:write) and read agents, but
 /// manages no agent.
 async fn team_author_without_manage(app: &TestApp) -> String {
@@ -7223,4 +9307,153 @@ fn used_by(body: &Value) -> Vec<String> {
         .filter(|detail| detail["path"] == "usedBy")
         .filter_map(|detail| detail["message"].as_str().map(str::to_owned))
         .collect()
+}
+
+/// A trigger lists only to a caller who can see what it runs. A spec-managed schedule
+/// carries no access of its own, so a private agent's schedule, with its task, was
+/// listed to every member of the organization; a team trigger created through the
+/// API likewise kept the organization's visibility after its team went private.
+#[tokio::test]
+async fn triggers_of_a_private_agent_or_team_are_hidden_from_other_users() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@test.local", Uuid::now_v7())).await;
+    let bob = operator(&app, &format!("bob-{}@test.local", Uuid::now_v7())).await;
+    let mut spec = definition();
+    spec["spec"]["triggers"] = json!([
+        { "type": "schedule", "cron": "0 * * * *", "task": "Alice's private schedule task" }
+    ]);
+    let spec: orbit_domain::AgentDefinition = serde_json::from_value(spec).unwrap();
+    let (agent, _) = app
+        .store
+        .create_agent(app.org_id, Some(alice.id), &spec)
+        .await
+        .unwrap();
+    let managed = app
+        .store
+        .list_triggers(app.org_id, Some(agent.id), None)
+        .await
+        .unwrap();
+    assert_eq!(managed.len(), 1);
+    let schedule = managed[0].id;
+    let webhook = app
+        .store
+        .create_trigger(app.org_id, agent.id, "webhook", None, json!({}), true)
+        .await
+        .unwrap()
+        .id;
+    app.store
+        .assign_resource_owner(app.org_id, "triggers", webhook, alice.id)
+        .await
+        .unwrap();
+    let team = make_team(&app, vec![agent.id], json!({})).await;
+    let team_schedule = app
+        .store
+        .create_team_trigger(
+            app.org_id,
+            team,
+            "schedule",
+            json!({ "cron": "0 * * * *", "task": "Alice's team task" }),
+            true,
+        )
+        .await
+        .unwrap()
+        .id;
+    app.store
+        .assign_resource_owner(app.org_id, "triggers", team_schedule, alice.id)
+        .await
+        .unwrap();
+    let alice_token = token_for(&app.store, app.org_id, alice.id, "alice").await;
+    let bob_token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let listed = |token: String, query: String| {
+        let router = app.router.clone();
+        async move {
+            let (status, body) = send(
+                &router,
+                auth_get(&format!("/api/v1/triggers{query}"), &token),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{query}: {body}");
+            body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+                .collect::<Vec<_>>()
+        }
+    };
+    let views = [
+        (String::new(), vec![schedule, webhook, team_schedule]),
+        (format!("?agentId={}", agent.id), vec![schedule, webhook]),
+        (format!("?teamId={team}"), vec![team_schedule]),
+    ];
+    // Shared with the organization, everybody sees them.
+    for (query, triggers) in &views {
+        let seen = listed(bob_token.clone(), query.clone()).await;
+        assert!(
+            triggers.iter().all(|id| seen.contains(id)),
+            "{query}: {seen:?}"
+        );
+    }
+
+    make_private(&app.store, app.org_id, "agents", agent.id, alice.id).await;
+    make_private(&app.store, app.org_id, "agent_teams", team, alice.id).await;
+    for (query, triggers) in &views {
+        let seen = listed(bob_token.clone(), query.clone()).await;
+        assert!(
+            triggers.iter().all(|id| !seen.contains(id)),
+            "{query}: another user's private triggers are listed: {seen:?}"
+        );
+        let seen = listed(alice_token.clone(), query.clone()).await;
+        assert!(
+            triggers.iter().all(|id| seen.contains(id)),
+            "{query}: the owner no longer sees her triggers: {seen:?}"
+        );
+    }
+}
+
+/// A provider saved with a gateway key header before such names were refused can still
+/// be saved with its config: an update may carry the stored header unchanged. A changed
+/// value or a new credential header is refused.
+#[tokio::test]
+async fn a_provider_update_keeps_a_stored_credential_header() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let config = |headers: Value| json!({ "baseUrl": "http://127.0.0.1:9/v1", "model": "m", "headers": headers });
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("gateway-{}", Uuid::now_v7().simple()),
+            "openai_compatible",
+            &config(json!({ "Ocp-Apim-Subscription-Key": "0123abcd" })),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let path = format!("/api/v1/providers/{}", provider.id);
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &path,
+            json!({ "config": config(json!({ "Ocp-Apim-Subscription-Key": "0123abcd", "X-Tenant": "a" })) }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for headers in [
+        json!({ "Ocp-Apim-Subscription-Key": "changed" }),
+        json!({ "Ocp-Apim-Subscription-Key": "0123abcd", "X-Functions-Key": "0123abcd" }),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            patch_json(&path, json!({ "config": config(headers) })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.to_string().contains("Authorization: Bearer"), "{body}");
+    }
 }

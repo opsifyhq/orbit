@@ -92,6 +92,16 @@ connection that tests successfully behaves the same during an execution.
 `configmaps.list`, `configmaps.get`, `roles.list`, `roles.get`, `rolebindings.list`,
 `rolebindings.get`, `secrets.list`, `secrets.get`, `events.list`.
 
+Four more reads summarize a namespace instead of returning raw objects:
+
+- `deployments.inventory`: desired template images and replica targets, including
+  deployments scaled to zero.
+- `workloads.inventory`: pod container images, runtime identities and coverage.
+- `pods.log_signals`: classifies bounded current or previous container logs into signal
+  categories without returning the raw messages.
+- `pods.revision_signals`: the same, only for a pod whose UID, template revision and
+  container identity match the request.
+
 Recovery capabilities are explicit external side effects:
 
 - `deployments.restart`: patches `kubectl.kubernetes.io/restartedAt` on the pod template,

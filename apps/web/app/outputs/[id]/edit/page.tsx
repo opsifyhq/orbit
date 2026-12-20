@@ -1,16 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { OutputForm } from "@/components/outputs/output-form";
-import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LoadFailure } from "@/components/load-failure";
 import { validationDetails } from "@/lib/http";
 import { updateOutput, type OutputInput } from "@/lib/outputs";
 import { useOutputs } from "@/lib/queries";
@@ -18,7 +16,13 @@ import { errorMessage } from "@orbit/api-client";
 
 export default function EditOutputPage() {
   const params = useParams<{ id: string }>();
-  const outputId = params.id;
+  // Keyed by id: moving from one edit page to another (the command palette does this
+  // without a full navigation) must start a fresh editor, never carry the previous
+  // object's form state or starting version into a save on this one.
+  return <EditOutputEditor key={params.id} outputId={params.id} />;
+}
+
+function EditOutputEditor({ outputId }: { outputId: string }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const outputs = useOutputs();
@@ -36,14 +40,14 @@ export default function EditOutputPage() {
   }
   if (!output) {
     return (
-      <EmptyState
-        title="Output not found"
-        description={outputs.error ? errorMessage(outputs.error) : "It may have been deleted, or you cannot see it."}
-        action={
-          <Button asChild>
-            <Link href="/outputs">Back to outputs</Link>
-          </Button>
-        }
+      <LoadFailure
+        noun="output"
+        error={outputs.error}
+        // The list loaded without it: deleted, or not visible to this caller.
+        status={outputs.isSuccess ? 404 : undefined}
+        back={{ href: "/outputs", label: "Back to outputs" }}
+        onRetry={() => void outputs.refetch()}
+        retrying={outputs.isFetching}
       />
     );
   }

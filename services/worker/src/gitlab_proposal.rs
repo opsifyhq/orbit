@@ -35,6 +35,29 @@ fn checkout_of(
     Ok(root)
 }
 
+/// The project a merge request names, before the instance is asked: its project
+/// argument, else the run's checkout through this binding (as [`resolve`] takes them).
+pub(super) fn named_project(
+    state: &BrokerState,
+    binding: &Binding,
+    config: &GitLabClientConfig,
+    args: &Value,
+) -> Option<String> {
+    if ["project", "projectId"]
+        .into_iter()
+        .any(|key| args[key].is_string())
+    {
+        return config.project(args).ok();
+    }
+    let requested = args.get("repository").and_then(Value::as_str);
+    let (_, id, repo) = state.repo_target(requested, binding.connection.id).ok()?;
+    if id != binding.connection.id {
+        return None;
+    }
+    repo.or_else(|| crate::git::input_string(&state.execution.input, "repository"))
+        .or_else(|| config.default_project.clone())
+}
+
 /// The project a GitLab write is for, as this run and the instance know it.
 pub(super) struct Resolved<'a> {
     pub config: &'a GitLabClientConfig,
@@ -160,12 +183,8 @@ pub(super) async fn prepare(
         (target, source)
     } else {
         let spec = state.repo_specs.iter().find(|spec| names(&spec.repository));
-        (
-            spec.and_then(|spec| spec.branch.clone())
-                .or_else(|| crate::git::input_string(&state.execution.input, "branch"))
-                .unwrap_or_else(|| "main".into()),
-            args["branch"].as_str().unwrap_or_default().to_owned(),
-        )
+        let base = state.checkout_base(&root, spec).await;
+        (base, args["branch"].as_str().unwrap_or_default().to_owned())
     };
     anyhow::ensure!(
         branch_name(&base) && (tool.capability == "repo.commit" || branch_name(&branch)),

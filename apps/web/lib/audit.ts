@@ -82,6 +82,10 @@ const ACTION_LABELS: Record<string, string> = {
   "settings.harness.update": "Default harness changed",
   "settings.approvals.updated": "Approval policy changed",
   "settings.change_review.updated": "Change review policy changed",
+  // Each records a stored credential sent to its service; the pages call these a test
+  // (providers) and a check (connections).
+  "provider.tested": "Model provider tested",
+  "connection.tested": "Connection checked",
   "access_team.created": "Access team created",
   "access_team.updated": "Access team updated",
   "access_team.deleted": "Access team deleted",

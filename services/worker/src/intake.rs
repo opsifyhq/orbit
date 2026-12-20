@@ -56,7 +56,7 @@ impl WorkerIntake {
             .client
             .post_json(&path, &request)
             .await
-            .map_err(|error| match WorkerClient::status_of(&error) {
+            .map_err(|error| match crate::retry::status_of(&error) {
                 Some(409) => NotGranted::Held,
                 _ => NotGranted::Unavailable(format!("{error:#}")),
             })?;

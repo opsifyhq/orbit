@@ -75,6 +75,9 @@ cargo build -p orbit-license-cli
 ./target/debug/orbit-license-cli public-key --key key.json
 ```
 
+`keygen` writes the key file readable by its owner only (mode 0600) and refuses an `--out`
+path that already exists, so a second run cannot replace a signing key.
+
 Add the printed public key to `crates/orbit-security/license-public-keys.json` as
 `{"kid":"base64url"}` and rebuild. This file is public by design and is compiled into
 release images. Release builds ignore `ORBIT_LICENSE_PUBLIC_KEYS`; the env var is only read

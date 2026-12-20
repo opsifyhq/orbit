@@ -805,7 +805,7 @@ async fn settle(
 /// bound to something else is set aside by the decision. One that names no work and no
 /// attempt (the database has both or neither) was stored before the ledger had recorded
 /// its run: both then follow from the run, as they do for a delivery. Its content is
-/// read to compare it with its digest and is not part of the fact.
+/// digested to compare it with its stored digest and is not part of the fact.
 async fn stored_facts(
     state: &AppState,
     contract: &WorkContract,
@@ -817,6 +817,11 @@ async fn stored_facts(
         return Ok(Vec::new());
     };
     let mut facts = Vec::new();
+    // Digested by the database: the contents are not read on every pass.
+    let digests = state
+        .store
+        .execution_artifact_content_digests(contract.tenant, id)
+        .await?;
     for artifact in state
         .store
         .list_execution_artifacts(contract.tenant, id)
@@ -831,19 +836,10 @@ async fn stored_facts(
         };
         let condition = if artifact.revoked_at.is_some() {
             ArtifactCondition::Revoked
+        } else if digests.get(&artifact.id) == Some(&artifact.digest) {
+            ArtifactCondition::Intact
         } else {
-            match state
-                .store
-                .artifact_content(artifact.org_id, artifact.id)
-                .await?
-            {
-                Some(content)
-                    if orbit_contracts::artifact::digest_of(&content) == artifact.digest =>
-                {
-                    ArtifactCondition::Intact
-                }
-                _ => ArtifactCondition::Damaged,
-            }
+            ArtifactCondition::Damaged
         };
         let (work, attempt) = artifact
             .work_id
@@ -1008,8 +1004,7 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
         return Ok(refuse(state, fence, "the agent is not active").await?);
     }
     let version = state.store.get_current_version(org_id, &agent).await?;
-    let spec: AgentSpec = serde_json::from_value(version.spec.clone())
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let spec = crate::handlers::parse_spec(&version)?;
     // Evidence that cannot come to exist is refused before anything runs.
     if contract.requires(Evaluator::OutputDelivered)
         && !state.store.agent_output_exists(org_id, agent.id).await?

@@ -4,12 +4,17 @@
 # own tool broker and MCP bridge.
 #
 # Prerequisites:
-#   1. PostgreSQL/NATS/API/web are running (docker compose -f deploy/compose/compose.yaml up -d)
+#   1. PostgreSQL/NATS/API/web are running
+#        (docker compose --env-file .env -f deploy/compose/compose.yaml up -d)
 #   2. `opencode auth export > .orbit-auth-export.json` (gitignored, contains secrets)
 #   3. OpenCode worker image built for your host architecture:
 #        make compose-build-opencode
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# The worker talks only to the API (ORBIT_API_URL, default http://localhost:8080) with
+# ORBIT_WORKER_TOKEN, exported or from .env; it never reads the database, NATS or the
+# master key. See "Host workers need their own token" in docs/development/local.md.
 
 AUTH_EXPORT="${ORBIT_OPENCODE_AUTH_EXPORT:-$PWD/.orbit-auth-export.json}"
 if [ ! -f "$AUTH_EXPORT" ]; then
@@ -19,9 +24,6 @@ if [ ! -f "$AUTH_EXPORT" ]; then
 fi
 
 export ORBIT_ENV="${ORBIT_ENV:-development}"
-export ORBIT_DATABASE_URL="${ORBIT_DATABASE_URL:-postgres://orbit:orbit@localhost:5432/orbit}"
-export ORBIT_NATS_URL="${ORBIT_NATS_URL:-nats://localhost:4222}"
-export ORBIT_MASTER_KEY="${ORBIT_MASTER_KEY:-b3JiaXQtZGV2LW1hc3Rlci1rZXktMzItYnl0ZXMhISE=}"
 export ORBIT_WORKER_HARNESSES="${ORBIT_WORKER_HARNESSES:-opencode}"
 export ORBIT_WORKER_POLL_MS="${ORBIT_WORKER_POLL_MS:-300}"
 export ORBIT_WORKER_CONCURRENCY="${ORBIT_WORKER_CONCURRENCY:-2}"

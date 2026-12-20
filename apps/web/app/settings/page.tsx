@@ -10,7 +10,7 @@ import { Callout } from "@/components/ui/callout";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ACCESS_ROUTES } from "@/lib/access";
+import { ACCESS_ROUTES, hasPermission } from "@/lib/access";
 import { useMe } from "@/lib/queries";
 import { useHashTab } from "@/lib/use-hash-tab";
 
@@ -73,7 +73,7 @@ export default function SettingsPage() {
     };
   }, [router]);
 
-  const visibleTabs = TABS.filter((item) => permissions.includes(item.permission));
+  const visibleTabs = TABS.filter((item) => hasPermission(permissions, item.permission));
   const activeTab = visibleTabs.some((item) => item.id === tab) ? tab : visibleTabs[0]?.id;
 
   return (
@@ -102,7 +102,7 @@ export default function SettingsPage() {
           <TabsContent value="general">
             <GeneralTab />
           </TabsContent>
-          {permissions.includes("settings:write") ? (
+          {hasPermission(permissions, "settings:write") ? (
             <TabsContent value="sign-in">
               <SignInTab savedAt={oidcSavedAt} onSaved={setOidcSavedAt} />
             </TabsContent>

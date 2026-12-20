@@ -21,8 +21,10 @@ pub struct StartRuntimeRequest {
     pub harness: Option<String>,
     #[serde(default)]
     pub task: Option<String>,
-    /// Delay between monitor runs. Default 60 seconds, minimum 5.
+    /// Delay between monitor runs in seconds: 5 to 86400, default 60. A value outside
+    /// that range is refused (422).
     #[serde(default)]
+    #[schema(minimum = 5, maximum = 86400)]
     pub interval_seconds: Option<u32>,
 }
 
@@ -47,8 +49,7 @@ async fn managed_agent(
         &agent.visibility,
     )?;
     let version = state.store.get_current_version(auth.org_id, &agent).await?;
-    let spec: orbit_domain::AgentSpec = serde_json::from_value(version.spec.clone())
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let spec = super::parse_spec(&version)?;
     Ok((agent, spec, version))
 }
 
@@ -123,7 +124,15 @@ pub async fn start(
         .map(str::to_string)
         .or_else(|| spec.run_defaults.task.clone())
         .unwrap_or_else(|| "Continue with your configured task.".into());
-    let interval_seconds = body.interval_seconds.unwrap_or(60).clamp(5, 86_400);
+    let interval_seconds = body.interval_seconds.unwrap_or(60);
+    if !(5..=86_400).contains(&interval_seconds) {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new(
+                "intervalSeconds",
+                "must be between 5 and 86400 seconds",
+            ),
+        ]));
+    }
     let runtime = state
         .store
         .create_agent_runtime(
@@ -154,7 +163,17 @@ pub async fn get(
     Path(agent_id): Path<Uuid>,
 ) -> Result<Json<AgentRuntime>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
-    let _ = managed_agent(&state, &auth, agent_id).await?;
+    // Reading needs sight of the agent, like its executions; changing the runtime needs
+    // manage access (`managed_agent`).
+    let agent = state.store.get_agent(auth.org_id, agent_id).await?;
+    crate::access::AccessScope::load(&state, &auth)
+        .await?
+        .require_view(
+            "agent",
+            agent.owner_user_id,
+            agent.owner_team_id,
+            &agent.visibility,
+        )?;
     let runtime = state
         .store
         .get_agent_runtime(auth.org_id, agent_id)

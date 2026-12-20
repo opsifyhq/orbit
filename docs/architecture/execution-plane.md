@@ -9,10 +9,10 @@ worker protocol.
 
 | Process | Binary | Holds | Does not hold |
 |---|---|---|---|
-| Worker | `orbit-worker` (`services/worker`) | a scoped worker token, `ORBIT_API_URL`, and per execution the leased credentials it fetched | database URL, master key, event bus access, Docker or cluster rights |
+| Worker | `orbit-worker` (`services/worker`) | a scoped worker token, `ORBIT_API_URL`, and per execution the leased credentials it fetched | database URL, master key, event bus access, cluster rights; Docker rights only with the `docker` execution driver, which needs the Docker socket (see below) |
 | Launcher | `services/launcher` | Docker socket or Kubernetes workload RBAC, a shared secret (`ORBIT_LAUNCHER_TOKEN`) the API uses to call it, and the worker token of each launch only while starting it | the database, the master key, agent data |
 | API | `orbit-api` | database, `ORBIT_MASTER_KEY`, secret decryption | Docker socket and workload RBAC |
-| Harness | child of the worker | the execution workspace, a scrubbed environment and the broker URL and token of its own execution | the worker token and API URL, connector credentials |
+| Harness | child of the worker | the execution workspace, a scrubbed environment and the broker URL and token of its own execution | the worker token and API URL; connector credentials, except a credential an [environment mapping](#environment-mappings) with a `connectionId` puts into its environment (never a Kubernetes one) and the GitHub or GitLab token of a profile with `allowGh` or `allowGlab` ([CLI tools](../guide/cli-tools.md)) |
 | Tool broker | thread of the worker | one execution-scoped bearer token, the leased connector credential | anything beyond that execution |
 
 The worker is token-only: it claims work, reports events and fetches what it needs
@@ -91,17 +91,18 @@ archiving a launch is done through `POST /api/v1/worker-launches/{id}/{stop,arch
 
 ## Tool broker and MCP bridge
 
-When an agent has connector tools or tool policies apply, the worker starts a tool broker
-for the execution: an HTTP server on `127.0.0.1` with a random port and a random bearer
+The worker starts a tool broker for every OpenCode, Pi and Claude Code execution, whether
+or not the agent has connector tools or tool policies apply; the mock harness runs without
+one. The broker is an HTTP server on `127.0.0.1` with a random port and a random bearer
 token that exists only for that execution. A long-running instance is configured with a
 stable loopback endpoint instead, which forwards to the broker of the turn in progress and
 refuses calls between turns.
 
 - `GET /tools` and `POST /tools/call` serve brokered connector tools (GitHub, GitLab,
-  Kubernetes). The broker only exposes capabilities that are in both the connector
-  manifest and the agent's binding. It checks autonomy, approval mode, grants and tool
-  policy rules before every call, creates approvals through the API and waits for the
-  decision, and fetches the connector credential from the API only for the call
+  Kubernetes, X, S3 and Exchange). The broker only exposes capabilities that are in both
+  the connector manifest and the agent's binding. It checks autonomy, approval mode,
+  grants and tool policy rules before every call, creates approvals through the API and
+  waits for the decision, and fetches the connector credential from the API only for the call
   (`GET /api/v1/worker/connections/{id}`). The credential never reaches the harness.
 - A workflow step that declares outcomes is also served `report_outcome`, the
   platform's own tool (`crates/orbit-contracts/src/step_result.rs`, #610). It has no connector and no credential and changes nothing outside ORBIT, so
@@ -125,16 +126,17 @@ refuses calls between turns.
 - A worker may store typed artifacts for a running execution with
   `POST /api/v1/worker/executions/{id}/artifacts`
   ([ADR 0029](../decisions/0029-typed-artifacts.md)). The API reads the producer
-  from the execution, not from the request. The broker has no tool for it yet, so
-  no harness reaches this route.
+  from the execution, not from the request. The broker posts here for `store_artifact`
+  and for the Kubernetes `workloads.inventory` and `deployments.inventory` tools when
+  the call names an `artifactName`; a harness reaches the route only through them.
 - The harness reaches those tools over MCP. The harness spawns a stdio bridge,
   `orbit-worker mcp-broker` by default (`ORBIT_MCP_BROKER_BIN` overrides it), which
   forwards `tools/list` and `tools/call` to the broker with `ORBIT_BROKER_URL` and
   `ORBIT_BROKER_TOKEN`. The same bridge is available as the `orbit-worker mcp-broker`
   subcommand.
-- `POST /policy` is the hook for native harness tools. The OpenCode plugin and the Pi
-  extension call it before each native tool runs; any deny, error or missing broker blocks
-  the call. The decision combines the platform decision (autonomy, approval mode) with
+- `POST /policy` is the hook for native harness tools. The OpenCode plugin, the Pi
+  extension and the Claude Code `PreToolUse` hook call it before each native tool runs;
+  any deny, error or missing broker blocks the call. The decision combines the platform decision (autonomy, approval mode) with
   tool policy rules, and an approval is bound to a hash of the arguments. The runtime
   contract page lists what is enforced for native tools.
 

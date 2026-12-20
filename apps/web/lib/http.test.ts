@@ -9,6 +9,7 @@ import {
   isNoAccessError,
   isPermanentClientError,
   isSessionError,
+  unwrap,
 } from "./http.ts";
 
 test("401 is a session error, 403 is a no-access error", () => {
@@ -78,4 +79,30 @@ test("an expired session does not redirect while already on the login page", () 
     handleUnauthorized();
     assert.deepEqual(assigned, []);
   });
+});
+
+test("unwrap keeps the status of an error response whose body is empty", () => {
+  // openapi-fetch reports an empty error body as `error: undefined` (Content-Length 0)
+  // or `error: ""` (chunked), so the response status is the only signal.
+  for (const error of [undefined, ""]) {
+    withFakeWindow("/agents/123", (assigned) => {
+      const response = new Response(null, { status: 401, statusText: "Unauthorized" });
+      assert.throws(
+        () => unwrap({ error, response }),
+        (thrown: unknown) => thrown instanceof ApiError && thrown.status === 401,
+      );
+      assert.deepEqual(assigned, ["/login?next=%2Fagents%2F123%3Ftab%3Dlogs%23top"]);
+    });
+    const forbidden = new Response(null, { status: 403, statusText: "Forbidden" });
+    assert.throws(
+      () => unwrap({ error, response: forbidden }),
+      (thrown: unknown) =>
+        thrown instanceof ApiError && thrown.status === 403 && thrown.message === "HTTP 403 Forbidden",
+    );
+  }
+});
+
+test("unwrap returns data, and nothing for 204", () => {
+  assert.deepEqual(unwrap({ data: { id: "a" }, response: new Response("{}", { status: 200 }) }), { id: "a" });
+  assert.equal(unwrap({ response: new Response(null, { status: 204 }) }), undefined);
 });

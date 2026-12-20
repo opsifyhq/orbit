@@ -20,12 +20,23 @@ use crate::state::AppState;
 
 #[derive(Debug, Clone, Deserialize, utoipa::IntoParams)]
 #[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
 pub struct ListToolPoliciesQuery {
+    /// Include agent rules and org defaults.
     #[serde(default)]
     pub agent_id: Option<Uuid>,
+    /// Items per page, 1 to 500 (default 100).
     pub limit: Option<i64>,
+    /// Opaque cursor from the previous page's `nextCursor`.
     pub cursor: Option<String>,
 }
+
+crate::handlers::partial_body!(
+    /// The PATCH body of a tool policy, for the OpenAPI document only: the fields of
+    /// [`ToolPolicyRequest`], none required (one left out keeps its stored value).
+    UpdateToolPolicyRequest,
+    ToolPolicyRequest
+);
 
 impl ListToolPoliciesQuery {
     fn page(&self) -> PageQuery {
@@ -47,7 +58,8 @@ pub struct ToolPolicyRequest {
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     pub action: String,
-    #[serde(default)]
+    /// Unknown matcher keys are refused: a misspelled one would match every call.
+    #[serde(default, deserialize_with = "orbit_domain::deserialize_matcher_strict")]
     pub matcher: ToolPolicyMatcher,
     #[serde(default)]
     pub reason: Option<String>,
@@ -153,7 +165,7 @@ async fn require_agent_manage(
     Ok(())
 }
 
-#[utoipa::path(get, path = "/api/v1/tool-policies", tag = "tool-policies", params(("agentId" = Option<Uuid>, Query, description = "Include agent rules and org defaults")), responses((status = 200, body = Page<ToolPolicyView>)))]
+#[utoipa::path(get, path = "/api/v1/tool-policies", tag = "tool-policies", params(ListToolPoliciesQuery), responses((status = 200, body = Page<ToolPolicyView>)))]
 pub async fn list(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -218,7 +230,7 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(ToolPolicyView::try_from(record)?)))
 }
 
-#[utoipa::path(patch, path = "/api/v1/tool-policies/{policy_id}", tag = "tool-policies", request_body = ToolPolicyRequest, responses((status = 200, body = ToolPolicyView)))]
+#[utoipa::path(patch, path = "/api/v1/tool-policies/{policy_id}", tag = "tool-policies", request_body(content = inline(UpdateToolPolicyRequest), description = "Any fields of the rule to change"), responses((status = 200, body = ToolPolicyView)))]
 pub async fn update(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -312,7 +324,7 @@ pub async fn delete(
         "tool_policy.deleted",
         Some("tool_policy"),
         Some(policy_id),
-        serde_json::json!({}),
+        serde_json::json!({ "name": existing.name }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

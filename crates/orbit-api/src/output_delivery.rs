@@ -148,21 +148,20 @@ pub async fn send(
                 message,
                 retryable: false,
             })?;
-        // Resolve the SMTP host through the same outbound guard as HTTP destinations.
-        orbit_security::check_outbound_url(
-            &format!("https://{}:{}/", settings.host, settings.port),
-            &state.outbound,
-        )
-        .await
-        .map_err(|error| SendError {
-            status: None,
-            message: format!("SMTP host refused: {error}"),
-            retryable: false,
-        })?;
+        // Resolve the SMTP host through the same outbound guard as HTTP destinations,
+        // once: the connection goes to the vetted addresses.
+        let addresses =
+            crate::smtp_output::vetted_addresses(&settings.host, settings.port, &state.outbound)
+                .await
+                .map_err(|error| SendError {
+                    status: None,
+                    message: format!("SMTP host refused: {error}"),
+                    retryable: false,
+                })?;
         let settings_for_send = settings.clone();
         let text = text.to_string();
         tokio::task::spawn_blocking(move || {
-            crate::smtp_output::send(&settings_for_send, &credential, &text)
+            crate::smtp_output::send(&settings_for_send, &credential, &text, &addresses)
         })
         .await
         .map_err(|error| SendError {
@@ -188,7 +187,7 @@ pub async fn send(
             retryable: false,
         })?;
         return send_telegram_with_progress(
-            &TelegramEndpoint::from_env(),
+            &TelegramEndpoint::configured(state.outbound.clone()),
             &secret,
             &target,
             text,
@@ -204,7 +203,11 @@ pub async fn send(
             message: error.message,
             retryable: false,
         })?;
-    let client = orbit_security::guarded_client(std::time::Duration::from_secs(15));
+    // The policy the URL was just checked against also guards the connection.
+    let client = orbit_security::guarded_client_with_policy(
+        std::time::Duration::from_secs(15),
+        state.outbound.clone(),
+    );
     let payload = if kind == OutputKind::Webhook {
         serde_json::json!({
             "event": execution
@@ -258,13 +261,15 @@ pub struct TelegramEndpoint {
 }
 
 impl TelegramEndpoint {
-    pub fn from_env() -> Self {
+    /// The configured base URL (`ORBIT_TELEGRAM_API_BASE_URL` or the official Bot API)
+    /// under the API's outbound policy.
+    pub fn configured(policy: OutboundPolicy) -> Self {
         let base_url = std::env::var("ORBIT_TELEGRAM_API_BASE_URL")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| TELEGRAM_API_BASE_URL.to_string());
-        Self::new(base_url, OutboundPolicy::from_env())
+        Self::new(base_url, policy)
     }
 
     pub fn new(base_url: impl Into<String>, policy: OutboundPolicy) -> Self {
@@ -670,6 +675,14 @@ mod tests {
     fn telegram_endpoint_defaults_to_the_official_host() {
         let endpoint = TelegramEndpoint::new("https://proxy.example/", OutboundPolicy::default());
         assert_eq!(endpoint.base_url, "https://proxy.example");
+    }
+
+    #[test]
+    fn telegram_endpoint_keeps_the_policy_it_is_given() {
+        let endpoint = TelegramEndpoint::configured(OutboundPolicy::new(false, "bot.example"));
+        assert!(endpoint.policy.lists_url("https://bot.example/"));
+        let default = TelegramEndpoint::configured(OutboundPolicy::default());
+        assert!(!default.policy.lists_url("https://bot.example/"));
     }
 
     #[tokio::test]

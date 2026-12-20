@@ -146,11 +146,9 @@ pub fn evaluate_capability(
         }
         CapabilityEffect::Write | CapabilityEffect::ExternalSideEffect => {
             let requires = match approval_mode {
-                crate::ApprovalMode::Always => true,
-                crate::ApprovalMode::Writes => {
-                    effect == CapabilityEffect::ExternalSideEffect
-                        || effect == CapabilityEffect::Write
-                }
+                // `Writes` is a legacy alias of `Always` here: only writes and side
+                // effects reach this arm.
+                crate::ApprovalMode::Always | crate::ApprovalMode::Writes => true,
                 crate::ApprovalMode::Auto => !level.permits_effect_without_approval(effect),
             };
             if requires {
@@ -345,6 +343,26 @@ mod tests {
             ),
             PolicyDecision::RequireApproval
         );
+        // `writes` behaves like `always` for both kinds of effect.
+        let granted = vec![
+            grant("messages.send", CapabilityEffect::ExternalSideEffect),
+            grant("issues.create", CapabilityEffect::Write),
+        ];
+        for (cap, effect) in [
+            ("messages.send", CapabilityEffect::ExternalSideEffect),
+            ("issues.create", CapabilityEffect::Write),
+        ] {
+            assert_eq!(
+                evaluate_capability(
+                    AutonomyLevel::AUTONOMOUS,
+                    ApprovalMode::Writes,
+                    cap,
+                    effect,
+                    &granted
+                ),
+                PolicyDecision::RequireApproval
+            );
+        }
     }
 
     #[test]

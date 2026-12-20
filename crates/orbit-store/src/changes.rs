@@ -79,7 +79,8 @@ pub struct ChangeProposal {
     pub resource_id: Uuid,
     /// The version the proposal was written against.
     pub base_version: i32,
-    /// Agent: the proposed `AgentDefinition`. Skill: `{ name, description, content, files }`.
+    /// Agent: the proposed `AgentDefinition`. Skill:
+    /// `{ name, description, content, files, requiredTools }`.
     pub proposed: serde_json::Value,
     pub reason: String,
     /// `edit` or `restore`.
@@ -571,7 +572,10 @@ const VISIBLE_RESOURCE_PREDICATE: &str = r#"
               THEN COALESCE(a.owner_team_id, s.owner_team_id) = ANY($4)
               ELSE COALESCE(a.visibility, s.visibility) = 'org'
                    OR (COALESCE(a.visibility, s.visibility) = 'team'
-                       AND COALESCE(a.owner_team_id, s.owner_team_id) = ANY($4)) END)
+                       AND COALESCE(a.owner_team_id, s.owner_team_id) = ANY($4))
+                   OR EXISTS (SELECT 1 FROM team_members lm
+                              WHERE lm.team_id = COALESCE(a.owner_team_id, s.owner_team_id)
+                                AND lm.user_id = $3 AND lm.role = 'lead') END)
 "#;
 
 async fn insert_skill_version(

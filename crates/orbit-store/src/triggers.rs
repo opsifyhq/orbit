@@ -125,8 +125,8 @@ pub(crate) async fn sync_agent_triggers(
 }
 
 /// Reconcile the spec-managed triggers for an agent team, mirroring agent spec sync.
-/// Team triggers currently use only schedules; the row carries the team's access fields
-/// so trigger listings do not expose a private team's schedule.
+/// Every kind is stored, as for an agent, but only schedules fire. The row carries the
+/// team's access fields so trigger listings do not expose a private team's schedule.
 pub(crate) async fn sync_team_triggers_tx(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
@@ -162,7 +162,8 @@ pub(crate) async fn sync_team_triggers_tx(
                     None => json!({ "cron": cron, "timezone": timezone }),
                 },
             ),
-            // Team triggers are schedule-only until webhook/event delivery exists.
+            // Stored as for an agent. Nothing fires webhook or event triggers yet, for a
+            // team or an agent: only the scheduler starts runs.
             TriggerSpec::Webhook { secret_ref } => ("webhook", json!({ "secretRef": secret_ref })),
             TriggerSpec::Event { subject } => ("event", json!({ "subject": subject })),
             TriggerSpec::Manual => continue,
@@ -256,6 +257,10 @@ impl Store {
         Ok(())
     }
 
+    /// Triggers the caller may see. A trigger is listed only when the caller can see
+    /// both the trigger and what it runs: a spec-managed trigger carries no access of
+    /// its own, so a private agent's or team's schedule (and its task) would otherwise
+    /// list to everybody in the organization.
     pub async fn list_triggers(
         &self,
         org_id: Uuid,
@@ -265,14 +270,27 @@ impl Store {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         Ok(sqlx::query_as::<_, Trigger>(
             r#"
-            SELECT * FROM triggers
-            WHERE org_id = $1 AND ($2::uuid IS NULL OR agent_id = $2)
-              AND ($3::bool OR owner_user_id = $4
-                   OR CASE WHEN $6::bool AND owner_team_id IS NOT NULL
-                        THEN owner_team_id = ANY($5)
-                        ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($5)) END)
-            ORDER BY created_at DESC
+            SELECT t.* FROM triggers t
+            LEFT JOIN agents a ON a.org_id = t.org_id AND a.id = t.agent_id
+            LEFT JOIN agent_teams g ON g.org_id = t.org_id AND g.id = t.agent_team_id
+            WHERE t.org_id = $1 AND ($2::uuid IS NULL OR t.agent_id = $2)
+              AND ($3::bool OR (
+                   (t.owner_user_id = $4
+                    OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
+                         THEN t.owner_team_id = ANY($5)
+                         ELSE t.visibility = 'org'
+                              OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
+                   AND (t.agent_id IS NULL OR a.owner_user_id = $4
+                    OR CASE WHEN $6::bool AND a.owner_team_id IS NOT NULL
+                         THEN a.owner_team_id = ANY($5)
+                         ELSE a.visibility = 'org'
+                              OR (a.visibility = 'team' AND a.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
+                   AND (t.agent_team_id IS NULL OR g.owner_user_id = $4
+                    OR CASE WHEN $6::bool AND g.owner_team_id IS NOT NULL
+                         THEN g.owner_team_id = ANY($5)
+                         ELSE g.visibility = 'org'
+                              OR (g.visibility = 'team' AND g.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = g.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)))
+            ORDER BY t.created_at DESC
             "#,
         )
         .bind(org_id)
@@ -285,6 +303,8 @@ impl Store {
         .await?)
     }
 
+    /// A team's triggers the caller may see: like [`Self::list_triggers`], the caller
+    /// must be able to see the team as well as the trigger.
     pub async fn list_team_triggers(
         &self,
         org_id: Uuid,
@@ -294,14 +314,21 @@ impl Store {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         Ok(sqlx::query_as::<_, Trigger>(
             r#"
-            SELECT * FROM triggers
-            WHERE org_id = $1 AND agent_team_id = $2
-              AND ($3::bool OR owner_user_id = $4
-                   OR CASE WHEN $6::bool AND owner_team_id IS NOT NULL
-                        THEN owner_team_id = ANY($5)
-                        ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($5)) END)
-            ORDER BY created_at DESC
+            SELECT t.* FROM triggers t
+            JOIN agent_teams g ON g.org_id = t.org_id AND g.id = t.agent_team_id
+            WHERE t.org_id = $1 AND t.agent_team_id = $2
+              AND ($3::bool OR (
+                   (t.owner_user_id = $4
+                    OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
+                         THEN t.owner_team_id = ANY($5)
+                         ELSE t.visibility = 'org'
+                              OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
+                   AND (g.owner_user_id = $4
+                    OR CASE WHEN $6::bool AND g.owner_team_id IS NOT NULL
+                         THEN g.owner_team_id = ANY($5)
+                         ELSE g.visibility = 'org'
+                              OR (g.visibility = 'team' AND g.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = g.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)))
+            ORDER BY t.created_at DESC
             "#,
         )
         .bind(org_id)
@@ -541,6 +568,14 @@ impl Store {
     }
 }
 
+/// How long a settled schedule occurrence is kept. Nothing reads one once it is
+/// settled. Its key only prevents the same trigger and instant from being claimed
+/// twice, and a claim always moves the trigger's `next_run_at` past the present.
+pub const SCHEDULE_OCCURRENCE_RETENTION_DAYS: i64 = 30;
+/// Rows per delete, and deletes per retention pass.
+const SCHEDULE_OCCURRENCE_PRUNE_BATCH: i64 = 5_000;
+const SCHEDULE_OCCURRENCE_PRUNE_BATCHES: usize = 50;
+
 #[derive(Debug, PartialEq)]
 pub enum FireOutcome {
     Started(Uuid),
@@ -578,6 +613,48 @@ impl Store {
                 team_id,
             },
         ))
+    }
+
+    /// Delete settled schedule occurrences older than
+    /// [`SCHEDULE_OCCURRENCE_RETENTION_DAYS`], in bounded batches. Returns how many
+    /// were deleted. Called by the API's retention loop.
+    pub async fn prune_schedule_occurrences(&self) -> StoreResult<u64> {
+        let cutoff = Utc::now() - chrono::Duration::days(SCHEDULE_OCCURRENCE_RETENTION_DAYS);
+        let mut pruned = 0;
+        for _ in 0..SCHEDULE_OCCURRENCE_PRUNE_BATCHES {
+            let count = self
+                .prune_schedule_occurrences_before(cutoff, SCHEDULE_OCCURRENCE_PRUNE_BATCH)
+                .await?;
+            pruned += count;
+            if count < SCHEDULE_OCCURRENCE_PRUNE_BATCH as u64 {
+                break;
+            }
+        }
+        Ok(pruned)
+    }
+
+    /// Delete up to `limit` settled schedule occurrences that finished before `cutoff`.
+    /// A pending occurrence is never deleted, whatever its age: it is work not done yet.
+    pub async fn prune_schedule_occurrences_before(
+        &self,
+        cutoff: DateTime<Utc>,
+        limit: i64,
+    ) -> StoreResult<u64> {
+        let result = sqlx::query(
+            "WITH doomed AS (
+                SELECT trigger_id, scheduled_at FROM schedule_occurrences
+                WHERE outcome IS NOT NULL AND finished_at < $1
+                LIMIT $2
+                FOR UPDATE SKIP LOCKED
+            )
+            DELETE FROM schedule_occurrences o USING doomed
+            WHERE o.trigger_id = doomed.trigger_id AND o.scheduled_at = doomed.scheduled_at",
+        )
+        .bind(cutoff)
+        .bind(limit)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
     }
 
     /// Commit the terminal record and its failure streak or skip audit together.

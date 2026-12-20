@@ -66,8 +66,10 @@ fires.
 Open **When** and choose one of these:
 
 - **Now**: runs once, as soon as you start it.
-- **On a schedule**: repeats. Schedules belong to one agent, so this is disabled for an
-  agent team ("Schedules are set per agent, not per team").
+- **On a schedule**: repeats. This page schedules agents only, so the option is disabled
+  for an agent team ("Schedules are set per agent, not per team"). Teams have schedules
+  too: add one in the team's **Triggers** section (see
+  [Scheduled runs](agent-teams.md#scheduled-runs)).
 - **On an event** and **From a connector** are shown disabled ("Not available yet").
   Event and webhook triggers can be saved on an agent, but nothing fires them yet; see
   [Agents](agents.md#triggers).
@@ -86,7 +88,7 @@ remove the schedule later, edit the agent's Triggers in Agent Studio.
 A schedule fires only while the agent is **Active**, and skips a tick when the agent is
 already at its concurrent-run limit. After five consecutive failures to start a run, ORBIT
 disables the trigger. A schedule runs on the agent's own harness or the installation
-default harness, so set one under **Settings → Policies → Default harness**
+default harness, so set one under **Settings → General → Default harness**
 ([Settings](settings.md)) if the agent has none; Start work refuses to create the schedule
 otherwise.
 

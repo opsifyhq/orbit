@@ -11,7 +11,8 @@ export const queryKeys = {
   agentVersions: (id: string) => ["agent", id, "versions"] as const,
   executions: (params?: Record<string, unknown>) => ["executions", params ?? {}] as const,
   execution: (id: string) => ["execution", id] as const,
-  executionEvents: (id: string) => ["execution", id, "events"] as const,
+  // Not under `execution(id)`: refreshing the record must not reread every event page.
+  executionEvents: (id: string) => ["execution-events", id] as const,
   executionArtifacts: (id: string) => ["execution", id, "artifacts"] as const,
   harnesses: ["harnesses"] as const,
   providers: ["providers"] as const,

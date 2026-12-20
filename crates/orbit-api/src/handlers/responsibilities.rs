@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use orbit_contracts::responsibility::{ResponsibilitySpec, SpecRefusal};
+use orbit_contracts::responsibility::{Occurs, ResponsibilitySpec, SpecRefusal};
 use orbit_contracts::work_contract::Actor;
 use orbit_domain::ValidationIssue;
 use orbit_security::{AuthContext, Permission};
@@ -133,13 +133,27 @@ fn read_spec(
     };
     fields.entry("tenant").or_insert_with(|| json!(auth.org_id));
     fields.entry("owner").or_insert_with(|| json!(owner));
-    ResponsibilitySpec::parse(&value).map_err(|refusal| {
+    let spec = ResponsibilitySpec::parse(&value).map_err(|refusal| {
         let path = match &refusal {
             SpecRefusal::Malformed(_) => "spec".to_owned(),
             other => format!("spec.{}", other.field()),
         };
         ApiError::validation(vec![ValidationIssue::new(path, refusal.to_string())])
-    })
+    })?;
+    // The parse also reads frozen versions, so it accepts the seconds and year fields
+    // that older versions stored; a version written now has five fields.
+    if let Occurs::Cadence { cron, timezone } = &spec.occurs {
+        if let Some(issue) = orbit_domain::schedule_issues(cron, timezone.as_deref(), "occurs.")
+            .into_iter()
+            .next()
+        {
+            return Err(ApiError::validation(vec![ValidationIssue::new(
+                "spec.occurs",
+                issue.message,
+            )]));
+        }
+    }
+    Ok(spec)
 }
 
 /// Everything that is checked before a version is written.

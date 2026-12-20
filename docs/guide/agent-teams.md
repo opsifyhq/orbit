@@ -15,8 +15,9 @@ An Agent Team coordinates several agents for one outcome. Teams have three modes
   a team-level model override. A step has no instructions of its own: each agent's own
   instructions define its role, and the team's shared instructions go to every step.
 - Shared instructions (the goal), skills, connections and environment mappings
-- `harness` for the team's steps, `timeoutSeconds` per step (one hour when empty), and
-  an optional `workerProfileId` with `autoLaunch` for automatic worker launch
+- `harness` for the team's steps, `timeoutSeconds` per step (when empty, each step uses its
+  agent's own timeout, but at least one hour), and an optional `workerProfileId` with
+  `autoLaunch` for automatic worker launch
 - Optional **work source**: GitHub or GitLab provider, connection, labels, claim, done and
   failed labels, `maxItems` (1-100, the issues one poll may queue), `maxAttempts` (1-10),
   `pollSeconds` (60 by default, at least 5) and `autoRun`. Issues are queued oldest first. GitHub needs `repository` (owner/repo); GitLab needs a
@@ -46,6 +47,9 @@ OpenCode.
 A team can have **schedule** triggers, like an agent. Choose the team's **Triggers**
 section, add a schedule (cron plus optional timezone) and optionally a task. When it
 fires, ORBIT starts a normal team run with that task or the team's configured goal.
+The cron expression has five fields, as for agents ([Triggers](agents.md#triggers)); a
+team schedule saved earlier with a seconds field runs at most once a minute until it is
+edited.
 
 - A team with a live run skips that tick instead of stacking overlapping runs.
 - The scheduler evaluates the team owner's current access to the team, its step agents,
@@ -314,8 +318,10 @@ lists the runs of one team, and `GET /api/v1/team-runs` lists runs across teams.
 
 Agent Teams are shareable resources (separate from access teams). They carry
 `ownerUserId`, `ownerTeamId` and `visibility` (`private | team | org`). Team lists, team
-runs and run detail are filtered by the owning team, and starting a run requires
-`executions:create` and view access. Creating, updating and deleting a team requires the
+runs and run detail are filtered by the owning team. Starting a run requires
+`executions:create` and **use** of the team, its step agents (with the connections and
+provider their specs name), the team's connections and its skills; view alone is not
+enough. Creating, updating and deleting a team requires the
 `settings:write` permission (owners, or a custom role that has it) as well as manage access;
 Admin and Operator roles do not have `settings:write` ([roles](rbac.md)).
 
@@ -325,8 +331,11 @@ A team can attach `connectionIds` and `envMappingIds` directly in the Agent Team
 Team connections are validated against visibility and merged into every step's grant set
 (capabilities come from the connection scopes, or read-only manifest defaults). Team
 environment mappings are resolved into the execution environment for every step. This
-avoids duplicating the same GitLab/cloud integration on each step agent; credentials stay
-in the broker and are never passed to the harness.
+avoids duplicating the same GitLab/cloud integration on each step agent. A team
+connection's credential stays in the broker, which fetches it for each tool call, with two
+exceptions that put it in the harness environment: an environment mapping that names the
+connection, and a worker profile with `allowGh` or `allowGlab`, which injects a GitHub or
+GitLab token from a connection that reaches the run ([CLI tools](cli-tools.md)).
 
 ## Team autonomy
 

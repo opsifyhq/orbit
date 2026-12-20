@@ -112,10 +112,12 @@ Then:
    encrypted**; no secret in the network payload. Edit keeps the stored credential when the
    field is left empty. **Test**, then remove the connection from the ⋯ menu.
 
-### Settings
-8. **Settings**: identity, org, permissions, platform/feature readiness.
-9. **New token** → token shown once; copy works; list shows prefix only; revoke it.
-10. Recent audit activity contains agent/execution/provider/token actions.
+### Account, settings and logs
+8. **Your account** (`/account`): identity, org, permissions. **Settings → License and
+   installation**: platform/feature readiness.
+9. **Your account → API tokens → New token** → token shown once; copy works; list shows
+   prefix only; revoke it.
+10. **Logs** (`/logs`): recent audit activity contains agent/execution/provider/token actions.
 
 ---
 
@@ -232,7 +234,7 @@ approvals UI is still being finished.
 | Bundled files → New file `scripts/check.txt` | Path error: scripts must end in an allowed extension |
 | Upload a PNG and a `.py` | The PNG is refused (“not a text file”), the `.py` is added |
 | Create | Opens `/skills/<id>`; its SKILL.md frontmatter has `name: <slug>` and the description from the form |
-| Skill page | Formatted / SKILL.md views, bundled files expand to their contents, **Used by** lists agents, teams and worker profiles with links |
+| Skill page | Formatted / SKILL.md views, bundled files expand to their contents, **Used by** lists agents and teams with links |
 | A skill whose SKILL.md name or description differs (e.g. imported or older) | Warning on the skill page; Edit shows what Save will change; one Save fixes it and keeps other frontmatter keys |
 | Delete a skill an agent uses | The confirmation names the agent; afterwards Agent Studio shows “A selected skill no longer exists” with a remove button, and the agent page marks it missing |
 | Run an agent with the skill | Script is materialized and executable in the workspace |
@@ -290,7 +292,7 @@ licence messages instead.
 
 | Step | Expected |
 |---|---|
-| Sidebar → Admin | **Access**, **Settings**, **Documentation**; Access has tabs People, Access teams, Roles, Policy |
+| Sidebar → Admin | **Access**, **Settings**, **Logs**, **Documentation**; Access has tabs People, Access teams, Roles, Policy |
 | `/access` (People) | Everyone in the organization with org role, access teams and team role, status and seat usage; search filters by name or email |
 | People as an Admin or Operator | Read-only: no Add person, no role menus, no Deactivate |
 | **Add person** (owner) | Email, optional display name, org role, optional access teams; the person appears as Active and counts a seat; a known email is refused |

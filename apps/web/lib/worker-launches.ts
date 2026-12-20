@@ -42,21 +42,6 @@ export function lastLaunchByProfile<T extends LaunchLike>(launches: T[]): Map<st
   return latest;
 }
 
-/** How many launches each view holds, for the counts on the view switch. */
-export function launchViewCounts(launches: Array<{ status: string; archivedAt?: string | null }>) {
-  let active = 0;
-  let history = 0;
-  let archived = 0;
-  for (const item of launches) {
-    if (item.archivedAt) archived += 1;
-    else {
-      history += 1;
-      if (isActiveLaunch(item)) active += 1;
-    }
-  }
-  return { active, history, archived };
-}
-
 const LAUNCHER_UNREACHABLE = /worker launcher request failed|launcher.*error sending request|no worker launcher/i;
 
 /** True when the error says no launcher answered, so starting the worker by hand is the way on. */
