@@ -66,3 +66,6 @@
   or 403 for a team they are not in).
 - An A2A endpoint answers `tasks/get`, `tasks/cancel` and `tasks/resubscribe` only for
   runs of its own agent or team; another resource's task id is not found there.
+- The worker list follows worker token visibility: a worker of a profile the caller
+  cannot see (or of no profile, for anyone but an Owner or Admin) is listed without its
+  hostname, token, profile or credential findings.

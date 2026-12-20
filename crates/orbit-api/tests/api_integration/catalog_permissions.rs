@@ -7927,6 +7927,71 @@ async fn renames_onto_a_taken_name_are_conflicts() {
     assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
 }
 
+/// The worker list follows worker token visibility: a worker of a profile the caller
+/// cannot see is listed for its harnesses and liveness only, without its host, token,
+/// profile or credential findings.
+#[tokio::test]
+async fn workers_of_hidden_profiles_are_listed_without_their_details() {
+    let Some(app) = licensed_test_app().await else {
+        return;
+    };
+    let fx = d2_fixture(&app).await;
+    let issued = orbit_security::issue_worker_token();
+    app.store
+        .create_worker_token(
+            app.org_id,
+            Some(fx.profile_id),
+            "team-a-host",
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let worker_id = format!("hidden-worker-{}", Uuid::now_v7());
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            "/api/v1/worker/heartbeat",
+            &issued.token,
+            Some(json!({
+                "workerId": worker_id,
+                "harnesses": ["mock"],
+                "target": "local",
+                "hostname": "build-host.example.test",
+                "isolation": [{ "kind": "environment", "codeHosts": ["github"], "location": "GITHUB_TOKEN" }],
+            })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let find = |body: &Value| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|worker| worker["workerId"] == worker_id)
+            .cloned()
+            .expect("listed")
+    };
+    let (status, body) = send(&app.router, get("/api/v1/workers")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let full = find(&body);
+    assert_eq!(full["hostname"], "build-host.example.test", "{full}");
+    assert_eq!(full["tokenName"], "team-a-host", "{full}");
+    assert_eq!(full["isolation"][0]["location"], "GITHUB_TOKEN", "{full}");
+    let (status, body) = send(&app.router, auth_get("/api/v1/workers", &fx.mallory_token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let redacted = find(&body);
+    assert_eq!(redacted["live"], true, "{redacted}");
+    assert_eq!(redacted["harnesses"], json!(["mock"]), "{redacted}");
+    for key in ["hostname", "tokenId", "tokenName", "profileId"] {
+        assert!(redacted[key].is_null(), "{key}: {redacted}");
+    }
+    assert_eq!(redacted["isolation"], json!([]), "{redacted}");
+}
+
 /// A user with a custom role that can create teams (settings:write) and read agents, but
 /// manages no agent.
 async fn team_author_without_manage(app: &TestApp) -> String {

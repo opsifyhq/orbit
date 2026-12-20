@@ -1565,6 +1565,10 @@ pub async fn list_worker_tools(
     Ok(Json(WorkerToolCatalog { items }))
 }
 
+/// Workers that reported recently. Like worker tokens, a worker belongs to its token's
+/// profile: for a profile the caller cannot see, or no profile unless the caller is an
+/// Owner or Admin, the worker is listed for its harnesses, target and liveness only,
+/// without its host, token, profile or credential findings.
 #[utoipa::path(get, path = "/api/v1/workers", tag = "harnesses", params(PageQuery), responses((status = 200, body = Page<WorkerView>)))]
 pub async fn list_workers(
     State(state): State<AppState>,
@@ -1572,12 +1576,27 @@ pub async fn list_workers(
     Query(query): Query<PageQuery>,
 ) -> Result<Json<Page<WorkerView>>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let visible_profiles: std::collections::HashSet<Uuid> = state
+        .store
+        .list_worker_profiles(auth.org_id, Some(&access.store_access()))
+        .await?
+        .into_iter()
+        .map(|profile| profile.id)
+        .collect();
     let now = chrono::Utc::now();
     let mut workers = state.store.list_worker_heartbeats(auth.org_id).await?;
     workers.sort_by_key(|worker| std::cmp::Reverse(worker.last_heartbeat_at));
     let items: Vec<WorkerView> = workers
         .into_iter()
-        .map(|worker| WorkerView {
+        .map(|worker| {
+            let visible = match worker.profile_id {
+                Some(id) => visible_profiles.contains(&id),
+                None => access.is_privileged(),
+            };
+            (worker, visible)
+        })
+        .map(|(worker, visible)| WorkerView {
             live: (now - worker.last_heartbeat_at).num_seconds() < 60,
             worker_id: worker.worker_id,
             harnesses: worker.harnesses,
@@ -1587,17 +1606,18 @@ pub async fn list_workers(
             guarantees: worker.guarantees,
             isolation: worker
                 .isolation
+                .filter(|_| visible)
                 .and_then(|value| serde_json::from_value(value).ok())
                 .unwrap_or_default(),
             target: worker.target,
-            hostname: worker.hostname,
+            hostname: worker.hostname.filter(|_| visible),
             started_at: worker.started_at,
             last_heartbeat_at: worker.last_heartbeat_at,
-            token_id: worker.token_id,
-            token_name: worker.token_name,
-            profile_id: worker.profile_id,
-            token_expires_at: worker.token_expires_at,
-            token_revoked_at: worker.token_revoked_at,
+            token_id: worker.token_id.filter(|_| visible),
+            token_name: worker.token_name.filter(|_| visible),
+            profile_id: worker.profile_id.filter(|_| visible),
+            token_expires_at: worker.token_expires_at.filter(|_| visible),
+            token_revoked_at: worker.token_revoked_at.filter(|_| visible),
         })
         .collect();
     Ok(Json(Page::from_vec(items, &query, 100)?))

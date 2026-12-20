@@ -3338,6 +3338,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /**
+         * Workers that reported recently. Like worker tokens, a worker belongs to its token's
+         *     profile: for a profile the caller cannot see, or no profile unless the caller is an
+         *     Owner or Admin, the worker is listed for its harnesses, target and liveness only,
+         *     without its host, token, profile or credential findings.
+         */
         get: operations["list_workers"];
         put?: never;
         post?: never;

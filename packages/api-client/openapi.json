@@ -14669,6 +14669,7 @@
         "tags": [
           "harnesses"
         ],
+        "summary": "Workers that reported recently. Like worker tokens, a worker belongs to its token's\nprofile: for a profile the caller cannot see, or no profile unless the caller is an\nOwner or Admin, the worker is listed for its harnesses, target and liveness only,\nwithout its host, token, profile or credential findings.",
         "operationId": "list_workers",
         "parameters": [
           {
