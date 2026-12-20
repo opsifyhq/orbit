@@ -69,3 +69,5 @@
 - Bulk lifecycle audit records list the ids they changed or permanently deleted.
 - An empty connection rename is refused with 422 instead of being ignored, and a worker
   token needs a non-empty name.
+- Renaming a worker profile or an access team onto a name or slug already taken answers
+  409 instead of a 500 storage error.

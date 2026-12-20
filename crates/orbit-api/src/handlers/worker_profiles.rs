@@ -976,7 +976,17 @@ pub async fn update_profile(
             body.allow_gh,
             &body.native_tool_permissions,
         )
-        .await?;
+        .await
+        .map_err(|error| {
+            if error.is_unique_violation() {
+                ApiError::conflict(format!(
+                    "worker profile '{}' already exists",
+                    body.name.trim()
+                ))
+            } else {
+                error.into()
+            }
+        })?;
     let profile = state
         .store
         .set_worker_profile_tools(auth.org_id, profile.id, &tools)

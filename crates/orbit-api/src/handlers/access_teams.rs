@@ -199,7 +199,14 @@ pub async fn update(
     let team = state
         .store
         .update_access_team(auth.org_id, team_id, &name, &slug)
-        .await?;
+        .await
+        .map_err(|error| {
+            if error.is_unique_violation() {
+                ApiError::conflict(format!("team '{name}' already exists"))
+            } else {
+                error.into()
+            }
+        })?;
     audit::record(
         &state,
         &auth,

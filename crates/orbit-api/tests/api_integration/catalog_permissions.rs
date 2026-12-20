@@ -7872,6 +7872,61 @@ async fn an_invalid_patch_to_a_hidden_worker_profile_is_not_found() {
     }
 }
 
+/// Renaming a worker profile or an access team onto a name already taken is a conflict
+/// (409), as creating one is, not a 500 storage error.
+#[tokio::test]
+async fn renames_onto_a_taken_name_are_conflicts() {
+    let Some(app) = licensed_test_app().await else {
+        return;
+    };
+    let suffix = Uuid::now_v7();
+    let mut profiles = Vec::new();
+    for name in ["first", "second"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/worker-profiles",
+                profile_body(&format!("{name}-{suffix}"), json!({})),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        profiles.push(body["id"].as_str().unwrap().to_string());
+    }
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/worker-profiles/{}", profiles[1]),
+            json!({ "name": format!("first-{suffix}") }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+
+    let mut teams = Vec::new();
+    for name in ["red", "blue"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/teams",
+                json!({ "name": format!("{name} {suffix}"), "slug": format!("{name}-{suffix}") }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        teams.push(body["id"].as_str().unwrap().to_string());
+    }
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/teams/{}", teams[1]),
+            json!({ "slug": format!("red-{suffix}") }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+}
+
 /// A user with a custom role that can create teams (settings:write) and read agents, but
 /// manages no agent.
 async fn team_author_without_manage(app: &TestApp) -> String {
