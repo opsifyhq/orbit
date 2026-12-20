@@ -68,7 +68,8 @@
   runs of its own agent or team; another resource's task id is not found there.
 - The worker list follows worker token visibility: a worker of a profile the caller
   cannot see (or of no profile, for anyone but an Owner or Admin) is listed without its
-  hostname, token, profile or credential findings.
+  reported `hostname`, token, profile or credential findings. Its worker id, which
+  defaults to `worker-` plus the host name, is still shown.
 - Recording a task verdict needs use access to the agent team, not only sight of it.
 - Testing a stored provider or connection, which sends its stored credential upstream,
   writes a `provider.tested` or `connection.tested` audit record (name, outcome; no
