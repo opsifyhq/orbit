@@ -73,8 +73,9 @@ pub struct UpdateOidcRequest {
 }
 
 /// Overlay the keys present in `patch` onto the stored settings object and parse the
-/// result. Absent keys keep their stored value (or the serde default when nothing is
-/// stored yet). Errors describe the first malformed field.
+/// result. Absent keys keep their stored value or, when nothing is stored yet, the
+/// defaults `GET /api/v1/settings/oidc` shows ([`oidc_settings_or_defaults`]). Errors
+/// describe the first malformed field.
 fn merge_oidc_settings(
     stored: Option<serde_json::Value>,
     patch: serde_json::Value,
@@ -84,7 +85,10 @@ fn merge_oidc_settings(
     };
     let mut merged = match stored {
         Some(serde_json::Value::Object(map)) => map,
-        _ => serde_json::Map::new(),
+        _ => match serde_json::to_value(oidc_settings_or_defaults(None)) {
+            Ok(serde_json::Value::Object(map)) => map,
+            _ => serde_json::Map::new(),
+        },
     };
     for (key, value) in patch {
         merged.insert(key, value);
@@ -203,13 +207,16 @@ fn oidc_audit_summary(settings: &OidcSettings) -> serde_json::Value {
     serde_json::json!({
         "issuer": settings.issuer,
         "clientId": settings.client_id,
+        "redirectUri": settings.redirect_uri,
+        "scopes": settings.scopes,
         "jwksUrl": settings.jwks_url,
         "audience": settings.audience,
         "autoProvision": settings.auto_provision,
         "defaultRole": settings.default_role,
         "roleClaim": settings.role_claim,
-        "groupRoles": settings.group_roles,
-        "teamGroups": settings.team_groups,
+        "emailClaim": settings.email_claim,
+        "groupRoles": settings.group_roles.len(),
+        "teamGroups": settings.team_groups.len(),
         "autoCreateTeams": settings.auto_create_teams,
         "requireMappedGroup": settings.require_mapped_group,
         "syncRoles": settings.sync_roles,
@@ -277,7 +284,7 @@ pub async fn update_oidc(
 /// lets the new identity provider link never-signed-in accounts (Owners included) by
 /// email, and team mappings can grant access-team roles the role ceiling does not cover.
 /// Returns the API names of the fields that change; nothing stored yet counts as the
-/// defaults.
+/// defaults a first save merges onto ([`oidc_settings_or_defaults`]).
 fn changed_oidc_trust_fields(
     previous: Option<&OidcSettings>,
     next: &OidcSettings,
@@ -286,8 +293,7 @@ fn changed_oidc_trust_fields(
     let previous = match previous {
         Some(previous) => previous,
         None => {
-            defaults = serde_json::from_value::<OidcSettings>(serde_json::json!({}))
-                .expect("every OIDC setting has a default");
+            defaults = oidc_settings_or_defaults(None);
             &defaults
         }
     };
@@ -804,6 +810,29 @@ mod oidc_defaults_tests {
         );
     }
 
+    /// A first save that sends only some fields keeps the defaults `GET` showed for the
+    /// rest: it used to merge onto `{}`, which stored `autoProvision: false`, empty
+    /// scopes and claims, and so turned provisioning off at the next sign-in.
+    #[test]
+    fn a_first_partial_save_keeps_the_defaults() {
+        let merged = super::merge_oidc_settings(
+            None,
+            serde_json::json!({ "issuer": "https://idp.example.test" }),
+        )
+        .unwrap();
+        let defaults = oidc_settings_or_defaults(None);
+        assert_eq!(merged.issuer, "https://idp.example.test");
+        assert!(merged.auto_provision);
+        assert_eq!(merged.scopes, defaults.scopes);
+        assert_eq!(merged.default_role, defaults.default_role);
+        assert_eq!(merged.role_claim, defaults.role_claim);
+        assert_eq!(merged.email_claim, defaults.email_claim);
+        assert_eq!(
+            merged.require_verified_email,
+            defaults.require_verified_email
+        );
+    }
+
     #[test]
     fn nothing_stored_reads_as_the_defaults() {
         let settings = oidc_settings_or_defaults(None);
@@ -1019,8 +1048,10 @@ mod ceiling_tests {
         let mut next = settings("operator", &[("ops", "viewer")]);
         next.scopes = "openid email".into();
         assert!(changed_oidc_trust_fields(Some(&before), &next).is_empty());
-        // Nothing stored yet: configuring an issuer is a change.
-        assert_eq!(changed_oidc_trust_fields(None, &before), vec!["issuer"]);
+        // Nothing stored yet: a first save that configures an issuer changes it alone.
+        let first =
+            merge_oidc_settings(None, serde_json::json!({ "issuer": before.issuer })).unwrap();
+        assert_eq!(changed_oidc_trust_fields(None, &first), vec!["issuer"]);
     }
 
     #[test]

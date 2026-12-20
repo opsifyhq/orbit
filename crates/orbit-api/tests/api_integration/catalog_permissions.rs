@@ -2597,6 +2597,16 @@ async fn settings_updates_are_validated_enveloped_and_audited() {
         };
         assert_eq!(found, &expected, "{action}");
         assert!(rows[0].request_id.is_some());
+        if action == "settings.oidc.update" {
+            // The claims, scopes and redirect are summarised too; mappings by count. The
+            // setting is platform-wide and other tests change it, so only the fields this
+            // request set have known values.
+            for key in ["emailClaim", "scopes", "redirectUri"] {
+                assert!(after[key].is_string(), "{key}: {after}");
+            }
+            assert_eq!(after["groupRoles"], 1, "{after}");
+            assert!(after["teamGroups"].is_u64(), "{after}");
+        }
     }
 }
 

@@ -57,3 +57,9 @@
   disabled.
 - The OpenCode Markdown import refuses a NUL character decoded from a frontmatter
   escape in the name, description or model with 422 instead of a storage error.
+- A first save of the OIDC settings that sends only some fields keeps the defaults the
+  settings page shows for the rest; it used to store `autoProvision: false` and empty
+  scopes and claims, turning auto-provisioning off at the next sign-in.
+- The `settings.oidc.update` audit record also names the email claim, scopes and
+  redirect URI, and counts the group and team mappings instead of listing them, as its
+  documentation says.
