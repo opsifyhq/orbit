@@ -9026,3 +9026,48 @@ async fn triggers_of_a_private_agent_or_team_are_hidden_from_other_users() {
         );
     }
 }
+
+/// A provider saved with a gateway key header before such names were refused can still
+/// be saved with its config: an update may carry the stored header unchanged. A changed
+/// value or a new credential header is refused.
+#[tokio::test]
+async fn a_provider_update_keeps_a_stored_credential_header() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let config = |headers: Value| json!({ "baseUrl": "http://127.0.0.1:9/v1", "model": "m", "headers": headers });
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("gateway-{}", Uuid::now_v7().simple()),
+            "openai_compatible",
+            &config(json!({ "Ocp-Apim-Subscription-Key": "0123abcd" })),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let path = format!("/api/v1/providers/{}", provider.id);
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &path,
+            json!({ "config": config(json!({ "Ocp-Apim-Subscription-Key": "0123abcd", "X-Tenant": "a" })) }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for headers in [
+        json!({ "Ocp-Apim-Subscription-Key": "changed" }),
+        json!({ "Ocp-Apim-Subscription-Key": "0123abcd", "X-Functions-Key": "0123abcd" }),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            patch_json(&path, json!({ "config": config(headers) })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert!(body.to_string().contains("Authorization: Bearer"), "{body}");
+    }
+}

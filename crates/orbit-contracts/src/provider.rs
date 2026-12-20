@@ -206,18 +206,36 @@ fn check_endpoint(report: &mut ValidationReport, base_url: &str, model: &str) {
     }
 }
 
+/// Header names (normalised: lowercase, no `-`/`_`) that end in `key` but name no
+/// credential: idempotency and cache keys.
+const NON_SECRET_KEY_HEADERS: [&str; 4] =
+    ["idempotencykey", "xidempotencykey", "cachekey", "xcachekey"];
+
 /// A header name that carries a credential: one the export redaction rule
 /// ([`crate::portable::sensitive_key`]) names, so what passes also survives an export
 /// round trip, and the API-gateway and auth headers it does not, such as
 /// `Ocp-Apim-Subscription-Key`, `X-Functions-Key`, `X-Auth-Key` (any name ending in
-/// `key`) or `Helicone-Auth` (ending in `auth`).
+/// `key`, except idempotency and cache keys) or `Helicone-Auth` (ending in `auth`).
 fn credential_header(name: &str) -> bool {
     let normalized = name.to_ascii_lowercase().replace(['-', '_'], "");
     crate::portable::sensitive_key(name)
-        || normalized.ends_with("key")
+        || (normalized.ends_with("key") && !NON_SECRET_KEY_HEADERS.contains(&normalized.as_str()))
         || normalized.ends_with("auth")
         || normalized.contains("subscriptionkey")
         || normalized.contains("authkey")
+}
+
+/// Whether `stored` (a provider's stored config) already has header `name` (compared
+/// case-insensitively, as HTTP does) with this `value`.
+fn stored_header(stored: Option<&serde_json::Value>, name: &str, value: &str) -> bool {
+    stored
+        .and_then(|config| config.get("headers"))
+        .and_then(serde_json::Value::as_object)
+        .is_some_and(|headers| {
+            headers.iter().any(|(stored_name, stored_value)| {
+                stored_name.eq_ignore_ascii_case(name) && stored_value.as_str() == Some(value)
+            })
+        })
 }
 
 /// The path of the first request parameter that holds a credential: a key whose value an
@@ -257,6 +275,17 @@ pub fn validate_provider_config(
     kind: ProviderKind,
     config: &serde_json::Value,
 ) -> ValidationReport {
+    validate_provider_config_update(kind, config, None)
+}
+
+/// [`validate_provider_config`] for an update of a provider whose config is `stored`: a
+/// credential-like header that is stored with the same value passes, so a provider saved
+/// before its header name was refused can still be saved. A new or changed one is refused.
+pub fn validate_provider_config_update(
+    kind: ProviderKind,
+    config: &serde_json::Value,
+    stored: Option<&serde_json::Value>,
+) -> ValidationReport {
     let mut report = ValidationReport::default();
     match kind {
         ProviderKind::OpenAiCompatible => {
@@ -270,11 +299,19 @@ pub fn validate_provider_config(
                     }
                     for (name, value) in &parsed.headers {
                         // The config is returned by the API and exported: a credential in
-                        // a header would leak.
-                        if credential_header(name) || crate::portable::secret_like_value(value) {
+                        // a header would leak. The provider's own credential is sent only
+                        // as `Authorization: Bearer`; a gateway that wants it under
+                        // another header name cannot be given it yet.
+                        if (credential_header(name) || crate::portable::secret_like_value(value))
+                            && !stored_header(stored, name, value)
+                        {
                             report.push(
                                 "headers",
-                                format!("{name} must be configured as a credential, not a header"),
+                                format!(
+                                    "{name} looks like a credential; headers are stored in plain text and \
+                                     returned by the API, so remove it. ORBIT sends the provider's \
+                                     credential only as Authorization: Bearer, not under another header name"
+                                ),
                             );
                         }
                     }
@@ -570,6 +607,83 @@ mod tests {
         });
         let report = validate_provider_config(ProviderKind::OpenAiCompatible, &plain);
         assert!(report.is_valid(), "{report:?}");
+    }
+
+    /// Idempotency and cache keys end in `key` but are not credentials; the refusal says
+    /// what ORBIT can do instead of promising a credential option for the header.
+    #[test]
+    fn non_secret_key_headers_pass_and_the_refusal_names_no_missing_option() {
+        let config = |headers: serde_json::Value| {
+            serde_json::json!({
+                "baseUrl": "https://gateway.example.com/v1",
+                "model": "qwen",
+                "headers": headers
+            })
+        };
+        for header in [
+            "Idempotency-Key",
+            "X-Idempotency-Key",
+            "Cache-Key",
+            "X-Cache-Key",
+        ] {
+            let report = validate_provider_config(
+                ProviderKind::OpenAiCompatible,
+                &config(serde_json::json!({ header: "run-42" })),
+            );
+            assert!(report.is_valid(), "{header}: {report:?}");
+        }
+        let report = validate_provider_config(
+            ProviderKind::OpenAiCompatible,
+            &config(serde_json::json!({ "Helicone-Auth": "Bearer abc" })),
+        );
+        let message = &report.issues[0].message;
+        assert!(message.starts_with("Helicone-Auth "), "{message}");
+        assert!(message.contains("Authorization: Bearer"), "{message}");
+        assert!(
+            !message.contains("must be configured as a credential"),
+            "{message}"
+        );
+    }
+
+    /// A provider saved before a header name was refused keeps it: an update may carry
+    /// the stored header unchanged. A new credential header, or a changed value, is still
+    /// refused.
+    #[test]
+    fn an_update_keeps_a_stored_credential_header_unchanged() {
+        let config = |headers: serde_json::Value| {
+            serde_json::json!({
+                "baseUrl": "https://gateway.example.com/v1",
+                "model": "qwen",
+                "headers": headers
+            })
+        };
+        let stored = config(serde_json::json!({ "Ocp-Apim-Subscription-Key": "0123abcd" }));
+        let kind = ProviderKind::OpenAiCompatible;
+        for (headers, valid) in [
+            (
+                serde_json::json!({ "Ocp-Apim-Subscription-Key": "0123abcd" }),
+                true,
+            ),
+            (
+                serde_json::json!({ "ocp-apim-subscription-key": "0123abcd" }),
+                true,
+            ),
+            (
+                serde_json::json!({ "Ocp-Apim-Subscription-Key": "0123abcd", "X-Tenant": "a" }),
+                true,
+            ),
+            (
+                serde_json::json!({ "Ocp-Apim-Subscription-Key": "changed" }),
+                false,
+            ),
+            (serde_json::json!({ "X-Functions-Key": "0123abcd" }), false),
+        ] {
+            let report =
+                validate_provider_config_update(kind, &config(headers.clone()), Some(&stored));
+            assert_eq!(report.is_valid(), valid, "{headers}: {report:?}");
+        }
+        // A new provider gets no such allowance.
+        assert!(!validate_provider_config(kind, &stored).is_valid());
     }
 
     /// Request parameters are stored in the config and returned by the API, like

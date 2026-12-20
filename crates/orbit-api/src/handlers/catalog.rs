@@ -300,7 +300,12 @@ pub async fn update_provider(
     let config = match body.config {
         Some(mut config) => {
             sanitize_provider_config(&mut config);
-            let report = validate_provider_config(kind, &config);
+            // A header stored before its name was refused may stay as it is.
+            let report = orbit_contracts::validate_provider_config_update(
+                kind,
+                &config,
+                Some(&existing.config),
+            );
             if !report.is_valid() {
                 return Err(ApiError::validation(report.issues));
             }

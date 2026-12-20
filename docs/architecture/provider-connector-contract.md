@@ -52,7 +52,11 @@ Config documents use camelCase keys and reject unknown fields (`deny_unknown_fie
 `headers` refuses credential header names (the names exports redact, such as
 `Authorization`, `X-Api-Key`, `api-key`, `Proxy-Authorization`, `Cookie` or
 `X-Auth-Token`, and names ending in `key` or `auth`, such as `Ocp-Apim-Subscription-Key`
-or `Helicone-Auth`) and any value that looks like a key. `requestParams` refuses, at any
+or `Helicone-Auth`, but not idempotency or cache keys such as `Idempotency-Key`) and any
+value that looks like a key. An update may keep such a header that is stored with the
+same value, so a provider saved before its name was refused can still be saved. The
+provider's credential is sent only as `Authorization: Bearer` (`x-api-key` for
+`anthropic`): a gateway that wants it under another header name cannot be configured yet. `requestParams` refuses, at any
 depth, a parameter that exports redact: a credential-like name whose value is not a flag
 or the token ids of a known parameter (`max_tokens`, `skip_special_tokens` and
 `stop_token_ids` pass; `"password": 12345678` does not), and any value that looks like
