@@ -416,6 +416,38 @@ fn gh_host(base: &str) -> Option<String> {
     rest.split('/').next().map(str::to_owned)
 }
 
+/// The CLI host for a code host connection: from the first of `fields` that is set and
+/// that `derive` accepts, so a clone base the rules refuse falls back to the API base.
+/// `Ok(None)` when no field is set: the connector's default host is the CLI's default
+/// too. An error, naming the connection but not the URL (which may hold credentials),
+/// when every field that is set is refused: without a host the CLI sends the token to
+/// its default host, so the token is not handed out.
+fn cli_host(
+    connection: &Connection,
+    fields: &[&str],
+    derive: fn(&str) -> Option<String>,
+    token: &str,
+) -> Result<Option<String>, ApiError> {
+    let set: Vec<&str> = fields
+        .iter()
+        .filter_map(|field| connection.config.get(*field)?.as_str())
+        .filter(|value| !value.trim().is_empty())
+        .collect();
+    if set.is_empty() {
+        return Ok(None);
+    }
+    match set.into_iter().find_map(derive) {
+        Some(host) => Ok(Some(host)),
+        None => Err(ApiError::conflict(format!(
+            "connection '{}' has no {} the code host rules accept (an http(s) URL without \
+             credentials, query or fragment), so the run gets no CLI host and its {token} \
+             is withheld; fix the connection or turn the CLI off in the worker profile",
+            connection.name,
+            fields.join(" or "),
+        ))),
+    }
+}
+
 /// A profile scoped to selected agents with none on its list serves no agent. The claim
 /// filter reads an empty list as "any agent", so such a profile claims nothing at all.
 /// Saving one is refused; this covers rows stored before that.
@@ -915,9 +947,10 @@ async fn build_context(
 ///   its team steps);
 /// - otherwise, for a team step, the team's owner;
 /// - otherwise, for a triggered run, the trigger's owner, then the agent's owner;
-/// - otherwise the agent's owner.
+/// - otherwise the agent's owner (also for a step of a team that has no owner).
 ///
-/// Legacy unowned resources keep platform authority (`None`).
+/// Legacy unowned resources keep platform authority (`None`): only when no owner
+/// above is set, the agent's included.
 async fn run_principal_access(
     state: &AppState,
     org_id: Uuid,
@@ -950,7 +983,9 @@ async fn background_principal(
     if let Some(run_id) = execution.team_run_id {
         let run = state.store.get_team_run(org_id, run_id).await?;
         let team = state.store.get_agent_team(org_id, run.team_id).await?;
-        return Ok(team.owner_user_id);
+        if team.owner_user_id.is_some() {
+            return Ok(team.owner_user_id);
+        }
     }
     if let Some(trigger_id) = execution.trigger_id {
         match state.store.get_trigger(org_id, trigger_id).await {
@@ -1329,18 +1364,17 @@ async fn resolve_team_env(
             };
             let token = secret.expose().to_string();
             if profile.allow_glab && row.connector_slug == "gitlab" {
+                let host = cli_host(
+                    &row.connection,
+                    &["cloneBaseUrl", "baseUrl"],
+                    gitlab_host,
+                    "GITLAB_TOKEN",
+                )?;
                 resolved.push(ResolvedEnv {
                     env_var: "GITLAB_TOKEN".into(),
                     value: token.clone(),
                 });
-                if let Some(root) = row
-                    .connection
-                    .config
-                    .get("cloneBaseUrl")
-                    .or_else(|| row.connection.config.get("baseUrl"))
-                    .and_then(|value| value.as_str())
-                    .and_then(gitlab_host)
-                {
+                if let Some(root) = host {
                     resolved.push(ResolvedEnv {
                         env_var: "GITLAB_HOST".into(),
                         value: root,
@@ -1348,17 +1382,12 @@ async fn resolve_team_env(
                 }
             }
             if profile.allow_gh && row.connector_slug == "github" {
+                let host = cli_host(&row.connection, &["baseUrl"], gh_host, "GH_TOKEN")?;
                 resolved.push(ResolvedEnv {
                     env_var: "GH_TOKEN".into(),
                     value: token,
                 });
-                if let Some(host) = row
-                    .connection
-                    .config
-                    .get("baseUrl")
-                    .and_then(|value| value.as_str())
-                    .and_then(gh_host)
-                {
+                if let Some(host) = host {
                     resolved.push(ResolvedEnv {
                         env_var: "GH_HOST".into(),
                         value: host,
@@ -2716,22 +2745,25 @@ async fn ensure_execution(
     // any other token (even of the same org/profile team) sees it as nonexistent.
     // Rows claimed before token binding existed (NULL token, worker id set) stay
     // reachable by org/profile scope so in-flight runs survive an upgrade.
-    match state.store.execution_worker_token(execution_id).await? {
+    // Only a row bound to this token is held by it: a legacy row is reachable by any
+    // token in scope, so it gets the profile check for new work.
+    let claim = match state.store.execution_worker_token(execution_id).await? {
         Some(bound) if bound != auth.token_id => return Err(ApiError::not_found("execution")),
-        Some(_) => {}
+        Some(_) => Claim::Held,
         None if execution.worker_id.is_none() => return Err(ApiError::not_found("execution")),
-        None => {}
-    }
-    ensure_agent_in_profile(state, auth, execution.agent_id, Claim::Held).await?;
+        None => Claim::New,
+    };
+    ensure_agent_in_profile(state, auth, execution.agent_id, claim).await?;
     Ok(execution)
 }
 
 /// Whether a profile check is for work the worker already holds or for taking new work.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Claim {
-    /// An execution already claimed by (and bound to) this worker.
+    /// An execution already claimed by, and bound to, this worker's token.
     Held,
-    /// New work, such as an instance lease.
+    /// New work, such as an instance lease, or a row claimed before token binding,
+    /// which no known token holds.
     New,
 }
 

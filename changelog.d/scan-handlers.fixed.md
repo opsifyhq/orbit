@@ -16,9 +16,10 @@
 - `GH_HOST` for a worker's `gh` CLI follows the shared code host rules: a connection on
   `https://api.github.com` gives `github.com` (it gave `api.github.com`), and a GitHub
   Enterprise base written with `:443` no longer keeps the port.
-- `GET /api/v1/settings/oidc` returns the defaults (scopes `openid profile email`,
-  auto-provisioning on, claims `groups` and `email`) when no OIDC settings are stored,
-  instead of empty values.
+- `GET /api/v1/settings/oidc` returns the settings in effect when no OIDC settings are
+  stored, instead of empty values: the `ORBIT_OIDC_*` configuration when OIDC is set up
+  in the environment, otherwise the defaults (scopes `openid profile email`,
+  auto-provisioning on, claims `groups` and `email`).
 - An agent's memory list treats an empty `?kind=` as no filter (it returned nothing),
   and an agent's execution list checks `?status=` like the organisation-wide list: an
   unknown status is a 400 instead of an empty page.
@@ -40,7 +41,9 @@
   limit is a 422 instead of being stored.
 - Rotating a connection's or provider's credential points environment mappings and
   worker profile mappings that alias its secret at the new one, instead of leaving
-  them on a deleted secret that fails their runs.
+  them on a deleted secret that fails their runs. Rotations of one credential take
+  turns, so overlapping ones leave the mappings on the secret the connection or
+  provider holds at the end and delete every secret they replaced.
 - Testing a provider stores the models it found only while the provider still has the
   endpoint and credential that were tested, and writes nothing else, so an edit saved
   during the test is no longer reverted.

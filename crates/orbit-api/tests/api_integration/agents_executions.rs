@@ -2226,9 +2226,10 @@ async fn spec_triggers_follow_the_access_of_the_agent_they_run() {
 }
 
 /// A trigger a user owns fires as that user, so only someone who manages the trigger
-/// itself may change it: managing the agent it runs is not enough to re-enable or
-/// delete another user's trigger. The trigger's owner may still disable or delete it
-/// after losing sight of the agent, but not enable it again.
+/// itself may turn it on: managing the agent it runs is not enough to re-enable another
+/// user's trigger, though it is enough to stop it (disable or delete) on one's own
+/// agent. The trigger's owner may still disable or delete it after losing sight of the
+/// agent, but not enable it again.
 #[tokio::test]
 async fn owned_triggers_need_manage_on_the_trigger_itself() {
     let Some(app) = test_app(true).await else {
@@ -2273,14 +2274,46 @@ async fn owned_triggers_need_manage_on_the_trigger_itself() {
     let enable = json!({ "enabled": true });
     let disable = json!({ "enabled": false });
 
-    // The agent's owner may not turn on or delete bob's trigger.
+    // The agent's owner may not turn bob's trigger on, but may stop it on her agent.
     let (status, body) = send(&app.router, auth_patch(&path, &alice_token, enable.clone())).await;
-    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
-    let (status, body) = send(&app.router, auth_delete(&path, &alice_token)).await;
     assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
     let (status, body) = send(&app.router, auth_patch(&path, &bob_token, enable.clone())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["enabled"], true);
+    let (status, body) = send(
+        &app.router,
+        auth_patch(&path, &alice_token, disable.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+    let (status, body) = send(
+        &app.router,
+        auth_patch(&path, &carol_token, disable.clone()),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let second = app
+        .store
+        .create_trigger(app.org_id, agent_id, "manual", None, json!({}), false)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE triggers SET owner_user_id = $2, owner_team_id = NULL, visibility = 'org' \
+         WHERE id = $1",
+    )
+    .bind(second.id)
+    .bind(bob.id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let second_path = format!("/api/v1/triggers/{}", second.id);
+    let (status, body) = send(&app.router, auth_delete(&second_path, &carol_token)).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = send(&app.router, auth_delete(&second_path, &alice_token)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) = send(&app.router, auth_patch(&path, &bob_token, enable.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     // Bob loses sight of the agent: he may stop his trigger, not start it again.
     make_private(&app.store, app.org_id, "agents", agent_id, alice.id).await;

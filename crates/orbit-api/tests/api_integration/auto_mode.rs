@@ -218,6 +218,62 @@ async fn auto_mode_status_shows_only_decisions_on_visible_executions() {
     assert!(ids(&body).contains(&hidden.to_string()), "{body}");
 }
 
+/// The recent decisions a caller without audit access sees are the newest ones they may
+/// view, not the visible part of the newest ten: decisions on hidden executions above
+/// them do not push them out of the list.
+#[tokio::test]
+async fn auto_mode_status_looks_past_hidden_decisions() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let _serial = AUTO_MODE_SETTING.lock().await;
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let viewer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("viewer-{}@example.test", Uuid::now_v7()),
+            "Viewer",
+            orbit_domain::UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let private_agent = create_demo_agent(&app.store, app.org_id, alice.id).await;
+    make_private(&app.store, app.org_id, "agents", private_agent, alice.id).await;
+    let hidden = seed_execution(&app.store, app.org_id, private_agent).await;
+    let shown = seed_execution(&app.store, app.org_id, app.agent_id).await;
+    for execution in std::iter::once(shown).chain(std::iter::repeat_n(hidden, 12)) {
+        app.store
+            .append_audit_log(
+                app.org_id,
+                "system",
+                None,
+                None,
+                "auto_mode.decision",
+                Some("execution"),
+                Some(execution),
+                json!({ "decision": "allow" }),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let token = token_for(&app.store, app.org_id, viewer.id, "viewer").await;
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/settings/auto-mode/status", &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let recent = body["recent"].as_array().unwrap();
+    assert_eq!(recent.len(), 1, "{body}");
+    assert_eq!(recent[0]["executionId"], shown.to_string(), "{body}");
+    let (status, body) = send(&app.router, get("/api/v1/settings/auto-mode/status")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["recent"].as_array().unwrap().len(), 10, "{body}");
+}
+
 /// A role with settings:write but not every permission may tighten approval controls,
 /// not weaken them: turning auto mode on, or letting a proposer approve their own change,
 /// needs every permission (an Owner), like the other approval settings (#324).

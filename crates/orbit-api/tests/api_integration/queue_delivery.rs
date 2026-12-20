@@ -11026,6 +11026,44 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     assert_eq!(gitlab.state.lock().unwrap().lookups, lookups + 4);
     save(definition.clone()).await;
 
+    // A credential the secret store no longer has: nothing goes to GitLab without it.
+    // Readiness names the gap and an item is not started.
+    let lookups = gitlab.state.lock().unwrap().lookups;
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT credential_ref FROM connections WHERE id = $1")
+            .bind(connection)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE connections SET credential_ref = $1 WHERE id = $2")
+        .bind(orbit_security::new_secret_ref("connection"))
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body, _) = run_queue_item(&app, team, &format!("{project}#71"), json!({})).await;
+    assert_eq!(gitlab.state.lock().unwrap().lookups, lookups);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("credential is missing"),
+        "{body}"
+    );
+    let view = readiness().await;
+    assert!(
+        problem_codes(&view).contains(&("host".into(), true)),
+        "{view}"
+    );
+    assert!(view.to_string().contains("credential is missing"), "{view}");
+    sqlx::query("UPDATE connections SET credential_ref = $1 WHERE id = $2")
+        .bind(stored)
+        .bind(connection)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     // A connection that names no host: nothing is resolved or sent anywhere, the
     // readiness says what to set, and an item is not started.
     let lookups = gitlab.state.lock().unwrap().lookups;
