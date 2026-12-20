@@ -8,14 +8,16 @@ import { ConcurrencyNotice, useWorkerReadiness } from "@/components/worker-readi
 import { cancelDialogWords, concurrencyRefusal, rerunWithoutWorkerWords } from "@/lib/worker-readiness";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, Bot, Check, Copy, RotateCw, Workflow, X } from "lucide-react";
+import { Ban, Bot, Check, Copy, CornerDownRight, RotateCw, Workflow, X } from "lucide-react";
 import { toast } from "sonner";
 
 import { executionTask, executionTitle } from "@/components/executions/execution-row";
+import { ActionNotice } from "@/components/action-notice";
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
+import { DataPanel } from "@/components/executions/data-panel";
 import { ExecutionTimeline } from "@/components/executions/execution-timeline";
 import { StoredArtifacts } from "@/components/executions/stored-artifacts";
 import { Button } from "@/components/ui/button";
@@ -23,10 +25,12 @@ import { Callout } from "@/components/ui/callout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useConfirm } from "@/components/ui/confirm";
 import { DescriptionList } from "@/components/ui/description-list";
+import { Disclosure } from "@/components/ui/disclosure";
 import { PageHeader } from "@/components/ui/page-header";
-import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Status } from "@/components/ui/status";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
+import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { api } from "@/lib/api";
 import { copyText } from "@/lib/browser";
 import { errorStatus, request } from "@/lib/http";
@@ -52,13 +56,13 @@ import {
 } from "@/lib/utils";
 import { brandName, capabilityLabel, humanizeIdentifier } from "@/lib/presentation";
 import { dispatchedModel, lastAgentMessage } from "@/lib/execution-events";
-import { Markdown } from "@/components/ui/markdown";
 import { ApprovalDetails } from "@/components/approvals/approval-details";
 import { ExecutionProposals } from "@/components/execution-proposals";
 import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
 import { guaranteeWait } from "@/lib/readiness";
+import { runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval } from "@/lib/run-view";
 
 /** Reasons the runtime stopped a worker container; the run's outcome is unknown. */
 const WORKER_TERMINATION_CODES = ["worker_oom", "worker_evicted", "worker_exited", "worker_lost"];
@@ -139,23 +143,51 @@ function ExecutionDetail() {
         ? executionQuery.data
         : live.execution
       : (live.execution ?? executionQuery.data);
-  // Only a run that is waiting can have a pending approval: nothing to poll otherwise.
-  const pendingApprovals = useApprovals("pending", {
-    // The approval list is for roles that decide; anyone else reads who can, below.
-    enabled: execution?.status === "awaiting_approval" && canDecide.allowed,
-    // Asked for by execution: a long org-wide queue cannot hide this run's request.
-    executionId,
-  });
-  const pendingApproval =
-    execution?.status === "awaiting_approval"
-      ? pendingApprovals.data?.find((approval) => approval.executionId === executionId)
-      : undefined;
   const events = useMemo(() => {
     const merged = new Map<number, ExecutionEventRecord>();
     for (const event of eventsQuery.data?.items ?? []) merged.set(event.seq, event);
     for (const event of live.events) merged.set(event.seq, event);
     return [...merged.values()].sort((a, b) => a.seq - b.seq);
   }, [eventsQuery.data, live.events]);
+  // A worker keeps the run "running" while it waits for a person, so the events say it:
+  // a request that has no answer yet. Older runs carry the status itself.
+  const waitingOnPerson =
+    Boolean(execution) &&
+    !isTerminalStatus(execution!.status) &&
+    (execution!.status === "awaiting_approval" || waitingForApproval(events));
+  // Only a run that is waiting can have a pending approval: nothing to poll otherwise.
+  const pendingApprovals = useApprovals("pending", {
+    // The approval list is for roles that decide; anyone else reads who can, below.
+    enabled: waitingOnPerson && canDecide.allowed,
+    // Asked for by execution: a long org-wide queue cannot hide this run's request.
+    executionId,
+  });
+  const pendingApproval = waitingOnPerson
+    ? pendingApprovals.data?.find((approval) => approval.executionId === executionId)
+    : undefined;
+  // The run a follow-up continues. The API records no parent run. Two things can still
+  // say it: runs of this agent that share the harness session, and the address the
+  // follow-up dialog opened this page with.
+  const fromParam = runIdParam(useSearchParams().get("from"));
+  const sessionAgentId = execution?.sessionRef && !execution.teamRunId ? execution.agentId : undefined;
+  const sessionRuns = useQuery({
+    queryKey: queryKeys.executions({ agentId: sessionAgentId, limit: 50, purpose: "session" }),
+    queryFn: async () =>
+      unwrap(await api.GET("/api/v1/executions", { params: { query: { agentId: sessionAgentId, limit: 50 } } })).items,
+    enabled: Boolean(sessionAgentId),
+    staleTime: 30_000,
+  });
+  const neighbours = execution
+    ? sessionNeighbours(execution, sessionRuns.data ?? [])
+    : { previous: null, next: null };
+  const continuesId = neighbours.previous?.id ?? (fromParam && fromParam !== executionId ? fromParam : null);
+  const followedById = neighbours.next?.id ?? null;
+  // What was refused or failed and needs the person: it stays until dismissed or retried.
+  const [problem, setProblem] = useState<{ title: string; message: string } | null>(null);
+  useResourceTitle(
+    execution ? runTabName(executionTitle(execution), executionTask(execution), execution.status) : null,
+    "Executions",
+  );
 
   const lastSaid = useMemo(() => lastAgentMessage(events), [events]);
   const model = useMemo(() => dispatchedModel(events), [events]);
@@ -172,7 +204,8 @@ function ExecutionDetail() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.execution(executionId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onMutate: () => setProblem(null),
+    onError: (error) => setProblem({ title: "The run was not cancelled", message: errorMessage(error) }),
   });
 
   // The API re-queues the execution with its original input and harness.
@@ -184,11 +217,14 @@ function ExecutionDetail() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
       router.push(`/executions/${created.id}`);
     },
-    onMutate: () => setRerunLimit(null),
+    onMutate: () => {
+      setRerunLimit(null);
+      setProblem(null);
+    },
     onError: (error) => {
       const refusal = concurrencyRefusal(error);
       if (refusal) setRerunLimit(refusal);
-      else toast.error(errorMessage(error));
+      else setProblem({ title: "The run was not started again", message: errorMessage(error) });
     },
   });
 
@@ -217,7 +253,12 @@ function ExecutionDetail() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.execution(executionId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onMutate: () => setProblem(null),
+    onError: (error) => {
+      setProblem({ title: "Your decision was not recorded", message: errorMessage(error) });
+      // Someone else may have decided, or the request expired: show what is true now.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalLists });
+    },
   });
 
   const liveStatus = live.execution?.status;
@@ -297,8 +338,9 @@ function ExecutionDetail() {
             : null,
         lostByWorker ? "Check for side effects before using Run again." : null,
       ]
-        .filter(Boolean)
-        .join(". ")
+        .filter((part): part is string => Boolean(part))
+        .map((part) => (part.endsWith(".") ? part : `${part}.`))
+        .join(" ")
     : "";
 
   const waitedForApproval = events.some((event) => /^approval requested/.test(event.message));
@@ -338,10 +380,11 @@ function ExecutionDetail() {
       active={active}
       connected={live.connected}
       status={execution.status}
-      pendingApproval={Boolean(pendingApproval)}
+      pendingApproval={waitingOnPerson}
     />
   );
 
+  const when = runWhen(execution);
   const artifacts = <StoredArtifacts executionId={execution.id} active={active} />;
   // A run that ends without a result (timeout, cancel) still said something on the way.
   const partial = !execution.output && !active ? lastSaid : null;
@@ -364,7 +407,11 @@ function ExecutionDetail() {
         description={task ? <span className="line-clamp-3">{task}</span> : "No task recorded"}
         meta={
           <>
-            <ExecutionStatusBadge status={pendingApproval && active ? "awaiting_approval" : execution.status} />
+            {waitingOnPerson ? (
+              <Status meta={{ label: "Waiting for approval", tone: "warning", shape: "paused" }} />
+            ) : (
+              <ExecutionStatusBadge status={execution.status} />
+            )}
             <Link
               href={`/agents/${execution.agentId}`}
               className="inline-flex items-center gap-1.5 text-[13px] font-medium text-foreground underline-offset-4 hover:underline"
@@ -372,7 +419,8 @@ function ExecutionDetail() {
               <Bot className="h-3.5 w-3.5 text-muted-foreground" /> {execution.agentName}
             </Link>
             <span className="text-[13px] text-muted-foreground">
-              Started {relativeTime(execution.startedAt ?? execution.createdAt)}
+              {when.label} {relativeTime(when.at)}
+              {when.note ? `, ${when.note}` : ""}
             </span>
           </>
         }
@@ -408,6 +456,7 @@ function ExecutionDetail() {
                 defaultTask=""
                 previousOutput={execution.output}
                 sessionRef={execution.sessionRef}
+                continues={{ id: execution.id, harness: execution.harnessKind, placement: execution.placement }}
                 followUp
                 triggerVariant="outline"
               />
@@ -423,6 +472,42 @@ function ExecutionDetail() {
         <ConcurrencyNotice agentId={execution.agentId} agentName={execution.agentName} refusal={rerunLimit} />
       ) : null}
 
+      {problem ? (
+        <ActionNotice title={problem.title} onDismiss={() => setProblem(null)}>
+          {problem.message}
+        </ActionNotice>
+      ) : null}
+
+      {continuesId || followedById ? (
+        <p className="flex items-start gap-1.5 text-[13px] text-muted-foreground">
+          <CornerDownRight className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <span className="flex min-w-0 flex-wrap gap-x-4 gap-y-1">
+            {continuesId ? (
+              <span>
+                This run continues an earlier one.{" "}
+                <Link
+                  href={`/executions/${continuesId}`}
+                  className="font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  Open the earlier run
+                </Link>
+              </span>
+            ) : null}
+            {followedById ? (
+              <span>
+                A later run continued this one.{" "}
+                <Link
+                  href={`/executions/${followedById}`}
+                  className="font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  Open the later run
+                </Link>
+              </span>
+            ) : null}
+          </span>
+        </p>
+      ) : null}
+
       {cancelledWaiting ? (
         <Callout tone="neutral" title="Cancelled while it waited">
           It was cancelled{execution.finishedAt ? ` ${relativeTime(execution.finishedAt)}` : ""} before a worker
@@ -435,9 +520,24 @@ function ExecutionDetail() {
         </Callout>
       ) : null}
 
-      {execution.status === "awaiting_approval" && active && !canDecide.allowed && !canDecide.loading ? (
+      {waitingOnPerson && !canDecide.allowed && !canDecide.loading ? (
         <Callout tone="warning" title="Paused: waiting for approval">
           Nothing happens until someone approves or rejects the request. {canDecide.reason("decide approvals")}
+        </Callout>
+      ) : null}
+
+      {waitingOnPerson && canDecide.allowed && !pendingApproval && pendingApprovals.isFetched ? (
+        // The request is not in this person's list (not theirs to see, or just decided).
+        <Callout
+          tone="warning"
+          title="Paused: waiting for approval"
+          action={
+            <Button asChild size="sm" variant="outline">
+              <Link href="/approvals">Open Approvals</Link>
+            </Button>
+          }
+        >
+          Nothing happens until someone approves or rejects the request.
         </Callout>
       ) : null}
 
@@ -621,63 +721,69 @@ function ExecutionDetail() {
                         : `${formatTokens(usage.inputTokens)} in, ${formatTokens(usage.outputTokens)} out`,
                   },
                   { label: "Created", value: formatDateTime(execution.createdAt) },
-                  { label: "Started", value: formatDateTime(execution.startedAt) },
-                  { label: "Finished", value: formatDateTime(execution.finishedAt) },
+                  {
+                    label: "Started",
+                    value: execution.startedAt ? formatDateTime(execution.startedAt) : "Not started",
+                  },
+                  execution.finishedAt && { label: "Finished", value: formatDateTime(execution.finishedAt) },
                   { label: "Timeout", value: formatTimeout(execution.timeoutSeconds) },
-                  execution.workerId && { label: "Worker", value: execution.workerId, mono: true },
-                  execution.workerVersion && {
-                    label: "Worker version",
-                    value: execution.workerVersion,
-                    mono: true,
-                  },
-                  execution.workerBootId && {
-                    label: "Worker boot",
-                    value: execution.workerBootId,
-                    mono: true,
-                  },
-                  execution.lastExecutionHeartbeatAt && {
-                    label: "Last execution heartbeat",
-                    value: formatDateTime(execution.lastExecutionHeartbeatAt),
-                  },
-                  execution.executionLeaseUntil && {
-                    label: "Lease until",
-                    value: formatDateTime(execution.executionLeaseUntil),
-                  },
-                  execution.sessionRef && { label: "Session", value: execution.sessionRef, mono: true },
-                  execution.idempotencyKey && {
-                    label: "Idempotency key",
-                    value: execution.idempotencyKey,
-                    mono: true,
-                  },
                 ]}
               />
-              <button
-                type="button"
-                className="mt-4 flex w-full items-center justify-between gap-2 rounded-md border bg-subtle px-2.5 py-1.5 text-left font-mono text-xs text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
-                onClick={async () => {
-                  if (await copyText(execution.id)) toast.success("Execution ID copied");
-                  else toast.error("Copying is not available in this browser");
-                }}
-              >
-                <span className="truncate">{execution.id}</span>
-                <Copy className="h-3.5 w-3.5 shrink-0" />
-                <span className="sr-only">Copy execution ID</span>
-              </button>
             </CardContent>
           </Card>
 
-          <DispatchHistory executionId={execution.id} status={execution.status} />
           <Card className="overflow-hidden">
             <DataPanel title="Input" value={execution.input} preferText={task || undefined} empty="No input." />
           </Card>
+        </div>
+      </div>
 
+      {/* For support and debugging: everything below is about how the run was carried out. */}
+      <Disclosure
+        title="Technical details"
+        summary={`IDs, worker, session${execution.error ? ", dispatch history and the raw error" : " and dispatch history"}`}
+      >
+        <DescriptionList
+          items={[
+            execution.workerId && { label: "Worker", value: execution.workerId, mono: true },
+            execution.workerVersion && { label: "Worker version", value: execution.workerVersion, mono: true },
+            execution.workerBootId && { label: "Worker boot", value: execution.workerBootId, mono: true },
+            execution.lastExecutionHeartbeatAt && {
+              label: "Last execution heartbeat",
+              value: formatDateTime(execution.lastExecutionHeartbeatAt),
+            },
+            execution.executionLeaseUntil && {
+              label: "Lease until",
+              value: formatDateTime(execution.executionLeaseUntil),
+            },
+            execution.sessionRef && { label: "Session", value: execution.sessionRef, mono: true },
+            execution.idempotencyKey && { label: "Idempotency key", value: execution.idempotencyKey, mono: true },
+          ]}
+        />
+        <div className="space-y-1.5">
+          <p className="text-[13px] font-medium">Execution ID</p>
+          <button
+            type="button"
+            className="flex w-full max-w-md items-center justify-between gap-2 rounded-md border bg-subtle px-2.5 py-1.5 text-left font-mono text-xs text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
+            onClick={async () => {
+              if (await copyText(execution.id)) toast.success("Execution ID copied");
+              else toast.error("Copying is not available in this browser");
+            }}
+          >
+            <span className="truncate">{execution.id}</span>
+            <Copy className="h-3.5 w-3.5 shrink-0" />
+            <span className="sr-only">Copy execution ID</span>
+          </button>
+        </div>
+        <div className="grid gap-5 lg:grid-cols-2 [&>*]:min-w-0">
+          <DispatchHistory executionId={execution.id} status={execution.status} />
           {execution.error ? (
             <Card className="overflow-hidden">
               <DataPanel title="Error detail" value={execution.error} rawOnly empty="" />
             </Card>
           ) : null}
         </div>
-      </div>
+      </Disclosure>
 
       {live.fatal ? (
         <p className="text-[13px] text-warning">
@@ -710,11 +816,11 @@ function DispatchHistory({ executionId, status }: { executionId: string; status:
           <div key={dispatchedAt} className="space-y-2 [overflow-wrap:anywhere]">
             <p className="font-medium">{formatDateTime(dispatchedAt)}</p>
             <DescriptionList items={[
-              { label: "Harness", value: manifest.harness + " · " + (manifest.harnessVersion ?? "version unknown") },
-              { label: "Model", value: manifest.model?.model ?? "Unknown" },
+              { label: "Harness", value: manifest.harness + " · " + (manifest.harnessVersion ?? "version not recorded") },
+              { label: "Model", value: manifest.model?.model ?? "Not recorded" },
               { label: "Autonomy", value: "Level " + manifest.autonomyLevel + " · " + manifest.approvalMode },
               { label: "Skills", value: String(manifest.skills.length) },
-              { label: "Image digest", value: manifest.imageDigest ?? "Unknown" },
+              { label: "Image digest", value: manifest.imageDigest ?? "Not recorded" },
             ]} />
             {manifest.directGithubCli || manifest.directGitlabCli ? (
               <Callout tone="warning" title="Direct CLI credentials">
@@ -742,79 +848,6 @@ function DetailSkeleton() {
         <Skeleton className="h-72 rounded-xl" />
       </div>
     </div>
-  );
-}
-
-/** A payload shown as readable text first, with the raw JSON one click away. */
-function DataPanel({
-  title,
-  value,
-  preferText,
-  rawOnly,
-  markdown,
-  empty,
-}: {
-  title: string;
-  value: unknown;
-  preferText?: string;
-  rawOnly?: boolean;
-  /** Render the text as Markdown (agent answers) instead of plain text. */
-  markdown?: boolean;
-  empty: string;
-}) {
-  const [view, setView] = useState<"text" | "json">(rawOnly ? "json" : "text");
-  const hasValue = value !== null && value !== undefined;
-  const json = hasValue ? JSON.stringify(value, null, 2) : "";
-  const text = preferText ?? renderOutput(value);
-
-  return (
-    <>
-      <CardHeader className="flex-row items-center justify-between gap-3">
-        <CardTitle as="h2">{title}</CardTitle>
-        {hasValue ? (
-          <div className="flex items-center gap-1.5">
-            {rawOnly ? null : (
-              <Segmented
-                label={`${title} format`}
-                size="sm"
-                value={view}
-                onChange={setView}
-                options={[
-                  { value: "text", label: markdown ? "Formatted" : "Text" },
-                  { value: "json", label: "JSON" },
-                ]}
-              />
-            )}
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={`Copy ${title.toLowerCase()}`}
-              onClick={async () => {
-                if (await copyText(view === "json" ? json : text)) toast.success(`${title} copied`);
-                else toast.error("Copying is not available in this browser");
-              }}
-            >
-              <Copy />
-            </Button>
-          </div>
-        ) : null}
-      </CardHeader>
-      <CardContent>
-        {!hasValue ? (
-          <p className="text-sm text-muted-foreground">{empty}</p>
-        ) : view === "json" ? (
-          <pre className="code-block max-h-[520px]">{json}</pre>
-        ) : markdown ? (
-          <div className="max-h-[640px] overflow-auto">
-            <Markdown>{text}</Markdown>
-          </div>
-        ) : (
-          <div className="max-h-[520px] overflow-auto whitespace-pre-wrap break-words text-sm leading-relaxed">
-            {text}
-          </div>
-        )}
-      </CardContent>
-    </>
   );
 }
 
@@ -874,26 +907,4 @@ function queuedHint(
   return `${need} None of the ${plural(liveWorkers.length, "online worker")} can run it (${liveWorkers
     .map((worker) => `${worker.target}: ${worker.harnesses.join(", ")}`)
     .join("; ")}).`;
-}
-
-function renderOutput(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value === null || value === undefined) return "";
-  if (typeof value !== "object") return String(value);
-
-  // Prefer the field a person would read.
-  const obj = value as Record<string, unknown>;
-  for (const key of ["text", "output", "result", "message", "summary", "content", "answer", "response"]) {
-    if (typeof obj[key] === "string" && (obj[key] as string).trim()) {
-      return obj[key] as string;
-    }
-  }
-  if (obj.output && typeof obj.output === "object") {
-    const nested = renderOutput(obj.output);
-    if (nested !== JSON.stringify(obj.output)) return nested;
-  }
-  if (Array.isArray(value)) {
-    return value.map((item) => (typeof item === "string" ? item : renderOutput(item))).join("\n\n");
-  }
-  return JSON.stringify(value, null, 2);
 }

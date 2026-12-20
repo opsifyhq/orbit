@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  TIMELINE_CONTROLS_AFTER,
+  githubRows,
+  githubSummary,
+  hasOutput,
+  renderOutput,
+  runIdParam,
+  runTabName,
+  sessionNeighbours,
+  runWhen,
+  teamResultStep,
+  timelineControlsShown,
+  waitingForApproval,
+} from "./run-view.ts";
+
+test("a short run has no timeline controls, a long or filtered one does", () => {
+  assert.equal(timelineControlsShown(5), false);
+  assert.equal(timelineControlsShown(TIMELINE_CONTROLS_AFTER), false);
+  assert.equal(timelineControlsShown(TIMELINE_CONTROLS_AFTER + 1), true);
+  // A filter that came with a link must stay reachable, and so must the way back from Everything.
+  assert.equal(timelineControlsShown(5, { filtered: true }), true);
+  assert.equal(timelineControlsShown(5, { showingEverything: true }), true);
+});
+
+test("a run says Started only once a worker started it", () => {
+  const createdAt = "2026-01-01T10:00:00Z";
+  assert.deepEqual(runWhen({ status: "running", createdAt, startedAt: "2026-01-01T10:05:00Z" }), {
+    label: "Started",
+    at: "2026-01-01T10:05:00Z",
+    note: null,
+  });
+  assert.deepEqual(runWhen({ status: "queued", createdAt, startedAt: null }), {
+    label: "Created",
+    at: createdAt,
+    note: "waiting for a worker",
+  });
+  assert.equal(runWhen({ status: "dispatched", createdAt }).label, "Created");
+  assert.equal(runWhen({ status: "cancelled", createdAt }).note, "never started");
+});
+
+test("a run waits for approval until every request is answered", () => {
+  const requested = { message: "approval requested for repo.push (approval 1)" };
+  assert.equal(waitingForApproval([]), false);
+  assert.equal(waitingForApproval([{ message: "dispatched to harness" }, requested]), true);
+  assert.equal(waitingForApproval([requested, { message: "approval approved for repo.push" }]), false);
+  assert.equal(waitingForApproval([requested, { message: "approval expired for repo.push" }, requested]), true);
+  assert.equal(waitingForApproval([{ message: "approval rejected for repo.push" }]), false);
+});
+
+test("a tab is named after the agent and a short task, or the status", () => {
+  assert.equal(runTabName("Release notes", "Summarise  this\nweek"), "Release notes: Summarise this week");
+  assert.equal(runTabName("Release notes", "", "queued"), "Release notes: Queued");
+  assert.equal(runTabName("Release notes", "", undefined), "Release notes");
+  assert.equal(runTabName("", "task"), "");
+  const long = runTabName("A", "x".repeat(80));
+  assert.ok(long.length <= 52 && long.endsWith("…"));
+});
+
+test("the GitHub box is only for agents with a GitHub connection", () => {
+  const none = { agent: "A", bound: false, directCli: false, push: "deny", createPr: "deny" };
+  const broker = { agent: "B", bound: true, directCli: false, push: "require_approval", createPr: "require_approval" };
+  const cli = { agent: "C", bound: false, directCli: null, push: "deny", createPr: "deny" };
+  assert.deepEqual(githubRows([none]), []);
+  assert.deepEqual(githubRows(undefined), []);
+  assert.deepEqual(githubRows([none, broker, cli]), [broker, cli]);
+  assert.equal(githubSummary([broker]), "Push and pull request needs approval");
+  assert.equal(githubSummary([{ ...broker, createPr: "allow" }]), "Push needs approval, pull request allowed");
+  assert.match(githubSummary([cli]), /^Direct access depends on the worker\. /);
+  assert.match(githubSummary([{ ...cli, directCli: true }]), /^Direct credentials can skip approvals\. /);
+  assert.equal(githubSummary([broker, { ...broker, push: "deny" }]), "2 agents, access differs");
+  assert.equal(githubSummary([]), "");
+});
+
+test("output is shown as the text a person would read", () => {
+  assert.equal(renderOutput("done"), "done");
+  assert.equal(renderOutput({ text: "hello", other: 1 }), "hello");
+  assert.equal(renderOutput({ output: { summary: "nested" } }), "nested");
+  assert.equal(renderOutput(null), "");
+  assert.equal(hasOutput(null), false);
+  assert.equal(hasOutput({}), false);
+  assert.equal(hasOutput("  "), false);
+  assert.equal(hasOutput({ text: "x" }), true);
+});
+
+test("a team's newest result is its last step that finished well with an output", () => {
+  const steps = [
+    { status: "succeeded", output: { text: "one" }, stepIndex: 0 },
+    { status: "completed", output: "two", stepIndex: 1 },
+    { status: "succeeded", output: null, stepIndex: 2 },
+    { status: "failed", output: "broken", stepIndex: 3 },
+  ];
+  assert.equal(teamResultStep(steps)?.stepIndex, 1);
+  assert.equal(teamResultStep([{ status: "running", output: null, stepIndex: 0 }]), null);
+});
+
+test("runs of one session link to the run before and after", () => {
+  const run = (id: string, createdAt: string, sessionRef: string | null = "s1") => ({ id, createdAt, sessionRef });
+  const a = run("a", "2026-01-01T10:00:00Z");
+  const b = run("b", "2026-01-01T11:00:00Z");
+  const c = run("c", "2026-01-01T12:00:00Z");
+  const other = run("x", "2026-01-01T10:30:00Z", "s2");
+  assert.deepEqual(sessionNeighbours(b, [c, other, a, b]), { previous: a, next: c });
+  assert.deepEqual(sessionNeighbours(a, [a, b, c]), { previous: null, next: b });
+  assert.deepEqual(sessionNeighbours(run("n", "2026-01-01T10:00:00Z", null), [a, b]), { previous: null, next: null });
+});
+
+test("a run id from the address must look like one", () => {
+  assert.equal(runIdParam("0190f3a0-1111-7222-8333-444455556666"), "0190f3a0-1111-7222-8333-444455556666");
+  assert.equal(runIdParam("../agents"), null);
+  assert.equal(runIdParam(null), null);
+});

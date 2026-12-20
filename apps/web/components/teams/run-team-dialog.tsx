@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Play } from "lucide-react";
 import { toast } from "sonner";
 
+import { ActionNotice } from "@/components/action-notice";
 import { GithubPreview } from "@/components/github-preview";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -52,6 +53,9 @@ export function RunTeamDialog({
   // Identifies this attempt to start a run: a retry or a double click returns the first
   // run. Renewed when the dialog opens and whenever what is being started changes.
   const runKey = useRef(randomId());
+  const taskRef = useRef<HTMLTextAreaElement>(null);
+  // A refused start stays in the dialog until the next try; a toast would be gone too soon.
+  const [failure, setFailure] = useState<string | null>(null);
   useEffect(() => {
     runKey.current = randomId();
   }, [open, task, repository, harness, autoApprove]);
@@ -65,6 +69,7 @@ export function RunTeamDialog({
       setRepository(team.definition.repository ?? "");
       setHarness("");
       setAutoApprove(false);
+      setFailure(null);
     }
     setOpen(next);
   }
@@ -79,7 +84,8 @@ export function RunTeamDialog({
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
       router.push(`/agent-teams/runs/${result.run.id}`);
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onMutate: () => setFailure(null),
+    onError: (error) => setFailure(errorMessage(error)),
   });
 
   return (
@@ -89,7 +95,14 @@ export function RunTeamDialog({
           <Play /> Run
         </Button>
       </DialogTrigger>
-      <DialogContent className="max-w-2xl">
+      <DialogContent
+        className="max-w-2xl"
+        // The task comes first and takes the focus; everything else can stay as it is.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          taskRef.current?.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>Run {team.name}</DialogTitle>
           <DialogDescription>
@@ -100,7 +113,6 @@ export function RunTeamDialog({
                 : "The primary agent receives the task. Later agents receive the previous output."}
           </DialogDescription>
         </DialogHeader>
-        {open ? <GithubPreview teamId={team.id} autoApprove={autoApprove} /> : null}
         <div className="space-y-4">
           <Field
             label="Task for this run"
@@ -110,6 +122,7 @@ export function RunTeamDialog({
           >
             <Textarea
               id="run-task"
+              ref={taskRef}
               className="min-h-24"
               value={task}
               onChange={(event) => setTask(event.target.value)}
@@ -168,7 +181,13 @@ export function RunTeamDialog({
               </Callout>
             ) : null}
           </div>
+          {open ? <GithubPreview teamId={team.id} autoApprove={autoApprove} /> : null}
         </div>
+        {failure ? (
+          <ActionNotice title="The run was not started" onDismiss={() => setFailure(null)}>
+            {failure}
+          </ActionNotice>
+        ) : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>
             Cancel

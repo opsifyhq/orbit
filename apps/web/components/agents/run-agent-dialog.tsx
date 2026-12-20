@@ -1,11 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Play } from "lucide-react";
 import { toast } from "sonner";
 
 import { useCan } from "@/components/role-gate";
+import { ActionNotice } from "@/components/action-notice";
 import { GithubPreview } from "@/components/github-preview";
 import { ConcurrencyNotice, WorkerStatus, useWorkerReadiness } from "@/components/worker-readiness";
 import { Button } from "@/components/ui/button";
@@ -39,6 +40,7 @@ export function RunAgentDialog({
   previousOutput,
   sessionRef,
   followUp,
+  continues,
   triggerLabel,
   triggerVariant,
 }: {
@@ -58,6 +60,11 @@ export function RunAgentDialog({
   /** Resume the harness session of the run this dialog follows up on. */
   sessionRef?: string | null;
   followUp?: boolean;
+  /**
+   * The run a follow-up continues. Its harness is used again without asking, as long as a
+   * worker for it is online, and the new run's page links back to it.
+   */
+  continues?: { id: string; harness: string; placement?: string | null };
   triggerLabel?: string;
   triggerVariant?: "default" | "outline";
 }) {
@@ -74,7 +81,15 @@ export function RunAgentDialog({
   );
   const [idempotencyKey, setIdempotencyKey] = useState(() => randomId());
   const [submitting, setSubmitting] = useState(false);
-  const [harness, setHarness] = useState("");
+  // Null until the person picks a harness here; a follow-up then keeps the one it continues.
+  const [harnessChoice, setHarness] = useState<string | null>(null);
+  const [changingHarness, setChangingHarness] = useState(false);
+  const [taskError, setTaskError] = useState<string | null>(null);
+  const [payloadError, setPayloadError] = useState<string | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  // A refusal the person has to act on stays in the dialog until the next try.
+  const [failure, setFailure] = useState<string | null>(null);
+  const taskRef = useRef<HTMLTextAreaElement>(null);
   const harnesses = useHarnesses();
   const { defaultHarness, known: defaultKnown } = useDefaultHarness();
   const readiness = useWorkerReadiness();
@@ -92,25 +107,36 @@ export function RunAgentDialog({
   // Harness is chosen per run. Without one on the agent or an organization
   // default, the run cannot start, so the choice is required up front.
   const fallbackHarness = agentHarness || defaultHarness;
+  // A follow-up runs on the harness of the run it continues, unless another is picked here.
+  const continuedHarness =
+    harnessChoice === null && continues?.harness && continues.harness !== fallbackHarness ? continues.harness : "";
+  const harness = harnessChoice ?? continuedHarness;
   const mustChooseHarness = defaultKnown && !fallbackHarness && !harness;
   // The same check Start work makes: is a worker for this run's harness online now?
   const runHarness = effectiveHarness({ chosen: harness, agentHarness, defaultHarness });
-  const workerState = readiness.check(runHarness, placement);
+  const workerState = readiness.check(runHarness, continues?.placement ?? placement);
+  // The harness is not asked again for a follow-up while a worker for it is online.
+  const keepsHarness =
+    Boolean(continues) && !changingHarness && harnessChoice === null && workerState.state !== "offline" && !mustChooseHarness;
   const optionLabel = (name: string, kind: string) => {
     const note = readiness.note(kind, placement);
     return note ? `${name} (${note.toLowerCase()})` : name;
   };
 
   async function run() {
+    setFailure(null);
     if (!task.trim()) {
-      toast.error("Enter a task for the agent");
+      setTaskError(followUp ? "Enter what you want to ask next." : "Enter a task for the agent.");
+      taskRef.current?.focus();
       return;
     }
     let payload: unknown = null;
     try {
       payload = payloadText.trim() ? JSON.parse(payloadText) : null;
     } catch {
-      toast.error("Payload must be valid JSON");
+      // The field is inside Advanced: open it so the message is seen where it applies.
+      setPayloadError("The payload is not valid JSON. Correct it or clear the field.");
+      setAdvancedOpen(true);
       return;
     }
     setSubmitting(true);
@@ -123,7 +149,8 @@ export function RunAgentDialog({
             task,
             payload,
             idempotencyKey,
-            harness: harness || undefined,
+            // A follow-up names the harness it continues on, even when that is the default today.
+            harness: harness || (harnessChoice === null ? continues?.harness : undefined) || undefined,
             sessionRef: sessionRef || undefined,
           },
           headers: { "idempotency-key": idempotencyKey },
@@ -150,12 +177,13 @@ export function RunAgentDialog({
         }
       }
       setOpen(false);
-      router.push(`/executions/${execution.id}`);
+      // The API does not record which run a follow-up continues, so the link travels with the address.
+      router.push(`/executions/${execution.id}${continues ? `?from=${continues.id}` : ""}`);
     } catch (error) {
       // The agent's limit is not a passing message: it stays in the dialog with the run in the way.
       const refusal = concurrencyRefusal(error);
       if (refusal) setLimit(refusal);
-      else toast.error(errorMessage(error));
+      else setFailure(errorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -169,6 +197,11 @@ export function RunAgentDialog({
         if (next) {
           setIdempotencyKey(randomId());
           setLimit(null);
+          setFailure(null);
+          setTaskError(null);
+          setPayloadError(null);
+          setChangingHarness(false);
+          setHarness(null);
         }
       }}
     >
@@ -177,25 +210,54 @@ export function RunAgentDialog({
           <Play /> {triggerLabel ?? (followUp ? "Follow up" : "Run agent")}
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent
+        // The task is what the dialog is for: start there, not on the first control.
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          taskRef.current?.focus();
+        }}
+      >
         <DialogHeader>
           <DialogTitle>{followUp ? `Follow up on ${agentName}` : `Run ${agentName}`}</DialogTitle>
           <DialogDescription>
             {followUp
-              ? "Ask a new question using the previous output as context. The harness session is resumed when it supports resume."
+              ? "Ask a new question. The agent gets the previous output as context, and continues the same session when its harness can."
               : "The run is queued and picked up by a worker. Your task is sent alongside the agent's system instructions, not in place of them."}
           </DialogDescription>
         </DialogHeader>
-        {open ? <GithubPreview agentId={agentId} /> : null}
         <div className="space-y-4">
-          <Field label="Task" htmlFor="run-task" hint="What the agent should do this time.">
+          <Field
+            label="Task"
+            htmlFor="run-task"
+            hint={followUp ? "What you want to ask next." : "What the agent should do this time."}
+            error={taskError ?? undefined}
+          >
             <Textarea
               id="run-task"
+              ref={taskRef}
               className="min-h-[130px]"
               value={task}
-              onChange={(event) => setTask(event.target.value)}
+              onChange={(event) => {
+                setTask(event.target.value);
+                if (taskError) setTaskError(null);
+              }}
             />
           </Field>
+          {keepsHarness ? (
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted-foreground">
+              <span>
+                Runs on <span className="font-medium text-foreground">{harnessName(runHarness ?? continues!.harness)}</span>,
+                the harness of the run it continues.
+              </span>
+              <button
+                type="button"
+                className="rounded font-medium text-primary underline-offset-4 hover:underline"
+                onClick={() => setChangingHarness(true)}
+              >
+                Change harness
+              </button>
+            </p>
+          ) : (
           <Field
             label="Harness"
             htmlFor="run-harness"
@@ -235,12 +297,20 @@ export function RunAgentDialog({
                 ))}
             </Select>
           </Field>
+          )}
           <WorkerStatus check={workerState} startsOne />
-          <Disclosure title="Advanced" summary="Payload and retry key">
+          {open ? <GithubPreview agentId={agentId} /> : null}
+          <Disclosure
+            title="Advanced"
+            summary="Payload and retry key"
+            open={advancedOpen}
+            onOpenChange={setAdvancedOpen}
+          >
               <Field
                 label="Payload"
                 htmlFor="run-payload"
                 optional
+                error={payloadError ?? undefined}
                 hint={
                   <>
                     JSON passed to connectors. X reads use <code className="font-mono">payload.query</code>,
@@ -253,7 +323,10 @@ export function RunAgentDialog({
                   id="run-payload"
                   className="min-h-[80px] font-mono text-base md:text-xs"
                   value={payloadText}
-                  onChange={(event) => setPayloadText(event.target.value)}
+                  onChange={(event) => {
+                    setPayloadText(event.target.value);
+                    if (payloadError) setPayloadError(null);
+                  }}
                   placeholder='{"query":"#ORBIT"}'
                 />
               </Field>
@@ -264,6 +337,14 @@ export function RunAgentDialog({
           </Disclosure>
         </div>
         {limit ? <ConcurrencyNotice agentId={agentId} agentName={agentName} refusal={limit} /> : null}
+        {failure ? (
+          <ActionNotice
+            title={followUp ? "The follow-up was not started" : "The run was not started"}
+            onDismiss={() => setFailure(null)}
+          >
+            {failure}
+          </ActionNotice>
+        ) : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>
             Cancel

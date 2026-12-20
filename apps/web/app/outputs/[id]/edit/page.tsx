@@ -5,7 +5,9 @@ import { useParams, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { ActionNotice } from "@/components/action-notice";
 import { OutputForm } from "@/components/outputs/output-form";
+import { explainOutputIssue } from "@/lib/output-errors";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { LoadFailure } from "@/components/load-failure";
@@ -30,6 +32,7 @@ function EditOutputEditor({ outputId }: { outputId: string }) {
   const output = outputs.data?.find((item) => item.id === outputId);
   const [submitting, setSubmitting] = useState(false);
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   if (outputs.isLoading) {
     return (
@@ -55,14 +58,17 @@ function EditOutputEditor({ outputId }: { outputId: string }) {
 
   async function handleSubmit(input: OutputInput) {
     setSubmitting(true);
+    setSaveError(null);
     try {
       await updateOutput(outputId, input);
       await queryClient.invalidateQueries({ queryKey: ["outputs"] });
       toast.success("Notification saved");
       router.push(`/outputs/${outputId}`);
     } catch (error) {
-      setServerIssues(validationDetails(error));
-      toast.error(errorMessage(error));
+      const details = validationDetails(error);
+      setServerIssues(details);
+      // A refusal about one field is shown at that field. Anything else stays above the form.
+      setSaveError(details.length ? null : explainOutputIssue("", errorMessage(error)).message);
     } finally {
       setSubmitting(false);
     }
@@ -76,6 +82,15 @@ function EditOutputEditor({ outputId }: { outputId: string }) {
         description="Changes apply to runs that finish after you save."
       />
       <RoleGate permission="settings:write" action="edit notifications">
+        {saveError ? (
+          <ActionNotice
+            title="The notification was not saved"
+            onDismiss={() => setSaveError(null)}
+            className="mb-5"
+          >
+            {saveError}
+          </ActionNotice>
+        ) : null}
         <OutputForm
           output={output}
           submitLabel="Save changes"

@@ -52,7 +52,16 @@ function ChangesList() {
       {review.data ? (
         <Callout tone="neutral" title={`Review: ${REVIEW_MODE_LABEL[mode] ?? mode}`}>
           {mode === "off"
-            ? "Changes save directly. Anyone who can edit agents or skills may still propose a change for review. Owners turn review on in Settings → Policies."
+            ? (
+              <>
+                Changes save directly. Anyone who can edit agents or skills may still propose a change for review.
+                Owners turn review on in{" "}
+                <Link href="/settings" className="font-medium text-foreground underline underline-offset-2">
+                  Settings
+                </Link>
+                , on the General tab under Change review.
+              </>
+            )
             : mode === "api_tokens"
               ? "Changes made with an API token (automation, MCP clients, scripts) wait here for a person to approve them."
               : "Every change to an agent's configuration or a skill waits here for approval."}

@@ -10,6 +10,9 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage } from "@orbit/api-client";
 
+import { ActionNotice } from "@/components/action-notice";
+import { DataPanel } from "@/components/executions/data-panel";
+import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { DeliveryBadge, DeliveryPanel } from "@/components/teams/delivery-result";
 import { IssueSyncPanel } from "@/components/teams/issue-sync";
 import { StepNumber, agentLookup, teamMode } from "@/components/teams/team-parts";
@@ -31,6 +34,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { useConfirm } from "@/components/ui/confirm";
 import { queryKeys, useAgentTeam, useAllAgents, useMe, useTeamRun } from "@/lib/queries";
+import { hasOutput, runTabName, teamResultStep } from "@/lib/run-view";
 import { ranButNotDelivered, resultCodeHost } from "@/lib/delivery-result";
 import { canStopTeamRun } from "@/lib/run-controls";
 import { cancelTeamRun, chooseStepOutcome, rerunTeamRun, retryTeamStep } from "@/lib/teams";
@@ -57,6 +61,14 @@ export default function TeamRunPage() {
   const me = useMe();
   const confirm = useConfirm();
   const queryClient = useQueryClient();
+  // What was refused or failed and needs the person: it stays until dismissed or retried.
+  const [problem, setProblem] = useState<{ title: string; message: string } | null>(null);
+  useResourceTitle(
+    run.data
+      ? runTabName(team.data?.name ?? "Agent team", String(run.data.run.input.task ?? ""), run.data.run.status)
+      : null,
+    "Team runs",
+  );
   const rerun = useMutation({
     mutationFn: () => rerunTeamRun(params.runId),
     onSuccess: (detail) => {
@@ -66,7 +78,8 @@ export default function TeamRunPage() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
       router.push(`/agent-teams/runs/${detail.run.id}`);
     },
-    onError: (error) => toast.error(`The run could not be repeated: ${errorMessage(error)}`),
+    onMutate: () => setProblem(null),
+    onError: (error) => setProblem({ title: "The run was not started again", message: errorMessage(error) }),
   });
   const stop = useMutation({
     mutationFn: () => cancelTeamRun(params.runId),
@@ -74,7 +87,8 @@ export default function TeamRunPage() {
       queryClient.setQueryData(queryKeys.teamRun(params.runId), detail);
       toast.success("Run stopped");
     },
-    onError: (error) => toast.error(`The run could not be stopped: ${errorMessage(error)}`),
+    onMutate: () => setProblem(null),
+    onError: (error) => setProblem({ title: "The run was not stopped", message: errorMessage(error) }),
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.teamRuns });
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
@@ -88,7 +102,8 @@ export default function TeamRunPage() {
       queryClient.setQueryData(queryKeys.teamRun(params.runId), detail);
       toast.success(outcome ? `Outcome set to "${outcome}"` : "Step started again");
     },
-    onError: (error) => toast.error(`The step could not be decided: ${errorMessage(error)}`),
+    onMutate: () => setProblem(null),
+    onError: (error) => setProblem({ title: "Your decision on the step was not recorded", message: errorMessage(error) }),
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.teamRuns });
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
@@ -140,6 +155,15 @@ export default function TeamRunPage() {
   const total = duration(detail.createdAt, detail.finishedAt);
   const live = steps.filter((step) => !step.finishedAt && step.executionId).length;
   const waiting = steps.filter((step) => step.status === "needs_attention");
+  const ended = Boolean(detail.finishedAt);
+  // The team's result: its own output, else what the last finished step returned.
+  const ownOutput = hasOutput(detail.output) ? detail.output : null;
+  // The run's own output is filled in when it ends. Until then, and for a run that ended
+  // without one, the newest result is the output of the last step that finished well.
+  const resultStep = ownOutput ? null : teamResultStep(steps);
+  const stepOutput = resultStep?.output ?? null;
+  const result = ownOutput ?? stepOutput;
+  const firstStart = steps.map((step) => step.startedAt).find(Boolean);
 
   async function confirmStop() {
     const confirmed = await confirm({
@@ -195,12 +219,18 @@ export default function TeamRunPage() {
             <ExecutionStatusBadge status={detail.status} />
             <DeliveryBadge result={detail.delivery?.result} codeHost={resultCodeHost(detail.delivery)} />
             <span className="text-[13px] text-muted-foreground">
-              Started {relativeTime(detail.createdAt)}
-              {total ? `, ${detail.finishedAt ? "took" : "running for"} ${total}` : ""}
+              {firstStart ? `Started ${relativeTime(firstStart)}` : `Created ${relativeTime(detail.createdAt)}`}
+              {!firstStart && !ended ? ", no step has started yet" : total ? `, ${ended ? "took" : "running for"} ${total}` : ""}
             </span>
           </>
         }
       />
+
+      {problem ? (
+        <ActionNotice title={problem.title} onDismiss={() => setProblem(null)}>
+          {problem.message}
+        </ActionNotice>
+      ) : null}
 
       {waiting.length && detail.status === "running" ? (
         <Callout
@@ -233,6 +263,38 @@ export default function TeamRunPage() {
         >
           {detail.delivery?.reason}
         </Callout>
+      ) : null}
+
+      {/* The result leads, like the Output of one execution. */}
+      {result !== null && result !== undefined ? (
+        <Card className="min-w-0 overflow-hidden">
+          <DataPanel
+            title={!ended ? "Result so far" : detail.status === "succeeded" ? "Result" : "Last output before the run ended"}
+            value={result}
+            markdown
+            empty=""
+          />
+          {stepOutput && resultStep ? (
+            <p className="border-t px-4 py-2.5 text-[13px] text-muted-foreground sm:px-5">
+              From step {resultStep.stepIndex + 1}, {resultStep.name}
+              {ended ? ", the last step that finished." : ". Later steps may still change it."}{" "}
+              {resultStep.executionId ? (
+                <Link
+                  href={`/executions/${resultStep.executionId}`}
+                  className="font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  Open execution
+                </Link>
+              ) : null}
+            </p>
+          ) : null}
+        </Card>
+      ) : ended && detail.status === "succeeded" ? (
+        <Card>
+          <CardContent className="py-4 text-sm text-muted-foreground">
+            This run returned no result text. Open a step below to read what its agent did.
+          </CardContent>
+        </Card>
       ) : null}
 
       {detail.delivery ? <DeliveryPanel delivery={detail.delivery} /> : null}
@@ -425,7 +487,8 @@ export default function TeamRunPage() {
                   ),
                 },
                 repository ? { label: "Repository", value: repository, mono: true } : null,
-                { label: "Started", value: formatDateTime(detail.createdAt) },
+                { label: "Created", value: formatDateTime(detail.createdAt) },
+                firstStart ? { label: "Started", value: formatDateTime(firstStart) } : null,
                 detail.finishedAt ? { label: "Finished", value: formatDateTime(detail.finishedAt) } : null,
                 detail.input.autoApprove === true ? { label: "Approvals", value: "Auto-approved" } : null,
               ]}

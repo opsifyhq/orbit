@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -37,6 +38,9 @@ import { useAgentTeams, useAllAgents, useOutputs } from "@/lib/queries";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
+import { ActionNotice } from "@/components/action-notice";
+import { DocLink } from "@/components/access/policy/doc-link";
+import { explainOutputIssue, explainSendTestError, type OutputProblem } from "@/lib/output-errors";
 import { LoadFailure } from "@/components/load-failure";
 
 export default function OutputPage() {
@@ -53,10 +57,18 @@ export default function OutputPage() {
   const output = outputs.data?.find((item) => item.id === outputId);
   useResourceTitle(output?.name, "Notifications");
 
+  // A failed test stays on the page with its reason, and the status says so until a test
+  // or a real message arrives. A toast would be gone before it was read.
+  const [testProblem, setTestProblem] = useState<OutputProblem | null>(null);
+  const [actionProblem, setActionProblem] = useState<{ title: string; message: string } | null>(null);
   const test = useMutation({
     mutationFn: () => testOutput(outputId),
-    onSuccess: () => toast.success("Test message sent"),
-    onError: (error) => toast.error(`Test failed: ${errorMessage(error)}`),
+    onMutate: () => setTestProblem(null),
+    onSuccess: () => {
+      toast.success("Test message sent");
+      void queryClient.invalidateQueries({ queryKey: ["outputs"] });
+    },
+    onError: (error) => setTestProblem(explainSendTestError(errorMessage(error))),
   });
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => updateOutput(outputId, outputInput(output!, { enabled })),
@@ -64,7 +76,12 @@ export default function OutputPage() {
       toast.success(enabled ? "Notification turned on" : "Notification turned off");
       void queryClient.invalidateQueries({ queryKey: ["outputs"] });
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onMutate: () => setActionProblem(null),
+    onError: (error, enabled) =>
+      setActionProblem({
+        title: enabled ? "The notification was not turned on" : "The notification was not turned off",
+        message: explainOutputIssue("", errorMessage(error)).message,
+      }),
   });
   const remove = useMutation({
     mutationFn: () => deleteOutput(outputId),
@@ -73,7 +90,9 @@ export default function OutputPage() {
       await queryClient.invalidateQueries({ queryKey: ["outputs"] });
       router.push("/outputs");
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onMutate: () => setActionProblem(null),
+    onError: (error) =>
+      setActionProblem({ title: "The notification was not deleted", message: explainOutputIssue("", errorMessage(error)).message }),
   });
 
   if (outputs.isLoading) {
@@ -155,7 +174,13 @@ export default function OutputPage() {
         description={`${kindLabel(data.kind)} · ${data.teamId ? "one message per team run" : "one message per run"}`}
         meta={
           <>
-            <Status meta={OUTPUT_STATUS[outputState(data)]} />
+            <Status
+              meta={
+                testProblem && outputState(data) === "sending"
+                  ? { label: "Test failed", tone: "danger", shape: "cross" }
+                  : OUTPUT_STATUS[outputState(data)]
+              }
+            />
             <span className="text-[13px] text-muted-foreground">Updated {relativeTime(data.updatedAt)}</span>
           </>
         }
@@ -204,6 +229,33 @@ export default function OutputPage() {
           )
         }
       />
+
+      {actionProblem ? (
+        <ActionNotice title={actionProblem.title} onDismiss={() => setActionProblem(null)}>
+          {actionProblem.message}
+        </ActionNotice>
+      ) : null}
+
+      {testProblem ? (
+        <ActionNotice
+          title="The test message did not arrive"
+          onRetry={canManage.allowed ? () => test.mutate() : undefined}
+          retryLabel="Send test again"
+          retrying={test.isPending}
+          onDismiss={() => setTestProblem(null)}
+        >
+          {testProblem.message}
+          {testProblem.check ? ` ${testProblem.check}` : ""}
+          {testProblem.refused ? (
+            <>
+              {" "}
+              <DocLink doc="guide/troubleshooting#an-address-is-refused-by-the-outbound-policy">
+                How an address is allowed
+              </DocLink>
+            </>
+          ) : null}
+        </ActionNotice>
+      ) : null}
 
       {problem ? (
         <Callout

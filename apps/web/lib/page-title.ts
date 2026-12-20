@@ -13,11 +13,20 @@ const NOUNS: Record<string, string> = {
   environments: "variable set",
 };
 
+/**
+ * An editing screen with a name of its own is called by it, the same as its page header
+ * and the handbook. "New agent" stays: that page offers Guided setup before Agent Studio.
+ */
+const EDITORS: Record<string, string> = {
+  agents: "Agent Studio",
+  "agent-teams": "Team Studio",
+};
+
 export function pageTitle(pathname: string, sectionLabel: string): string {
   const parts = pathname.split("/").filter(Boolean);
   const noun = NOUNS[parts[0] ?? ""];
   if (noun && parts.length === 2 && parts[1] === "new") return `New ${noun}`;
-  if (noun && parts.length === 3 && parts[2] === "edit") return `Edit ${noun}`;
+  if (noun && parts.length === 3 && parts[2] === "edit") return EDITORS[parts[0]] ?? `Edit ${noun}`;
   return sectionLabel;
 }
 

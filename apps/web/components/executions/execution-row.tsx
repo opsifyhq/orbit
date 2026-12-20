@@ -1,6 +1,5 @@
 import Link from "next/link";
-import { ExecutionStatusBadge } from "@/components/ui/status-badge";
-import { executionStatusMeta } from "@/components/ui/status";
+import { Status, executionStatusMeta, type StatusMeta } from "@/components/ui/status";
 import { cn, formatDuration, relativeTime, titleCase } from "@/lib/utils";
 import type { ExecutionRecord } from "@/lib/types";
 
@@ -27,16 +26,26 @@ export function executionTitle(execution: ExecutionRecord): string {
 export function ExecutionRow({
   execution,
   showAgent = true,
+  waitingForApproval = false,
   className,
 }: {
   execution: ExecutionRecord;
   showAgent?: boolean;
+  /**
+   * The run has an approval request nobody has answered. A worker keeps such a run
+   * "running", so the list that knows about the request says it here.
+   */
+  waitingForApproval?: boolean;
   className?: string;
 }) {
   const task = executionTask(execution);
   const title = showAgent ? executionTitle(execution) : task || "Execution";
   const detail = showAgent ? task || "No task recorded" : titleCase(execution.triggerSource);
-  const status = executionStatusMeta(execution.status);
+  const active = ["queued", "dispatched", "running", "awaiting_approval"].includes(execution.status);
+  const waits = active && (waitingForApproval || execution.status === "awaiting_approval");
+  const status: StatusMeta = waits
+    ? { label: "Waiting for approval", tone: "warning", shape: "paused" }
+    : executionStatusMeta(execution.status);
 
   return (
     // The row is its own size container: the status column appears when the row is wide
@@ -49,11 +58,11 @@ export function ExecutionRow({
         className,
       )}
     >
-      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3 sm:px-5 [@container(min-width:32rem)]:grid-cols-[8.5rem_minmax(0,1fr)_auto]">
-        <ExecutionStatusBadge status={execution.status} className="hidden [@container(min-width:32rem)]:inline-flex" />
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3 sm:px-5 [@container(min-width:32rem)]:grid-cols-[10.5rem_minmax(0,1fr)_auto]">
+        <Status meta={status} className="hidden [@container(min-width:32rem)]:inline-flex" />
         {/* On a narrow row the status is spelled out in the line below; do not announce it twice. */}
         <span aria-hidden className="[@container(min-width:32rem)]:hidden">
-          <ExecutionStatusBadge status={execution.status} hideLabel className="h-4 w-4" />
+          <Status meta={status} hideLabel className="h-4 w-4" />
         </span>
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{title}</p>
@@ -77,10 +86,10 @@ export function ExecutionRow({
 export function ExecutionListHeader({ showAgent = true }: { showAgent?: boolean }) {
   return (
     <div aria-hidden className="[container-type:inline-size]">
-      <div className="hidden grid-cols-[8.5rem_minmax(0,1fr)_auto] gap-x-3 border-b bg-subtle px-5 py-2 text-xs font-medium text-muted-foreground [@container(min-width:32rem)]:grid">
+      <div className="hidden grid-cols-[10.5rem_minmax(0,1fr)_auto] gap-x-3 border-b bg-subtle px-5 py-2 text-xs font-medium text-muted-foreground [@container(min-width:32rem)]:grid">
         <span>Status</span>
         <span>{showAgent ? "Execution" : "Task"}</span>
-        <span className="text-right">Started and duration</span>
+        <span className="text-right">Created and duration</span>
       </div>
     </div>
   );
