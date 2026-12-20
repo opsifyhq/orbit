@@ -54,3 +54,15 @@ test("a stored spec over a cap still loads, so Studio can repair it", () => {
   assert.ok(agentSpecSchema.safeParse(agent.spec).success);
   assert.notDeepEqual(pathsOf(agent), []);
 });
+
+test("a harness stored with config null loads and saves as an empty config", () => {
+  // The API keeps `config: null` for a harness without one, so its checksum stays.
+  const agent = validAgent();
+  const spec = { ...agent.spec, harness: { type: "opencode", config: null } };
+  const parsed = agentSpecSchema.safeParse(spec);
+  assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
+  assert.deepEqual(parsed.data.harness?.config, {});
+  assert.deepEqual(pathsOf({ ...agent, spec: spec as unknown as typeof agent.spec }), []);
+  // Left out, it reads the same way.
+  assert.deepEqual(agentSpecSchema.parse({ ...agent.spec, harness: { type: "opencode" } }).harness?.config, {});
+});
