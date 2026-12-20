@@ -12,9 +12,13 @@
 # the Helm chart's init containers do it.
 
 x-harness-worker: &harness-worker
+  # Like the mock worker: only the workers network, where the API is the one platform
+  # service it can reach (not the database, event bus or launcher).
+  networks: [workers]
   environment: &harness-env
     ORBIT_ENV: ${ORBIT_ENV:-development}
-    # Same Compose network as the API: no host round trip, no outbound-guard exemptions.
+    # Reaches the API on the workers network: no host round trip, no outbound-guard
+    # exemptions.
     ORBIT_API_URL: http://api:8080
     ORBIT_WORKER_TARGET: docker
     ORBIT_WORKER_POLL_MS: ${ORBIT_WORKER_POLL_MS:-500}

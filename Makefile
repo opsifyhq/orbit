@@ -1,8 +1,11 @@
 SHELL := /bin/bash
-REGISTRY ?= 192.168.1.201:5000
+# images, push and deploy need explicit targets: REGISTRY, and for deploy KUBE_CONTEXT
+# (plus INGRESS_HOST with the default values.yaml). The scripts refuse to run without them.
+REGISTRY ?=
 TAG ?= $(shell awk '/^appVersion:/ {gsub(/[",]/, "", $$2); print $$2; exit}' deploy/helm/orbit/Chart.yaml)
 NAMESPACE ?= orbit
-KUBE_CONTEXT ?= microk8s
+KUBE_CONTEXT ?=
+INGRESS_HOST ?=
 VALUES ?= deploy/helm/orbit/values.yaml
 API_URL ?= http://localhost:8080
 
@@ -31,9 +34,9 @@ help:
 	@echo "  test-db        Rust tests including PostgreSQL integration tests"
 	@echo "  fmt/clippy     Rust formatting and lint gate"
 	@echo "  typecheck      TypeScript typecheck for the web app"
-	@echo "  images         Build linux/amd64 images for $(REGISTRY) tag $(TAG)"
-	@echo "  push           Push images to $(REGISTRY)"
-	@echo "  deploy         helm upgrade orbit ($(KUBE_CONTEXT), $(NAMESPACE), $(VALUES))"
+	@echo "  images         Build linux/amd64 images: REGISTRY=<registry> [TAG=$(TAG)]"
+	@echo "  push           Push images: REGISTRY=<registry> [TAG=$(TAG)]"
+	@echo "  deploy         helm upgrade orbit: KUBE_CONTEXT=<context> REGISTRY=<registry> INGRESS_HOST=<host> ($(NAMESPACE), $(VALUES))"
 	@echo "  helm-lint      helm lint + template validation"
 	@echo "  smoke-k8s      End-to-end smoke test against $(API_URL)"
 	@echo "OrbStack test environment (docs/development/orbstack.md)"
@@ -44,8 +47,15 @@ help:
 dev-infra:
 	docker compose -f deploy/compose/compose.dev.yaml up -d
 
+# The launcher bind-mounts .orbit-auth-export.json; Docker would create a missing source
+# as a root-owned directory. An empty file is enough for the mock worker (as in
+# scripts/start-local.py).
 compose-env:
 	@test -f .env || { echo "Missing .env: copy .env.example to .env and follow docs/development/local.md"; exit 1; }
+	@if [ -L .orbit-auth-export.json ] || { [ -e .orbit-auth-export.json ] && [ ! -f .orbit-auth-export.json ]; }; then \
+	  echo "Expected a regular file at .orbit-auth-export.json. Move it aside and retry."; exit 1; \
+	fi
+	@[ -e .orbit-auth-export.json ] || (umask 077 && : > .orbit-auth-export.json)
 
 compose-up: compose-env
 	$(COMPOSE) up --build
@@ -126,7 +136,8 @@ push:
 	REGISTRY=$(REGISTRY) TAG=$(TAG) ./scripts/push-images.sh
 
 deploy:
-	REGISTRY=$(REGISTRY) TAG=$(TAG) NAMESPACE=$(NAMESPACE) KUBE_CONTEXT=$(KUBE_CONTEXT) VALUES=$(VALUES) ./scripts/deploy.sh
+	REGISTRY=$(REGISTRY) TAG=$(TAG) NAMESPACE=$(NAMESPACE) KUBE_CONTEXT=$(KUBE_CONTEXT) \
+	  INGRESS_HOST=$(INGRESS_HOST) VALUES=$(VALUES) ./scripts/deploy.sh
 
 smoke-k8s:
 	API_URL=$(API_URL) ./scripts/smoke-k8s.sh

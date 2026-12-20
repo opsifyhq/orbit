@@ -16,3 +16,17 @@ test('render rejects a changed master key without echoing it', () => {
     if (!valid) assert.match(result.stderr, /masterKeySha256/);
   }
 });
+
+test('a changed dev token rolls the web proxy that injects it', () => {
+  const webChecksum = (token) => {
+    const result = spawnSync('helm', ['template', 'orbit', 'deploy/helm/orbit', '--set',
+      `ingress.enabled=false,launcher.token=fixture,auth.dev.token=${token}`], { encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    const web = result.stdout.split(/^---$/m)
+      .find(doc => /^kind: Deployment$/m.test(doc) && /^  name: orbit-web$/m.test(doc));
+    return web.match(/checksum\/config: (\S+)/)?.[1];
+  };
+  const before = webChecksum('first-fixture');
+  assert.ok(before, 'the web Deployment carries the Secret checksum');
+  assert.notEqual(webChecksum('second-fixture'), before);
+});

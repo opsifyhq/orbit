@@ -339,7 +339,8 @@ Other tests in the same file cover:
 
 **In the Pi image, on a network with no route out.** The commands ran directly in
 `orbit-worker-pi` (arm64, built locally), with the offline settings, on the recorder
-network from #708. They did not run through the worker binary.
+network from #708. They did not run through the worker binary. The redacted record is
+`scripts/review/offline-checks/record-local.jsonl`.
 
 | Command | Result | Lookups and connections |
 |---|---|---|

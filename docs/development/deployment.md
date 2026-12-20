@@ -72,17 +72,23 @@ if you add `--set auth.acknowledgeInsecureDev=true`.
 
 ### `scripts/deploy.sh` is a development helper
 
-`scripts/deploy.sh` wraps `helm upgrade --install` for the maintainers' microk8s test
-cluster. With no `VALUES` file (or the chart's default `values.yaml`, which `make deploy`
-passes) it renders `values.yaml` with the local overrides
-(`platform.environment=development`, `auth.acknowledgeInsecureDev=true`,
-`postgresql.storageClassName=hostpath`, `nats.storageClassName=hostpath` and an
-`INGRESS_HOST` of `orbit.mdk.local`). With any other values file those overrides are left
-to the values file; the script never enables a fixed worker that the values file disables.
-`TAG` defaults to the chart's `appVersion` and is applied to every workload, including
-`piWorker`. `REGISTRY` defaults to `192.168.1.201:5000` for the dev profile; with another
-values file its `imageRegistry` is kept unless you set `REGISTRY`. Its companion scripts
-take the same `REGISTRY` and `TAG` variables, so set them for all three:
+`scripts/deploy.sh` wraps `helm upgrade --install` for a test cluster you name. It has no
+default cluster, registry or host: `KUBE_CONTEXT` is always required, and the script stops
+before contacting the cluster when a required variable is missing. With no `VALUES` file
+(or the chart's default `values.yaml`, which `make deploy` passes) it renders `values.yaml`
+with the local overrides (`platform.environment=development`,
+`auth.acknowledgeInsecureDev=true`, `postgresql.storageClassName=hostpath` and
+`nats.storageClassName=hostpath`) and also requires `REGISTRY` and `INGRESS_HOST`. With
+any other values file those overrides are left to the values file, `REGISTRY` and
+`INGRESS_HOST` are optional and replace its `imageRegistry` and ingress host, and the
+script never enables a fixed worker that the values file disables. `TAG` defaults to the
+chart's `appVersion` and is applied to every workload, including `piWorker` and the
+launcher's tools image. `INGRESS_SCHEME` (`http` or `https`, default `http`) is the scheme
+of the CORS origin and public base URL derived from `INGRESS_HOST`; use `https` behind a
+TLS ingress. Fixed-worker tokens already in the release Secret are reused through an
+owner-only temporary values file, never on the command line; `SECRET_NAME` overrides that
+Secret's name, which otherwise follows the chart. Its companion scripts require the same
+`REGISTRY` and default `TAG` to `appVersion` too, so set them for all three:
 
 ```bash
 REGISTRY=registry.example.com:5000 TAG=<version> ./scripts/build-images.sh

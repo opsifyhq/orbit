@@ -71,8 +71,8 @@ worker:
   tag: ""
   # Optional content digest (sha256:...); pins the image (#706).
   digest: ""
-  # Required only when `worker.enabled=true`. Issue one with POST /api/v1/worker-tokens
-  # or let `scripts/deploy.sh` do it.
+  # Required only when `worker.enabled=true`. Issue one with POST /api/v1/worker-tokens;
+  # on later upgrades `scripts/deploy.sh` reuses the one in the release Secret.
   token: ""
   replicas: 1
   concurrency: 4
@@ -496,7 +496,8 @@ nats:
   storage: 2Gi
   storageClassName: ""
   # The upstream image defaults to root, so pin the unprivileged `nats` user (1000).
-  # The data directory must be writable by that user or by `fsGroup`.
+  # The data directory must be writable by that user or by `fsGroup`. NATS always runs
+  # as non-root; `runAsNonRoot` is kept for compatibility and `false` is ignored.
   runAsNonRoot: true
   runAsUser: 1000
   runAsGroup: 1000
@@ -543,8 +544,9 @@ platform:
   # where they came from stays. 0 keeps the content as long as the run.
   artifactRetentionDays: "0"
 
-# Optional Vault wiring (secret retrieval is Phase 2; values are injected as env so
-# Vault Agent / CSI can be used without chart changes).
+# ORBIT does not read Vault. `enabled` sets VAULT_ADDR to `addr` on the API container for
+# a sidecar or tool that expects it; `existingSecret` names a Secret the launcher admission
+# policy keeps out of worker pods, like the platform Secret.
 vault:
   enabled: false
   addr: ""

@@ -68,9 +68,9 @@ cargo audit                  # CI also runs pnpm audit --audit-level=high
 # containers + Kubernetes (set the registry and target explicitly)
 # Compose needs --env-file .env and ORBIT_WORKER_TOKEN; see docs/development/local.md
 docker compose --env-file .env -f deploy/compose/compose.yaml up --build
-REGISTRY="${REGISTRY:?}" TAG=0.1.0 ./scripts/build-images.sh
-REGISTRY="${REGISTRY:?}" TAG=0.1.0 ./scripts/push-images.sh
-KUBE_CONTEXT="${KUBE_CONTEXT:?}" REGISTRY="${REGISTRY:?}" INGRESS_HOST="${INGRESS_HOST:?}" NAMESPACE=orbit TAG=0.1.0 ./scripts/deploy.sh
+REGISTRY="${REGISTRY:?}" TAG=<version> ./scripts/build-images.sh   # TAG defaults to the chart appVersion
+REGISTRY="${REGISTRY:?}" TAG=<version> ./scripts/push-images.sh
+KUBE_CONTEXT="${KUBE_CONTEXT:?}" REGISTRY="${REGISTRY:?}" INGRESS_HOST="${INGRESS_HOST:?}" NAMESPACE=orbit TAG=<version> ./scripts/deploy.sh
 helm lint deploy/helm/orbit
 helm template orbit deploy/helm/orbit -f deploy/helm/orbit/values.yaml
 ```

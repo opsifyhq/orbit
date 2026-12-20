@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prune old GHCR container versions, Actions artifacts and build-cache artifacts.
+# Prune old GHCR container versions and Actions artifacts (not the Actions build cache).
 # Run with DRY_RUN=true first. Protects the newest releases and their minor tags.
 set -euo pipefail
 
@@ -19,6 +19,7 @@ PACKAGES=(
   orbit-launcher
   orbit-worker-opencode
   orbit-worker-pi
+  orbit-worker-claude
   orbit-worker-tools
 )
 

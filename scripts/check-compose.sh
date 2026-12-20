@@ -15,5 +15,18 @@ ORBIT_WORKER_TOKEN=placeholder docker compose -p orbit-check -f deploy/compose/c
     $s.launcher.environment.ORBIT_LAUNCHER_DOCKER_NETWORK == .networks.workers.name and
     .networks.workers.name == "orbit-check_workers"
   ' >/dev/null
+# The overlays keep the same split: harness workers only on the workers network, and the
+# fake services reachable from it (the broker in the worker calls them).
+ORBIT_WORKER_TOKEN=placeholder ORBIT_OPENCODE_WORKER_TOKEN=placeholder ORBIT_PI_WORKER_TOKEN=placeholder \
+  docker compose -p orbit-check -f deploy/compose/compose.yaml \
+  -f deploy/compose/compose.harnesses.yaml -f deploy/compose/compose.fakes.yaml config --format json |
+  jq -e '
+    .services as $s |
+    all($s[].ports[]?; .host_ip == "127.0.0.1") and
+    all(["worker","worker-opencode","worker-pi"][]; ($s[.].networks | keys) == ["workers"]) and
+    all([$s.db,$s.nats,$s.launcher][]; (.networks | has("workers") | not)) and
+    ($s.fakes.networks | has("workers")) and
+    ($s.api.networks | has("workers"))
+  ' >/dev/null
 docker compose -f deploy/compose/compose.dev.yaml config --format json |
   jq -e 'all(.services[].ports[]?; .host_ip == "127.0.0.1")' >/dev/null
