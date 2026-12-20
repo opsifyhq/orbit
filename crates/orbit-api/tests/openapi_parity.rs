@@ -264,3 +264,44 @@ fn team_run_and_connector_binding_wire_responses_deserialize() {
         Some(uuid::Uuid::parse_str(connection_id).unwrap())
     );
 }
+
+/// Query parameters the handlers read are declared, and a PATCH that merges onto the
+/// stored resource documents a body with no required field.
+#[test]
+fn declared_parameters_and_partial_bodies_match_the_handlers() {
+    let doc = spec();
+    let names = |path: &str| -> Vec<String> {
+        doc["paths"][path]["get"]["parameters"]
+            .as_array()
+            .map(|params| {
+                params
+                    .iter()
+                    .filter_map(|param| param["name"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    assert!(names("/api/v1/executions/{execution_id}/events/stream").contains(&"afterSeq".into()));
+    let policies = names("/api/v1/tool-policies");
+    for name in ["agentId", "limit", "cursor"] {
+        assert!(policies.contains(&name.to_string()), "{policies:?}");
+    }
+    for path in [
+        "/api/v1/agent-teams/{team_id}",
+        "/api/v1/worker-profiles/{profile_id}",
+        "/api/v1/tool-policies/{policy_id}",
+        "/api/v1/teams/{team_id}",
+    ] {
+        let body =
+            &doc["paths"][path]["patch"]["requestBody"]["content"]["application/json"]["schema"];
+        assert!(body["properties"].is_object(), "{path}: {body}");
+        assert!(
+            body["required"].as_array().is_none_or(Vec::is_empty),
+            "{path} requires {}",
+            body["required"]
+        );
+    }
+    let expected = &doc["paths"]["/api/v1/agent-teams/{team_id}"]["patch"]["requestBody"]
+        ["content"]["application/json"]["schema"]["properties"]["expectedUpdatedAt"]["type"];
+    assert_eq!(expected, &json!(["string", "null"]));
+}

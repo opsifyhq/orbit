@@ -52,6 +52,42 @@ use crate::dto::AgentDetail;
 use crate::error::ApiError;
 use crate::state::AppState;
 
+/// Declares a PATCH body for the OpenAPI document only: the fields of `$create`, none
+/// required, since one left out keeps its stored value. Handlers merge the raw JSON onto
+/// the stored resource (`crate::patch::merge_patch`), so the schema is derived from the
+/// create request rather than kept as a second copy.
+macro_rules! partial_body {
+    ($(#[$meta:meta])* $name:ident, $create:ty) => {
+        $(#[$meta])*
+        pub struct $name;
+
+        impl utoipa::PartialSchema for $name {
+            fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+                let mut schema = <$create as utoipa::PartialSchema>::schema();
+                if let utoipa::openapi::RefOr::T(utoipa::openapi::schema::Schema::Object(
+                    object,
+                )) = &mut schema
+                {
+                    object.required.clear();
+                }
+                schema
+            }
+        }
+
+        impl utoipa::ToSchema for $name {
+            fn schemas(
+                schemas: &mut Vec<(
+                    String,
+                    utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+                )>,
+            ) {
+                <$create as utoipa::ToSchema>::schemas(schemas);
+            }
+        }
+    };
+}
+pub(crate) use partial_body;
+
 pub(crate) fn parse_spec(version: &AgentVersion) -> Result<AgentSpec, ApiError> {
     serde_json::from_value(version.spec.clone()).map_err(|err| {
         tracing::error!(error = %err, agent_version = %version.id, "stored agent spec is invalid");

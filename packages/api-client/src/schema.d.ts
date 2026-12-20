@@ -9193,7 +9193,7 @@ export interface operations {
                      * Format: date-time
                      * @description The team's updatedAt as read; a write over a later change is a 409.
                      */
-                    expectedUpdatedAt?: string;
+                    expectedUpdatedAt?: string | null;
                     /** @description Harness for team steps. Falls back to the legacy agent harness or org default. */
                     harness?: string | null;
                     /**
@@ -12012,7 +12012,13 @@ export interface operations {
     };
     stream_execution_events: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description Replay events after this sequence number. A `Last-Event-ID` header is used when
+                 *     it is absent; without either the stream starts at the first event.
+                 */
+                afterSeq?: number;
+            };
             header?: never;
             path: {
                 execution_id: string;
@@ -15350,9 +15356,13 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description The name or slug to change */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TeamRequest"];
+                "application/json": {
+                    name?: string;
+                    slug?: string;
+                };
             };
         };
         responses: {
@@ -15503,8 +15513,12 @@ export interface operations {
     list: {
         parameters: {
             query?: {
-                /** @description Include agent rules and org defaults */
+                /** @description Include agent rules and org defaults. */
                 agentId?: string;
+                /** @description Items per page, 1 to 500 (default 100). */
+                limit?: number;
+                /** @description Opaque cursor from the previous page's `nextCursor`. */
+                cursor?: string;
             };
             header?: never;
             path?: never;
@@ -15594,9 +15608,21 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Any fields of the rule to change */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ToolPolicyRequest"];
+                "application/json": {
+                    action?: string;
+                    /** Format: uuid */
+                    agentId?: string | null;
+                    enabled?: boolean;
+                    impact?: string | null;
+                    matcher?: components["schemas"]["ToolPolicyMatcher"];
+                    name?: string;
+                    /** Format: int32 */
+                    priority?: number;
+                    reason?: string | null;
+                };
             };
         };
         responses: {
@@ -16483,9 +16509,47 @@ export interface operations {
             };
             cookie?: never;
         };
+        /** @description Any fields of the profile to change */
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateWorkerProfileRequest"];
+                "application/json": {
+                    agentIds?: string[];
+                    /** @description `all` (dynamic) or `selected`; omitted derives from agentIds for compatibility. */
+                    agentScope?: string | null;
+                    allowGh?: boolean;
+                    allowGlab?: boolean;
+                    /** @description Allow OpenCode's built-in WebFetch tool. Default false for headless runs. */
+                    allowWebFetch?: boolean;
+                    /** @description Allow OpenCode's built-in Web Search tool. Default false for headless runs. */
+                    allowWebSearch?: boolean;
+                    authSecretName?: string | null;
+                    /**
+                     * @description Variable name -> value. A string sets or replaces the value; `null` keeps the
+                     *     stored value (422 when none is stored); a name left out is removed. Responses never
+                     *     contain values, only `{ "NAME": { "hasValue": bool } }`.
+                     */
+                    env?: {
+                        [key: string]: string | null;
+                    };
+                    /** @description Reusable environment mapping IDs attached to this profile. */
+                    envMappingIds?: string[];
+                    /** @description Inline references only: `envVar` plus `connectionId`, `secretKey` or `secretRef`. */
+                    envMappings?: unknown;
+                    executionDriver?: string;
+                    harnessKind?: string;
+                    image?: string;
+                    imageTag?: string;
+                    name?: string;
+                    /** @description Native harness tool name -> allow|ask|deny (OpenCode permission map). */
+                    nativeToolPermissions?: unknown;
+                    resources?: unknown;
+                    target?: string;
+                    /**
+                     * @description Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's
+                     *     workers. Adding an infrastructure tool takes an Owner.
+                     */
+                    tools?: string[];
+                };
             };
         };
         responses: {

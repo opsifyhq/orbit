@@ -182,6 +182,17 @@ pub struct EventListQuery {
     pub q: Option<String>,
 }
 
+/// Query of the execution event stream. It sends every event kind; the list filters
+/// (`kind`, `tool`, `q`, `limit`) do not apply to it.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct EventStreamQuery {
+    /// Replay events after this sequence number. A `Last-Event-ID` header is used when
+    /// it is absent; without either the stream starts at the first event.
+    pub after_seq: Option<i64>,
+}
+
 #[derive(Debug, Clone, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AuditListQuery {

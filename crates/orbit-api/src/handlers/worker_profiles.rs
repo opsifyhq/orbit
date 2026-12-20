@@ -849,7 +849,14 @@ fn stored_profile_request(profile: &WorkerProfile, env_mapping_ids: &[Uuid]) -> 
     })
 }
 
-#[utoipa::path(patch, path = "/api/v1/worker-profiles/{profile_id}", tag = "workers", request_body = CreateWorkerProfileRequest, responses((status = 200, body = WorkerProfile)))]
+crate::handlers::partial_body!(
+    /// The PATCH body of a worker profile, for the OpenAPI document only: the fields of
+    /// [`CreateWorkerProfileRequest`], none required (one left out keeps its stored value).
+    UpdateWorkerProfileRequest,
+    CreateWorkerProfileRequest
+);
+
+#[utoipa::path(patch, path = "/api/v1/worker-profiles/{profile_id}", tag = "workers", request_body(content = inline(UpdateWorkerProfileRequest), description = "Any fields of the profile to change"), responses((status = 200, body = WorkerProfile)))]
 pub async fn update_profile(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,

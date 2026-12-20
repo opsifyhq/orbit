@@ -170,7 +170,14 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(team)))
 }
 
-#[utoipa::path(patch, path = "/api/v1/teams/{team_id}", tag = "teams", request_body = TeamRequest, responses((status = 200, body = AccessTeam)))]
+crate::handlers::partial_body!(
+    /// The PATCH body of an access team, for the OpenAPI document only: the fields of
+    /// [`TeamRequest`], none required (one left out keeps its stored value).
+    UpdateAccessTeamRequest,
+    TeamRequest
+);
+
+#[utoipa::path(patch, path = "/api/v1/teams/{team_id}", tag = "teams", request_body(content = inline(UpdateAccessTeamRequest), description = "The name or slug to change"), responses((status = 200, body = AccessTeam)))]
 pub async fn update(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,

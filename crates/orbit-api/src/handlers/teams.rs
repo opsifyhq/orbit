@@ -845,15 +845,18 @@ pub struct UpdateTeamRequest;
 
 impl utoipa::PartialSchema for UpdateTeamRequest {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
-        use utoipa::openapi::schema::{KnownFormat, ObjectBuilder, Schema, SchemaFormat, Type};
+        use utoipa::openapi::schema::{
+            KnownFormat, ObjectBuilder, Schema, SchemaFormat, SchemaType, Type,
+        };
         use utoipa::openapi::RefOr;
         let mut schema = <CreateTeamRequest as utoipa::PartialSchema>::schema();
         if let RefOr::T(Schema::Object(object)) = &mut schema {
             object.required.clear();
+            // `null` is accepted, as leaving it out is (`merge_team_patch`).
             object.properties.insert(
                 "expectedUpdatedAt".into(),
                 ObjectBuilder::new()
-                    .schema_type(Type::String)
+                    .schema_type(SchemaType::from_iter([Type::String, Type::Null]))
                     .format(Some(SchemaFormat::KnownFormat(KnownFormat::DateTime)))
                     .description(Some(
                         "The team's updatedAt as read; a write over a later change is a 409.",

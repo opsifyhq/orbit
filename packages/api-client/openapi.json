@@ -822,7 +822,10 @@
                     }
                   },
                   "expectedUpdatedAt": {
-                    "type": "string",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
                     "format": "date-time",
                     "description": "The team's updatedAt as read; a write over a later change is a 409."
                   },
@@ -6136,6 +6139,16 @@
         "summary": "Server-Sent Events stream: snapshot, replay of persisted events, then tail.",
         "operationId": "stream_execution_events",
         "parameters": [
+          {
+            "name": "afterSeq",
+            "in": "query",
+            "description": "Replay events after this sequence number. A `Last-Event-ID` header is used when\nit is absent; without either the stream starts at the first event.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
           {
             "name": "execution_id",
             "in": "path",
@@ -12035,10 +12048,19 @@
           }
         ],
         "requestBody": {
+          "description": "The name or slug to change",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TeamRequest"
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "slug": {
+                    "type": "string"
+                  }
+                }
               }
             }
           },
@@ -12347,11 +12369,30 @@
           {
             "name": "agentId",
             "in": "query",
-            "description": "Include agent rules and org defaults",
+            "description": "Include agent rules and org defaults.",
             "required": false,
             "schema": {
               "type": "string",
               "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Items per page, 1 to 500 (default 100).",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "Opaque cursor from the previous page's `nextCursor`.",
+            "required": false,
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -12496,10 +12537,48 @@
           }
         ],
         "requestBody": {
+          "description": "Any fields of the rule to change",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ToolPolicyRequest"
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string"
+                  },
+                  "agentId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "impact": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "matcher": {
+                    "$ref": "#/components/schemas/ToolPolicyMatcher"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "priority": {
+                    "type": "integer",
+                    "format": "int32"
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                }
               }
             }
           },
@@ -14086,10 +14165,100 @@
           }
         ],
         "requestBody": {
+          "description": "Any fields of the profile to change",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateWorkerProfileRequest"
+                "type": "object",
+                "properties": {
+                  "agentIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "agentScope": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "`all` (dynamic) or `selected`; omitted derives from agentIds for compatibility."
+                  },
+                  "allowGh": {
+                    "type": "boolean"
+                  },
+                  "allowGlab": {
+                    "type": "boolean"
+                  },
+                  "allowWebFetch": {
+                    "type": "boolean",
+                    "description": "Allow OpenCode's built-in WebFetch tool. Default false for headless runs."
+                  },
+                  "allowWebSearch": {
+                    "type": "boolean",
+                    "description": "Allow OpenCode's built-in Web Search tool. Default false for headless runs."
+                  },
+                  "authSecretName": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "env": {
+                    "type": "object",
+                    "description": "Variable name -> value. A string sets or replaces the value; `null` keeps the\nstored value (422 when none is stored); a name left out is removed. Responses never\ncontain values, only `{ \"NAME\": { \"hasValue\": bool } }`.",
+                    "additionalProperties": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "propertyNames": {
+                      "type": "string"
+                    }
+                  },
+                  "envMappingIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "description": "Reusable environment mapping IDs attached to this profile."
+                  },
+                  "envMappings": {
+                    "description": "Inline references only: `envVar` plus `connectionId`, `secretKey` or `secretRef`."
+                  },
+                  "executionDriver": {
+                    "type": "string"
+                  },
+                  "harnessKind": {
+                    "type": "string"
+                  },
+                  "image": {
+                    "type": "string"
+                  },
+                  "imageTag": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "nativeToolPermissions": {
+                    "description": "Native harness tool name -> allow|ask|deny (OpenCode permission map)."
+                  },
+                  "resources": {},
+                  "target": {
+                    "type": "string"
+                  },
+                  "tools": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Catalog tool slugs (`GET /api/v1/worker-tools`) the launcher adds to this profile's\nworkers. Adding an infrastructure tool takes an Owner."
+                  }
+                }
               }
             }
           },

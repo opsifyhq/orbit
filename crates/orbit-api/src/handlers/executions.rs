@@ -17,7 +17,8 @@ use orbit_store::ExecutionRecord;
 
 use crate::audit;
 use crate::dto::{
-    CreateExecutionRequest, EventListQuery, ExecutionEventPage, ExecutionListQuery, ExecutionPage,
+    CreateExecutionRequest, EventListQuery, EventStreamQuery, ExecutionEventPage,
+    ExecutionListQuery, ExecutionPage,
 };
 use crate::error::ApiError;
 use crate::handlers::{limit, parse_spec};
@@ -539,13 +540,13 @@ pub async fn cancel_execution(
 }
 
 /// Server-Sent Events stream: snapshot, replay of persisted events, then tail.
-#[utoipa::path(get, path = "/api/v1/executions/{execution_id}/events/stream", tag = "executions", responses((status = 200, description = "SSE stream of execution events")))]
+#[utoipa::path(get, path = "/api/v1/executions/{execution_id}/events/stream", tag = "executions", params(EventStreamQuery), responses((status = 200, description = "SSE stream of execution events")))]
 pub async fn stream_execution_events(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(execution_id): Path<Uuid>,
     headers: HeaderMap,
-    Query(query): Query<EventListQuery>,
+    Query(query): Query<EventStreamQuery>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
     require_execution_view(&state, &auth, execution_id).await?;

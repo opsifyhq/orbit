@@ -78,3 +78,7 @@
   instead of manage access; starting, stopping and restarting it still need manage.
 - Starting a continuous runtime with `intervalSeconds` outside 5 to 86400 answers 422
   instead of silently clamping the value.
+- The OpenAPI document declares the execution event stream's `afterSeq`, the tool
+  policy list's `limit` and `cursor`, partial PATCH bodies for worker profiles, tool
+  policies and access teams, and a nullable `expectedUpdatedAt` on the agent team
+  PATCH.
