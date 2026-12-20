@@ -223,7 +223,7 @@ impl Store {
                    OR CASE WHEN $5::bool AND p.owner_team_id IS NOT NULL
                         THEN p.owner_team_id = ANY($4)
                         ELSE p.visibility = 'org'
-                             OR (p.visibility = 'team' AND p.owner_team_id = ANY($4)) END)))
+                             OR (p.visibility = 'team' AND p.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = p.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)))
             "#,
         )
         .bind(org_id)
@@ -245,7 +245,7 @@ impl Store {
                    OR CASE WHEN $5::bool AND p.owner_team_id IS NOT NULL
                         THEN p.owner_team_id = ANY($4)
                         ELSE p.visibility = 'org'
-                             OR (p.visibility = 'team' AND p.owner_team_id = ANY($4)) END)))
+                             OR (p.visibility = 'team' AND p.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = p.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)))
             ORDER BY l.created_at DESC, l.id DESC
             LIMIT $7 OFFSET $8
             "#,

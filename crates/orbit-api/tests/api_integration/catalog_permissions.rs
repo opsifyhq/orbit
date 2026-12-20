@@ -6133,8 +6133,10 @@ async fn in_use_env_mappings_refuse_delete() {
 /// ADR 0011: a lead of the owning access team sees its private resources. With team
 /// isolation off, `can_view` (every GET by id) let the lead see them while every list
 /// hid them. Lists and GETs now agree for a lead, a member and someone outside the team,
-/// with isolation off and on. The scope is built directly: isolation is an installation
-/// setting, and flipping it would race other tests.
+/// with isolation off and on, also for what takes its visibility from such a resource:
+/// a worker profile's launches and an agent's change proposals, listed and counted. The
+/// scope is built directly: isolation is an installation setting, and flipping it would
+/// race other tests.
 #[tokio::test]
 async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
     use orbit_api::access::AccessScope;
@@ -6202,13 +6204,78 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
         .await
         .unwrap()
         .id;
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("lead-profile-{suffix}"),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "dev",
+            "all",
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            false,
+            false,
+            &json!({}),
+        )
+        .await
+        .unwrap()
+        .id;
     let resources = [
         ("agents", agent),
         ("skills", skill),
         ("env_mappings", mapping),
         ("agent_teams", agent_team),
         ("providers", provider),
+        ("worker_profiles", profile),
     ];
+    // A launch is as visible as its profile, a change proposal as its agent.
+    let launch = app
+        .store
+        .create_worker_launch(
+            app.org_id,
+            profile,
+            "lead-launch",
+            "local",
+            "orbit-worker:test",
+            None,
+            None,
+            false,
+        )
+        .await
+        .unwrap()
+        .id;
+    let proposed = json!({});
+    let proposal = app
+        .store
+        .create_change_proposal(&orbit_store::NewChangeProposal {
+            org_id: app.org_id,
+            resource_type: "agent",
+            resource_id: agent,
+            base_version: 1,
+            proposed: &proposed,
+            reason: "",
+            kind: "edit",
+            restore_from: None,
+            author_type: "user",
+            author_user_id: Some(owner.id),
+            author_email: None,
+            author_token_id: None,
+            client: None,
+        })
+        .await
+        .unwrap()
+        .id;
     for (table, id) in resources {
         app.store
             .set_resource_visibility(app.org_id, table, id, "private", Some(team.id))
@@ -6278,8 +6345,27 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
                     .into_iter()
                     .map(|row| row.id)
                     .collect(),
+                store
+                    .list_worker_profiles(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
             ]
             .concat();
+            let (launches, launch_total) = store
+                .list_visible_worker_launches(org, Some(&access), true, 500, 0)
+                .await
+                .unwrap();
+            let (proposals, _, proposal_total) = store
+                .list_change_proposals(org, &Default::default(), None, 500, Some(&access))
+                .await
+                .unwrap();
+            let pending = store
+                .count_pending_change_proposals(org, Some(&access))
+                .await
+                .unwrap();
             for (table, id) in resources {
                 let (owner_user, owner_team, visibility): (Option<Uuid>, Option<Uuid>, String) =
                     sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -6301,6 +6387,33 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
                     viewable, expected,
                     "{table} for {role:?}, isolation {isolation}"
                 );
+                let dependants = match table {
+                    "worker_profiles" => vec![(
+                        "worker launches",
+                        launches.iter().any(|row| row.id == launch),
+                        launch_total,
+                    )],
+                    "agents" => vec![
+                        (
+                            "change proposals",
+                            proposals.iter().any(|row| row.id == proposal),
+                            proposal_total,
+                        ),
+                        ("pending change proposals", pending > 0, pending),
+                    ],
+                    _ => Vec::new(),
+                };
+                for (what, listed, total) in dependants {
+                    assert_eq!(
+                        listed, viewable,
+                        "{what} for {role:?}, isolation {isolation}"
+                    );
+                    assert_eq!(
+                        total,
+                        i64::from(viewable),
+                        "{what} counted for {role:?}, isolation {isolation}"
+                    );
+                }
             }
         }
     }
