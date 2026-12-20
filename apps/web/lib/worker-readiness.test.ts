@@ -1,0 +1,223 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  agentRunBlockers,
+  cancelDialogWords,
+  concurrencyRefusal,
+  concurrencyRefusalSentence,
+  effectiveHarness,
+  harnessWorkerNote,
+  installationReadiness,
+  liveWorkerCount,
+  noWorkerSentence,
+  onlineHarnesses,
+  proposedDefaultHarness,
+  providerNeed,
+  rerunWithoutWorkerWords,
+  workerCheck,
+  workerOnlineSentence,
+} from "./worker-readiness.ts";
+
+const worker = (harnesses: string[], live = true, target = "local") => ({ live, harnesses, target });
+const harness = (kind: string, own: boolean, platform: boolean, status = "available") => ({
+  kind,
+  enabled: true,
+  implementationStatus: status,
+  descriptor: { capabilities: { harnessManagedProviders: own, supportsPlatformProviders: platform } },
+});
+const HARNESSES = [
+  harness("mock", false, true),
+  harness("opencode", true, true),
+  harness("claude_code", true, false),
+  harness("generic", false, true, "planned"),
+];
+
+test("an unloaded worker list is unknown, never no worker", () => {
+  assert.equal(liveWorkerCount(undefined, "mock"), null);
+  assert.deepEqual(workerCheck(undefined, "mock"), { state: "unknown" });
+  assert.equal(harnessWorkerNote(undefined, "mock"), null);
+});
+
+test("only online workers that offer the harness on this placement count", () => {
+  const workers = [worker(["mock"]), worker(["mock"], false), worker(["opencode"], true, "docker")];
+  assert.equal(liveWorkerCount(workers, "mock"), 1);
+  assert.equal(liveWorkerCount(workers, "opencode"), 1);
+  assert.equal(liveWorkerCount(workers, "opencode", "auto"), 1);
+  assert.equal(liveWorkerCount(workers, "opencode", "local"), 0);
+  assert.equal(liveWorkerCount(workers, "pi"), 0);
+  assert.deepEqual(onlineHarnesses(workers), ["mock", "opencode"]);
+  assert.equal(harnessWorkerNote(workers, "pi"), "No worker online");
+  assert.equal(harnessWorkerNote(workers, "mock"), "Worker online");
+});
+
+test("the run's harness is the chosen one, then the agent's, then the default", () => {
+  assert.equal(effectiveHarness({ chosen: "pi", agentHarness: "mock", defaultHarness: "opencode" }), "pi");
+  assert.equal(effectiveHarness({ chosen: "", agentHarness: "mock", defaultHarness: "opencode" }), "mock");
+  assert.equal(effectiveHarness({ defaultHarness: "opencode" }), "opencode");
+  assert.equal(effectiveHarness({}), null);
+  assert.deepEqual(workerCheck([], null), { state: "no_harness" });
+});
+
+test("the worker sentences name the harness and who can fix it", () => {
+  assert.equal(workerOnlineSentence("mock", 1), "A Mock worker is online and will pick this up.");
+  assert.equal(workerOnlineSentence("opencode", 1), "An OpenCode worker is online and will pick this up.");
+  assert.equal(workerOnlineSentence("pi", 2), "2 Pi workers are online and will pick this up.");
+  assert.match(noWorkerSentence({ canManageWorkers: false, ask: "an Owner" }), /Ask an Owner to add a worker\.$/);
+  assert.ok(!noWorkerSentence({ canManageWorkers: true, ask: "an Owner" }).includes("Ask"));
+});
+
+test("a default harness is proposed only for a harness with an online worker, real ones first", () => {
+  assert.equal(proposedDefaultHarness([worker(["mock", "opencode"])], HARNESSES), "opencode");
+  assert.equal(proposedDefaultHarness([worker(["mock"])], HARNESSES), "mock");
+  assert.equal(proposedDefaultHarness([worker(["generic"])], HARNESSES), null);
+  assert.equal(proposedDefaultHarness([worker(["opencode"], false)], HARNESSES), null);
+  assert.equal(proposedDefaultHarness(undefined, HARNESSES), null);
+});
+
+test("whether a model provider is needed comes from the harness capabilities", () => {
+  assert.equal(providerNeed("mock", HARNESSES), "none");
+  assert.equal(providerNeed("opencode", HARNESSES), "optional");
+  assert.equal(providerNeed("claude_code", HARNESSES), "harness_only");
+  assert.equal(providerNeed("generic", HARNESSES), "required");
+  assert.equal(providerNeed("other", HARNESSES), "unknown");
+  assert.equal(providerNeed(null, HARNESSES), "unknown");
+});
+
+test("only the concurrency limit is read as one, not the hourly quota", () => {
+  const refused = {
+    status: 429,
+    code: "rate_limited",
+    message: "agent already has 1 active execution(s); maxConcurrentExecutions is 1",
+  };
+  assert.deepEqual(concurrencyRefusal(refused), { active: 1, maximum: 1 });
+  assert.equal(concurrencyRefusal({ status: 429, message: "agent execution quota reached (10/hour)" }), null);
+  assert.equal(concurrencyRefusal({ ...refused, status: 409 }), null);
+  assert.equal(concurrencyRefusal(null), null);
+  const sentence = concurrencyRefusalSentence("Triage", { active: 1, maximum: 1 });
+  assert.match(sentence, /^Triage runs one execution at a time, and one has not finished yet\./);
+  assert.ok(!sentence.includes("maxConcurrentExecutions"));
+  assert.match(concurrencyRefusalSentence("Triage", { active: 3, maximum: 3 }), /at most 3 executions at a time, and 3 have not/);
+});
+
+test("an agent says what keeps it from running", () => {
+  const base = { defaultKnown: true, harnesses: HARNESSES, model: { management: "harness" } };
+  const none = agentRunBlockers({ ...base, workers: [worker(["mock"])] });
+  assert.deepEqual(none.blockers.map((b) => b.code), ["no_harness"]);
+  assert.equal(none.ready, false);
+
+  const offline = agentRunBlockers({ ...base, defaultHarness: "opencode", workers: [worker(["mock"])] });
+  assert.deepEqual(offline.blockers.map((b) => b.code), ["no_worker"]);
+  assert.match(offline.blockers[0].title, /^No OpenCode worker is online/);
+
+  const ready = agentRunBlockers({ ...base, agentHarness: "mock", defaultHarness: "opencode", workers: [worker(["mock"])] });
+  assert.equal(ready.harness, "mock");
+  assert.equal(ready.ready, true);
+
+  // Not loaded yet: nothing is reported missing, and nothing is called ready either.
+  const unknown = agentRunBlockers({ ...base, defaultKnown: false, workers: undefined });
+  assert.deepEqual(unknown.blockers, []);
+  assert.equal(unknown.ready, false);
+});
+
+test("a model ORBIT manages needs a provider, a model and a harness that takes it", () => {
+  const base = { defaultKnown: true, harnesses: HARNESSES, workers: [worker(["opencode", "claude_code", "mock"])] };
+  const missing = agentRunBlockers({ ...base, agentHarness: "opencode", model: { management: "platform" } });
+  assert.deepEqual(missing.blockers.map((b) => b.code), ["model_missing"]);
+  const refused = agentRunBlockers({
+    ...base,
+    agentHarness: "claude_code",
+    model: { management: "platform", provider: "p", model: "m" },
+  });
+  assert.deepEqual(refused.blockers.map((b) => b.code), ["model_not_supported"]);
+  const set = agentRunBlockers({ ...base, agentHarness: "opencode", model: { management: "platform", provider: "p", model: "m" } });
+  assert.equal(set.ready, true);
+  // A harness that manages its own model is not missing one.
+  assert.equal(agentRunBlockers({ ...base, agentHarness: "opencode", model: { management: "harness" } }).ready, true);
+  // The simulating harness calls no model.
+  assert.equal(agentRunBlockers({ ...base, agentHarness: "mock", model: { management: "platform" } }).ready, true);
+});
+
+test("a new installation lists what a first run still needs", () => {
+  const fresh = installationReadiness({
+    agentCount: 0,
+    workers: [],
+    harnesses: HARNESSES,
+    defaultHarness: null,
+    defaultKnown: true,
+    providerCount: 0,
+  });
+  assert.equal(fresh.ready, false);
+  assert.deepEqual(fresh.lines.map((line) => [line.id, line.ok]), [
+    ["agent", false],
+    ["worker", false],
+    ["harness", false],
+  ]);
+});
+
+test("demo data without a worker for the default is not ready", () => {
+  const demo = installationReadiness({
+    agentCount: 4,
+    workers: [worker(["mock"])],
+    harnesses: HARNESSES,
+    defaultHarness: "opencode",
+    defaultKnown: true,
+    providerCount: 0,
+  });
+  assert.equal(demo.ready, false);
+  const line = demo.lines.find((item) => item.id === "harness");
+  assert.equal(line?.text, "The default harness is OpenCode, but no OpenCode worker is online.");
+  assert.equal(demo.lines.find((item) => item.id === "worker")?.text, "A worker is online for Mock.");
+});
+
+test("everything in place collapses to one line", () => {
+  const ready = installationReadiness({
+    agentCount: 1,
+    workers: [worker(["mock", "opencode"])],
+    harnesses: HARNESSES,
+    defaultHarness: "mock",
+    defaultKnown: true,
+    providerCount: 0,
+  });
+  assert.equal(ready.ready, true);
+  assert.equal(ready.summary, "Ready to run: a worker is online for Mock and OpenCode, and the default harness is Mock.");
+  assert.match(ready.lines.find((line) => line.id === "provider")?.text ?? "", /^No model provider is needed/);
+});
+
+test("lists that did not load are left out, not shown as missing", () => {
+  const partial = installationReadiness({
+    agentCount: undefined,
+    workers: undefined,
+    harnesses: undefined,
+    defaultHarness: null,
+    defaultKnown: false,
+    providerCount: undefined,
+  });
+  assert.deepEqual(partial.lines, []);
+  assert.equal(partial.ready, false);
+});
+
+test("ready is never claimed on facts that are not known", () => {
+  const base = { agentCount: 2, harnesses: HARNESSES, providerCount: 0 };
+  // The default harness is still loading, or its request failed.
+  const noDefault = installationReadiness({ ...base, workers: [worker(["mock"])], defaultHarness: null, defaultKnown: false });
+  assert.equal(noDefault.ready, false);
+  assert.equal(noDefault.summary, "");
+  // The worker list did not load.
+  const noWorkers = installationReadiness({ ...base, workers: undefined, defaultHarness: "mock", defaultKnown: true });
+  assert.equal(noWorkers.ready, false);
+  assert.ok(!noWorkers.lines.some((line) => line.id === "worker"));
+});
+
+test("cancelling a waiting run does not offer to keep it running", () => {
+  const waiting = cancelDialogWords("queued");
+  assert.equal(waiting.title, "Cancel this waiting run?");
+  assert.equal(waiting.confirmLabel, "Cancel run");
+  assert.equal(waiting.cancelLabel, "Leave it waiting");
+  assert.equal(cancelDialogWords("running").cancelLabel, "Keep running");
+});
+
+test("running again without a worker asks first", () => {
+  const words = rerunWithoutWorkerWords("pi", { canManageWorkers: false, ask: "an Owner" });
+  assert.equal(words.title, "No Pi worker is online. Run it anyway?");
+  assert.match(words.description, /waits in Queued/);
+});

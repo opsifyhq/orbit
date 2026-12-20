@@ -7,6 +7,7 @@ import { toast } from "sonner";
 
 import { useCan } from "@/components/role-gate";
 import { GithubPreview } from "@/components/github-preview";
+import { ConcurrencyNotice, WorkerStatus, useWorkerReadiness } from "@/components/worker-readiness";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Select } from "@/components/ui/select";
@@ -23,7 +24,9 @@ import { Field } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { randomId } from "@/lib/browser";
-import { unwrap, useDefaultHarness, useHarnesses } from "@/lib/queries";
+import { unwrap, useAgent, useDefaultHarness, useHarnesses } from "@/lib/queries";
+import { queuedWithoutWorkerMessage, startWorkerFor } from "@/lib/start-worker";
+import { concurrencyRefusal, effectiveHarness, liveWorkerCount } from "@/lib/worker-readiness";
 import { errorMessage } from "@orbit/api-client";
 
 export function RunAgentDialog({
@@ -31,7 +34,8 @@ export function RunAgentDialog({
   agentName,
   disabled,
   defaultTask,
-  agentHarness,
+  agentHarness: givenAgentHarness,
+  agentPlacement,
   previousOutput,
   sessionRef,
   followUp,
@@ -42,8 +46,13 @@ export function RunAgentDialog({
   agentName: string;
   disabled?: boolean;
   defaultTask?: string;
-  /** The harness stored on the agent, if it has one (older agents do). */
+  /**
+   * The harness stored on the agent, if it has one (older agents do). Leave it out when the
+   * caller does not have the agent (a follow-up from an execution): the dialog looks it up.
+   */
   agentHarness?: string | null;
+  /** Where the agent's own harness is placed, when it pins one: only workers there take its runs. */
+  agentPlacement?: string | null;
   /** Output of the run this dialog follows up on. */
   previousOutput?: unknown;
   /** Resume the harness session of the run this dialog follows up on. */
@@ -68,12 +77,29 @@ export function RunAgentDialog({
   const [harness, setHarness] = useState("");
   const harnesses = useHarnesses();
   const { defaultHarness, known: defaultKnown } = useDefaultHarness();
+  const readiness = useWorkerReadiness();
+  // The run this dialog refused because the agent's limit was reached; shown until the next try.
+  const [limit, setLimit] = useState<{ active: number; maximum: number } | null>(null);
+  // Without the agent's harness from the caller, read it from the agent while the dialog is open.
+  const lookedUp = useAgent(open && givenAgentHarness === undefined ? agentId : undefined);
+  const lookedUpHarness = (
+    lookedUp.data?.spec as { harness?: { type?: string; placement?: string } | null } | undefined
+  )?.harness;
+  const agentHarness = givenAgentHarness !== undefined ? givenAgentHarness : (lookedUpHarness?.type ?? null);
+  const placement = givenAgentHarness !== undefined ? agentPlacement : lookedUpHarness?.placement;
   const harnessName = (kind: string) =>
     harnesses.data?.find((item) => item.kind === kind)?.name ?? kind;
   // Harness is chosen per run. Without one on the agent or an organization
   // default, the run cannot start, so the choice is required up front.
   const fallbackHarness = agentHarness || defaultHarness;
   const mustChooseHarness = defaultKnown && !fallbackHarness && !harness;
+  // The same check Start work makes: is a worker for this run's harness online now?
+  const runHarness = effectiveHarness({ chosen: harness, agentHarness, defaultHarness });
+  const workerState = readiness.check(runHarness, placement);
+  const optionLabel = (name: string, kind: string) => {
+    const note = readiness.note(kind, placement);
+    return note ? `${name} (${note.toLowerCase()})` : name;
+  };
 
   async function run() {
     if (!task.trim()) {
@@ -88,6 +114,7 @@ export function RunAgentDialog({
       return;
     }
     setSubmitting(true);
+    setLimit(null);
     try {
       const execution = unwrap(
         await api.POST("/api/v1/agents/{agent_id}/executions", {
@@ -103,10 +130,32 @@ export function RunAgentDialog({
         }),
       );
       toast.success("Execution queued");
+      // As in Start work: with no worker online for this harness, a role that may starts
+      // one, and anyone else reads who can. Decided on a loaded list only.
+      const used = execution.harnessKind || runHarness;
+      const liveWorkers = await readiness.refetchWorkers();
+      if (used && liveWorkers && readiness.roleKnown) {
+        const online = Boolean(liveWorkerCount(liveWorkers, used, execution.placement));
+        if (!online && !readiness.canManageWorkers) {
+          toast.warning(queuedWithoutWorkerMessage(used, readiness.ask));
+        } else if (!online) {
+          try {
+            const profiles = unwrap(
+              await api.GET("/api/v1/worker-profiles", { params: { query: { limit: 500 } } }),
+            ).items;
+            await startWorkerFor({ harness: used, agentId, target: "local", profiles });
+          } catch {
+            toast.warning("The run is queued. ORBIT could not read the worker setups, so no worker was started.");
+          }
+        }
+      }
       setOpen(false);
       router.push(`/executions/${execution.id}`);
     } catch (error) {
-      toast.error(errorMessage(error));
+      // The agent's limit is not a passing message: it stays in the dialog with the run in the way.
+      const refusal = concurrencyRefusal(error);
+      if (refusal) setLimit(refusal);
+      else toast.error(errorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -117,7 +166,10 @@ export function RunAgentDialog({
       open={open}
       onOpenChange={(next) => {
         setOpen(next);
-        if (next) setIdempotencyKey(randomId());
+        if (next) {
+          setIdempotencyKey(randomId());
+          setLimit(null);
+        }
       }}
     >
       <DialogTrigger asChild>
@@ -163,9 +215,9 @@ export function RunAgentDialog({
             >
               <option value="">
                 {agentHarness
-                  ? `Agent default (${harnessName(agentHarness)})`
+                  ? optionLabel(`Agent default (${harnessName(agentHarness)})`, agentHarness)
                   : defaultHarness
-                    ? `Organization default (${harnessName(defaultHarness)})`
+                    ? optionLabel(`Organization default (${harnessName(defaultHarness)})`, defaultHarness)
                     : defaultKnown
                       ? "Choose a harness"
                       : "Default harness"}
@@ -178,11 +230,12 @@ export function RunAgentDialog({
                 )
                 .map((item) => (
                   <option key={item.kind} value={item.kind}>
-                    {item.name}
+                    {optionLabel(item.name, item.kind)}
                   </option>
                 ))}
             </Select>
           </Field>
+          <WorkerStatus check={workerState} startsOne />
           <Disclosure title="Advanced" summary="Payload and retry key">
               <Field
                 label="Payload"
@@ -210,6 +263,7 @@ export function RunAgentDialog({
               </p>
           </Disclosure>
         </div>
+        {limit ? <ConcurrencyNotice agentId={agentId} agentName={agentName} refusal={limit} /> : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>
             Cancel

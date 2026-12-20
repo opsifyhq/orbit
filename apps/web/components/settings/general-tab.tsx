@@ -1,9 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowRight } from "lucide-react";
-import { toast } from "sonner";
 
 import { ChangeReviewSettings } from "@/components/changes/change-review-settings";
 import { LearnMore } from "@/components/settings/shared";
@@ -11,9 +10,9 @@ import { Card } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
 import { Section } from "@/components/ui/section";
 import { Select } from "@/components/ui/select";
+import { useSaveDefaultHarness } from "@/lib/default-harness";
 import { request } from "@/lib/http";
 import { useHarnesses, useMe } from "@/lib/queries";
-import { errorMessage } from "@orbit/api-client";
 import { hasPermission } from "@/lib/access";
 
 /** Installation-wide defaults: harness, decision policies that have their own pages, change review. */
@@ -76,7 +75,6 @@ function PolicyPageLink({
 }
 
 function DefaultHarnessSection() {
-  const queryClient = useQueryClient();
   const me = useMe();
   const canManage = hasPermission(me.data?.permissions, "settings:write");
   const harnesses = useHarnesses();
@@ -85,18 +83,7 @@ function DefaultHarnessSection() {
     queryFn: () => request<{ defaultHarness?: string | null }>("/api/v1/settings/harness"),
     enabled: canManage,
   });
-  const save = useMutation({
-    mutationFn: (defaultHarness: string) =>
-      request("/api/v1/settings/harness", {
-        method: "PUT",
-        body: JSON.stringify({ defaultHarness: defaultHarness || null }),
-      }),
-    onSuccess: () => {
-      toast.success("Default harness updated");
-      void queryClient.invalidateQueries({ queryKey: ["harness-settings"] });
-    },
-    onError: (error) => toast.error(errorMessage(error)),
-  });
+  const save = useSaveDefaultHarness();
   if (!canManage) return null;
 
   const runnable = (harnesses.data ?? []).filter(
