@@ -15,7 +15,8 @@
   connection, and no credentials at all once the run has ended or was asked to stop.
   The principal is the identity the run's start was checked for: the requester, or for
   background runs the work contract's owner, the team's owner, the trigger's owner or
-  the agent's owner.
+  the agent's owner. A step of a team that has no owner acts for the agent's owner
+  instead of with platform authority.
 - Cancelling a team queue item needs `executions:cancel`, like cancelling the team run
   it stops.
 - Rerunning a team run and verifying its delivery check the caller's use of the team

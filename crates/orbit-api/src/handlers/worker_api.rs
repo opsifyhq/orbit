@@ -947,9 +947,10 @@ async fn build_context(
 ///   its team steps);
 /// - otherwise, for a team step, the team's owner;
 /// - otherwise, for a triggered run, the trigger's owner, then the agent's owner;
-/// - otherwise the agent's owner.
+/// - otherwise the agent's owner (also for a step of a team that has no owner).
 ///
-/// Legacy unowned resources keep platform authority (`None`).
+/// Legacy unowned resources keep platform authority (`None`): only when no owner
+/// above is set, the agent's included.
 async fn run_principal_access(
     state: &AppState,
     org_id: Uuid,
@@ -982,7 +983,9 @@ async fn background_principal(
     if let Some(run_id) = execution.team_run_id {
         let run = state.store.get_team_run(org_id, run_id).await?;
         let team = state.store.get_agent_team(org_id, run.team_id).await?;
-        return Ok(team.owner_user_id);
+        if team.owner_user_id.is_some() {
+            return Ok(team.owner_user_id);
+        }
     }
     if let Some(trigger_id) = execution.trigger_id {
         match state.store.get_trigger(org_id, trigger_id).await {

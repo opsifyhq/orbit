@@ -3944,6 +3944,122 @@ async fn cli_tokens_need_a_host_from_the_connection() {
     }
 }
 
+/// A team step nobody requested, from a team that has no owner (its owner was removed,
+/// or it predates owners), acts for the agent's owner, not with platform authority:
+/// the agent's owner may not hand the step an environment mapping they cannot use.
+#[tokio::test]
+async fn an_ownerless_teams_step_acts_for_the_agents_owner() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let carol = operator(&app, &format!("step-carol-{}@example.test", Uuid::now_v7())).await;
+    let secret_ref = format!("test/step-env-{}", Uuid::now_v7());
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &secret_ref,
+            &orbit_security::SecretValue::new("step-env-value"),
+            "t",
+        )
+        .await
+        .unwrap();
+    let mapping = app
+        .store
+        .create_env_mapping(
+            app.org_id,
+            &format!("step-private-{}", Uuid::now_v7().simple()),
+            "",
+            &json!([{ "envVar": "TOKEN", "secretKey": secret_ref }]),
+        )
+        .await
+        .unwrap();
+    make_private(&app.store, app.org_id, "env_mappings", mapping.id, owner.id).await;
+    let mut definition: orbit_domain::AgentDefinition =
+        serde_json::from_value(definition()).unwrap();
+    definition.metadata.name = format!("step-agent-{}", Uuid::now_v7().simple());
+    let (agent, version) = app
+        .store
+        .create_agent(app.org_id, Some(carol.id), &definition)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET owner_user_id = $2, visibility = 'org' WHERE id = $1")
+        .bind(agent.id)
+        .bind(carol.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let team_id = make_team(&app, vec![agent.id], json!({})).await;
+    sqlx::query("UPDATE agent_teams SET owner_user_id = NULL, owner_team_id = NULL WHERE id = $1")
+        .bind(team_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let run = app
+        .store
+        .create_team_run(app.org_id, team_id, &json!({}), None)
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    let worker = format!("step-worker-{}", Uuid::now_v7());
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            None,
+            &worker,
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let execution = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": "x", "team": { "envMappingIds": [mapping.id] } }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: None,
+            idempotency_key: None,
+            team_run_id: Some(run.id),
+            team_step_index: Some(0),
+        })
+        .await
+        .unwrap();
+    app.store
+        .claim_execution(execution.id, &worker)
+        .await
+        .unwrap()
+        .expect("queued");
+    app.store
+        .bind_execution_worker_token(execution.id, token.id)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{}/context", execution.id),
+            &issued.token,
+            None,
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert!(body.to_string().contains(&mapping.name), "{body}");
+    assert!(!body.to_string().contains("step-env-value"), "{body}");
+}
+
 /// A run a trigger started acts for the trigger's owner, as the fire-time preflight
 /// (#140) does: the owner's private connection bound to another user's agent is handed
 /// to the run, and the agent owner's own access does not stand in for the owner's.
