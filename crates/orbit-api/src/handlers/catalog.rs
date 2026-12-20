@@ -375,8 +375,8 @@ pub async fn update_provider(
             return Err(error.into());
         }
     };
-    if let (Some(reference), Some(old)) = (&secret_ref, &existing.secret_ref) {
-        retire_secret(&state, auth.org_id, old, reference).await;
+    if let (Some(_), Some(old)) = (&secret_ref, &existing.secret_ref) {
+        retire_secret(&state, auth.org_id, Rotated::Provider(provider_id), old).await;
     }
     audit::record(
         &state,
@@ -1085,8 +1085,8 @@ pub async fn update_connection(
             return Err(error.into());
         }
     };
-    if let (Some(reference), Some(old)) = (&secret_ref, &existing.credential_ref) {
-        retire_secret(&state, auth.org_id, old, reference).await;
+    if let (Some(_), Some(old)) = (&secret_ref, &existing.credential_ref) {
+        retire_secret(&state, auth.org_id, Rotated::Connection(connection_id), old).await;
     }
     let row = state
         .store
@@ -1104,16 +1104,23 @@ pub async fn update_connection(
     Ok(Json(ConnectionView::from(row)))
 }
 
+/// The provider or connection whose credential was rotated.
+#[derive(Clone, Copy)]
+enum Rotated {
+    Provider(Uuid),
+    Connection(Uuid),
+}
+
 /// Retire a rotated credential's old secret once the new one is in place. Environment
 /// mappings and worker profile mappings may alias it through `secretRef` or `secretKey`;
-/// they are pointed at `new` in the same transaction that deletes `old`, so a mapping
-/// never names a secret that is gone. If that fails, the old secret is kept: an aliasing
+/// they are pointed at the secret the provider or connection holds now, in the same
+/// transaction that deletes `old`, so a mapping never names a secret that is gone. The
+/// row is locked and read in that transaction, not taken from the request: a rotation
+/// that overlapped this one may already have replaced (and retired) this request's
+/// secret. If that fails, or the row is gone, the old secret is kept: an aliasing
 /// mapping then still resolves (to the old value) instead of failing its runs.
-async fn retire_secret(state: &AppState, org_id: Uuid, old: &str, new: &str) {
-    if old == new {
-        return;
-    }
-    if let Err(error) = repoint_aliases_and_delete(state.store.pool(), org_id, old, new).await {
+async fn retire_secret(state: &AppState, org_id: Uuid, rotated: Rotated, old: &str) {
+    if let Err(error) = repoint_aliases_and_delete(state.store.pool(), org_id, rotated, old).await {
         tracing::warn!(%error, %org_id, "could not retire a rotated secret; it is kept");
     }
 }
@@ -1121,12 +1128,37 @@ async fn retire_secret(state: &AppState, org_id: Uuid, old: &str, new: &str) {
 async fn repoint_aliases_and_delete(
     pool: &sqlx::PgPool,
     org_id: Uuid,
+    rotated: Rotated,
     old: &str,
-    new: &str,
 ) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let current: Option<Option<String>> =
+        match rotated {
+            Rotated::Provider(id) => {
+                sqlx::query_scalar(
+                    "SELECT secret_ref FROM providers WHERE org_id = $1 AND id = $2 FOR UPDATE",
+                )
+                .bind(org_id)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+            Rotated::Connection(id) => sqlx::query_scalar(
+                "SELECT credential_ref FROM connections WHERE org_id = $1 AND id = $2 FOR UPDATE",
+            )
+            .bind(org_id)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?,
+        };
+    let Some(Some(new)) = current else {
+        return Ok(());
+    };
+    if new == old {
+        return Ok(());
+    }
     // Rewrite `secretRef` and `secretKey` entries equal to $2 in each JSON array of
     // mappings, keeping the order and every other entry as it is.
-    let mut tx = pool.begin().await?;
     for statement in [
         r#"
         UPDATE env_mappings SET mappings = (
@@ -1164,7 +1196,7 @@ async fn repoint_aliases_and_delete(
         sqlx::query(statement)
             .bind(org_id)
             .bind(old)
-            .bind(new)
+            .bind(&new)
             .execute(&mut *tx)
             .await?;
     }

@@ -7630,6 +7630,118 @@ async fn rotating_a_credential_keeps_the_mappings_that_alias_it() {
     assert_eq!(value(old_provider_ref).await, None);
 }
 
+/// Two rotations of one credential that overlap leave the aliasing mappings on the
+/// secret the provider holds. The first rotation's retirement is held back (a test
+/// transaction locks the mapping) while a second rotation replaces and retires the
+/// first one's secret: the first must then repoint to the provider's current secret,
+/// not to its own, which is gone.
+#[tokio::test]
+async fn overlapping_rotations_leave_mappings_on_the_current_secret() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let (status, provider) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            json!({
+                "name": format!("racing-rotation-{suffix}"),
+                "kind": "openai_compatible",
+                "config": { "baseUrl": "http://localhost:9999/v1", "model": "qwen" },
+                "credential": "sk-first",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{provider}");
+    let provider_id = Uuid::parse_str(provider["id"].as_str().unwrap()).unwrap();
+    let current_ref = || {
+        let store = app.store.clone();
+        let org_id = app.org_id;
+        async move {
+            store
+                .get_provider(org_id, provider_id)
+                .await
+                .unwrap()
+                .secret_ref
+                .unwrap()
+        }
+    };
+    let first_ref = current_ref().await;
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({
+                "name": format!("racing-alias-{suffix}"),
+                "mappings": [{ "envVar": "API_KEY", "secretRef": first_ref }],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    let mapping_id = Uuid::parse_str(mapping["id"].as_str().unwrap()).unwrap();
+
+    let mut lock = app.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM env_mappings WHERE id = $1 FOR UPDATE")
+        .bind(mapping_id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let rotate = |credential: &'static str| {
+        let router = app.router.clone();
+        tokio::spawn(async move {
+            send(
+                &router,
+                patch_json(
+                    &format!("/api/v1/providers/{provider_id}"),
+                    json!({ "credential": credential }),
+                ),
+            )
+            .await
+        })
+    };
+    let first = rotate("sk-second");
+    // The first rotation has stored its secret; its retirement waits for the lock.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while current_ref().await == first_ref {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "first rotation stalled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let second = rotate("sk-third");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    lock.rollback().await.unwrap();
+    for rotation in [first, second] {
+        let (status, body) = rotation.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let held = current_ref().await;
+    let mapping = app
+        .store
+        .get_env_mapping(app.org_id, mapping_id)
+        .await
+        .unwrap();
+    assert_eq!(mapping.mappings[0]["secretRef"], held, "{mapping:?}");
+    let value = app
+        .store
+        .get_secret_value_for_org(app.org_id, &held)
+        .await
+        .unwrap()
+        .map(|value| value.expose().to_string());
+    assert_eq!(value.as_deref(), Some("sk-third"));
+    assert!(app
+        .store
+        .get_secret_value_for_org(app.org_id, &first_ref)
+        .await
+        .unwrap()
+        .is_none());
+}
+
 /// A probe stores the models it found only on the provider it probed: an edit that lands
 /// while the probe runs keeps its base URL and model, and the old endpoint's catalog is
 /// not written over it.

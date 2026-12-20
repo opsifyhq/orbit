@@ -41,7 +41,8 @@
   limit is a 422 instead of being stored.
 - Rotating a connection's or provider's credential points environment mappings and
   worker profile mappings that alias its secret at the new one, instead of leaving
-  them on a deleted secret that fails their runs.
+  them on a deleted secret that fails their runs. Two rotations that overlap leave the
+  mappings on the secret the connection or provider holds at the end.
 - Testing a provider stores the models it found only while the provider still has the
   endpoint and credential that were tested, and writes nothing else, so an edit saved
   during the test is no longer reverted.
