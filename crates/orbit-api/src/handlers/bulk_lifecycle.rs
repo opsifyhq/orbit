@@ -105,11 +105,18 @@ async fn run_bulk(
     let access = AccessScope::load(state, auth).await?;
     let requested = ids.len();
     let mut result = BulkLifecycleResponse::default();
+    // Seats a preview's earlier rows would take: nothing is written, so the count does
+    // not include them.
+    let mut previewed_restores = 0i64;
 
     for id in ids {
         let outcome: Result<Outcome, ApiError> = async {
             match operation {
                 Operation::ActivateAgent => {
+                    // Restoring an archived agent consumes a seat. Hold the limit lock
+                    // while reading the status, counting and writing, like the
+                    // single-agent endpoint, so a concurrent change cannot slip between.
+                    let agent_limit = state.license_limit_lock("agents").await?;
                     let agent = state.store.get_agent(auth.org_id, id).await?;
                     access.require_manage(
                         "agent",
@@ -127,17 +134,18 @@ async fn run_bulk(
                             status.as_str()
                         )));
                     }
-                    // Restoring an archived agent consumes a seat. Hold the limit lock
-                    // while counting and writing, like the single-agent endpoint.
-                    let agent_limit = state.license_limit_lock("agents").await?;
-                    if agent_limit.is_some() && status == AgentStatus::Archived {
-                        state.enforce_agent_limit().await?;
+                    let restore = status == AgentStatus::Archived;
+                    if agent_limit.is_some() && restore {
+                        let current = state.store.count_agents_installation().await?;
+                        state.enforce_limit("agents", current + previewed_restores)?;
                     }
                     if !body.dry_run {
                         state
                             .store
                             .set_agent_status(auth.org_id, id, AgentStatus::Active)
                             .await?;
+                    } else if restore {
+                        previewed_restores += 1;
                     }
                     drop(agent_limit);
                 }
@@ -233,6 +241,8 @@ async fn run_bulk(
                 "deleted": result.deleted.len(),
                 "unchanged": result.unchanged.len(),
                 "failed": result.failed.len(),
+                "updatedIds": result.updated,
+                "deletedIds": result.deleted,
                 "failures": result.failed,
             }),
         )

@@ -3473,6 +3473,8 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].metadata["deleted"], 1);
     assert_eq!(rows[0].metadata["failed"], 2);
+    // A permanent delete names what it removed.
+    assert_eq!(rows[0].metadata["deletedIds"], json!([archived]));
 }
 
 #[tokio::test]

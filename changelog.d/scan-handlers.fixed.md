@@ -63,3 +63,7 @@
 - The `settings.oidc.update` audit record also names the email claim, scopes and
   redirect URI, and counts the group and team mappings instead of listing them, as its
   documentation says.
+- A bulk restore preview counts the seats its earlier rows would take, so with one
+  agent seat left it no longer reports every archived agent as restorable; a real bulk
+  restore reads each agent's status under the licence lock.
+- Bulk lifecycle audit records list the ids they changed or permanently deleted.
