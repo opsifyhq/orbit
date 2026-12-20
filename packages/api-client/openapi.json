@@ -959,7 +959,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the team changed after `expectedUpdatedAt`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -1402,7 +1409,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the attempt cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -1474,7 +1488,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the code host does not support the resolution, or the attempt was already resolved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -1722,7 +1743,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "404": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "no such queue item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "409": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -2432,7 +2460,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "A permanent delete is refused while agent teams or worker profiles use the agent; `details` lists them (path `usedBy`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -2811,7 +2846,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "429": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Concurrency or rate limit reached",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -3276,7 +3318,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The agent moved past `baseVersion`, or nothing would change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -3448,10 +3497,24 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "404": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The agent has no running runtime",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The runtime is stopping",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -3711,13 +3774,27 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "403": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The review policy requires a proposal (`review_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "404": {
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Nothing to restore, or the agent moved on since `expectedVersion`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -4142,7 +4219,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "404": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The approval has no GitHub change proposal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "409": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -4258,7 +4342,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Report or digest unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -4438,7 +4529,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "404": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "OIDC is not enabled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "409": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -4486,7 +4584,14 @@
             }
           },
           "400": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Missing code or verifier",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -4713,13 +4818,27 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "403": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The caller may not decide this proposal",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "404": {
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The proposal is not pending, or the resource moved past its base version (the proposal stays pending)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -5087,7 +5206,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Refused while agents, agent teams, environment mappings or worker profiles use the connection; `details` lists them (path `usedBy`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -5345,7 +5471,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "401": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "403": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -5411,13 +5544,27 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "401": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "403": {
             "$ref": "#/components/responses/ErrorResponse"
           },
           "404": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Unknown page or asset",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "409": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -6393,10 +6540,24 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Name conflict in create mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Validation errors or unresolved references",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -6626,7 +6787,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Review is stale or transition refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -6836,10 +7004,24 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the version already prices one of the models",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "validation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -7455,7 +7637,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Refused while agents, agent teams or worker profiles use the provider; `details` lists them (path `usedBy`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -7736,10 +7925,24 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The name is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The specification is refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -7905,7 +8108,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The responsibility is retired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -7956,7 +8166,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The responsibility is retired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -8120,7 +8337,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "expectedVersion is no longer current, or the responsibility is retired",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -8305,7 +8529,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "404": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "No such work of this responsibility",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "409": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -8379,7 +8610,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The work is settled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -8450,7 +8688,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The work is not uncertain",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -8511,7 +8756,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The work is not failed or cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -10459,7 +10711,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The skill moved past `baseVersion`, or nothing would change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -10712,13 +10971,27 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "403": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The review policy requires a proposal (`review_required`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "404": {
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Nothing to restore, or the skill moved on since `expectedVersion`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -10803,7 +11076,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "422": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the window is not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -11036,7 +11316,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the run already ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -11085,7 +11372,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "404": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "nothing was verified for this run",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "409": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -11137,10 +11431,24 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "404": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the run declares no pull request to verify",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the run is still active, or its delivery binding cannot be read",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -11250,7 +11558,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "nothing is outstanding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -11312,7 +11627,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the code host does not support the resolution, or the run was already resolved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -11364,7 +11686,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the run is still active",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -11435,10 +11764,24 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the run ended, the step does not wait for a decision, or it hands on data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "not an outcome of the step",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -11506,7 +11849,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "the run ended, the step does not wait for a decision, or it reached its limit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -12527,7 +12877,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "A user with this email already exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -12822,10 +13179,24 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The key names another request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The request is refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "429": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -12870,7 +13241,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "404": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "No such work, or not the caller's to see",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "409": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -12935,7 +13313,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The work is settled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -12997,7 +13382,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The work is not uncertain, or its last run has not ended",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -13049,7 +13441,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "The work is not failed or cancelled",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -14378,7 +14777,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "401": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "A metrics token is configured and the request did not present it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "403": {
             "$ref": "#/components/responses/ErrorResponse"

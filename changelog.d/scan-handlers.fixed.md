@@ -71,3 +71,6 @@
   token needs a non-empty name.
 - Renaming a worker profile or an access team onto a name or slug already taken answers
   409 instead of a 500 storage error.
+- The OpenAPI document keeps a handler's own description of an error status (such as
+  when a delete is refused with 409) instead of replacing it with the generic error
+  response; the error envelope stays its body.

@@ -111,6 +111,7 @@ fn openapi_documents_routed_operations_and_schemas() {
 fn every_operation_declares_the_shared_error_response() {
     let doc = spec();
     let reference = json!({ "$ref": "#/components/responses/ErrorResponse" });
+    let envelope = json!({ "$ref": "#/components/schemas/ErrorEnvelope" });
     assert_eq!(
         doc["components"]["responses"]["ErrorResponse"]["content"]["application/json"]["schema"],
         json!({ "$ref": "#/components/schemas/ErrorEnvelope" })
@@ -131,15 +132,29 @@ fn every_operation_declares_the_shared_error_response() {
                 .as_object()
                 .unwrap_or_else(|| panic!("{method} {path_name} has no responses object"));
             for status in ["400", "401", "403", "404", "409", "422", "429"] {
-                assert_eq!(
-                    responses.get(status),
-                    Some(&reference),
-                    "{method} {path_name} must reference ErrorResponse for {status}"
+                let response = responses.get(status);
+                // A handler that documents the status keeps its description, with the
+                // envelope as the body.
+                let documented = response.is_some_and(|response| {
+                    response["description"].is_string()
+                        && response["content"]["application/json"]["schema"] == envelope
+                });
+                assert!(
+                    response == Some(&reference) || documented,
+                    "{method} {path_name} must declare the error envelope for {status}"
                 );
             }
         }
     }
     assert!(operations > 100, "expected the full router in the document");
+    // The shared response no longer overwrites what a handler wrote.
+    let delete_agent = &doc["paths"]["/api/v1/agents/{agent_id}"]["delete"]["responses"]["409"];
+    assert!(
+        delete_agent["description"]
+            .as_str()
+            .is_some_and(|text| text.contains("usedBy")),
+        "{delete_agent}"
+    );
 }
 
 #[test]

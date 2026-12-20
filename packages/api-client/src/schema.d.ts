@@ -9245,7 +9245,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description the team changed after `expectedUpdatedAt` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -9470,7 +9478,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description the attempt cannot be read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -9503,7 +9519,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description the code host does not support the resolution, or the attempt was already resolved */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -9622,7 +9646,15 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
+            /** @description no such queue item */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             409: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
@@ -9994,7 +10026,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description A permanent delete is refused while agent teams or worker profiles use the agent; `details` lists them (path `usedBy`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -10181,7 +10221,15 @@ export interface operations {
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
-            429: components["responses"]["ErrorResponse"];
+            /** @description Concurrency or rate limit reached */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
         };
     };
     export_agent: {
@@ -10418,7 +10466,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The agent moved past `baseVersion`, or nothing would change */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -10516,8 +10572,24 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The agent has no running runtime */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The runtime is stopping */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -10646,9 +10718,25 @@ export interface operations {
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
-            403: components["responses"]["ErrorResponse"];
+            /** @description The review policy requires a proposal (`review_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description Nothing to restore, or the agent moved on since `expectedVersion` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -10868,7 +10956,15 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
+            /** @description The approval has no GitHub change proposal */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             409: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
@@ -10929,7 +11025,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description Report or digest unavailable */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -11020,7 +11124,15 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
+            /** @description OIDC is not enabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             409: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
@@ -11054,7 +11166,15 @@ export interface operations {
                     "application/json": components["schemas"]["OidcTokenResponse"];
                 };
             };
-            400: components["responses"]["ErrorResponse"];
+            /** @description Missing code or verifier */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
@@ -11159,9 +11279,25 @@ export interface operations {
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
-            403: components["responses"]["ErrorResponse"];
+            /** @description The caller may not decide this proposal */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The proposal is not pending, or the resource moved past its base version (the proposal stays pending) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -11371,7 +11507,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description Refused while agents, agent teams, environment mappings or worker profiles use the connection; `details` lists them (path `usedBy`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -11518,7 +11662,15 @@ export interface operations {
                 };
             };
             400: components["responses"]["ErrorResponse"];
-            401: components["responses"]["ErrorResponse"];
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
@@ -11551,9 +11703,25 @@ export interface operations {
                 };
             };
             400: components["responses"]["ErrorResponse"];
-            401: components["responses"]["ErrorResponse"];
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
+            /** @description Unknown page or asset */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             409: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
@@ -12055,8 +12223,24 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
-            422: components["responses"]["ErrorResponse"];
+            /** @description Name conflict in create mode */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Validation errors or unresolved references */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             429: components["responses"]["ErrorResponse"];
         };
     };
@@ -12174,7 +12358,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description Review is stale or transition refused */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -12308,8 +12500,24 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
-            422: components["responses"]["ErrorResponse"];
+            /** @description the version already prices one of the models */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description validation failed */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             429: components["responses"]["ErrorResponse"];
         };
     };
@@ -12667,7 +12875,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description Refused while agents, agent teams or worker profiles use the provider; `details` lists them (path `usedBy`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -12825,8 +13041,24 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
-            422: components["responses"]["ErrorResponse"];
+            /** @description The name is taken */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The specification is refused */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             429: components["responses"]["ErrorResponse"];
         };
     };
@@ -12912,7 +13144,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The responsibility is retired */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -12940,7 +13180,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The responsibility is retired */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -13028,7 +13276,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description expectedVersion is no longer current, or the responsibility is retired */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -13116,7 +13372,15 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
+            /** @description No such work of this responsibility */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             409: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
@@ -13150,7 +13414,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The work is settled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -13183,7 +13455,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The work is not uncertain */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -13212,7 +13492,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The work is not failed or cancelled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -14326,7 +14614,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The skill moved past `baseVersion`, or nothing would change */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -14448,9 +14744,25 @@ export interface operations {
             };
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
-            403: components["responses"]["ErrorResponse"];
+            /** @description The review policy requires a proposal (`review_required`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description Nothing to restore, or the skill moved on since `expectedVersion` */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -14484,7 +14796,15 @@ export interface operations {
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
-            422: components["responses"]["ErrorResponse"];
+            /** @description the window is not valid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             429: components["responses"]["ErrorResponse"];
         };
     };
@@ -14601,7 +14921,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description the run already ended */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -14628,7 +14956,15 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
+            /** @description nothing was verified for this run */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             409: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
@@ -14656,8 +14992,24 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description the run declares no pull request to verify */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description the run is still active, or its delivery binding cannot be read */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -14713,7 +15065,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description nothing is outstanding */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -14745,7 +15105,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description the code host does not support the resolution, or the run was already resolved */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -14773,7 +15141,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description the run is still active */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -14806,8 +15182,24 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
-            422: components["responses"]["ErrorResponse"];
+            /** @description the run ended, the step does not wait for a decision, or it hands on data */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description not an outcome of the step */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             429: components["responses"]["ErrorResponse"];
         };
     };
@@ -14839,7 +15231,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description the run ended, the step does not wait for a decision, or it reached its limit */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -15388,7 +15788,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description A user with this email already exists */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -15546,8 +15954,24 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
-            422: components["responses"]["ErrorResponse"];
+            /** @description The key names another request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description The request is refused */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             429: components["responses"]["ErrorResponse"];
         };
     };
@@ -15573,7 +15997,15 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
-            404: components["responses"]["ErrorResponse"];
+            /** @description No such work, or not the caller's to see */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             409: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
@@ -15606,7 +16038,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The work is settled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -15638,7 +16078,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The work is not uncertain, or its last run has not ended */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -15666,7 +16114,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description The work is not failed or cancelled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -16410,7 +16866,15 @@ export interface operations {
                 };
             };
             400: components["responses"]["ErrorResponse"];
-            401: components["responses"]["ErrorResponse"];
+            /** @description A metrics token is configured and the request did not present it */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];

@@ -581,8 +581,10 @@ struct BaseApiDoc;
 
 /// The document served by the API and used to generate the TypeScript client.
 ///
-/// The derive above describes each handler. This wrapper adds the shared error response
-/// to every operation so a new handler cannot silently omit the standard error envelope.
+/// The derive above describes each handler. This wrapper declares the error envelope for
+/// every error status of every operation so a new handler cannot silently omit it: the
+/// shared error response where the handler says nothing, and the envelope as the body of
+/// a status the handler describes itself.
 pub struct ApiDoc;
 
 impl OpenApi for ApiDoc {
@@ -605,12 +607,33 @@ impl OpenApi for ApiDoc {
             .chain(path.additional_operations.values_mut())
             {
                 for status in ERROR_STATUS_CODES {
-                    operation.responses.responses.insert(
-                        status.to_string(),
-                        utoipa::openapi::RefOr::Ref(utoipa::openapi::Ref::from_response_name(
-                            "ErrorResponse",
-                        )),
-                    );
+                    // A handler's own description of an error status (when it happens and
+                    // why) is kept, with the envelope as its body when it names none. A
+                    // status it does not document, or documents without a description,
+                    // gets the shared response.
+                    let responses = &mut operation.responses.responses;
+                    match responses.get_mut(status) {
+                        Some(utoipa::openapi::RefOr::T(response))
+                            if !response.description.trim().is_empty() =>
+                        {
+                            if response.content.is_empty() {
+                                response.content.insert(
+                                    "application/json".into(),
+                                    utoipa::openapi::RefOr::T(utoipa::openapi::Content::new(Some(
+                                        utoipa::openapi::Ref::from_schema_name("ErrorEnvelope"),
+                                    ))),
+                                );
+                            }
+                        }
+                        _ => {
+                            responses.insert(
+                                status.to_string(),
+                                utoipa::openapi::RefOr::Ref(
+                                    utoipa::openapi::Ref::from_response_name("ErrorResponse"),
+                                ),
+                            );
+                        }
+                    }
                 }
             }
         }
