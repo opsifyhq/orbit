@@ -10044,7 +10044,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            /** @description A permanent delete is refused while agent teams or worker profiles use the agent; `details` lists them (path `usedBy`) */
+            /** @description A permanent delete is refused while agent teams, worker profiles or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11525,7 +11525,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            /** @description Refused while agents, agent teams, environment mappings or worker profiles use the connection; `details` lists them (path `usedBy`) */
+            /** @description Refused while agents, agent teams, environment mappings, worker profiles or responsibilities use the connection; `details` lists them (path `usedBy`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11830,7 +11830,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description Refused while agent teams or worker profiles use the mapping; `details` lists them (path `usedBy`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -12899,7 +12907,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            /** @description Refused while agents, agent teams or worker profiles use the provider; `details` lists them (path `usedBy`) */
+            /** @description Refused while agents, agent teams, environment mappings or worker profiles use the provider; `details` lists them (path `usedBy`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -15628,6 +15636,7 @@ export interface operations {
                     agentId?: string | null;
                     enabled?: boolean;
                     impact?: string | null;
+                    /** @description Unknown matcher keys are refused: a misspelled one would match every call. */
                     matcher?: components["schemas"]["ToolPolicyMatcher"];
                     name?: string;
                     /** Format: int32 */

@@ -2463,7 +2463,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "description": "A permanent delete is refused while agent teams or worker profiles use the agent; `details` lists them (path `usedBy`)",
+            "description": "A permanent delete is refused while agent teams, worker profiles or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5209,7 +5209,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "description": "Refused while agents, agent teams, environment mappings or worker profiles use the connection; `details` lists them (path `usedBy`)",
+            "description": "Refused while agents, agent teams, environment mappings, worker profiles or responsibilities use the connection; `details` lists them (path `usedBy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5722,7 +5722,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "Refused while agent teams or worker profiles use the mapping; `details` lists them (path `usedBy`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -7650,7 +7657,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "description": "Refused while agents, agent teams or worker profiles use the provider; `details` lists them (path `usedBy`)",
+            "description": "Refused while agents, agent teams, environment mappings or worker profiles use the provider; `details` lists them (path `usedBy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -12563,7 +12570,8 @@
                     ]
                   },
                   "matcher": {
-                    "$ref": "#/components/schemas/ToolPolicyMatcher"
+                    "$ref": "#/components/schemas/ToolPolicyMatcher",
+                    "description": "Unknown matcher keys are refused: a misspelled one would match every call."
                   },
                   "name": {
                     "type": "string"
