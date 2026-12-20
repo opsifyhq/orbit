@@ -2,7 +2,7 @@
 
 import { Badge } from "@/components/ui/badge";
 import { Callout } from "@/components/ui/callout";
-import { approvalArguments, rowValue, truncationNotice } from "@/lib/approval-arguments";
+import { actionRows, approvalArguments, truncationNotice } from "@/lib/approval-arguments";
 import { brandName, effectLabel, effectTone } from "@/lib/presentation";
 import { titleCase } from "@/lib/utils";
 import type { ApprovalWithExecution } from "@/lib/types";
@@ -80,42 +80,4 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
       ) : null}
     </div>
   );
-}
-
-function actionRows(
-  capability: string | undefined,
-  args: Record<string, unknown>,
-  resolved: boolean,
-): Array<[string, string]> {
-  const rows: Array<[string, string]> = [];
-  const push = (label: string, value: unknown) => {
-    if (value !== undefined && value !== null && String(value).trim() !== "") {
-      rows.push([label, rowValue(value)]);
-    }
-  };
-  // Where it happens comes first: the same action on another repository is another decision.
-  // A reviewed Git change shows the repository the broker resolved instead (#659, #697).
-  if (!resolved) push("repository", [args.owner, args.repo ?? args.project].filter(Boolean).join("/"));
-  if (capability === "repo.commit") push("message", args.message);
-  if (capability === "repo.push") push("branch", args.branch);
-  if (capability === "pulls.create") {
-    push("title", args.title);
-    push("head", args.head);
-    push("base", args.base);
-    push("draft", args.draft);
-  }
-  if (capability === "merge_requests.create") {
-    push("title", args.title);
-    push("source branch", args.sourceBranch ?? args.source_branch);
-    push("target branch", args.targetBranch ?? args.target_branch);
-    push("draft", args.draft);
-  }
-  if (capability?.startsWith("issues.")) push("number", args.number);
-  if (capability === "issues.update" || capability === "issues.create") {
-    push("state", args.state);
-    push("labels", Array.isArray(args.labels) ? args.labels.join(", ") : args.labels);
-    push("assignees", Array.isArray(args.assignees) ? args.assignees.join(", ") : args.assignees);
-  }
-  if (capability === "issues.comment") push("body", args.body);
-  return rows;
 }

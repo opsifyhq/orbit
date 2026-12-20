@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Check, ShieldCheck, X } from "lucide-react";
 import { toast } from "sonner";
@@ -16,14 +16,22 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
-import { Input } from "@/components/ui/input";
-import { approvalArguments, gitReview } from "@/lib/approval-arguments";
+import { Textarea } from "@/components/ui/textarea";
+import { actionRows, approvalArguments, gitReview } from "@/lib/approval-arguments";
 import { endedEarly } from "@/lib/git-review";
 import { APPROVALS_PAGE_LIMIT, queryKeys, unwrap, useApprovals } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 import { formatDateTime, relativeTime, titleCase } from "@/lib/utils";
-import { capabilityLabel } from "@/lib/presentation";
+import { capabilityLabel, effectLabel } from "@/lib/presentation";
 import type { ApprovalWithExecution } from "@/lib/types";
 import { ApprovalDetails } from "@/components/approvals/approval-details";
 import { GitReview } from "@/components/approvals/git-review";
@@ -39,6 +47,36 @@ export default function ApprovalsPage() {
   // One entry per approval being decided: each card owns its own in-flight state, so
   // deciding a second card cannot re-enable the first while its request is still out.
   const [deciding, setDeciding] = useState<Record<string, ApprovalDecision>>({});
+
+  // A card that was just decided keeps its place for a moment, so the next card's buttons
+  // do not slide under a cursor that is still where Approve or Reject was.
+  const [settled, setSettled] = useState<
+    Record<string, { approval: ApprovalWithExecution; decision: ApprovalDecision | "gone"; index: number }>
+  >({});
+  const settleTimers = useRef<Record<string, number>>({});
+  useEffect(() => {
+    const timers = settleTimers.current;
+    return () => Object.values(timers).forEach((timer) => window.clearTimeout(timer));
+  }, []);
+  /** The request a person is about to decide, and which way. */
+  const [asking, setAsking] = useState<{
+    approval: ApprovalWithExecution;
+    decision: ApprovalDecision;
+    comment?: string;
+  } | null>(null);
+  const [opened, setOpened] = useState<ApprovalWithExecution | null>(null);
+
+  const cards = useMemo(() => {
+    const list: Array<{ approval: ApprovalWithExecution; decision?: ApprovalDecision | "gone" }> = (
+      pending.data ?? []
+    )
+      .filter((approval) => !(approval.id in settled))
+      .map((approval) => ({ approval }));
+    for (const item of Object.values(settled).sort((a, b) => a.index - b.index)) {
+      list.splice(Math.min(item.index, list.length), 0, { approval: item.approval, decision: item.decision });
+    }
+    return list;
+  }, [pending.data, settled]);
 
   const history = useMemo(
     () => (decided.data ?? []).filter((item) => item.status !== "pending"),
@@ -78,7 +116,22 @@ export default function ApprovalsPage() {
     },
     onError: (error) => toast.error(errorMessage(error)),
     // Also after a failure: "already decided" or "expired" means the card is stale.
-    onSettled: (_data, _error, variables) => {
+    onSettled: (_data, error, variables) => {
+      // Decided, or refused because it was already decided or had expired: either way the
+      // card is about to leave the list. Hold its place first.
+      const { approval } = variables;
+      const index = Math.max(0, cards.findIndex((card) => card.approval.id === approval.id));
+      const decision = error ? "gone" : variables.decision;
+      setSettled((current) => ({ ...current, [approval.id]: { approval, decision, index } }));
+      window.clearTimeout(settleTimers.current[approval.id]);
+      settleTimers.current[approval.id] = window.setTimeout(() => {
+        delete settleTimers.current[approval.id];
+        setSettled((current) => {
+          const next = { ...current };
+          delete next[approval.id];
+          return next;
+        });
+      }, 4000);
       setDeciding((current) => {
         const next = { ...current };
         delete next[variables.approval.id];
@@ -105,7 +158,7 @@ export default function ApprovalsPage() {
           <Skeleton className="h-40 rounded-xl" />
         ) : pending.isError ? (
           <LoadError title="Approvals could not be loaded" query={pending} />
-        ) : pending.data?.length ? (
+        ) : cards.length ? (
           <>
           {pendingCapped ? (
             <Callout
@@ -117,14 +170,15 @@ export default function ApprovalsPage() {
             </Callout>
           ) : null}
           <ul className="space-y-3">
-            {pending.data.map((approval) => (
+            {cards.map(({ approval, decision }) => (
               <li key={approval.id} id={`approval-${approval.id}`} className="scroll-mt-24">
                 <ApprovalCard
                   approval={approval}
                   pending={approval.id in deciding}
                   pendingDecision={deciding[approval.id]}
-                  onApprove={(comment, note) => decide.mutate({ approval, decision: "approved", comment, note })}
-                  onReject={(note) => decide.mutate({ approval, decision: "rejected", note })}
+                  settled={decision}
+                  onApprove={(comment) => setAsking({ approval, decision: "approved", comment })}
+                  onReject={() => setAsking({ approval, decision: "rejected" })}
                 />
               </li>
             ))}
@@ -163,7 +217,14 @@ export default function ApprovalsPage() {
                     {endedEarly(approval) ? "Withdrawn" : titleCase(approval.status)}
                   </Badge>
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-medium">{approvalTitle(approval)}</p>
+                    <button
+                      type="button"
+                      onClick={() => setOpened(approval)}
+                      className="block max-w-full truncate text-left text-sm font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-label={`${approvalTitle(approval)}: show what was decided`}
+                    >
+                      {approvalTitle(approval)}
+                    </button>
                     <p
                       className="line-clamp-4 break-words text-[13px] text-muted-foreground"
                       title={formatDateTime(approval.decidedAt ?? approval.createdAt)}
@@ -175,7 +236,7 @@ export default function ApprovalsPage() {
                     href={`/executions/${approval.executionId}`}
                     className="inline-flex items-center gap-1 text-[13px] font-medium text-primary underline-offset-4 hover:underline"
                   >
-                    Execution <ArrowUpRight className="h-3.5 w-3.5" />
+                    Run <ArrowUpRight className="h-3.5 w-3.5" />
                   </Link>
                 </li>
               ))}
@@ -186,7 +247,97 @@ export default function ApprovalsPage() {
         )}
       </Section>
 
+      {asking ? (
+        <DecisionDialog
+          key={`${asking.approval.id}-${asking.decision}`}
+          approval={asking.approval}
+          decision={asking.decision}
+          onCancel={() => setAsking(null)}
+          onConfirm={(note) => {
+            decide.mutate({ ...asking, note });
+            setAsking(null);
+          }}
+        />
+      ) : null}
+
+      <Dialog open={opened !== null} onOpenChange={(open) => !open && setOpened(null)}>
+        {opened ? (
+          <DialogContent className="max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>{approvalTitle(opened)}</DialogTitle>
+              <DialogDescription>{decisionLine(opened)}</DialogDescription>
+            </DialogHeader>
+            <div className="max-h-[60dvh] overflow-y-auto">
+              <ApprovalDetails approval={opened} />
+            </div>
+            <DialogFooter>
+              <Button asChild variant="outline">
+                <Link href={`/executions/${opened.executionId}`}>Open the run</Link>
+              </Button>
+              <Button onClick={() => setOpened(null)}>Close</Button>
+            </DialogFooter>
+          </DialogContent>
+        ) : null}
+      </Dialog>
     </div>
+  );
+}
+
+/**
+ * The one question before a decision is sent: what, where, and that it cannot be taken
+ * back. Focus starts on the note, so neither Enter nor a second click decides by accident.
+ */
+function DecisionDialog({
+  approval,
+  decision,
+  onCancel,
+  onConfirm,
+}: {
+  approval: ApprovalWithExecution;
+  decision: ApprovalDecision;
+  onCancel: () => void;
+  onConfirm: (note: string) => void;
+}) {
+  const [note, setNote] = useState("");
+  const approving = decision === "approved";
+  const action = (approval.requestedAction ?? {}) as { capability?: string; effect?: string; arguments?: unknown };
+  const where = actionRows(action.capability, approvalArguments(action).args, false)[0];
+  return (
+    <Dialog open onOpenChange={(open) => !open && onCancel()}>
+      <DialogContent className="max-w-md">
+        <DialogHeader>
+          <DialogTitle>{approving ? "Approve this action?" : "Reject this action?"}</DialogTitle>
+          <DialogDescription>
+            <span className="font-medium text-foreground">{approvalTitle(approval)}</span>
+            {where ? ` · ${where[0]} ${where[1].slice(0, 120)}` : ""}, asked by {approval.agentName}.{" "}
+            {approving
+              ? `The agent goes ahead straight away (${effectLabel(action.effect).toLowerCase()}). This cannot be undone here.`
+              : "The agent is told no and carries on without it. This cannot be undone here."}
+          </DialogDescription>
+        </DialogHeader>
+        <Field
+          label={approving ? "Note" : "Reason"}
+          optional
+          hint={approving ? "Kept with your decision in the history." : "Kept in the history, so others know why."}
+        >
+          <Textarea
+            autoFocus
+            rows={3}
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            maxLength={2000}
+          />
+        </Field>
+        <DialogFooter>
+          <Button variant="outline" onClick={onCancel}>
+            Cancel
+          </Button>
+          <Button variant={approving ? "default" : "destructive"} onClick={() => onConfirm(note)}>
+            {approving ? <Check /> : <X />} {approving ? "Approve" : "Reject"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -194,19 +345,21 @@ function ApprovalCard({
   approval,
   pending,
   pendingDecision,
+  settled,
   onApprove,
   onReject,
 }: {
   approval: ApprovalWithExecution;
   pending: boolean;
   pendingDecision?: ApprovalDecision;
-  onApprove: (comment?: string, note?: string) => void;
-  onReject: (note?: string) => void;
+  /** Just decided: the card stays where it was for a moment, without its buttons. */
+  settled?: ApprovalDecision | "gone";
+  onApprove: (comment?: string) => void;
+  onReject: () => void;
 }) {
   const review = gitReview(approval.requestedAction);
   // The object ID the reviewer confirmed, in the web view or by typing it after a checkout.
   const [confirmed, setConfirmed] = useState<string | null>(null);
-  const [note, setNote] = useState("");
   const needsReview = review && (review.blocked || confirmed !== review.oid);
   // Past its deadline the platform refuses the action whatever is clicked here.
   const expired = approval.expiresAt ? new Date(approval.expiresAt).getTime() <= Date.now() : false;
@@ -224,7 +377,7 @@ function ApprovalCard({
               {approval.agentName}
             </Link>{" "}
             {relativeTime(approval.createdAt)}
-            {approval.expiresAt ? (
+            {approval.expiresAt && !settled ? (
               <>
                 .{" "}
                 {expired ? (
@@ -251,36 +404,50 @@ function ApprovalCard({
         ) : review ? (
           <GitReview approvalId={approval.id} fallback={review} onConfirm={setConfirmed} />
         ) : null}
-        <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-end">
-          <Field label="Note" optional className="min-w-0 flex-1" hint="Kept with your decision in the history.">
-            <Input value={note} onChange={(event) => setNote(event.target.value)} maxLength={2000} />
-          </Field>
-          <div className="flex shrink-0 flex-col gap-1.5 sm:items-end">
-            <div className="flex gap-2">
-              <Button
-                variant="outline"
-                className="flex-1 text-destructive hover:border-destructive/50 hover:bg-destructive/10 sm:flex-none"
-                onClick={() => onReject(note)}
-                loading={pending && pendingDecision === "rejected"}
-                disabled={pending || expired}
-              >
-                <X /> Reject
-              </Button>
-              <Button
-                className="flex-1 sm:flex-none"
-                onClick={() => onApprove(review && confirmed ? "reviewed " + confirmed : undefined, note)}
-                loading={pending && pendingDecision === "approved"}
-                disabled={pending || expired || Boolean(needsReview)}
-              >
-                <Check /> Approve
-              </Button>
+        <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
+          <Link
+            href={`/executions/${approval.executionId}`}
+            className="inline-flex items-center gap-1 text-[13px] font-medium text-primary underline-offset-4 hover:underline"
+          >
+            Open the run <ArrowUpRight className="h-3.5 w-3.5" />
+          </Link>
+          {settled ? (
+            <p role="status" className="flex h-9 items-center gap-1.5 text-sm font-medium">
+              {settled === "approved" ? (
+                <Check className="h-4 w-4 text-success" />
+              ) : settled === "rejected" ? (
+                <X className="h-4 w-4 text-destructive" />
+              ) : null}
+              {settled === "approved" ? "Approved" : settled === "rejected" ? "Rejected" : "No longer waiting"}
+            </p>
+          ) : (
+            <div className="flex shrink-0 flex-col gap-1.5 sm:items-end">
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  className="flex-1 text-destructive hover:border-destructive/50 hover:bg-destructive/10 sm:flex-none"
+                  onClick={() => onReject()}
+                  loading={pending && pendingDecision === "rejected"}
+                  disabled={pending || expired}
+                >
+                  <X /> Reject
+                </Button>
+                <Button
+                  className="flex-1 sm:flex-none"
+                  onClick={() => onApprove(review && confirmed ? "reviewed " + confirmed : undefined)}
+                  loading={pending && pendingDecision === "approved"}
+                  disabled={pending || expired || Boolean(needsReview)}
+                >
+                  <Check /> Approve
+                </Button>
+              </div>
+              {needsReview && !expired ? (
+                <p className="text-[13px] text-muted-foreground">
+                  {review?.blocked ? "This request can only be rejected." : "Confirm the change above to approve."}
+                </p>
+              ) : null}
             </div>
-            {needsReview && !expired ? (
-              <p className="text-[13px] text-muted-foreground">
-                {review?.blocked ? "This request can only be rejected." : "Confirm the change above to approve."}
-              </p>
-            ) : null}
-          </div>
+          )}
         </div>
       </div>
     </Card>
