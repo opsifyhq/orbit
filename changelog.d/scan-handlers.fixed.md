@@ -67,3 +67,5 @@
   agent seat left it no longer reports every archived agent as restorable; a real bulk
   restore reads each agent's status under the licence lock.
 - Bulk lifecycle audit records list the ids they changed or permanently deleted.
+- An empty connection rename is refused with 422 instead of being ignored, and a worker
+  token needs a non-empty name.

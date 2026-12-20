@@ -474,6 +474,12 @@ pub async fn create_token(
             None
         }
     };
+    if body.name.trim().is_empty() {
+        return Err(ApiError::validation(vec![ValidationIssue::new(
+            "name",
+            "name must not be empty",
+        )]));
+    }
     if let Some(issue) = orbit_domain::name_length_issue("name", &body.name) {
         return Err(ApiError::validation(vec![issue]));
     }

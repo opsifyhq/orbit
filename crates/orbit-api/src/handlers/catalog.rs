@@ -1014,11 +1014,12 @@ pub async fn update_connection(
             }
         }
     }
-    let name = body
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+    let name = body.name.as_deref().map(str::trim);
+    if name.is_some_and(str::is_empty) {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new("name", "name must not be empty"),
+        ]));
+    }
     if let Some(issue) = name.and_then(|name| orbit_domain::name_length_issue("name", name)) {
         return Err(ApiError::validation(vec![issue]));
     }
