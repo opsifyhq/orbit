@@ -557,12 +557,17 @@ function ExecutionDetail() {
                   decideApproval.variables?.decision === "rejected"
                 }
                 disabled={decideApproval.isPending}
-                onClick={() =>
-                  decideApproval.mutate({
-                    approvalId: pendingApproval.id,
-                    decision: "rejected",
-                  })
-                }
+                onClick={async () => {
+                  // Asks once, as the Approvals page does (#950 U11).
+                  const confirmed = await confirm({
+                    title: "Reject this action?",
+                    description:
+                      "The agent is told no and carries on without it. This cannot be undone here. To give a reason, reject it on the Approvals page.",
+                    confirmLabel: "Reject",
+                    destructive: true,
+                  });
+                  if (confirmed) decideApproval.mutate({ approvalId: pendingApproval.id, decision: "rejected" });
+                }}
               >
                 <X /> Reject
               </Button>
@@ -579,12 +584,14 @@ function ExecutionDetail() {
                     decideApproval.variables?.decision === "approved"
                   }
                   disabled={decideApproval.isPending}
-                  onClick={() =>
-                    decideApproval.mutate({
-                      approvalId: pendingApproval.id,
-                      decision: "approved",
-                    })
-                  }
+                  onClick={async () => {
+                    const confirmed = await confirm({
+                      title: "Approve this action?",
+                      description: "The agent carries it out as shown. This cannot be undone here.",
+                      confirmLabel: "Approve",
+                    });
+                    if (confirmed) decideApproval.mutate({ approvalId: pendingApproval.id, decision: "approved" });
+                  }}
                 >
                   <Check /> Approve
                 </Button>
