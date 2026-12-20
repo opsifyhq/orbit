@@ -1,11 +1,16 @@
 "use client";
 
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { FilePlus2, FileText, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  OrganizationVisibilityNote,
+  useAccessControlAvailable,
+  withoutAccessStep,
+} from "@/components/access-control-available";
 import {
   ResourceAccessFields,
   type ResourceAccessHandle,
@@ -117,6 +122,15 @@ const sizeLabel = (text: string) => {
   return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
 };
 
+/**
+ * The sections this form has. Access control is left out when the license leaves nothing
+ * to choose in it; the last section then says who can see the item (phones).
+ */
+const SectionOrderContext = createContext<{ order: SectionId[]; accessNote: boolean }>({
+  order: SECTION_ORDER,
+  accessNote: false,
+});
+
 function FormSection({
   id,
   active,
@@ -133,6 +147,7 @@ function FormSection({
   keepMounted?: boolean;
   children: ReactNode;
 }) {
+  const { order, accessNote } = useContext(SectionOrderContext);
   return (
     <SectionCard
       id={id}
@@ -141,9 +156,10 @@ function FormSection({
       description={description}
       onGo={go}
       keepMounted={keepMounted}
-      {...sectionNeighbours(SECTION_ORDER, SECTION_TITLES, id)}
+      {...sectionNeighbours(order, SECTION_TITLES, id)}
     >
       {children}
+      {accessNote && order[order.length - 1] === id ? <OrganizationVisibilityNote className="lg:hidden" /> : null}
     </SectionCard>
   );
 }
@@ -297,6 +313,14 @@ export function SkillForm({
   // ------------------------------------------------------------------ sections
   const [active, setActive] = useState<SectionId>("identity");
   const [focusRequest, setFocusRequest] = useState(0);
+  // Team and private access are licensed. Without the license the section would hold one
+  // sentence, so it is not a step; one line by the save button says who can see the skill.
+  const access = useAccessControlAvailable();
+  const accessNote = !access.loading && !access.available;
+  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available);
+  useEffect(() => {
+    if (accessNote && active === "access-control") setActive(SECTION_ORDER[0]);
+  }, [accessNote, active]);
   useEffect(() => {
     const sync = () => {
       const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
@@ -356,7 +380,7 @@ export function SkillForm({
     "access-control": { value: editing ? "Who can see and use it" : "Saved with the skill" },
   };
 
-  const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
+  const navSections: NavSection<SectionId>[] = order.map((id) => ({
     id,
     title: SECTION_TITLES[id],
     value: summary[id].value,
@@ -401,6 +425,7 @@ export function SkillForm({
     ) : null;
 
   return (
+    <SectionOrderContext.Provider value={{ order, accessNote }}>
     <div className="pb-24 lg:pb-0">
       {/* Phones and tablets: the sections as a scrollable row of steps. */}
       <SectionPills label="Skill sections" sections={navSections} active={active} onGo={go} className="mb-4" />
@@ -421,6 +446,7 @@ export function SkillForm({
             <Button asChild variant="ghost" className="w-full">
               <Link href={cancelHref}>Cancel</Link>
             </Button>
+            {accessNote ? <OrganizationVisibilityNote /> : null}
           </div>
         </aside>
 
@@ -660,28 +686,30 @@ export function SkillForm({
               onChange={(next) => set("requiredTools", next)}
             />
             <p className="text-[13px] text-muted-foreground">
-              Add a tool to a worker under Workers → the profile → Extra command-line tools, or build it into the
+              Add a tool to a worker under Workers → the setup → Extra command-line tools, or build it into the
               worker image. Exported SKILL.md files list these under{" "}
               <code className="font-mono text-xs">metadata.orbit-requires-tools</code>.
             </p>
           </FormSection>
 
           {/* Kept mounted while hidden so its pending edits are still saved with the skill. */}
-          <FormSection
-            id="access-control"
-            active={active}
-            go={go}
-            keepMounted
-            description="Who can see this skill and attach it to agents. Saved together with the skill."
-          >
-            {sectionIssues("access-control")}
-            <ResourceAccessFields
-              ref={accessRef}
-              resource="skills"
-              resourceId={skill?.id}
-              onDirtyChange={setAccessDirty}
-            />
-          </FormSection>
+          {access.available ? (
+            <FormSection
+              id="access-control"
+              active={active}
+              go={go}
+              keepMounted
+              description="Who can see this skill and attach it to agents. Saved together with the skill."
+            >
+              {sectionIssues("access-control")}
+              <ResourceAccessFields
+                ref={accessRef}
+                resource="skills"
+                resourceId={skill?.id}
+                onDirtyChange={setAccessDirty}
+              />
+            </FormSection>
+          ) : null}
         </div>
       </div>
 
@@ -700,5 +728,6 @@ export function SkillForm({
         </div>
       </div>
     </div>
+    </SectionOrderContext.Provider>
   );
 }

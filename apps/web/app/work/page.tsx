@@ -766,17 +766,25 @@ export default function WorkPage() {
                             : "The harness set on the agent, if it has one"
                       }
                     />
-                    {(harnesses.data ?? []).map((h) => (
-                      <ChoiceCard
-                        key={h.kind}
-                        selected={harness === h.kind}
-                        onSelect={() => setHarness(h.kind)}
-                        disabled={h.implementationStatus !== "available"}
-                        title={h.name}
-                        description={agentHarness === h.kind ? "Agent default" : undefined}
-                        trailing={<ImplementationBadge status={h.implementationStatus} />}
-                      />
-                    ))}
+                    {/* Only harnesses that can run here; planned ones are in the handbook. */}
+                    {(harnesses.data ?? [])
+                      .filter((h) => h.implementationStatus === "available" || h.kind === harness)
+                      .map((h) => (
+                        <ChoiceCard
+                          key={h.kind}
+                          selected={harness === h.kind}
+                          onSelect={() => setHarness(h.kind)}
+                          disabled={h.implementationStatus !== "available"}
+                          title={h.name}
+                          description={
+                            h.kind === "mock"
+                              ? "For testing: simulates a run, no model is called"
+                              : agentHarness === h.kind
+                                ? "Agent default"
+                                : undefined
+                          }
+                        />
+                      ))}
                   </div>
                 </div>
                 {harness ? (

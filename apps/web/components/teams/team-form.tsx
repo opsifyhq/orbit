@@ -1,11 +1,16 @@
 "use client";
 
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  OrganizationVisibilityNote,
+  useAccessControlAvailable,
+  withoutAccessStep,
+} from "@/components/access-control-available";
 import {
   ResourceAccessFields,
   type ResourceAccessHandle,
@@ -225,6 +230,15 @@ interface Issue {
   message: string;
 }
 
+/**
+ * The sections this form has. Access control is left out when the license leaves nothing
+ * to choose in it; the last section then says who can see the item (phones).
+ */
+const SectionOrderContext = createContext<{ order: SectionId[]; accessNote: boolean }>({
+  order: SECTION_ORDER,
+  accessNote: false,
+});
+
 function FormSection({
   id,
   active,
@@ -241,6 +255,7 @@ function FormSection({
   keepMounted?: boolean;
   children: ReactNode;
 }) {
+  const { order, accessNote } = useContext(SectionOrderContext);
   return (
     <SectionCard
       id={id}
@@ -249,9 +264,10 @@ function FormSection({
       description={description}
       onGo={go}
       keepMounted={keepMounted}
-      {...sectionNeighbours(SECTION_ORDER, SECTION_TITLES, id)}
+      {...sectionNeighbours(order, SECTION_TITLES, id)}
     >
       {children}
+      {accessNote && order[order.length - 1] === id ? <OrganizationVisibilityNote className="lg:hidden" /> : null}
     </SectionCard>
   );
 }
@@ -435,6 +451,14 @@ export function TeamForm({
   // One section on screen at a time; the URL hash remembers which.
   const [active, setActive] = useState<SectionId>("goal");
   const [focusRequest, setFocusRequest] = useState(0);
+  // Team and private access are licensed. Without the license the section would hold one
+  // sentence, so it is not a step; one line by the save button says who can see the team.
+  const access = useAccessControlAvailable();
+  const accessNote = !access.loading && !access.available;
+  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available);
+  useEffect(() => {
+    if (accessNote && active === "access-control") setActive(SECTION_ORDER[0]);
+  }, [accessNote, active]);
   useEffect(() => {
     const sync = () => {
       const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
@@ -520,7 +544,7 @@ export function TeamForm({
     "access-control": { value: team ? "Who can see and use it" : "Saved with the team" },
   };
 
-  const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
+  const navSections: NavSection<SectionId>[] = order.map((id) => ({
     id,
     title: SECTION_TITLES[id],
     value: summary[id].value,
@@ -549,6 +573,7 @@ export function TeamForm({
   );
 
   return (
+    <SectionOrderContext.Provider value={{ order, accessNote }}>
     <div className="pb-24 lg:pb-0">
       {/* Phones and tablets: the sections as a scrollable row of steps. */}
       <SectionPills label="Team sections" sections={navSections} active={active} onGo={go} className="mb-4" />
@@ -568,6 +593,7 @@ export function TeamForm({
             <Button asChild variant="ghost" className="w-full">
               <Link href={cancelHref}>Cancel</Link>
             </Button>
+            {accessNote ? <OrganizationVisibilityNote /> : null}
           </div>
         </aside>
 
@@ -1201,14 +1227,14 @@ export function TeamForm({
               />
             </div>
             <div className="space-y-2">
-              <p className="text-sm font-medium">Environment mappings</p>
+              <p className="text-sm font-medium">Worker variables</p>
               <CheckList
                 options={(envMappings.data ?? []).map((mapping) => ({ id: mapping.id, title: mapping.name }))}
                 value={draft.envMappingIds}
                 onChange={(next) => set("envMappingIds", next)}
                 empty={
                   <>
-                    No environment mappings yet.{" "}
+                    No variable sets yet.{" "}
                     <Link href="/environments" className="text-primary hover:underline">
                       Add one
                     </Link>
@@ -1221,7 +1247,7 @@ export function TeamForm({
 
           <FormSection id="worker" active={active} go={go} description="Where the team's runs execute and how long they may take.">
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Worker profile" htmlFor="team-worker" optional>
+              <Field label="Worker setup" htmlFor="team-worker" optional>
                 <Select id="team-worker" value={draft.workerProfileId} onChange={(event) => set("workerProfileId", event.target.value)}>
                   <option value="">Any matching worker</option>
                   {(workerProfiles.data ?? [])
@@ -1320,7 +1346,7 @@ export function TeamForm({
             </div>
             <CheckboxField
               title="Start the worker automatically"
-              description="Launches the chosen profile before the first step. Its allowlist must include the team's agents."
+              description="Launches the chosen setup before the first step. Its allowlist must include the team's agents."
               checked={draft.autoLaunch}
               disabled={!draft.workerProfileId}
               onChange={(event) => set("autoLaunch", event.target.checked)}
@@ -1328,20 +1354,22 @@ export function TeamForm({
           </FormSection>
 
           {/* Kept mounted while other sections are open, so access edits survive until Save. */}
-          <FormSection
-            id="access-control"
-            active={active}
-            go={go}
-            keepMounted
-            description="Who can see, run and change this team. Saved together with the team."
-          >
-            <ResourceAccessFields
-              ref={accessRef}
-              resource="agent_teams"
-              resourceId={team?.id}
-              onDirtyChange={setAccessDirty}
-            />
-          </FormSection>
+          {access.available ? (
+            <FormSection
+              id="access-control"
+              active={active}
+              go={go}
+              keepMounted
+              description="Who can see, run and change this team. Saved together with the team."
+            >
+              <ResourceAccessFields
+                ref={accessRef}
+                resource="agent_teams"
+                resourceId={team?.id}
+                onDirtyChange={setAccessDirty}
+              />
+            </FormSection>
+          ) : null}
         </div>
       </div>
 
@@ -1357,5 +1385,6 @@ export function TeamForm({
         </div>
       </div>
     </div>
+    </SectionOrderContext.Provider>
   );
 }

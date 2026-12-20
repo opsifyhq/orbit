@@ -68,7 +68,7 @@ const PLATFORM_ERROR_TEXT = new Map<string, string>([
   ],
   [
     "worker_oom",
-    "The worker container was OOMKilled. Increase the worker profile memory limit, then check for side effects before running it again.",
+    "The worker container was OOMKilled. Increase the worker setup memory limit, then check for side effects before running it again.",
   ],
   [
     "worker_evicted",
@@ -376,6 +376,13 @@ function ExecutionDetail() {
           ) : null
         }
       />
+
+      {execution.harnessKind === "mock" ? (
+        <Callout tone="neutral" title="Simulated, no model was called">
+          This ran on the mock harness. It shows that ORBIT works end to end, not what an agent would do;
+          choose another harness to get real work.
+        </Callout>
+      ) : null}
 
       {pendingApproval ? (
         <Callout
@@ -799,7 +806,7 @@ function queuedHint(
       count === 1
         ? `The online ${brandName(execution.harnessKind)} worker lacks ${joinTools(missing)}.`
         : `None of the ${count} online ${brandName(execution.harnessKind)} workers has them all; the closest lacks ${joinTools(missing)}.`;
-    return `${need} ${who} Add ${missing.length === 1 ? "it" : "them"} to a worker profile under Extra command-line tools, or to the worker image.`;
+    return `${need} ${who} Add ${missing.length === 1 ? "it" : "them"} to a worker setup under Extra command-line tools, or to the worker image.`;
   }
   // With requirements, only workers that have every tool count as able to run it.
   const capable = matching.filter((worker) => !unmetRequirement(required, [worker]));

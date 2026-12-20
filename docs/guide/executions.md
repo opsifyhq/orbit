@@ -33,7 +33,9 @@ runs and shows "Showing the latest N of M"; choose **Load older** for more.
 
 ## Follow and read one execution
 
-Open a run to see its page. While the run is active the **timeline** updates live, and
+Open a run to see its page. A run on the mock harness says "Simulated, no model was
+called" at the top: its status and token counts show that ORBIT works end to end, not
+what an agent would do. While the run is active the **timeline** updates live, and
 the page shows the status, the agent, the task and when it started. Once there is a
 result, the **Output** leads; for a run that ended without one (a timeout or a
 cancellation), the card shows "Last message from the agent". Other cards are **Input**,

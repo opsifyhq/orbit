@@ -1,16 +1,28 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  OrganizationVisibilityNote,
+  useAccessControlAvailable,
+  withoutAccessStep,
+} from "@/components/access-control-available";
 import { ResourceAccessFields, type ResourceAccessHandle } from "@/components/resource-access-fields";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { useConfirm } from "@/components/ui/confirm";
 import { PageHeader } from "@/components/ui/page-header";
+import {
+  SectionCard,
+  SectionPills,
+  SectionRail,
+  sectionNeighbours,
+  type NavSection,
+} from "@/components/ui/section-nav";
 import { Status } from "@/components/ui/status";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/api-error";
@@ -31,8 +43,8 @@ import { cn } from "@/lib/utils";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { errorMessage } from "@orbit/api-client";
 
-import { SectionCard, SectionNav, SectionPills } from "./editor-nav";
 import {
+  SECTION_DESCRIPTIONS,
   SECTION_ORDER,
   SECTION_TITLES,
   isSectionId,
@@ -168,6 +180,14 @@ export function WorkerEditor({
   // browser's Back button closes it instead of leaving the page.
   const [active, setActive] = useState<SectionId>(editor.section ?? (attachMappingId ? "environment" : "runtime"));
   const [focusRequest, setFocusRequest] = useState(0);
+  // Team and private access are licensed. Without the license the section would hold one
+  // sentence, so it is not a step; one line by the save button says who can see the setup.
+  const access = useAccessControlAvailable();
+  const accessNote = !access.loading && !access.available;
+  const order = withoutAccessStep(SECTION_ORDER, "sharing", access.available);
+  useEffect(() => {
+    if (accessNote && active === "sharing") setActive(SECTION_ORDER[0]);
+  }, [accessNote, active]);
   const pushed = useRef(false);
   // Read by listeners registered once, so they see the current values.
   const dirtyRef = useRef(dirty);
@@ -348,6 +368,29 @@ export function WorkerEditor({
   // A value still missing on an untouched form is not an error yet: it counts once a save
   // was attempted. A malformed value counts as soon as it is typed.
   const shownIssues = issues.filter((issue) => issue.live || attempted);
+  // The rail and the steps list the sections this setup has, with what each holds.
+  const navSections: NavSection<SectionId>[] = order.map((id) => ({
+    id,
+    title: SECTION_TITLES[id],
+    value: summaries[id].value,
+    missing: summaries[id].missing,
+    problems: shownIssues.filter((issue) => issue.section === id).length,
+  }));
+  /** The section on screen: a titled card that ends with Back and Next. */
+  const section = (id: SectionId, children: ReactNode, keepMounted = false) => (
+    <SectionCard
+      id={id}
+      active={active}
+      title={SECTION_TITLES[id]}
+      description={SECTION_DESCRIPTIONS[id]}
+      onGo={goToSection}
+      keepMounted={keepMounted}
+      {...sectionNeighbours(order, SECTION_TITLES, id)}
+    >
+      {children}
+      {accessNote && order[order.length - 1] === id ? <OrganizationVisibilityNote className="lg:hidden" /> : null}
+    </SectionCard>
+  );
 
   async function requestSave() {
     if (nothingToSave || save.isPending) return;
@@ -444,12 +487,18 @@ export function WorkerEditor({
         />
       </div>
 
-      <SectionPills active={active} onSelect={goToSection} issues={shownIssues} />
+      <SectionPills
+        label="Worker setup sections"
+        sections={navSections}
+        active={active}
+        onGo={goToSection}
+        className="mb-4"
+      />
 
       <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
         {/* Desktop: section nav with the live summary, and Save in view. */}
         <aside className="hidden lg:sticky lg:top-6 lg:block">
-          <SectionNav active={active} onSelect={goToSection} summaries={summaries} issues={shownIssues} />
+          <SectionRail label="Worker setup sections" sections={navSections} active={active} onGo={goToSection} />
           <div className="mt-4 space-y-2 border-t pt-4">
             {saveNote ? (
               <p
@@ -463,6 +512,7 @@ export function WorkerEditor({
             <Button variant="ghost" className="w-full" onClick={() => void close()}>
               Cancel
             </Button>
+            {accessNote ? <OrganizationVisibilityNote /> : null}
           </div>
         </aside>
 
@@ -501,48 +551,53 @@ export function WorkerEditor({
             </Callout>
           ) : null}
 
-          <SectionCard id="runtime" active={active} onGo={goToSection}>
-            <BasicsFields form={form} harnesses={harnesses.isSuccess ? harnesses.data : undefined} />
-            <ImageFields form={form} />
-            <VersionFields form={form} platformVersion={platformVersion} />
-            <AuthSecretField form={form} />
-          </SectionCard>
+          {section(
+            "runtime",
+            <>
+              <BasicsFields form={form} harnesses={harnesses.isSuccess ? harnesses.data : undefined} />
+              <ImageFields form={form} />
+              <VersionFields form={form} platformVersion={platformVersion} />
+              <AuthSecretField form={form} />
+            </>,
+          )}
 
-          <SectionCard id="scope" active={active} onGo={goToSection}>
+          {section(
+            "scope",
             <FormGroup
               title="Agents"
               description="Which agents this worker may claim. It can only claim agents that are visible to the organization or owned by this setup's team; who can see the setup does not change that."
             >
               <AgentScopeFields form={form} agents={agents.data?.items ?? []} />
-            </FormGroup>
-          </SectionCard>
+            </FormGroup>,
+          )}
 
-          <SectionCard id="permissions" active={active} onGo={goToSection}>
-            <PermissionGroups form={form} />
-          </SectionCard>
+          {section("permissions", <PermissionGroups form={form} />)}
 
-          <SectionCard id="environment" active={active} onGo={goToSection}>
+          {section(
+            "environment",
             <EnvironmentFields
               form={form}
               connections={connections.data ?? []}
               library={envMappingLibrary.data}
               libraryLoading={envMappingLibrary.isLoading}
-            />
-          </SectionCard>
+            />,
+          )}
 
-          <SectionCard id="resources" active={active} onGo={goToSection}>
-            <ResourceFields form={form} />
-          </SectionCard>
+          {section("resources", <ResourceFields form={form} />)}
 
           {/* Kept mounted while hidden: Save reads the pending access edits from it. */}
-          <SectionCard id="sharing" active={active} onGo={goToSection} keepMounted>
-            <ResourceAccessFields
-              ref={accessRef}
-              resource="worker_profiles"
-              resourceId={editing?.id}
-              onDirtyChange={setAccessDirty}
-            />
-          </SectionCard>
+          {access.available
+            ? section(
+                "sharing",
+                <ResourceAccessFields
+                  ref={accessRef}
+                  resource="worker_profiles"
+                  resourceId={editing?.id}
+                  onDirtyChange={setAccessDirty}
+                />,
+                true,
+              )
+            : null}
         </div>
       </div>
 

@@ -456,7 +456,7 @@ export function ProviderForm({
               <Field
                 label="Name"
                 htmlFor="provider-name"
-                hint="Agents and worker profiles pick a provider by this name."
+                hint="Agents and worker setups pick a provider by this name."
                 error={errorOf("name")}
               >
                 <Input

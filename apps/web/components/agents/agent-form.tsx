@@ -9,6 +9,11 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Disclosure } from "@/components/ui/disclosure";
 import {
+  OrganizationVisibilityNote,
+  useAccessControlAvailable,
+  withoutAccessStep,
+} from "@/components/access-control-available";
+import {
   ResourceAccessFields,
   type ResourceAccessHandle,
   type ResourceSubmit,
@@ -109,7 +114,11 @@ function sectionFromHash(value: string): SectionId | null {
 const SectionContext = createContext<{
   active: SectionId;
   go: (id: SectionId) => void;
-}>({ active: "identity", go: () => {} });
+  /** The sections this form has: Access control is left out when nothing can be chosen in it. */
+  order: SectionId[];
+  /** Access control is not a step: the last section says who can see the agent (phones). */
+  accessNote: boolean;
+}>({ active: "identity", go: () => {}, order: SECTION_ORDER, accessNote: false });
 
 /** Which section of the form a schema path belongs to. */
 function sectionForPath(path: string): SectionId {
@@ -243,7 +252,7 @@ function FormSection({
   keepMounted?: boolean;
   children: ReactNode;
 }) {
-  const { active, go } = useContext(SectionContext);
+  const { active, go, order, accessNote } = useContext(SectionContext);
   return (
     <SectionCard
       id={id}
@@ -252,9 +261,10 @@ function FormSection({
       description={description}
       onGo={go}
       keepMounted={keepMounted}
-      {...sectionNeighbours(SECTION_ORDER, SECTION_TITLES, id)}
+      {...sectionNeighbours(order, SECTION_TITLES, id)}
     >
       {children}
+      {accessNote && order[order.length - 1] === id ? <OrganizationVisibilityNote className="lg:hidden" /> : null}
     </SectionCard>
   );
 }
@@ -438,6 +448,14 @@ export function AgentForm({
   // shared link opens the same section.
   const [active, setActive] = useState<SectionId>("identity");
   const [focusRequest, setFocusRequest] = useState(0);
+  // Team and private access are licensed. Without the license the section would hold one
+  // sentence, so it is not a step; one line by the save button says who can see the agent.
+  const access = useAccessControlAvailable();
+  const accessNote = !access.loading && !access.available;
+  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available);
+  useEffect(() => {
+    if (accessNote && active === "access-control") setActive(SECTION_ORDER[0]);
+  }, [accessNote, active]);
   useEffect(() => {
     const sync = () => {
       const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
@@ -595,7 +613,7 @@ export function AgentForm({
       </Button>
     ) : null;
 
-  const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
+  const navSections: NavSection<SectionId>[] = order.map((id) => ({
     id,
     title: SECTION_TITLES[id],
     value: sectionSummary[id].value,
@@ -607,7 +625,7 @@ export function AgentForm({
   );
 
   return (
-    <SectionContext.Provider value={{ active, go: goToSection }}>
+    <SectionContext.Provider value={{ active, go: goToSection, order, accessNote }}>
     <div className="pb-24 lg:pb-0">
       {/* Phone and tablet: the sections as a scrollable row of steps. */}
       <SectionPills
@@ -634,6 +652,7 @@ export function AgentForm({
             <Button asChild variant="ghost" className="w-full">
               <Link href={cancelHref}>Cancel</Link>
             </Button>
+            {accessNote ? <OrganizationVisibilityNote /> : null}
           </div>
         </aside>
 
@@ -1134,7 +1153,16 @@ export function AgentForm({
                 <p className="text-[13px] text-muted-foreground">No connectors are available yet.</p>
               ) : null}
               <ul className="divide-y overflow-hidden rounded-lg border bg-card">
-              {(connectors.data ?? []).map((connector) => {
+              {/* Offered: services an agent can call. One it cannot call yet, or the test
+                  double, shows only when this agent already has it or a connection exists. */}
+              {(connectors.data ?? [])
+                .filter(
+                  (connector) =>
+                    (connector.agentTools !== false && connector.slug !== "mock") ||
+                    spec.connectors.some((c) => c.connector === connector.slug) ||
+                    (connections.data ?? []).some((connection) => connection.connectorSlug === connector.slug),
+                )
+                .map((connector) => {
                 const bindingIndex = spec.connectors.findIndex((c) => c.connector === connector.slug);
                 const binding = spec.connectors[bindingIndex];
                 const connectionError = issueFor(`spec.connectors[${bindingIndex}].connectionId`);
@@ -1159,6 +1187,8 @@ export function AgentForm({
                           <span className="text-sm font-medium">{connector.name}</span>
                           {connector.agentTools === false ? (
                             <Badge variant="outline">No agent tools yet</Badge>
+                          ) : connector.slug === "mock" ? (
+                            <Badge variant="outline">For testing</Badge>
                           ) : null}
                           {binding ? (
                             <span className="text-xs text-muted-foreground">
@@ -1175,7 +1205,7 @@ export function AgentForm({
                       <div className="space-y-4 border-t border-dashed px-3 pb-3 pt-3 sm:pl-10">
                         {connector.agentTools === false ? (
                           <p className="text-[13px] text-muted-foreground">
-                            Agents cannot call this service yet. An environment mapping can still pass its credential
+                            Agents cannot call this service yet. A variable set can still pass its credential
                             to a run.
                           </p>
                         ) : null}
@@ -1411,22 +1441,19 @@ export function AgentForm({
               >
                 <Plus /> Schedule
               </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={!webhooksEnabled || triggersFull}
-                aria-describedby={webhooksEnabled ? undefined : "agent-webhook-unavailable"}
-                onClick={() => addTrigger("webhook")}
-              >
-                <Plus /> Webhook
-              </Button>
+              {/* Not offered where it cannot work; the handbook says how to enable it. */}
+              {webhooksEnabled ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={triggersFull}
+                  onClick={() => addTrigger("webhook")}
+                >
+                  <Plus /> Webhook
+                </Button>
+              ) : null}
             </div>
-            {webhooksEnabled ? null : (
-              <p id="agent-webhook-unavailable" className="text-[13px] text-muted-foreground">
-                Webhook triggers are not enabled on this installation.
-              </p>
-            )}
             {triggersFull || issueFor("spec.triggers") ? (
               <p className={cn("text-[13px]", issueFor("spec.triggers") ? "text-destructive" : "text-muted-foreground")}>
                 An agent can have at most {MAX_AGENT_TRIGGERS} triggers.
@@ -1491,7 +1518,7 @@ export function AgentForm({
               onOpenChange={setLimitsOpen}
             >
               <p className="text-[13px] text-muted-foreground">
-                Limits apply to each run. Worker CPU and memory are set on the worker profile under
+                Limits apply to each run. Worker CPU and memory are set on the worker setup under
                 Workers.
               </p>
               {hasUnsupportedNetwork(spec.resources.network) ? (
@@ -1710,19 +1737,21 @@ export function AgentForm({
           </FormSection>
 
           {/* Kept mounted while hidden: Save reads the pending access edits from it. */}
-          <FormSection
-            id="access-control"
-            keepMounted
-            title="Access control (RBAC)"
-            description="Who can see and use this agent. Saved together with the agent."
-          >
-            <ResourceAccessFields
-              ref={accessRef}
-              resource="agents"
-              resourceId={resourceId}
-              onDirtyChange={setAccessDirty}
-            />
-          </FormSection>
+          {access.available ? (
+            <FormSection
+              id="access-control"
+              keepMounted
+              title="Access control (RBAC)"
+              description="Who can see and use this agent. Saved together with the agent."
+            >
+              <ResourceAccessFields
+                ref={accessRef}
+                resource="agents"
+                resourceId={resourceId}
+                onDirtyChange={setAccessDirty}
+              />
+            </FormSection>
+          ) : null}
         </div>
       </div>
 
