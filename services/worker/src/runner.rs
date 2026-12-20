@@ -855,7 +855,8 @@ async fn run_execution_inner(
 
     // Each MCP-capable harness needs an execution-scoped broker. The mock harness calls
     // tools only in its scripted demo, against the mock connector: it gets a broker when
-    // the agent is bound to one, and runs as before otherwise.
+    // the agent is bound to a mock connection, and runs as before otherwise (also with
+    // a mock binding that names no connection).
     let tool_harness = matches!(
         harness_kind,
         HarnessKind::OpenCode | HarnessKind::Pi | HarnessKind::ClaudeCode
@@ -863,7 +864,7 @@ async fn run_execution_inner(
         && spec
             .connectors
             .iter()
-            .any(|binding| binding.connector == "mock"));
+            .any(|binding| binding.connector == "mock" && binding.connection_id.is_some()));
     let broker = if tool_harness {
         match crate::broker::start(
             state.client.clone(),
@@ -2753,6 +2754,30 @@ mod lifecycle_tests {
                 "capabilities": ["repo.checkout"]
             }]
         })
+    }
+
+    /// #950: a mock binding that names no connection has nothing to serve. The mock
+    /// harness then runs as it always did, without a broker, instead of failing.
+    #[tokio::test]
+    async fn a_mock_binding_without_a_connection_starts_no_broker() {
+        let (api, state) = serve(Api::default()).await;
+        let spec = json!({
+            "instructions": { "system": "test" },
+            "connectors": [{ "connector": "mock", "capabilities": ["notes.list"] }]
+        });
+        run_execution(
+            state,
+            context_for("hello", "mock", spec),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let completes = api.completes();
+        assert_eq!(completes[0]["status"], "succeeded", "{completes:?}");
+        assert!(completes[0]["output"]["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Mock harness processed"));
     }
 
     #[tokio::test]

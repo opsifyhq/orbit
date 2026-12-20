@@ -17,7 +17,8 @@ instead of calling a model.
 
 1. Start a run of **Demo: Notes Keeper** with any task. The local quick start
    (`./scripts/start-local.py`) starts one for you.
-2. The agent reads three demo notes. Reading is allowed, so it runs at once.
+2. The agent reads the demo notes, three on a new worker. Reading is allowed, so it runs
+   at once.
 3. The agent asks to add one note, "Summary of 3 notes". That is a write, and the agent's
    autonomy level is 3 (Prepare), so the platform holds the call and the run waits.
 4. Open **Approvals**. The request shows the call (`notes.create`), the connection

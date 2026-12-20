@@ -8,4 +8,7 @@
   in one step under **Settings → General** (`DELETE /api/v1/settings/demo`). See
   [Try it with the demo](docs/guide/approvals.md#try-it-with-the-demo). **Upgrade:**
   update workers together with the API: a worker from before this release does not
-  claim runs of an agent bound to a mock connection.
+  claim runs of an agent bound to a mock connection. An installation that was seeded
+  before keeps its three old demo agents: they are not replaced and the new button does
+  not remove them, so delete them under **Agents**. A local quick-start stack gets the
+  new demo after a reset (`down -v`).

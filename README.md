@@ -109,7 +109,7 @@ installed, run one command. The first build compiles the Rust services.
 
 The command creates missing local configuration, starts the private development
 stack, issues a mock-only worker token once and starts one demo run. It ends on an
-agent that waits for you: the demo agent read three notes, wants to add one, and the
+agent that waits for you: the demo agent read its notes, wants to add one, and the
 command prints the link to **Approvals** where you approve or reject that. Rerun it to
 check the installation again. No GitHub account or model key is needed, and you need no Rust, Node.js, pnpm or make: Docker builds the
 services. See [Run ORBIT locally](./docs/development/local.md).

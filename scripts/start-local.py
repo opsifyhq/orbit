@@ -122,7 +122,7 @@ def main():
 
         wait(waiting, "The demo run did not ask for approval. Check the worker and its token. "
                       "After resetting the database remove the stale ORBIT_WORKER_TOKEN line and rerun.")
-        print("The demo agent read three notes and wants to add one. It waits for you.\n"
+        print("The demo agent read its notes and wants to add one. It waits for you.\n"
               f"Decide at http://localhost:{web}/approvals (the request stays open for 15 minutes).\n"
               f"The run: http://localhost:{web}/executions/{run['id']}")
 

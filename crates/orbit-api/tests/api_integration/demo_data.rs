@@ -67,11 +67,7 @@ async fn the_seeded_demo_can_run_on_a_fresh_installation() {
             notes = detail;
         }
     }
-    let spec = notes
-        .pointer("/currentVersion/spec")
-        .or_else(|| notes.pointer("/spec"))
-        .or_else(|| notes.pointer("/definition/spec"))
-        .unwrap_or_else(|| panic!("no spec in {notes}"));
+    let spec = &notes["spec"];
     assert_eq!(spec["connectors"][0]["connector"], "mock");
     assert_eq!(spec["connectors"][0]["connectionId"], connection["id"]);
     assert_eq!(
@@ -83,6 +79,34 @@ async fn the_seeded_demo_can_run_on_a_fresh_installation() {
     assert_eq!(spec["harnessConfig"]["mock"]["script"], "notes");
     // Longer than one approval request waits (15 minutes).
     assert!(spec["resources"]["timeoutSeconds"].as_u64().unwrap() > 900);
+
+    // The seed writes the agent without the API's validation. A person who edits it
+    // saves through that validation, so the seeded definition must pass it: the
+    // `script` setting, the demo label and the binding to a connection nobody owns.
+    // The handbook suggests exactly this edit, to level 2.
+    let mut edited = spec.clone();
+    edited["autonomy"]["level"] = json!(2);
+    let (status, saved) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agents/{}", notes["id"].as_str().unwrap()),
+            json!({ "definition": {
+                "apiVersion": "orbit.io/v1",
+                "kind": "Agent",
+                "metadata": {
+                    "name": notes["name"],
+                    "description": notes["description"],
+                    "labels": notes["labels"],
+                },
+                "spec": edited,
+            }}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["spec"]["autonomy"]["level"], 2);
+    assert_eq!(saved["spec"]["harnessConfig"]["mock"]["script"], "notes");
+    assert_eq!(saved["labels"][orbit_api::demo::DEMO_LABEL], "true");
 
     // The mock connector is one agents can call through the broker.
     let (status, connectors) = send(&app.router, get("/api/v1/connectors")).await;
