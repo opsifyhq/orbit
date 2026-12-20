@@ -4,6 +4,8 @@ mod checks;
 mod claude_hook;
 mod client;
 mod connectors;
+#[cfg(test)]
+mod demo_e2e;
 mod dispatch;
 mod git;
 mod github;

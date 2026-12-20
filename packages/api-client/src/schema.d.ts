@@ -2229,6 +2229,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/settings/demo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_demo"];
+        put?: never;
+        post?: never;
+        /**
+         * Remove the seeded demo agents, with their runs, approvals and triggers, and the
+         *     seeded demo connection. Nothing else is touched: removal goes by the ids recorded
+         *     when the demo was seeded.
+         */
+        delete: operations["delete_demo"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/settings/harness": {
         parameters: {
             query?: never;
@@ -4884,6 +4905,25 @@ export interface components {
          * @enum {string}
          */
         DeliveryVerification: "verified" | "missing" | "ambiguous" | "mismatched" | "stale" | "unreadable" | "unsupported";
+        /** @description The seeded demo rows that still exist. */
+        DemoData: {
+            agents: components["schemas"]["DemoResource"][];
+            connections: components["schemas"]["DemoResource"][];
+            /** @description Demo agents or connections exist. */
+            present: boolean;
+        };
+        /** @description What a removal did. */
+        DemoRemoval: {
+            /** @description Demo connections that stay because something that is not demo data uses them. */
+            keptConnections: components["schemas"]["DemoResource"][];
+            removedAgents: components["schemas"]["DemoResource"][];
+            removedConnections: components["schemas"]["DemoResource"][];
+        };
+        DemoResource: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
         DiffFile: {
             /** Format: int32 */
             additions: number;
@@ -14125,6 +14165,66 @@ export interface operations {
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    get_demo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoData"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    delete_demo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DemoRemoval"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            /** @description A demo agent has an active run, or something that is not demo data uses it; `details` lists what (path `usedBy`). Nothing was removed. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };

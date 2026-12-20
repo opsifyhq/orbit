@@ -46,12 +46,15 @@ use fixtures::*;
 // gets a module here, not a test binary of its own.
 #[path = "api_integration/agents_executions.rs"]
 mod agents_executions;
+
 #[path = "api_integration/artifacts.rs"]
 mod artifacts;
 #[path = "api_integration/auto_mode.rs"]
 mod auto_mode;
 #[path = "api_integration/composer_self_learning.rs"]
 mod composer_self_learning;
+#[path = "api_integration/demo_data.rs"]
+mod demo_data;
 #[path = "api_integration/memory.rs"]
 mod memory;
 

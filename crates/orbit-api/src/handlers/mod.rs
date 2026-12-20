@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod changes;
 pub mod composer;
 pub mod dashboard;
+pub mod demo;
 pub mod docs;
 pub mod env_mappings;
 pub mod executions;
