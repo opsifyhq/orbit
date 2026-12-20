@@ -31,7 +31,10 @@ use serde_json::{json, Value};
 use tokio::process::Command;
 
 use crate::paths;
-use crate::process::{emit, truncate, truncate_json, Ending, Next, SupervisedChild};
+use crate::process::{
+    checked_flag_value, checked_session_ref, emit, truncate, truncate_json, Ending, Next,
+    SupervisedChild,
+};
 use crate::process_env::child_environment;
 use crate::prompt::build_run_prompt;
 use crate::stream::MAX_EVENT_DATA_BYTES;
@@ -150,7 +153,6 @@ fn require_supported_cli(output: &str) -> Result<(), HarnessError> {
     }
 }
 const MAX_ARG_CHARS: usize = 256;
-const MAX_SESSION_REF_CHARS: usize = 128;
 
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -375,16 +377,20 @@ impl ClaudeSettings {
             // One argument: `--resume` takes an optional value, so the CLI reads a
             // separate value that starts with `-` as a flag of its own (checked on
             // 2.1.346: `claude --resume --version` prints the version).
-            args.push(format!("--resume={}", checked_session_ref(session)?));
+            args.push(format!(
+                "--resume={}",
+                checked_session_ref(session, "Claude Code")?
+            ));
         }
         if let Some(model) = model.filter(|value| !value.trim().is_empty()) {
             args.push("--model".into());
-            args.push(model.rsplit('/').next().unwrap_or(model).to_string());
+            let model = model.rsplit('/').next().unwrap_or(model);
+            args.push(checked_flag_value(model, "--model", "Claude Code")?.to_string());
         }
         for tool in &self.allowed_tools {
             if !tool.trim().is_empty() {
                 args.push("--allowedTools".into());
-                args.push(tool.clone());
+                args.push(checked_flag_value(tool, "--allowedTools", "Claude Code")?.to_string());
             }
         }
         // A web tool the worker profile switches off does not exist for the run, in
@@ -400,30 +406,6 @@ impl ClaudeSettings {
         args.push("--".into());
         args.push(prompt.to_string());
         Ok(args)
-    }
-}
-
-/// A session to resume, as Claude Code names one: an id of letters, digits, `-` and `_`
-/// that starts with a letter or digit. The value can come from the caller of the API
-/// (`sessionRef` on a new execution), so anything that could be read as a flag or split
-/// into arguments is refused.
-fn checked_session_ref(session: &str) -> Result<&str, HarnessError> {
-    let session = session.trim();
-    let valid = session.len() <= MAX_SESSION_REF_CHARS
-        && session
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphanumeric())
-        && session
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
-    if valid {
-        Ok(session)
-    } else {
-        Err(HarnessError::new(
-            HarnessErrorKind::InvalidConfig,
-            "the session to resume is not a Claude Code session id (letters, digits, '-' and '_', starting with a letter or digit)",
-        ))
     }
 }
 
@@ -481,7 +463,8 @@ impl ClaudeCodeHarnessAdapter {
 
     async fn probe(&self, settings: &ClaudeSettings) -> Result<String, HarnessError> {
         let mut command = Command::new(settings.binary());
-        command.arg("--version");
+        // A probe that times out is dropped; the CLI must not outlive it.
+        command.arg("--version").kill_on_drop(true);
         command
             .env_clear()
             .envs(child_environment(std::env::vars_os(), std::iter::empty()));
@@ -666,8 +649,7 @@ impl ClaudeCodeHarnessAdapter {
                     {
                         session = Some(found.to_string());
                     }
-                    let event = map_event(&value, &mut usage, &mut text);
-                    if let Some(event) = event {
+                    for event in map_event(&value, &mut usage, &mut text) {
                         if event.kind == orbit_contracts::HarnessEventKind::Error {
                             error = Some(event.message.clone());
                         } else if event.kind == orbit_contracts::HarnessEventKind::OutputDelta {
@@ -811,21 +793,22 @@ impl HarnessAdapter for ClaudeCodeHarnessAdapter {
     }
 }
 
-fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<HarnessEvent> {
+/// The events of one stream line, one per block of a message in their order: a message
+/// can hold text and several tool calls, or several tool results.
+fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Vec<HarnessEvent> {
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     match kind {
-        "system" | "stream_event" => None,
+        "system" | "stream_event" => Vec::new(),
         "assistant" => {
             let content = value.pointer("/message/content").and_then(Value::as_array);
-            let mut text_event = None;
-            let mut tool_event = None;
+            let mut events = Vec::new();
             for block in content.into_iter().flatten() {
                 match block.get("type").and_then(Value::as_str) {
                     Some("text") => {
                         if let Some(body) = block.get("text").and_then(Value::as_str) {
                             text.push_str(body);
                             text.push('\n');
-                            text_event = Some(HarnessEvent::new(
+                            events.push(HarnessEvent::new(
                                 orbit_contracts::HarnessEventKind::OutputDelta,
                                 LogLevel::Debug,
                                 truncate(body, 8_000),
@@ -834,7 +817,7 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                     }
                     Some("tool_use") => {
                         let tool = block.get("name").and_then(Value::as_str).unwrap_or("tool");
-                        tool_event = Some(
+                        events.push(
                             HarnessEvent::new(
                                 orbit_contracts::HarnessEventKind::ToolCall,
                                 LogLevel::Info,
@@ -842,6 +825,7 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                             )
                             .with_data(json!({
                                 "tool": tool,
+                                "toolUseId": block.get("id").and_then(Value::as_str),
                                 "status": "requested",
                                 "input": truncate_json(
                                     block.get("input").unwrap_or(&Value::Null),
@@ -853,11 +837,11 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                     _ => {}
                 }
             }
-            tool_event.or(text_event)
+            events
         }
         "user" => {
             let content = value.pointer("/message/content").and_then(Value::as_array);
-            let mut found = None;
+            let mut found = Vec::new();
             for block in content.into_iter().flatten() {
                 if block.get("type").and_then(Value::as_str) == Some("tool_result") {
                     let id = block
@@ -865,13 +849,14 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     if let Some(body) = block.get("content") {
-                        found = Some(
+                        found.push(
                             HarnessEvent::new(
                                 orbit_contracts::HarnessEventKind::ToolCall,
                                 LogLevel::Debug,
                                 format!("tool result {id}"),
                             )
                             .with_data(json!({
+                                "toolUseId": id,
                                 "status": "completed",
                                 "output": truncate_json(body, MAX_EVENT_DATA_BYTES),
                             })),
@@ -931,15 +916,15 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                     })
                     .unwrap_or_else(|| "Claude Code reported an error".to_string());
                 let reported = missing_credentials_message(&reported).unwrap_or(reported);
-                return Some(HarnessEvent::new(
+                return vec![HarnessEvent::new(
                     orbit_contracts::HarnessEventKind::Error,
                     LogLevel::Error,
                     truncate(&reported, 1500),
-                ));
+                )];
             }
-            None
+            Vec::new()
         }
-        "error" => Some(HarnessEvent::new(
+        "error" => vec![HarnessEvent::new(
             orbit_contracts::HarnessEventKind::Error,
             LogLevel::Error,
             value
@@ -947,8 +932,8 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Option<Harn
                 .and_then(Value::as_str)
                 .unwrap_or("Claude Code reported an error")
                 .to_string(),
-        )),
-        _ => None,
+        )],
+        _ => Vec::new(),
     }
 }
 
@@ -999,6 +984,7 @@ fn shell_quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::MAX_SESSION_REF_CHARS;
 
     fn value_after<'a>(args: &'a [String], flag: &str) -> &'a str {
         let index = args
@@ -1175,6 +1161,30 @@ mod tests {
         assert!(!args.iter().any(|arg| arg.starts_with("--resume")));
     }
 
+    /// The model and each allowed tool follow their flag as an argument of their own, so
+    /// a value that starts with `-` is refused.
+    #[test]
+    fn model_and_allowed_tools_cannot_be_read_as_flags() {
+        let settings = ClaudeSettings {
+            allowed_tools: vec!["Bash(git:*)".into()],
+            ..Default::default()
+        };
+        let args = settings
+            .cli_args("task", "sys", None, Some("anthropic/claude-x"))
+            .unwrap();
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--model" && w[1] == "claude-x"));
+        assert!(settings
+            .cli_args("task", "sys", None, Some("--bare"))
+            .is_err());
+        let settings = ClaudeSettings {
+            allowed_tools: vec!["--dangerously-skip-permissions".into()],
+            ..Default::default()
+        };
+        assert!(settings.cli_args("task", "sys", None, None).is_err());
+    }
+
     #[test]
     fn extra_args_cannot_change_where_policy_comes_from() {
         for allowed in [
@@ -1242,7 +1252,7 @@ mod tests {
             "session_id": "s1",
             "message": { "content": [{ "type": "text", "text": "Working" }] }
         });
-        let event = map_event(&assistant, &mut usage, &mut text).unwrap();
+        let event = map_event(&assistant, &mut usage, &mut text).remove(0);
         assert_eq!(event.kind, orbit_contracts::HarnessEventKind::OutputDelta);
         let result = json!({
             "type": "result",
@@ -1266,7 +1276,7 @@ mod tests {
             "is_error": true,
             "result": "Not logged in · Please run /login"
         });
-        let event = map_event(&logged_out, &mut Usage::default(), &mut String::new()).unwrap();
+        let event = map_event(&logged_out, &mut Usage::default(), &mut String::new()).remove(0);
         assert_eq!(event.kind, orbit_contracts::HarnessEventKind::Error);
         assert!(
             event.message.contains("ANTHROPIC_API_KEY") && !event.message.contains("/login"),
@@ -1275,7 +1285,7 @@ mod tests {
         );
         assert!(missing_credentials_message("rate limit exceeded").is_none());
         let error = json!({ "type": "result", "is_error": true, "result": "blocked" });
-        let event = map_event(&error, &mut usage, &mut text).unwrap();
+        let event = map_event(&error, &mut usage, &mut text).remove(0);
         assert_eq!(event.kind, orbit_contracts::HarnessEventKind::Error);
         assert_eq!(event.message, "blocked");
         // Claude Code 2.1.337 when the session to resume is not on this worker.
@@ -1284,7 +1294,7 @@ mod tests {
             "errors": ["No conversation found with session ID: abc"],
             "startup_failure_reason": "resume_target_not_found"
         });
-        let event = map_event(&lost, &mut usage, &mut text).unwrap();
+        let event = map_event(&lost, &mut usage, &mut text).remove(0);
         assert_eq!(event.message, "No conversation found with session ID: abc");
     }
 

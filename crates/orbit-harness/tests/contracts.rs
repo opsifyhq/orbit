@@ -102,6 +102,68 @@ printf '%s
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Every block of a stream message is an event: a message with text and two tool calls
+/// reports the text and both calls, and a message with two tool results reports both,
+/// each with the id of its call.
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_code_reports_every_block_of_a_message() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    use orbit_contracts::HarnessEventKind;
+
+    let dir = std::env::temp_dir().join(format!("orbit-claude-blocks-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = dir.join("claude");
+    let script = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "2.1.337 (Claude Code)"; exit 0; fi
+printf '%s
+' '{"type":"assistant","session_id":"sess-1","message":{"content":[{"type":"text","text":"Reading both"},{"type":"tool_use","id":"tu-1","name":"Read","input":{"file_path":"a"}},{"type":"tool_use","id":"tu-2","name":"Grep","input":{"pattern":"b"}}]}}'
+printf '%s
+' '{"type":"user","session_id":"sess-1","message":{"content":[{"type":"tool_result","tool_use_id":"tu-1","content":"first"},{"type":"tool_result","tool_use_id":"tu-2","content":"second"}]}}'
+printf '%s
+' '{"type":"result","subtype":"success","result":"done","session_id":"sess-1"}'
+"#;
+    let mut file = std::fs::File::create(&binary).unwrap();
+    file.write_all(script.as_bytes()).unwrap();
+    drop(file);
+    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let registry = HarnessRegistry::builtin();
+    let adapter = registry.require(HarnessKind::ClaudeCode).unwrap();
+    let mut request = orbit_harness::testing::execution_request(adapter.as_ref(), "read");
+    request.harness_config = serde_json::json!({ "binary": binary });
+    request.workspace.root = dir.join("workspace").to_string_lossy().into_owned();
+    let (events, mut receiver) = tokio::sync::mpsc::channel(64);
+    request.events = Some(events);
+    let outcome = adapter.execute(request).await.expect("headless run");
+    assert_eq!(outcome.status, orbit_domain::ExecutionStatus::Succeeded);
+    let mut seen = Vec::new();
+    while let Ok(event) = receiver.try_recv() {
+        seen.push(event);
+    }
+    assert!(seen.iter().any(
+        |event| event.kind == HarnessEventKind::OutputDelta && event.message == "Reading both"
+    ));
+    let requested: Vec<&str> = seen
+        .iter()
+        .filter(|event| event.kind == HarnessEventKind::ToolCall)
+        .map(|event| &event.data)
+        .filter(|data| data["status"] == "requested")
+        .filter_map(|data| data["tool"].as_str())
+        .collect();
+    assert_eq!(requested, ["Read", "Grep"]);
+    let completed: Vec<(&str, &str)> = seen
+        .iter()
+        .map(|event| &event.data)
+        .filter(|data| data["status"] == "completed")
+        .filter_map(|data| Some((data["toolUseId"].as_str()?, data["output"].as_str()?)))
+        .collect();
+    assert_eq!(completed, [("tu-1", "first"), ("tu-2", "second")]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[tokio::test]
 async fn registry_exposes_all_harness_families() {
     let registry = HarnessRegistry::builtin();
@@ -136,6 +198,30 @@ async fn opencode_preflight_reports_unavailable_binary() {
         .await
         .expect("health returns degraded rather than failing");
     assert!(!health.healthy);
+}
+
+/// `stepDelayMs` sets the pause before each of the mock's three steps.
+#[tokio::test]
+async fn the_mock_waits_step_delay_ms_between_steps() {
+    let registry = HarnessRegistry::builtin();
+    let adapter = registry.require(HarnessKind::Mock).unwrap();
+    let mut elapsed = Vec::new();
+    for delay in [0, 300] {
+        let mut request = orbit_harness::testing::execution_request(adapter.as_ref(), "hello");
+        request.harness_config = serde_json::json!({ "stepDelayMs": delay });
+        let started = std::time::Instant::now();
+        let outcome = adapter.execute(request).await.unwrap();
+        assert_eq!(outcome.status, orbit_domain::ExecutionStatus::Succeeded);
+        elapsed.push(started.elapsed());
+    }
+    assert!(
+        elapsed[1] >= std::time::Duration::from_millis(900),
+        "{elapsed:?}"
+    );
+    assert!(
+        elapsed[0] < std::time::Duration::from_millis(600),
+        "{elapsed:?}"
+    );
 }
 
 /// A continuous runtime resumes from the session of its previous run, so a run that

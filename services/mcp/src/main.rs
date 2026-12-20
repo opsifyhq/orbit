@@ -19,6 +19,7 @@ const USAGE: &str = "usage: orbit-mcp [stdio|http]
          must send its own Authorization: Bearer token; ORBIT_API_TOKEN is not used.
 
 environment:
+  ORBIT_MCP_TRANSPORT         stdio (default) or http; the argument wins over it
   ORBIT_API_URL               ORBIT base URL (default http://localhost:8080)
   ORBIT_API_TOKEN             stdio only: a scoped ORBIT API token
   ORBIT_MCP_MODE              read-only (default) or operator

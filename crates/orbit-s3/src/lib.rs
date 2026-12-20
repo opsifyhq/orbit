@@ -744,39 +744,57 @@ fn extract_tag(xml: &str, tag: &str) -> Option<String> {
 }
 
 /// Parse `<Contents>`/`<Bucket>` entries into flat maps of their child tags.
+///
+/// quick-xml reports every entity (`&amp;`) and character reference (`&#38;`) as a
+/// `GeneralRef` event of its own between `Text` events, so a value is collected from all
+/// of them until its element ends. Text is not trimmed: an object key may start or end
+/// with a space.
 fn parse_list(xml: &[u8], item_tag: &str) -> Result<Vec<BTreeMap<String, String>>, String> {
     let mut reader = quick_xml::Reader::from_reader(xml);
-    reader.config_mut().trim_text(true);
     let mut items = Vec::new();
     let mut current: Option<BTreeMap<String, String>> = None;
     let mut field: Option<String> = None;
+    let mut text = String::new();
     let mut buffer = Vec::new();
     loop {
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(event)) => {
                 let name = event.name().as_ref().to_string();
+                text.clear();
                 if name == item_tag {
                     current = Some(BTreeMap::new());
                 } else if current.is_some() {
                     field = Some(name);
                 }
             }
-            Ok(Event::Text(event)) => {
-                if let (Some(item), Some(field)) = (current.as_mut(), field.as_ref()) {
-                    let text = event.as_ref();
-                    let text =
-                        quick_xml::escape::unescape(text).map_err(|error| error.to_string())?;
-                    item.insert(field.clone(), text.into_owned());
-                }
-            }
+            Ok(Event::Text(event)) => text.push_str(&event.xml10_content()),
+            Ok(Event::CData(event)) => text.push_str(&event.xml10_content()),
+            Ok(Event::GeneralRef(event)) => match event.resolve_char_ref() {
+                Ok(Some(character)) => text.push(character),
+                Ok(None) => match quick_xml::escape::resolve_xml_entity(&event) {
+                    Some(resolved) => text.push_str(resolved),
+                    None => {
+                        return Err(format!(
+                            "invalid S3 XML response: unknown entity &{};",
+                            &*event
+                        ))
+                    }
+                },
+                Err(error) => return Err(format!("invalid S3 XML response: {error}")),
+            },
             Ok(Event::End(event)) => {
                 let name = event.name().as_ref().to_string();
                 if name == item_tag {
                     if let Some(item) = current.take() {
                         items.push(item);
                     }
+                } else if let (Some(item), Some(open)) = (current.as_mut(), field.as_ref()) {
+                    if *open == name {
+                        item.insert(name, std::mem::take(&mut text));
+                    }
                 }
                 field = None;
+                text.clear();
             }
             Ok(Event::Eof) => break,
             Err(error) => return Err(format!("invalid S3 XML response: {error}")),
@@ -908,6 +926,18 @@ async fn read_limited(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// quick-xml reports each entity and character reference as its own event, so a
+    /// key with `&` and an ETag in `&quot;` are read whole, spaces in a key included.
+    #[test]
+    fn list_entries_keep_text_around_references() {
+        let xml = br#"<ListBucketResult><Contents><Key>orbit/a&amp;b c &#x26; d.txt</Key><ETag>&quot;abc&quot;</ETag><Size>12</Size></Contents><Contents><Key> orbit/&lt;x&gt;</Key></Contents></ListBucketResult>"#;
+        let items = parse_list(xml, "Contents").unwrap();
+        assert_eq!(items[0]["Key"], "orbit/a&b c & d.txt");
+        assert_eq!(items[0]["ETag"], "\"abc\"");
+        assert_eq!(items[0]["Size"], "12");
+        assert_eq!(items[1]["Key"], " orbit/<x>");
+    }
 
     /// The mock servers listen on 127.0.0.1, which the outbound guard refuses unless the
     /// policy exempts it; the policy is passed in rather than set in the environment.

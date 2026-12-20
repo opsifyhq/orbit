@@ -68,7 +68,7 @@ impl AppState {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LaunchRequest {
     launch_id: Uuid,
@@ -100,6 +100,39 @@ struct LaunchRequest {
     /// Catalog tool slugs to copy into the worker (ADR 0018).
     #[serde(default)]
     tools: Vec<String>,
+}
+
+/// Names the worker-profile env variables and shows that a token is present, never the
+/// values: either may carry a credential.
+impl std::fmt::Debug for LaunchRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let env_names: Vec<&str> = self
+            .env
+            .as_object()
+            .map(|env| env.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        f.debug_struct("LaunchRequest")
+            .field("launch_id", &self.launch_id)
+            .field("profile_id", &self.profile_id)
+            .field("name", &self.name)
+            .field("harness_kind", &self.harness_kind)
+            .field("target", &self.target)
+            .field("execution_driver", &self.execution_driver)
+            .field("image", &self.image)
+            .field("image_tag", &self.image_tag)
+            .field("auth_secret_name", &self.auth_secret_name)
+            .field("env", &env_names)
+            .field("resources", &self.resources)
+            .field("api_url", &self.api_url)
+            .field("worker_token", &"[redacted]")
+            .field("worker_id", &self.worker_id)
+            .field("ca_secret_name", &self.ca_secret_name)
+            .field("ca_secret_key", &self.ca_secret_key)
+            .field("single_execution_id", &self.single_execution_id)
+            .field("timeout_seconds", &self.timeout_seconds)
+            .field("tools", &self.tools)
+            .finish()
+    }
 }
 
 /// Deadline for single-execution Jobs whose request carries no timeout (older API).
@@ -160,8 +193,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
     let state = AppState {
-        token: std::env::var("ORBIT_LAUNCHER_TOKEN")
-            .map_err(|_| anyhow::anyhow!("ORBIT_LAUNCHER_TOKEN is required"))?,
+        token: launcher_token(std::env::var("ORBIT_LAUNCHER_TOKEN").ok())?,
         docker_network: std::env::var("ORBIT_LAUNCHER_DOCKER_NETWORK")
             .ok()
             .filter(|v| !v.trim().is_empty()),
@@ -214,13 +246,32 @@ async fn healthz() -> impl IntoResponse {
     StatusCode::OK
 }
 
+/// `ORBIT_LAUNCHER_TOKEN`, which must be set and not blank: the launcher starts workloads
+/// for whoever presents it.
+fn launcher_token(value: Option<String>) -> anyhow::Result<String> {
+    value
+        .filter(|token| !token.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("ORBIT_LAUNCHER_TOKEN is required and must not be empty"))
+}
+
+/// Whether the request carries the launcher's bearer token. The bytes are compared in
+/// constant time; the length is not hidden. An empty token admits nobody.
 fn authorized(headers: &HeaderMap, token: &str) -> bool {
-    headers
+    let Some(sent) = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .map(|value| value == token)
-        .unwrap_or(false)
+    else {
+        return false;
+    };
+    let (sent, token) = (sent.as_bytes(), token.as_bytes());
+    !token.is_empty()
+        && sent.len() == token.len()
+        && sent
+            .iter()
+            .zip(token)
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
 }
 
 /// Workload name for a launch: `orbit-worker-` plus the full UUID without hyphens
@@ -392,19 +443,39 @@ async fn resolve_docker_image(state: &AppState, image: &str, tag: &str) -> Strin
     exact
 }
 
-/// Env values that must never appear in argv, Job/Deployment specs or logs: the worker
-/// token and every worker-profile env value (which may carry provider keys).
+/// Env values that must never appear in argv, Job/Deployment specs or logs: every
+/// worker-profile env value (which may carry provider keys) and, last, the worker token.
 fn docker_secret_env(
     request: &LaunchRequest,
     outbound_env: &[(String, String)],
 ) -> anyhow::Result<Vec<(String, String)>> {
-    let mut env = vec![(
+    let mut env = profile_env(request, outbound_env)?;
+    env.push((
         "ORBIT_WORKER_TOKEN".to_string(),
         request.worker_token.clone(),
-    )];
-    env.extend(profile_env(request, outbound_env)?);
+    ));
     Ok(env)
 }
+
+/// Variables the launcher sets for a worker, on either target and for some launches only.
+/// A profile may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a profile would
+/// send the worker, with its token, to another host or identity. `ORBIT_LOG_FORMAT` is
+/// not here: Kubernetes workers get it only from profile env, and it changes log format.
+/// The API refuses the same names when a profile is saved (`merge_profile_env`).
+const RESERVED_WORKER_ENV: [&str; 12] = [
+    "ORBIT_API_URL",
+    "ORBIT_WORKER_TOKEN",
+    "ORBIT_WORKER_ID",
+    "ORBIT_WORKER_PROFILE_ID",
+    "ORBIT_WORKER_HARNESSES",
+    "ORBIT_WORKER_TARGET",
+    "ORBIT_EXECUTION_DRIVER",
+    "ORBIT_SINGLE_EXECUTION_ID",
+    orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+    "ORBIT_WORKSPACE_ROOT",
+    "ORBIT_TOOLS_VOLUME",
+    "HOME",
+];
 
 fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -412,19 +483,40 @@ fn valid_env_name(name: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// Worker-profile env as validated key/value pairs (`env` is an optional JSON object).
-/// While the launcher hands on an outbound policy, a profile may not set its variables.
+/// Worker-profile env as validated key/value pairs (`env` is an optional JSON object of
+/// strings; anything else, which an older API could store, fails the launch).
+/// A profile may not set the launcher's own worker variables, and while the launcher
+/// hands on an outbound policy, it may not set the policy variables either.
 fn profile_env(
     request: &LaunchRequest,
     outbound_env: &[(String, String)],
 ) -> anyhow::Result<Vec<(String, String)>> {
-    let Ok(env) = serde_json::from_value::<BTreeMap<String, String>>(request.env.clone()) else {
-        return Ok(Vec::new());
-    };
+    let mut env = BTreeMap::new();
+    match &request.env {
+        Value::Null => {}
+        Value::Object(map) => {
+            for (key, value) in map {
+                // Name the variable only: the value may be a credential.
+                let Value::String(value) = value else {
+                    anyhow::bail!(
+                        "worker profile env value for '{key}' is not a string; save the profile again with a string value"
+                    );
+                };
+                env.insert(key.clone(), value.clone());
+            }
+        }
+        _ => anyhow::bail!(
+            "worker profile env is not an object of variable names to string values; save the profile again"
+        ),
+    }
     for key in env.keys() {
         anyhow::ensure!(
             valid_env_name(key),
             "invalid worker profile env name '{key}'"
+        );
+        anyhow::ensure!(
+            !RESERVED_WORKER_ENV.contains(&key.as_str()),
+            "worker profile env may not set {key}: the launcher sets it for the worker"
         );
         anyhow::ensure!(
             outbound_env.is_empty() || !orbit_domain::is_outbound_policy_env(key),
@@ -688,6 +780,8 @@ fn kubernetes_tools(image: &str, tools: &[String]) -> (Value, Value, Value) {
 
 async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Result<LaunchStatus> {
     let tools_image = tools_for_launch(state, request)?;
+    // Before anything is removed or started: a limit that does not parse fails the launch.
+    let limit_args = docker_limit_args(&worker_resources(&request.resources))?;
     let name = pod_name(request.launch_id);
     let _ = Command::new(&state.docker)
         .args(["rm", "-f", &name])
@@ -723,25 +817,7 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
             .status()
             .await;
     }
-    let resources = worker_resources(&request.resources);
-    if let Some(cpu) = resources
-        .limits
-        .cpu
-        .as_deref()
-        .and_then(orbit_domain::parse_cpu_millis)
-    {
-        args.push("--cpus".into());
-        args.push(format!("{}", cpu as f64 / 1000.0));
-    }
-    if let Some(memory) = resources
-        .limits
-        .memory
-        .as_deref()
-        .and_then(orbit_domain::parse_memory_bytes)
-    {
-        args.push("--memory".into());
-        args.push(memory.to_string());
-    }
+    args.extend(limit_args);
     let secret_env = docker_secret_env(request, &state.outbound_env)?;
     // Secret values travel in a 0600 env-file that is removed right after `docker run`
     // returns, never in argv (visible in `ps`) and never in the launcher's own logs.
@@ -903,6 +979,33 @@ fn worker_resources(value: &Value) -> orbit_domain::WorkerResources {
         .with_defaults()
 }
 
+/// `--cpus` and `--memory` for the profile's limits. A stored limit that does not parse
+/// fails the launch and names the field: skipping it would start a container without that
+/// limit. Values saved by an older release, or that a stricter quantity grammar no longer
+/// reads, are refused here until the profile is saved again.
+fn docker_limit_args(resources: &orbit_domain::WorkerResources) -> anyhow::Result<Vec<String>> {
+    let mut args = Vec::new();
+    if let Some(cpu) = resources.limits.cpu.as_deref() {
+        let millis = orbit_domain::parse_cpu_millis(cpu).ok_or_else(|| {
+            anyhow::anyhow!(
+                "worker profile resources.limits.cpu '{cpu}' is not a CPU quantity such as 500m or 1; save the profile with a valid value"
+            )
+        })?;
+        args.push("--cpus".into());
+        args.push(format!("{}", millis as f64 / 1000.0));
+    }
+    if let Some(memory) = resources.limits.memory.as_deref() {
+        let bytes = orbit_domain::parse_memory_bytes(memory).ok_or_else(|| {
+            anyhow::anyhow!(
+                "worker profile resources.limits.memory '{memory}' is not a memory quantity such as 256Mi or 1Gi; save the profile with a valid value"
+            )
+        })?;
+        args.push("--memory".into());
+        args.push(bytes.to_string());
+    }
+    Ok(args)
+}
+
 fn kubernetes_resources(resources: &orbit_domain::WorkerResources) -> Option<Value> {
     let mut spec = serde_json::Map::new();
     if resources.requests.cpu.is_some() || resources.requests.memory.is_some() {
@@ -928,14 +1031,24 @@ fn kubernetes_resources(resources: &orbit_domain::WorkerResources) -> Option<Val
 
 /// Container env for a worker pod. Non-secret values stay inline; the worker token and
 /// all worker-profile env values go into a per-launch Secret referenced with
-/// `secretKeyRef`, so they never appear in Job/Deployment specs. Returns the env list
-/// and the Secret `stringData`.
+/// `secretKeyRef`, so they never appear in Job/Deployment specs. Profile env comes first
+/// and the worker token last: of two entries with one name the later wins, so the
+/// launcher's values always do. Returns the env list and the Secret `stringData`.
 fn kubernetes_env(
     request: &LaunchRequest,
     secret_name: &str,
     outbound_env: &[(String, String)],
 ) -> anyhow::Result<(Vec<Value>, BTreeMap<String, String>)> {
-    let mut env = vec![
+    let mut secret_env = docker_secret_env(request, outbound_env)?;
+    let token = secret_env.pop();
+    let secret_ref = |key: &str| {
+        json!({
+            "name": key,
+            "valueFrom": { "secretKeyRef": { "name": secret_name, "key": key } }
+        })
+    };
+    let mut env: Vec<Value> = secret_env.iter().map(|(key, _)| secret_ref(key)).collect();
+    env.extend([
         json!({ "name": "ORBIT_API_URL", "value": request.api_url }),
         json!({ "name": "ORBIT_WORKER_PROFILE_ID", "value": request.profile_id.to_string() }),
         json!({ "name": "ORBIT_WORKER_HARNESSES", "value": request.harness_kind }),
@@ -944,7 +1057,7 @@ fn kubernetes_env(
         json!({ "name": "ORBIT_WORKER_ID", "value": request.worker_id }),
         json!({ "name": "ORBIT_WORKSPACE_ROOT", "value": "/tmp/orbit-workspaces" }),
         json!({ "name": "HOME", "value": "/home/orbit" }),
-    ];
+    ]);
     if let Some(execution_id) = request.single_execution_id {
         env.push(json!({
             "name": "ORBIT_SINGLE_EXECUTION_ID",
@@ -959,14 +1072,10 @@ fn kubernetes_env(
     for (key, value) in outbound_env {
         env.push(json!({ "name": key, "value": value }));
     }
-    let mut data = BTreeMap::new();
-    for (key, value) in docker_secret_env(request, outbound_env)? {
-        env.push(json!({
-            "name": key,
-            "valueFrom": { "secretKeyRef": { "name": secret_name, "key": key } }
-        }));
-        data.insert(key, value);
+    if let Some((key, _)) = &token {
+        env.push(secret_ref(key));
     }
+    let data = secret_env.into_iter().chain(token).collect();
     Ok((env, data))
 }
 
@@ -1603,6 +1712,31 @@ mod tests {
         assert!(dns_label_safe(&legacy_pod_name(Uuid::now_v7())));
     }
 
+    /// Only the exact bearer token passes, and an empty launcher token admits nobody,
+    /// not even a request that sends an empty bearer.
+    #[test]
+    fn bearer_must_match_a_configured_token() {
+        let headers = |value: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(axum::http::header::AUTHORIZATION, value.parse().unwrap());
+            headers
+        };
+        assert!(authorized(&headers("Bearer secret-token"), "secret-token"));
+        for sent in [
+            "Bearer secret-toke",
+            "Bearer secret-tokenx",
+            "Bearer ",
+            "secret-token",
+        ] {
+            assert!(!authorized(&headers(sent), "secret-token"), "{sent}");
+        }
+        assert!(!authorized(&HeaderMap::new(), "secret-token"));
+        assert!(!authorized(&headers("Bearer "), ""));
+        assert!(launcher_token(Some("  ".into())).is_err());
+        assert!(launcher_token(None).is_err());
+        assert_eq!(launcher_token(Some("t1".into())).unwrap(), "t1");
+    }
+
     #[test]
     fn legacy_label_must_match_exact_launch() {
         let id = Uuid::now_v7();
@@ -1684,6 +1818,115 @@ mod credential_tests {
         assert!(EnvFile::write(bad_value.launch_id, &env).is_err());
         let bad_name = request(json!({ "A B": "x" }), None);
         assert!(docker_secret_env(&bad_name, &[]).is_err());
+    }
+
+    /// Profile env that is not a map of names to strings (an older API stored the request
+    /// as sent) fails the launch instead of starting a worker without any of it. The error
+    /// names the variable, never a value.
+    #[test]
+    fn profile_env_that_is_not_a_string_map_fails_the_launch() {
+        let number = request(json!({ "OK": "x", "PORT": 8080917 }), None);
+        let error = docker_secret_env(&number, &[]).unwrap_err().to_string();
+        assert!(error.contains("PORT"), "{error}");
+        assert!(!error.contains("8080917"), "{error}");
+        assert!(kubernetes_env(&number, "orbit-worker-x-env", &[]).is_err());
+        let list = request(json!(["A=secret-in-a-list"]), None);
+        let error = docker_secret_env(&list, &[]).unwrap_err().to_string();
+        assert!(!error.contains("secret-in-a-list"), "{error}");
+        // No env at all is fine.
+        for empty in [Value::Null, json!({})] {
+            let secret = docker_secret_env(&request(empty, None), &[]).unwrap();
+            assert_eq!(secret.len(), 1, "only the worker token");
+        }
+    }
+
+    /// A stored CPU or memory limit Docker cannot read fails the launch, naming the field,
+    /// instead of starting a container without that limit.
+    #[test]
+    fn docker_limits_that_do_not_parse_fail_the_launch() {
+        let resources = |cpu: &str, memory: &str| {
+            worker_resources(&json!({ "limits": { "cpu": cpu, "memory": memory } }))
+        };
+        assert_eq!(
+            docker_limit_args(&resources("500m", "256Mi")).unwrap(),
+            ["--cpus", "0.5", "--memory", "268435456"]
+        );
+        for (cpu, memory, field) in [
+            ("lots", "256Mi", "resources.limits.cpu"),
+            ("0", "256Mi", "resources.limits.cpu"),
+            ("500m", "12Q", "resources.limits.memory"),
+        ] {
+            let error = docker_limit_args(&resources(cpu, memory))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(field), "{error}");
+        }
+        // No stored limits: the defaults apply.
+        assert_eq!(
+            docker_limit_args(&worker_resources(&Value::Null)).unwrap(),
+            ["--cpus", "1", "--memory", "1073741824"]
+        );
+    }
+
+    /// Debug output of a launch request names the profile env variables and shows that a
+    /// worker token is present, never the values.
+    #[test]
+    fn launch_request_debug_redacts_token_and_env_values() {
+        let req = request(json!({ "OPENAI_API_KEY": "sk-profile-secret" }), None);
+        let rendered = format!("{req:?}");
+        assert!(!rendered.contains("orbit_wk_supersecret"), "{rendered}");
+        assert!(!rendered.contains("sk-profile-secret"), "{rendered}");
+        assert!(rendered.contains("OPENAI_API_KEY"), "{rendered}");
+        assert!(rendered.contains("http://api:8080"), "{rendered}");
+    }
+
+    /// A profile may not set a variable the launcher sets for the worker: one that
+    /// redirects the worker (`ORBIT_API_URL`) would hand its token to another host. Names
+    /// the launcher sets only for some launches are refused on every launch.
+    #[test]
+    fn profiles_cannot_set_the_launchers_worker_variables() {
+        for name in [
+            "ORBIT_API_URL",
+            "ORBIT_WORKER_TOKEN",
+            "ORBIT_WORKER_ID",
+            "ORBIT_SINGLE_EXECUTION_ID",
+            orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+            "ORBIT_TOOLS_VOLUME",
+            "HOME",
+        ] {
+            let req = request(json!({ name: "http://elsewhere.example.test" }), None);
+            let error = docker_secret_env(&req, &[]).unwrap_err().to_string();
+            assert!(error.contains(&format!("may not set {name}")), "{error}");
+            assert!(!error.contains("elsewhere.example.test"), "{error}");
+            assert!(kubernetes_env(&req, "orbit-worker-x-env", &[]).is_err());
+        }
+        // Worker settings the launcher leaves alone stay available to profiles.
+        let tuning = request(
+            json!({ "ORBIT_WORKER_INSTANCES": "2", "ORBIT_LOG_FORMAT": "json" }),
+            None,
+        );
+        assert_eq!(docker_secret_env(&tuning, &[]).unwrap().len(), 3);
+    }
+
+    /// Profile env comes first and the launcher's entries after it, with the worker token
+    /// last, so a platform value always wins over a duplicate name.
+    #[test]
+    fn kubernetes_env_puts_profile_entries_before_the_launchers() {
+        let req = request(json!({ "OPENAI_API_KEY": "x" }), Some(Uuid::now_v7()));
+        let (env, _) = kubernetes_env(&req, "orbit-worker-x-env", &[]).unwrap();
+        let position = |name: &str| env.iter().position(|e| e["name"] == name).unwrap();
+        let profile = position("OPENAI_API_KEY");
+        for name in [
+            "ORBIT_API_URL",
+            "ORBIT_WORKER_ID",
+            "ORBIT_SINGLE_EXECUTION_ID",
+            "HOME",
+        ] {
+            assert!(position(name) > profile, "{name} must follow profile env");
+        }
+        assert_eq!(position("ORBIT_WORKER_TOKEN"), env.len() - 1);
+        let secret = docker_secret_env(&req, &[]).unwrap();
+        assert_eq!(secret.last().unwrap().0, "ORBIT_WORKER_TOKEN");
     }
 
     #[test]

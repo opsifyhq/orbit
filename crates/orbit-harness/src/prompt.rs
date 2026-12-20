@@ -7,6 +7,8 @@
 //! it does not fit, its largest strings are shortened (keeping their start and end) with
 //! a visible marker, so the run still starts.
 
+use std::collections::HashMap;
+
 use orbit_contracts::{ExecutionInput, ExecutionRequest};
 use serde_json::Value;
 
@@ -81,26 +83,59 @@ fn fit_payload(payload: &Value, budget: usize) -> (String, Option<(usize, usize)
     }
 
     // Shorten the largest strings until the compact JSON fits; the result stays valid JSON.
+    // A string is always cut from its original text, so its marker counts every byte left
+    // out, and one already at the shortest kept length is not picked again. The passes
+    // stop when one no longer makes the JSON shorter.
     let mut value = payload.clone();
     let mut length = compact.len();
+    let mut cut: HashMap<String, (String, usize)> = HashMap::new();
     for _ in 0..MAX_SHORTENING_PASSES {
         if length <= budget {
             break;
         }
-        let Some(longest) = longest_string_mut(&mut value) else {
+        let mut pointers = Vec::new();
+        string_pointers(&value, &mut String::new(), &mut pointers);
+        let current = |pointer: &String| match cut.get(pointer) {
+            Some((_, kept)) => *kept,
+            None => value
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .map_or(0, str::len),
+        };
+        let Some((pointer, size)) = pointers
+            .into_iter()
+            .map(|pointer| {
+                let size = current(&pointer);
+                (pointer, size)
+            })
+            .max_by_key(|(_, size)| *size)
+        else {
             break;
         };
-        if longest.len() <= MIN_KEPT_STRING_BYTES {
+        if size <= MIN_KEPT_STRING_BYTES {
             break;
         }
         let excess = length - budget;
         // Removing N raw bytes removes at least N serialized bytes; the marker costs a few.
-        let keep = longest
-            .len()
-            .saturating_sub(excess + 64)
-            .max(MIN_KEPT_STRING_BYTES);
-        *longest = shorten_middle(longest, keep);
-        length = serde_json::to_string(&value).map_or(usize::MAX, |text| text.len());
+        let keep = size.saturating_sub(excess + 64).max(MIN_KEPT_STRING_BYTES);
+        let original = match cut.remove(&pointer) {
+            Some((original, _)) => original,
+            None => value
+                .pointer(&pointer)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        };
+        let shortened = shorten_middle(&original, keep);
+        if let Some(slot) = value.pointer_mut(&pointer) {
+            *slot = Value::String(shortened);
+        }
+        cut.insert(pointer, (original, keep));
+        let shorter = serde_json::to_string(&value).map_or(usize::MAX, |text| text.len());
+        if shorter >= length {
+            break;
+        }
+        length = shorter;
     }
     let text = serde_json::to_string(&value).unwrap_or_else(|_| "null".into());
     if text.len() <= budget {
@@ -117,18 +152,29 @@ fn fit_payload(payload: &Value, budget: usize) -> (String, Option<(usize, usize)
     (cut, Some((kept, original)))
 }
 
-fn longest_string_mut(value: &mut Value) -> Option<&mut String> {
+/// The JSON pointers of every string in `value`.
+fn string_pointers(value: &Value, path: &mut String, out: &mut Vec<String>) {
     match value {
-        Value::String(text) => Some(text),
-        Value::Array(items) => items
-            .iter_mut()
-            .filter_map(longest_string_mut)
-            .max_by_key(|text| text.len()),
-        Value::Object(map) => map
-            .values_mut()
-            .filter_map(longest_string_mut)
-            .max_by_key(|text| text.len()),
-        _ => None,
+        Value::String(_) => out.push(path.clone()),
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                let len = path.len();
+                path.push('/');
+                path.push_str(&index.to_string());
+                string_pointers(item, path, out);
+                path.truncate(len);
+            }
+        }
+        Value::Object(map) => {
+            for (key, item) in map {
+                let len = path.len();
+                path.push('/');
+                path.push_str(&key.replace('~', "~0").replace('/', "~1"));
+                string_pointers(item, path, out);
+                path.truncate(len);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -192,6 +238,26 @@ mod tests {
         assert!(text.len() <= 20_000);
         assert!(text.contains("[input data truncated:"));
         assert!(shortened.is_some());
+    }
+
+    /// A string already cut to the shortest kept length is not cut again: its marker
+    /// counts the bytes left out of the original string, and the passes stop once
+    /// shortening strings no longer helps (here the numbers are what is too long).
+    #[test]
+    fn a_shortened_string_keeps_the_count_from_the_original() {
+        let long = format!("S{}E", "x".repeat(100_000));
+        let payload = json!({"a": long, "b": (0..20_000).collect::<Vec<_>>()});
+        let (text, shortened) = fit_payload(&payload, 20_000);
+        assert!(text.len() <= 20_000, "{} bytes", text.len());
+        assert!(shortened.is_some());
+        let left_out = 100_002 - MIN_KEPT_STRING_BYTES;
+        assert!(
+            text.contains(&format!("[{left_out} bytes truncated")),
+            "{}",
+            &text[..600]
+        );
+        assert_eq!(text.matches("bytes truncated to fit").count(), 1);
+        assert!(text.contains("[input data truncated:"));
     }
 
     #[test]

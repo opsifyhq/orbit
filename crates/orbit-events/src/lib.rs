@@ -2,7 +2,8 @@
 //!
 //! PostgreSQL remains the durable source of truth for executions and events. The bus is
 //! the low-latency notification channel; losing a bus message never loses work because
-//! workers also poll the durable queue and a reaper re-publishes stale requests.
+//! workers also poll the durable queue. Nothing re-publishes a lost message: an execution
+//! whose worker stops heartbeating is ended as failed by the API's reaper instead.
 
 use std::pin::Pin;
 
@@ -35,7 +36,7 @@ pub enum EventBusError {
 pub trait EventBus: Send + Sync {
     fn driver(&self) -> &'static str;
     /// Publish an event. Publish failures are returned so callers can decide whether the
-    /// durable path (DB row + reaper) is sufficient.
+    /// durable path (the database row that workers poll) is sufficient.
     async fn publish(&self, event: OrbitEvent) -> Result<(), EventBusError>;
     async fn subscribe(&self, filter: SubjectFilter) -> Result<EventStream, EventBusError>;
     async fn health(&self) -> Result<(), EventBusError>;

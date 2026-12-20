@@ -88,8 +88,30 @@ async fn require_profile_manage(
     Ok(profile)
 }
 
+/// Variables the worker launcher sets for every worker it starts (or for some launches).
+/// A profile may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a profile would
+/// send the worker, with its token, to another host or identity. The launcher refuses the
+/// same names (`RESERVED_WORKER_ENV` in `services/launcher`); keep the two lists equal.
+const RESERVED_WORKER_ENV: [&str; 12] = [
+    "ORBIT_API_URL",
+    "ORBIT_WORKER_TOKEN",
+    "ORBIT_WORKER_ID",
+    "ORBIT_WORKER_PROFILE_ID",
+    "ORBIT_WORKER_HARNESSES",
+    "ORBIT_WORKER_TARGET",
+    "ORBIT_EXECUTION_DRIVER",
+    "ORBIT_SINGLE_EXECUTION_ID",
+    orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+    "ORBIT_WORKSPACE_ROOT",
+    "ORBIT_TOOLS_VOLUME",
+    "HOME",
+];
+
 /// Merge the requested `env` onto what is stored. Strings replace, `null` keeps the stored
-/// value, names that are not sent are dropped. Errors name the variable, never a value.
+/// value, names that are not sent are dropped. A value for a name the launcher sets is
+/// refused; one stored before that rule is kept by `null`, so the profile stays editable
+/// (the launcher refuses to launch it until the name is dropped). Errors name the
+/// variable, never a value.
 pub(crate) fn merge_profile_env(
     existing: Option<&serde_json::Value>,
     requested: &serde_json::Value,
@@ -118,13 +140,24 @@ pub(crate) fn merge_profile_env(
             continue;
         }
         match value {
+            serde_json::Value::String(_) if RESERVED_WORKER_ENV.contains(&name.as_str()) => {
+                issues.push(ValidationIssue::new(
+                    field,
+                    "is set by the worker launcher and cannot be set by a profile",
+                ));
+            }
             serde_json::Value::String(text) => {
                 merged.insert(name.clone(), serde_json::Value::String(text.clone()));
             }
             serde_json::Value::Null => match stored.and_then(|map| map.get(name)) {
-                Some(kept) => {
+                // Older releases stored env as sent, so a kept value may not be a string.
+                Some(kept @ serde_json::Value::String(_)) => {
                     merged.insert(name.clone(), kept.clone());
                 }
+                Some(_) => issues.push(ValidationIssue::new(
+                    field,
+                    "the stored value is not a string; send a string value",
+                )),
                 None => issues.push(ValidationIssue::new(
                     field,
                     "no stored value to keep; send a string value",
@@ -1085,6 +1118,61 @@ pub async fn delete_profile(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A profile's resources with defaults, and the Docker `--cpus` and `--memory` values.
+type DockerLimits = (
+    orbit_domain::WorkerResources,
+    Option<String>,
+    Option<String>,
+);
+
+/// [`DockerLimits`] for the bootstrap snippets. A stored limit that does not parse is a
+/// validation error naming the field: skipping it would print a command that starts a
+/// worker without that limit. The launcher refuses such a launch too.
+fn docker_limits(resources: &serde_json::Value) -> Result<DockerLimits, ApiError> {
+    let resources = serde_json::from_value::<orbit_domain::WorkerResources>(resources.clone())
+        .unwrap_or_default()
+        .with_defaults();
+    let mut issues = Vec::new();
+    let cpu = resources.limits.cpu.as_deref().and_then(|cpu| {
+        let millis = orbit_domain::parse_cpu_millis(cpu);
+        if millis.is_none() {
+            issues.push(ValidationIssue::new(
+                "resources.limits.cpu",
+                "is not a CPU quantity such as 500m or 1; save the profile with a valid value",
+            ));
+        }
+        millis.map(|millis| format!("{}", millis as f64 / 1000.0))
+    });
+    let memory = resources.limits.memory.as_deref().and_then(|memory| {
+        let bytes = orbit_domain::parse_memory_bytes(memory);
+        if bytes.is_none() {
+            issues.push(ValidationIssue::new(
+                "resources.limits.memory",
+                "is not a memory quantity such as 256Mi or 1Gi; save the profile with a valid value",
+            ));
+        }
+        bytes.map(|bytes| bytes.to_string())
+    });
+    if issues.is_empty() {
+        Ok((resources, cpu, memory))
+    } else {
+        Err(ApiError::validation(issues))
+    }
+}
+
+/// The Compose `cpus` and `mem_limit` lines: Docker's values (`0.5`, bytes), not the
+/// Kubernetes quantities (`500m`, `256Mi`), which Compose does not read.
+fn compose_limits(cpu: Option<&str>, memory: Option<&str>) -> String {
+    let mut lines = String::new();
+    if let Some(cpu) = cpu {
+        lines.push_str(&format!("    cpus: {cpu}\n"));
+    }
+    if let Some(memory) = memory {
+        lines.push_str(&format!("    mem_limit: {memory}\n"));
+    }
+    lines
+}
+
 /// Generate Docker, Compose and Kubernetes snippets for starting a worker by hand.
 ///
 /// Each call issues one new worker token for the profile and leaves the existing ones
@@ -1113,6 +1201,8 @@ pub async fn bootstrap(
             "enable the worker profile before generating bootstrap output",
         ));
     }
+    // Before a token is issued: a stored limit Docker cannot read is an error.
+    let (resources, docker_cpu, docker_memory) = docker_limits(&profile.resources)?;
     let issued = issue_profile_token(&state, auth.org_id, &profile, false).await?;
     let name = profile_workload_name(&profile.harness_kind, profile.id);
     let image_tag = if profile.image_tag.trim().is_empty() {
@@ -1122,26 +1212,10 @@ pub async fn bootstrap(
     };
     let image = format!("{}:{}", profile.image, image_tag);
     let has_auth = profile.auth_secret_name.is_some();
-    let resources: orbit_domain::WorkerResources =
-        serde_json::from_value::<orbit_domain::WorkerResources>(profile.resources.clone())
-            .unwrap_or_default()
-            .with_defaults();
     let cpu_request = resources.requests.cpu.clone().unwrap_or_default();
     let memory_request = resources.requests.memory.clone().unwrap_or_default();
     let cpu_limit = resources.limits.cpu.clone().unwrap_or_default();
     let memory_limit = resources.limits.memory.clone().unwrap_or_default();
-    let docker_cpu = resources
-        .limits
-        .cpu
-        .as_deref()
-        .and_then(orbit_domain::parse_cpu_millis)
-        .map(|millis| format!("{}", millis as f64 / 1000.0));
-    let docker_memory = resources
-        .limits
-        .memory
-        .as_deref()
-        .and_then(orbit_domain::parse_memory_bytes)
-        .map(|bytes| bytes.to_string());
 
     let mut docker_lines = vec![
         format!("docker run --rm --name {name}"),
@@ -1183,7 +1257,7 @@ pub async fn bootstrap(
     let docker = docker_lines.join(" \\\n");
 
     let compose = format!(
-        "services:\n  {name}:\n    image: {image}\n    restart: unless-stopped\n    cpus: {cpu_limit}\n    mem_limit: {memory_limit}\n    extra_hosts:\n      - \"host.docker.internal:host-gateway\"\n    environment:\n      ORBIT_WORKER_PROFILE_ID: {id}\n      ORBIT_WORKER_TOKEN: {token}\n      ORBIT_WORKER_HARNESSES: {harness}\n      ORBIT_WORKER_TARGET: {target}\n      ORBIT_EXECUTION_DRIVER: {driver}\n      ORBIT_API_URL: http://host.docker.internal:8080\n{volumes}{command}",
+        "services:\n  {name}:\n    image: {image}\n    restart: unless-stopped\n{limits}    extra_hosts:\n      - \"host.docker.internal:host-gateway\"\n    environment:\n      ORBIT_WORKER_PROFILE_ID: {id}\n      ORBIT_WORKER_TOKEN: {token}\n      ORBIT_WORKER_HARNESSES: {harness}\n      ORBIT_WORKER_TARGET: {target}\n      ORBIT_EXECUTION_DRIVER: {driver}\n      ORBIT_API_URL: http://host.docker.internal:8080\n{volumes}{command}",
         name = name,
         image = image,
         id = profile.id,
@@ -1191,8 +1265,7 @@ pub async fn bootstrap(
         harness = profile.harness_kind,
         target = profile.target,
         driver = profile.execution_driver,
-        cpu_limit = cpu_limit,
-        memory_limit = memory_limit,
+        limits = compose_limits(docker_cpu.as_deref(), docker_memory.as_deref()),
         volumes = compose_volumes,
         command = compose_command
     );
@@ -1386,5 +1459,101 @@ mod tool_grant_tests {
         for role in [UserRole::Owner, UserRole::Admin] {
             assert!(require_tool_grant(&scope(role), &[], &slugs(&["kubectl", "tofu"])).is_ok());
         }
+    }
+}
+
+#[cfg(test)]
+mod profile_env_tests {
+    use super::merge_profile_env;
+    use serde_json::json;
+
+    /// A profile may not set a variable the launcher sets for its workers: one such
+    /// as `ORBIT_API_URL` would send the worker and its token to another host. The error
+    /// names the variable, never the value. A value stored before this rule is kept by
+    /// `null` (an edit sends every stored name so), so the profile can still be edited;
+    /// the launcher refuses to launch it until the variable is removed.
+    #[test]
+    fn refuses_the_launchers_worker_variables() {
+        for name in [
+            "ORBIT_API_URL",
+            "ORBIT_WORKER_TOKEN",
+            "ORBIT_WORKER_ID",
+            "ORBIT_SINGLE_EXECUTION_ID",
+            orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+            "HOME",
+        ] {
+            let error = merge_profile_env(None, &json!({ name: "http://elsewhere.example.test" }))
+                .unwrap_err();
+            let rendered = format!("{error:?}");
+            assert!(rendered.contains(&format!("env.{name}")), "{rendered}");
+            assert!(!rendered.contains("elsewhere.example.test"), "{rendered}");
+            let stored = json!({ name: "x", "OK": "y" });
+            assert_eq!(
+                merge_profile_env(Some(&stored), &json!({ name: null, "OK": null })).unwrap(),
+                stored
+            );
+            assert!(merge_profile_env(Some(&stored), &json!({ name: "z" })).is_err());
+            assert_eq!(
+                merge_profile_env(Some(&stored), &json!({ "OK": null })).unwrap(),
+                json!({ "OK": "y" })
+            );
+        }
+        let tuning = json!({ "ORBIT_WORKER_INSTANCES": "2", "ORBIT_LOG_FORMAT": "json" });
+        assert_eq!(merge_profile_env(None, &tuning).unwrap(), tuning);
+    }
+
+    /// An older release stored env as sent. A stored value that is not a string cannot be
+    /// kept with `null` (the launcher refuses it); a string replaces it.
+    #[test]
+    fn a_stored_value_that_is_not_a_string_cannot_be_kept() {
+        let stored = json!({ "PORT": 8080917, "OK": "x" });
+        let error =
+            merge_profile_env(Some(&stored), &json!({ "PORT": null, "OK": null })).unwrap_err();
+        let rendered = format!("{error:?}");
+        assert!(rendered.contains("env.PORT"), "{rendered}");
+        assert!(!rendered.contains("8080917"), "{rendered}");
+        let fixed = merge_profile_env(Some(&stored), &json!({ "PORT": "8080", "OK": null }));
+        assert_eq!(fixed.unwrap(), json!({ "PORT": "8080", "OK": "x" }));
+    }
+}
+
+#[cfg(test)]
+mod docker_limit_tests {
+    use super::{compose_limits, docker_limits};
+    use serde_json::json;
+
+    /// A stored limit Docker cannot read is an error naming the field, not a snippet
+    /// without `--cpus` or `--memory`.
+    #[test]
+    fn limits_that_do_not_parse_are_an_error() {
+        let limits = |cpu: &str, memory: &str| {
+            docker_limits(&json!({ "limits": { "cpu": cpu, "memory": memory } }))
+                .map(|(_, cpu, memory)| (cpu, memory))
+        };
+        assert_eq!(
+            limits("500m", "256Mi").unwrap(),
+            (Some("0.5".into()), Some("268435456".into()))
+        );
+        for (cpu, memory, field) in [
+            ("lots", "256Mi", "resources.limits.cpu"),
+            ("500m", "12Q", "resources.limits.memory"),
+        ] {
+            let error = format!("{:?}", limits(cpu, memory).unwrap_err());
+            assert!(error.contains(field), "{error}");
+        }
+    }
+
+    /// The Compose snippet gets the values Docker reads, as the `docker run` command does;
+    /// the Kubernetes quantities stay for the Kubernetes snippet.
+    #[test]
+    fn the_compose_snippet_uses_docker_values() {
+        let (resources, cpu, memory) =
+            docker_limits(&json!({ "limits": { "cpu": "500m", "memory": "256Mi" } })).unwrap();
+        assert_eq!(resources.limits.cpu.as_deref(), Some("500m"));
+        assert_eq!(
+            compose_limits(cpu.as_deref(), memory.as_deref()),
+            "    cpus: 0.5\n    mem_limit: 268435456\n"
+        );
+        assert_eq!(compose_limits(None, None), "");
     }
 }
