@@ -10,7 +10,7 @@ import { toast } from "sonner";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -45,7 +45,6 @@ import { queryKeys, useLicense, useProviders } from "@/lib/queries";
 import { listAccessTeams } from "@/lib/access-teams";
 import type { ProviderView } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
-import { errorMessage } from "@orbit/api-client";
 
 type Filter = "all" | ProviderKind;
 
@@ -303,9 +302,7 @@ function ModelsList() {
       {providers.isLoading ? (
         <ListSkeleton />
       ) : providers.isError && !providers.data ? (
-        <Callout tone="danger" title="Providers could not be loaded">
-          {errorMessage(providers.error)}
-        </Callout>
+        <LoadError title="Providers could not be loaded" query={providers} />
       ) : visible.length ? (
         <>
           <ListCard columns={["Provider", "Status", "Models", "Updated"]} accessColumn={accessControl ? "Team & access" : undefined}>

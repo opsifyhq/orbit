@@ -19,6 +19,7 @@ import { TeamQueue } from "@/components/teams/team-queue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useConfirm } from "@/components/ui/confirm";
 import { DescriptionList } from "@/components/ui/description-list";
@@ -375,9 +376,7 @@ export default function AgentTeamPage() {
           {runs.isLoading ? (
             <Skeleton className="h-40 rounded-xl" />
           ) : runs.isError ? (
-            <Callout tone="danger" title="Runs could not be loaded">
-              {errorMessage(runs.error)}
-            </Callout>
+            <LoadError title="Runs could not be loaded" query={runs} />
           ) : !teamRuns.length ? (
             <EmptyState
               icon={<Play />}

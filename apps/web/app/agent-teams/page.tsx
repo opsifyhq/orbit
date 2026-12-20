@@ -12,7 +12,7 @@ import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
 import { MODE_LABEL, agentLookup, teamMode } from "@/components/teams/team-parts";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -37,7 +37,6 @@ import { queryKeys, useAllAgents, useAgentTeams } from "@/lib/queries";
 import { listAccessTeams } from "@/lib/access-teams";
 import type { AgentTeam } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
-import { errorMessage } from "@orbit/api-client";
 
 type Filter = "all" | "source" | "manual";
 
@@ -221,9 +220,7 @@ export default function AgentTeamsPage() {
       {teams.isLoading ? (
         <ListSkeleton />
       ) : teams.isError ? (
-        <Callout tone="danger" title="Agent teams could not be loaded">
-          {errorMessage(teams.error)}
-        </Callout>
+        <LoadError title="Agent teams could not be loaded" query={teams} />
       ) : visible.length ? (
         <>
           <ListCard columns={["Team", "Status", "Agents", "Updated"]} accessColumn="Team & access">

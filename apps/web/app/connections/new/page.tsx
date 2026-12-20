@@ -8,7 +8,7 @@ import { toast } from "sonner";
 import { type CommitAccess } from "@/components/resource-access-fields";
 import { resourceSaveOutcome } from "@/lib/resource-save";
 import { ConnectionForm } from "@/components/connections/connection-form";
-import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { createConnection, type ConnectionInput } from "@/lib/connections";
@@ -61,9 +61,7 @@ function NewConnection() {
       {connectors.isLoading ? (
         <Skeleton className="h-96 rounded-xl" />
       ) : connectors.isError ? (
-        <Callout tone="danger" title="The connector catalogue could not be loaded">
-          {errorMessage(connectors.error)}
-        </Callout>
+        <LoadError title="The connector catalogue could not be loaded" query={connectors} />
       ) : (
         <ConnectionForm
           connectors={connectors.data ?? []}

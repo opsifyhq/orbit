@@ -9,7 +9,7 @@ import { Play } from "lucide-react";
 import { DeliveryBadge } from "@/components/teams/delivery-result";
 import { resultCodeHost } from "@/lib/delivery-result";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import {
@@ -25,7 +25,6 @@ import { Segmented } from "@/components/ui/segmented";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { useAgentTeams, usePagedTeamRuns } from "@/lib/queries";
 import { formatDuration, relativeTime } from "@/lib/utils";
-import { errorMessage } from "@orbit/api-client";
 
 type Filter = "active" | "archived" | "all";
 
@@ -75,9 +74,7 @@ export default function TeamRunsPage() {
       {runs.isLoading ? (
         <ListSkeleton />
       ) : runs.isError ? (
-        <Callout tone="danger" title="Runs could not be loaded">
-          {errorMessage(runs.error)}
-        </Callout>
+        <LoadError title="Runs could not be loaded" query={runs} />
       ) : all.length ? (
         <>
           <ListCard columns={["Run", "Status", "Team", "Started"]} selectable={false}>

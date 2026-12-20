@@ -5,6 +5,7 @@ import { Check, Cpu, ExternalLink, Minus } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -13,7 +14,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Status, type StatusMeta } from "@/components/ui/status";
 import { ImplementationBadge } from "@/components/ui/status-badge";
 import { useMeta, useHarnesses, useWorkers } from "@/lib/queries";
-import { errorMessage } from "@orbit/api-client";
 import { HARNESS_NAMES } from "@/lib/harness-names";
 import { humanizeIdentifier } from "@/lib/presentation";
 import { cn, plural, relativeTime, titleCase } from "@/lib/utils";
@@ -100,9 +100,7 @@ export default function HarnessesPage() {
           ))}
         </div>
       ) : harnesses.isError ? (
-        <Callout tone="danger" title="Harnesses could not be loaded">
-          {errorMessage(harnesses.error)}
-        </Callout>
+        <LoadError title="Harnesses could not be loaded" query={harnesses} />
       ) : !harnesses.data?.length ? (
         <EmptyState
           icon={<Cpu />}
@@ -239,9 +237,7 @@ export default function HarnessesPage() {
         description="Harness health comes from the workers that offer each harness."
       >
         {workers.isError ? (
-          <Callout tone="danger" title="Workers could not be loaded">
-            {errorMessage(workers.error)}
-          </Callout>
+          <LoadError title="Workers could not be loaded" query={workers} />
         ) : (
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
             <span className="tabular">

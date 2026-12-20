@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/section-nav";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ChoiceCard } from "@/components/ui/choice-card";
@@ -582,9 +583,7 @@ export default function WorkPage() {
                   <Skeleton className="h-16 rounded-lg" />
                 </div>
               ) : agents.isError ? (
-                <Callout tone="danger" title="Agents could not be loaded">
-                  {errorMessage(agents.error)}
-                </Callout>
+                <LoadError title="Agents could not be loaded" query={agents} />
               ) : agentOptions.length ? (
                 <div role="radiogroup" aria-label="Agent" className="grid gap-2 sm:grid-cols-2">
                   {agentOptions.map((agent) => (
@@ -613,9 +612,7 @@ export default function WorkPage() {
                 <Skeleton className="h-16 rounded-lg" />
               </div>
             ) : teams.isError ? (
-              <Callout tone="danger" title="Agent teams could not be loaded">
-                {errorMessage(teams.error)}
-              </Callout>
+              <LoadError title="Agent teams could not be loaded" query={teams} />
             ) : (teams.data ?? []).length ? (
               <div role="radiogroup" aria-label="Agent team" className="grid gap-2 sm:grid-cols-2">
                 {(teams.data ?? []).map((team) => (

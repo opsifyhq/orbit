@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { usePathname, useRouter } from "next/navigation";
 
 import { CloudOff, Loader2, RefreshCw } from "lucide-react";
@@ -25,6 +25,21 @@ function isPublicPath(pathname: string) {
     pathname.startsWith("/auth/") ||
     pathname.startsWith("/no-access")
   );
+}
+
+/**
+ * The message of a query's last failure while it still has no data, or null. It stays
+ * set across refetches (which clear `error`) and clears as soon as data arrives.
+ */
+function useLastFailure(
+  query: { data: unknown; error: unknown; isError: boolean },
+  counts: (error: unknown) => boolean,
+  enabled = true,
+): string | null {
+  const last = useRef<string | null>(null);
+  if (query.data !== undefined) last.current = null;
+  else if (query.isError) last.current = counts(query.error) ? errorMessage(query.error) : null;
+  return enabled ? last.current : null;
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -60,30 +75,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }, [meta.data?.auth, me.error, pathname, publicPath, router]);
 
   const authMode = (meta.data?.auth ?? {}) as { mode?: string };
-  const metaUnavailable =
-    meta.isError && !isSessionError(meta.error) && !isNoAccessError(meta.error)
-      ? {
-          message: errorMessage(meta.error),
-          retrying: meta.isFetching,
-          retry: () => void meta.refetch(),
-        }
-      : null;
-  const sessionUnavailable =
-    authMode.mode === "oidc" &&
-    !publicPath &&
-    !me.data &&
-    me.isError &&
-    !isSessionError(me.error) &&
-    !isNoAccessError(me.error)
-      ? {
-          message: errorMessage(me.error),
-          retrying: me.isFetching,
-          retry: () => void me.refetch(),
-        }
-      : null;
+  // A query with no data goes back to "pending" on every refetch, and each refetch here
+  // is started by the shell mounting again. Remember the last failure, so a server that
+  // stays down shows one steady message instead of a spinner that never ends.
+  const metaDown = useLastFailure(meta, (error) => !isSessionError(error) && !isNoAccessError(error));
+  const meDown = useLastFailure(
+    me,
+    (error) => !isSessionError(error) && !isNoAccessError(error),
+    authMode.mode === "oidc" && !publicPath,
+  );
   // A failed /meta is shown ahead of a failed /me: without meta there is no auth mode
   // to interpret the me result, and retrying meta recovers both.
-  const unavailable = metaUnavailable ?? sessionUnavailable;
+  const unavailable = metaDown
+    ? { message: metaDown, retrying: meta.isFetching, retry: () => void meta.refetch() }
+    : meDown
+      ? { message: meDown, retrying: me.isFetching, retry: () => void me.refetch() }
+      : null;
+  // Keep asking while the server is away, so the page comes back without a click.
+  const retryUnavailable = unavailable?.retry;
+  const isUnavailable = Boolean(unavailable);
+  const retryRef = useRef(retryUnavailable);
+  retryRef.current = retryUnavailable;
+  useEffect(() => {
+    if (!isUnavailable) return;
+    const timer = window.setInterval(() => retryRef.current?.(), 5000);
+    return () => window.clearInterval(timer);
+  }, [isUnavailable]);
 
   const label = pageLabel(pathname);
   // Pages outside the navigation (an unknown path, for one) are just "ORBIT".
@@ -92,7 +109,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   // Don't render the signed-in chrome while OIDC auth is still being resolved. Without
   // this the navigation flashes for a frame before the effect redirects to the IdP.
-  if (!publicPath && (meta.isPending || (authMode.mode === "oidc" && (!hasToken || me.isPending)))) {
+  if (
+    !publicPath &&
+    !unavailable &&
+    (meta.isPending || (authMode.mode === "oidc" && (!hasToken || me.isPending)))
+  ) {
     return (
       <div
         data-ink
@@ -100,7 +121,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         role="status"
         aria-label="Checking sign-in"
       >
+        <title>ORBIT</title>
         <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  // Without /meta there is no navigation worth drawing: say so on a page of its own.
+  if (!publicPath && metaDown) {
+    return (
+      <div data-ink className="flex min-h-dvh flex-col bg-background text-ink-foreground">
+        <title>ORBIT</title>
+        <div className="flex h-14 items-center px-5">
+          <BrandLockup />
+        </div>
+        <main id="main" className="flex flex-1 items-center justify-center px-4 pb-20">
+          <EmptyState
+            icon={<CloudOff />}
+            title="Can't reach ORBIT right now"
+            description={`${metaDown} This page keeps trying and opens by itself when the server is back.`}
+            action={
+              <Button onClick={() => void meta.refetch()} loading={meta.isFetching}>
+                <RefreshCw /> Try again
+              </Button>
+            }
+          />
+        </main>
       </div>
     );
   }
@@ -132,7 +178,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             description={`You are still signed in. ${unavailable.message}`}
             action={
               <Button onClick={unavailable.retry} loading={unavailable.retrying}>
-                <RefreshCw /> Retry
+                <RefreshCw /> Try again
               </Button>
             }
           />
