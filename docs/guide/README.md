@@ -16,6 +16,7 @@ The table lists every guide page by topic. For design rationale see
 |---|---|
 | The parts and how one run flows | [concepts.md](concepts.md) |
 | The words ORBIT uses | [glossary.md](glossary.md) |
+| A first agent and two runs, without a model key | [first-hour.md](first-hour.md) |
 | From the demo to a real model and worker | [first-real-run.md](first-real-run.md) |
 | From an issue to a pull request or merge request | [issue-to-change.md](issue-to-change.md) |
 | When something does not work | [troubleshooting.md](troubleshooting.md) |

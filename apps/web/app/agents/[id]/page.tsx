@@ -10,6 +10,7 @@ import { StatusGlyph } from "@/components/ui/status";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
+import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Archive,
@@ -50,7 +51,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
+import { Markdown } from "@/components/ui/markdown";
 import { PageHeader } from "@/components/ui/page-header";
+import { useResourceTitle } from "@/components/shell/use-resource-title";
+import { describeAgent } from "@/lib/agent-starting-points";
 import { Skeleton } from "@/components/ui/skeleton";
 import { AgentStatusBadge, ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -91,6 +95,23 @@ export default function AgentDetailPage() {
   const outputs = useOutputs();
   const versions = useAgentVersions(agentId);
   const executions = useExecutions({ agentId, limit: 20 });
+  // The browser tab carries the agent's name, so two agent tabs can be told apart.
+  useResourceTitle(agent.data?.name, "Agents");
+  // Arriving from Create shows once what the agent can do and offers a first run. The
+  // flag is taken out of the address, so a reload or a shared link does not repeat it.
+  const [justCreated, setJustCreated] = useState(false);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("created") !== "1") return;
+    setJustCreated(true);
+    params.delete("created");
+    const query = params.toString();
+    window.history.replaceState(
+      null,
+      "",
+      `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
+    );
+  }, []);
 
   // The open tab lives in the URL hash so a link or reload returns to it.
   const [tab, selectTab] = useHashTab<AgentTab>(AGENT_TABS, "overview", AGENT_TAB_ALIASES);
@@ -238,7 +259,7 @@ export default function AgentDetailPage() {
           action={
             canWrite.allowed ? (
               <Button asChild>
-                <Link href={`/agents/${data.id}/edit`}>Open in Agent Studio</Link>
+                <Link href={`/agents/${data.id}/edit`}>Open Agent Studio</Link>
               </Button>
             ) : undefined
           }
@@ -266,6 +287,12 @@ export default function AgentDetailPage() {
     placement: spec.harness?.placement,
   });
   const runWorkers = readiness.check(runState.harness, spec.harness?.placement);
+  const firstSchedule = spec.triggers.find((trigger) => trigger.type === "schedule");
+  const abilities = describeAgent(spec, {
+    connectorName: brandName,
+    scheduleText: firstSchedule?.type === "schedule" ? cronDescription(firstSchedule.cron, firstSchedule.timezone) : undefined,
+  });
+  const canRunNow = !archived && !blocked && canRun.allowed;
 
   async function archiveAgent() {
     const confirmed = await confirm({
@@ -372,6 +399,46 @@ export default function AgentDetailPage() {
           </>
         }
       />
+
+      {justCreated ? (
+        <Callout
+          tone="info"
+          title={`${data.name} is created`}
+          action={
+            <>
+              {canRunNow ? (
+                <RunAgentDialog
+                  agentId={data.id}
+                  agentName={data.name}
+                  defaultTask={defaultTask}
+                  agentHarness={spec.harness?.type ?? null}
+                  agentPlacement={spec.harness?.placement}
+                  triggerLabel="Run it"
+                />
+              ) : null}
+              <Button size="sm" variant="ghost" onClick={() => setJustCreated(false)}>
+                Dismiss
+              </Button>
+            </>
+          }
+        >
+          <p>What it can do now:</p>
+          <ul className="mt-1 list-disc space-y-0.5 pl-4">
+            {abilities.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+            <li>
+              {runState.blockers.some((blocker) => blocker.code !== "no_harness")
+                ? "It cannot run yet. The notice below says what is missing."
+                : runState.blockers.length && canRunNow
+                  ? "It is a draft, and a draft can be run by hand. Choose Run it and pick a harness for the run."
+                : canRunNow
+                  ? "It is a draft, and a draft can be run by hand. Choose Run it to give it a first task."
+                  : "It is a draft. Someone who may start runs can test it."}
+            </li>
+          </ul>
+        </Callout>
+      ) : null}
 
       {unsupportedNetwork ? (
         <Callout tone="warning" title="Runs blocked by unsupported network restrictions">
@@ -528,9 +595,7 @@ export default function AgentDetailPage() {
                 </CardHeader>
                 <CardContent className="space-y-4">
                   {spec.instructions.system ? (
-                    <p className="max-h-96 overflow-auto whitespace-pre-wrap text-sm leading-relaxed">
-                      {spec.instructions.system}
-                    </p>
+                    <Markdown className="max-h-96 overflow-auto">{spec.instructions.system}</Markdown>
                   ) : (
                     <p className="text-sm text-muted-foreground">No instructions yet.</p>
                   )}

@@ -10,12 +10,45 @@ itself contains no program.
 
 ## Create an agent
 
-1. Open **Agents** and choose **New agent**. Agent Studio opens and shows one section at a
-   time. The list on the left marks what is still missing.
-2. **Identity**: give the agent a name and, if you like, a description and labels.
+Open **Agents** and choose **New agent**. You get two ways to create one:
+
+- **Guided setup** comes first. It asks a few plain questions and drafts the agent.
+- **Set everything myself** opens **Agent Studio**, the full form.
+
+### With Guided setup
+
+1. Under **Start from**, pick a starting point or **Something else**:
+
+   | Starting point | What the draft gets |
+   |---|---|
+   | **Read-only assistant** | Autonomy level 1 (Observe). No schedule, no connection. |
+   | **Issue triage** | Autonomy level 2 (Recommend). Reads through a GitHub or GitLab connection, if you choose one. |
+   | **Scheduled report** | Autonomy level 1 (Observe) and a schedule on working days at 09:00. |
+   | **Issue to pull request** | Autonomy level 3 (Prepare): each change waits for approval. Uses a GitHub or GitLab connection, if you choose one. |
+
+   A starting point fills in the answers. You can change every one. It sets only fields an
+   agent already has: instructions, autonomy level, a schedule and a connection.
+2. Answer **The job**. Only "What is this agent for?" is required. **Boundaries** and
+   **Style** are optional.
+3. Choose **Draft without AI**. Guided setup works without a model provider: ORBIT builds
+   the draft from your answers. If a model provider with an API key exists, you can pick
+   it under **Style** and choose **Draft with AI** to polish the wording.
+4. Review the draft. The name comes from your description, and **What it can do** says
+   how far the agent may go, what it reaches and when it runs. Change the name or the
+   instructions if you like.
+5. Choose **Create agent**. To change more first, choose **Adjust in Agent Studio**.
+
+The agent's page then says what the agent can do now and offers **Run it**.
+
+### With Agent Studio
+
+1. Choose **Set everything myself**. Agent Studio shows one section at a time. The list on
+   the left marks what is still missing.
+2. **Identity**: give the agent a name and, if you like, a description.
 3. **Instructions**: write how the agent should behave, whatever the task.
-4. **Model**: under **Who manages the model**, choose **The harness** or **ORBIT
-   provider**, then pick the **Provider** and the **Model**. See
+4. **Model**: pick the **Model provider** and the **Model**. Leave both as they are to use
+   the model the harness is set up with. **Advanced** holds "Who manages the model"; you
+   rarely need it, because choosing a provider sets it. See
    [From the demo to a real run](first-real-run.md#4-set-the-model-on-the-agent).
 5. **Connectors and skills**: tick a connector, choose the **Connection** and tick the
    "Allowed capabilities". Attach skills here too. See [Connections](connections.md).
@@ -30,8 +63,10 @@ itself contains no program.
 - A new agent is a **Draft**. You can run a Draft by hand. Choose **Activate** on its page
   so that its schedules fire.
 - To run it, choose **Run agent** on the agent's page, or use
-  [Start work](start-work.md).
-- To change it, choose **Edit**, change a section and choose **Save changes**. Each save
+  [Start work](start-work.md). The page shows the agent's instructions formatted, and the
+  browser tab carries the agent's name.
+- To change it, choose **Edit**. Agent Studio opens. Change a section and choose
+  **Save changes**. Each save
   that changes the definition creates a new version. The **Versions** tab compares and
   restores versions.
 - **Pause** stops its schedules. **Archive agent** retires it and keeps its history.
@@ -97,7 +132,7 @@ level" (`auto`) and "Ask for approval for every write and side effect" (`always`
 `always`, at level 3 and above every write and every external side effect asks for approval
 (`evaluate_capability` in `crates/orbit-domain/src/autonomy.rs`). With `auto`, level 3 asks
 and level 4 runs allowlisted writes without approval. The older value `writes` is still
-accepted and behaves exactly like `always`; Studio shows such an agent as `always`. See
+accepted and behaves exactly like `always`; Agent Studio shows such an agent as `always`. See
 [Approvals](approvals.md).
 
 Approval is enforced by the platform (`evaluate_capability`), never by the prompt. The
@@ -134,7 +169,7 @@ If a schedule does not run, see
 [A schedule never fires](troubleshooting.md#a-schedule-never-fires).
 
 `event` and `webhook` triggers are saved with the agent, but nothing fires them yet. Agent
-Studio says so next to each one. It does not offer "+ Webhook" while
+Agent Studio says so next to each one. It does not offer "+ Webhook" while
 `GET /api/v1/meta` reports `features.webhookTriggers` as false.
 
 **Keep running (24/7)**, under ⋯ on an agent's page, keeps a harness running for the agent
@@ -219,28 +254,38 @@ Active agents have a next trigger, because schedules skip other agents.
 
 ### Agent Studio
 
-Create an agent at **Agents → New agent** and change one with **Edit** on its page. Studio
-shows one section at a time; the section rail on the left shows what is missing:
+Agent Studio is the full form for an agent. It is the same screen whether you create an
+agent (**Agents → New agent → Set everything myself**, or **Adjust in Agent Studio** from
+Guided setup) or change one (**Edit** on its page). It shows one section at a time; the
+section rail on the left shows what is missing:
 
-1. **Identity**: name, description and labels.
-2. **Instructions**: the system instructions and constraints.
-3. **Model**: who manages the model (harness or ORBIT platform provider), provider and model.
-   Claude Code cannot use an ORBIT provider model
+1. **Identity**: name and description.
+2. **Instructions**: the instructions, a default task and constraints.
+3. **Model**: the model provider and the model. Under **Advanced**: who manages the model
+   (the harness, or ORBIT with an ORBIT provider, which is a model provider whose API key
+   ORBIT holds). A new agent starts with what fits the harness its runs use, and choosing
+   a provider sets it. A saved agent keeps its value. Claude Code cannot use an ORBIT
+   provider
    ([Harnesses](harnesses.md#harness-cards)).
 4. **Connectors and skills**: bind connectors to a saved connection and choose the
-   "Allowed capabilities" (see [Connections](connections.md)); attach skills; under
-   "Command-line tools", tick the tools the agent runs itself. Studio lists the tools its
-   skills already need.
+   "Allowed capabilities" (see [Connections](connections.md)); attach skills. Under
+   **Advanced**, "Command-line tools": tick the tools the agent runs itself. Ticking a tool
+   limits which workers can take the run: only a worker that has every ticked tool takes
+   it. Agent Studio lists the tools its skills already need.
 5. **Triggers**: schedules, events and webhooks (see [Triggers](#triggers)).
 6. **Autonomy and limits**: autonomy level, "Approval mode", and under "Run limits" the
    timeout, concurrent runs and runs per hour.
-7. **Access control**: owner team and visibility ([access teams](access-teams.md)).
+7. **Access control**: owner team and visibility ([access teams](access-teams.md)). This
+   section appears only with a license that includes access control.
 
-If you have unsaved changes and try to leave, close the tab or follow a link, Studio asks
-first. Saving does not prompt.
+Examples are shown under a field as "For example: ...", never inside it, so an empty field
+is empty.
 
-Studio remembers the version you started from and sends it as `expectedVersion`. If someone
-else saved a newer version first, Studio shows "Someone saved version N while you were
+If you have unsaved changes and try to leave, close the tab or follow a link, Agent Studio
+asks first. Saving does not prompt.
+
+Agent Studio remembers the version you started from and sends it as `expectedVersion`. If
+someone else saved a newer version first, it shows "Someone saved version N while you were
 editing" and the API refuses your save with 409: "this agent changed while you were
 editing". Reload, then make your change again.
 

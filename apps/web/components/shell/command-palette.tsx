@@ -137,7 +137,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
         ? [{ id: "act-work", group: "Actions", label: "Start work", keywords: "run execute task new", icon: Play, run: go("/work") }]
         : []),
       ...(hasPermission(permissions, "agents:write")
-        ? [{ id: "act-agent", group: "Actions", label: "New agent", keywords: "create add", icon: Plus, run: go("/agents/new") }]
+        ? [{ id: "act-agent", group: "Actions", label: "New agent", keywords: "create add guided setup agent studio", icon: Plus, run: go("/agents/new") }]
         : []),
     ];
     const pages: Command[] = navGroupsFor(permissions).flatMap((group) =>

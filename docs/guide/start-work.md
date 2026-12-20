@@ -10,6 +10,11 @@ The page shows one section at a time (Who, What, When, Where, Then). The section
 a summary of each choice and marks what is missing. On a phone the sections are a row of
 steps and the action button stays at the bottom of the screen.
 
+What you fill in is kept while the browser tab is open. You can leave the page, for
+example to create an agent or a notification, and find the task and your choices again
+when you come back. The form is emptied once the work has started. **Guided setup**
+opens in a dialog: closing it after you typed something asks "Close guided setup?" first.
+
 ## Read your first GitHub issue
 
 Choose **Read a GitHub issue** from Start work. Paste a github.com issue URL,
@@ -131,8 +136,10 @@ timeline ([Executions](executions.md)). Pressing the button twice, or retrying a
 network error, returns the first run because the page sends an idempotency key. For an
 agent team, ORBIT starts a team run and opens its page.
 
-If something is missing, the page shows "Fix before starting" with the sections that need
-attention.
+If something is missing, the page shows "Fix before starting" in each section that needs
+attention. If ORBIT refuses the start, "The work was not started" stays at the top of the
+page with the reason, **Try again** and **Dismiss**. When the agent is already at its
+limit of runs at a time, the page shows the run that is in the way.
 
 ## API
 

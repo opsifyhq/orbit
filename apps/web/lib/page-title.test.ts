@@ -10,6 +10,11 @@ test("create and edit pages get their own title", () => {
   assert.equal(pageTitle("/skills/abc/edit", "Skills"), "Edit skill");
 });
 
+test("an editing screen with its own name is called by it", () => {
+  assert.equal(pageTitle("/agents/abc/edit", "Agents"), "Agent Studio");
+  assert.equal(pageTitle("/agent-teams/abc/edit", "Agent teams"), "Team Studio");
+});
+
 test("other pages use their section label", () => {
   assert.equal(pageTitle("/agents", "Agents"), "Agents");
   assert.equal(pageTitle("/agents/abc", "Agents"), "Agents");

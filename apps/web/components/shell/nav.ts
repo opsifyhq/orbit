@@ -61,7 +61,7 @@ export const NAV_GROUPS: NavGroup[] = [
     id: "build",
     label: "Build",
     items: [
-      { href: "/agents", label: "Agents", icon: Bot, keywords: "definitions studio" },
+      { href: "/agents", label: "Agents", icon: Bot, keywords: "definitions agent studio guided setup" },
       { href: "/agent-teams", label: "Agent teams", icon: Workflow, keywords: "pipeline orchestration" },
       { href: "/skills", label: "Skills", icon: BookOpen, keywords: "skill.md packages" },
     ],
@@ -96,6 +96,13 @@ export const NAV_GROUPS: NavGroup[] = [
       },
       { href: "/settings", label: "Settings", icon: Settings, keywords: "sign-in oidc sso policies general auto mode self learning license installation" },
       { href: "/logs", label: "Audit log", icon: ScrollText, keywords: "logs audit activity history changes events", permission: "audit:read" },
+    ],
+  },
+  // Always in view, not inside a group that can be folded away (#950 U8).
+  {
+    id: "help",
+    label: null,
+    items: [
       { href: "/documentation", label: "Documentation", icon: LifeBuoy, keywords: "docs handbook help guide manual" },
     ],
   },

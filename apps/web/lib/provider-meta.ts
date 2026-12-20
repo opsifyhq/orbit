@@ -421,6 +421,12 @@ export function explainTestError(error?: string | null): { message: string; chec
       check: "Ask an administrator to allow the host, or use another base URL.",
     };
   }
+  if (/\(not_listed\)/.test(raw)) {
+    return {
+      message: "This installation only reaches addresses on its allowed list, and this one is not on it.",
+      check: "Ask the person who runs this ORBIT installation to add the host, or use another base URL.",
+    };
+  }
   if (/\(invalid\)/.test(raw)) return { message: "The base URL is not a valid address.", check: "Check the base URL." };
   if (/\(timeout\)/.test(raw)) {
     return { message: "The endpoint did not answer within 10 seconds.", check: "Check that it is running and reachable from ORBIT." };

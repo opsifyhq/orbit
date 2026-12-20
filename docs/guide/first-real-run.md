@@ -112,17 +112,16 @@ work creates a setup named `Auto: <harness>`, enables it and launches it. See
 
 ## 4. Set the model on the agent
 
-Open the agent, choose **Edit** and go to the **Model** section.
+Open the agent, choose **Edit** and go to the **Model** section of Agent Studio.
 
-1. Set **Who manages the model**: **ORBIT provider** for an OpenAI-compatible or Anthropic
-   provider, **The harness** for a harness-managed one. Picking a provider sets this for
-   you.
-2. Pick the **Provider**.
-3. Enter the **Model**. With an ORBIT provider the model is required. With the harness,
-   leave it empty to use the provider's default.
-4. Choose **Save changes**. This creates a new version of the agent.
+1. Pick the **Model provider**. Picking one also settles who manages the model: ORBIT for
+   an OpenAI-compatible or Anthropic provider, the harness for a harness-managed one.
+2. Enter the **Model**. With a provider ORBIT manages the model is required. With the
+   harness, leave it empty to use the provider's default.
+3. Choose **Save changes**. This creates a new version of the agent.
 
-For Claude Code, choose **The harness**. ORBIT passes the **Model** to Claude Code as its
+**Who manages the model** is under **Advanced** in the same section, for the cases where
+you need to set it yourself. For Claude Code, choose **The harness** there. ORBIT passes the **Model** to Claude Code as its
 `--model` option. These steps have not been tried on screen with Claude Code for this
 page.
 

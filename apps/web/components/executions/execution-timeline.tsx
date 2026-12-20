@@ -29,6 +29,7 @@ import {
 } from "@/lib/execution-event-filters";
 import { describeEvent, isKeyEvent } from "@/lib/execution-events";
 import type { ExecutionEventRecord } from "@/lib/types";
+import { timelineControlsShown } from "@/lib/run-view";
 import { cn, formatDateTime, plural, relativeTime } from "@/lib/utils";
 
 /**
@@ -81,7 +82,8 @@ export function ExecutionTimeline({
     [events, filters],
   );
   const hiddenByStory = hiddenCount - hiddenByFilters;
-  // Phones keep the secondary filters behind one button so events stay above the fold.
+  // Every width keeps the view switch, filters and search behind one button, so the events
+  // lead. A short run has none of it: there is nothing to narrow down.
   const [filtersOpen, setFiltersOpen] = useState(false);
   const entries = useMemo(() => groupTimelineEvents(visible, groupRepeats), [visible, groupRepeats]);
   const choices = useMemo(() => toolOptions(events), [events]);
@@ -146,6 +148,7 @@ export function ExecutionTimeline({
   const activeFilterCount =
     (filters.type !== "all" ? 1 : 0) + (filters.tool ? 1 : 0) + (filters.effect !== "all" ? 1 : 0);
   const hasFilters = activeFilterCount > 0;
+  const controls = timelineControlsShown(events.length, { filtered: hasFilters, showingEverything: showAll });
 
   // What a screen reader hears while the run is live: a count, at most every few seconds.
   const [announcedCount, setAnnouncedCount] = useState(events.length);
@@ -192,6 +195,35 @@ export function ExecutionTimeline({
             {announcedCount ? `${announcedCount} timeline events${active ? " so far" : ""}` : ""}
           </p>
         </div>
+        {controls ? (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+            {active ? (
+              <label className="flex cursor-pointer items-center gap-2 text-[13px] text-muted-foreground">
+                <Switch checked={follow} onCheckedChange={setFollow} aria-label="Follow new events" />
+                Follow
+              </label>
+            ) : null}
+            <Button
+              variant="outline"
+              size="sm"
+              aria-expanded={filtersOpen}
+              aria-controls="execution-timeline-filters"
+              onClick={() => setFiltersOpen((open) => !open)}
+            >
+              <SlidersHorizontal /> Filters
+              {activeFilterCount + (showAll ? 1 : 0) ? (
+                <span className="tabular">({activeFilterCount + (showAll ? 1 : 0)})</span>
+              ) : null}
+            </Button>
+          </div>
+        ) : null}
+      </CardHeader>
+
+      {controls ? (
+      <div
+        id="execution-timeline-filters"
+        className={cn("space-y-3 border-b px-4 py-3 sm:px-5", !filtersOpen && "hidden")}
+      >
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <Segmented
             label="Event detail"
@@ -203,38 +235,14 @@ export function ExecutionTimeline({
               { value: "all", label: "Everything" },
             ]}
           />
-          {active ? (
-            <label className="flex cursor-pointer items-center gap-2 text-[13px] text-muted-foreground">
-              <Switch checked={follow} onCheckedChange={setFollow} aria-label="Follow new events" />
-              Follow
-            </label>
-          ) : null}
-          <div className="hidden sm:flex">{groupRepeatsSwitch}</div>
-          <Button
-            variant="outline"
-            size="sm"
-            className="sm:hidden"
-            aria-expanded={filtersOpen}
-            aria-controls="execution-timeline-filters"
-            onClick={() => setFiltersOpen((open) => !open)}
-          >
-            <SlidersHorizontal /> Filters
-            {activeFilterCount ? <span className="tabular">({activeFilterCount})</span> : null}
-          </Button>
+          {groupRepeatsSwitch}
         </div>
-      </CardHeader>
-
-      <div
-        id="execution-timeline-filters"
-        className={cn("space-y-3 border-b px-4 py-3 sm:block sm:px-5", !filtersOpen && "hidden")}
-      >
-        <div className="sm:hidden">{groupRepeatsSwitch}</div>
         <div className="min-w-0">
           <p className="mb-1.5 text-[13px] font-medium">Event type</p>
           <Segmented
             label="Event type"
             size="sm"
-            className="w-full sm:w-auto"
+            className="w-full flex-wrap sm:w-auto"
             value={filters.type}
             onChange={(type) => updateFilters({ ...filters, type })}
             options={EVENT_TYPE_FILTERS.map((option) => ({ value: option.value, label: option.label }))}
@@ -296,6 +304,7 @@ export function ExecutionTimeline({
           </div>
         </details>
       </div>
+      ) : null}
 
       <div
         ref={logRef}
@@ -318,7 +327,7 @@ export function ExecutionTimeline({
                     : "No events were recorded."
                 : hasFilters
                   ? "Nothing matches these filters."
-                  : `No key events${active ? " yet" : ""}. Everything shows debug logs and bookkeeping too.`}
+                  : `No key events${active ? " yet" : ""}. The rest is debug logs and bookkeeping.`}
             </p>
             {events.length > 0 ? (
               <button
@@ -369,7 +378,7 @@ export function ExecutionTimeline({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t bg-subtle px-4 py-2.5 text-[13px] text-muted-foreground sm:px-5">
           <span className="tabular">
             {[
-              hiddenByStory > 0 ? `${plural(hiddenByStory, "event")} left out of the Story view` : null,
+              hiddenByStory > 0 ? `${plural(hiddenByStory, "debug and bookkeeping event")} not shown` : null,
               hiddenByFilters > 0 ? `${plural(hiddenByFilters, "event")} hidden by filters` : null,
             ]
               .filter(Boolean)

@@ -1,5 +1,7 @@
 "use client";
 
+import { ActionNotice } from "@/components/action-notice";
+import { explainOutputIssue } from "@/lib/output-errors";
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -34,6 +36,7 @@ export function LinkOutputDialog({
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState("");
   const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
   const already = (output: OutputView) =>
     scope === "agent"
       ? (output.agentIds ?? (output.agentId ? [output.agentId] : [])).includes(id)
@@ -44,6 +47,7 @@ export function LinkOutputDialog({
     const output = outputs.find((item) => item.id === selected);
     if (!output) return;
     setSaving(true);
+    setFailure(null);
     try {
       await updateOutput(output.id, retargetOutput(output, scope, id));
       toast.success(`${output.name} linked`);
@@ -52,7 +56,7 @@ export function LinkOutputDialog({
       void queryClient.invalidateQueries({ queryKey: ["outputs"] });
       void queryClient.invalidateQueries({ queryKey: ["sharing"] });
     } catch (error) {
-      toast.error(errorMessage(error));
+      setFailure(explainOutputIssue("", errorMessage(error)).message);
     } finally {
       setSaving(false);
     }
@@ -84,6 +88,11 @@ export function LinkOutputDialog({
         </Field>
         {!candidates.length ? (
           <p className="text-[13px] text-muted-foreground">Every notification is already linked here.</p>
+        ) : null}
+        {failure ? (
+          <ActionNotice title="The notification was not linked" onDismiss={() => setFailure(null)}>
+            {failure}
+          </ActionNotice>
         ) : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>

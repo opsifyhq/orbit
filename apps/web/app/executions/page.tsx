@@ -19,7 +19,7 @@ import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ExecutionListHeader, ExecutionRow } from "@/components/executions/execution-row";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
-import { useAgentTeams, useAllAgents, usePagedExecutions, useTeamRuns } from "@/lib/queries";
+import { APPROVALS_PAGE_LIMIT, useAgentTeams, useAllAgents, useApprovals, usePagedExecutions, useTeamRuns } from "@/lib/queries";
 import { plural } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -31,7 +31,7 @@ import { errorMessage } from "@orbit/api-client";
 const STATUSES = [
   { value: "all", label: "All", statuses: undefined },
   { value: "active", label: "In flight", statuses: "queued,dispatched,running" },
-  { value: "awaiting_approval", label: "Needs approval", statuses: "awaiting_approval" },
+  { value: "awaiting_approval", label: "Waiting for approval", statuses: "awaiting_approval" },
   { value: "succeeded", label: "Succeeded", statuses: "succeeded" },
   { value: "failed", label: "Failed", statuses: "failed,timed_out" },
   { value: "cancelled", label: "Cancelled", statuses: "cancelled,rejected" },
@@ -87,6 +87,19 @@ function Executions() {
     archiveParam === "archived" || archiveParam === "all" ? archiveParam : "active";
   const agentId = searchParams.get("agent") ?? "";
   const canStartWork = useCan("executions:create");
+  // A worker keeps a run "running" while it waits for a person, so the status does not say
+  // it. A role that decides approvals can read the open requests and mark those runs.
+  const canDecide = useCan("approvals:decide");
+  const openApprovals = useApprovals("pending", {
+    enabled: canDecide.allowed,
+    refetchInterval: 15_000,
+    // The same request the Approvals page makes, so the two share one cached list.
+    limit: APPROVALS_PAGE_LIMIT,
+  });
+  const waitingIds = useMemo(
+    () => new Set((openApprovals.data ?? []).map((approval) => approval.executionId)),
+    [openApprovals.data],
+  );
   const agents = useAllAgents();
   const agentOptions = useMemo(() => {
     const items = (agents.data?.items ?? [])
@@ -200,9 +213,11 @@ function Executions() {
         }
       />
 
-      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+      {/* The status filter has a row of its own and wraps, so no option is ever cut off. */}
+      <div className="flex flex-col gap-3">
         <Segmented
           label="Execution status"
+          className="flex-wrap self-start"
           value={status}
           onChange={(value) => setParam("status", value, "all")}
           options={STATUSES.map(({ value, label }) => ({ value, label }))}
@@ -238,6 +253,20 @@ function Executions() {
         </div>
       </div>
 
+      {status === "awaiting_approval" && waitingIds.size > 0 && !shown && !executions.isLoading ? (
+        <Callout
+          tone="info"
+          title={`${plural(waitingIds.size, "run")} ${waitingIds.size === 1 ? "is" : "are"} waiting for approval`}
+          action={
+            <Button asChild size="sm" variant="outline">
+              <Link href="/approvals">Open Approvals</Link>
+            </Button>
+          }
+        >
+          A run that waits for a person stays under In flight, marked &quot;Waiting for approval&quot;.
+        </Callout>
+      ) : null}
+
       {executions.isLoading ? (
         <ListSkeleton />
       ) : executions.isError ? (
@@ -249,7 +278,7 @@ function Executions() {
             {groups.map(([key, group]) => {
               if (group.kind === "standalone" || (group.kind === "schedule" && group.items.length === 1)) {
                 return group.items.map((execution) => (
-                  <ExecutionRow key={execution.id} execution={execution} />
+                  <ExecutionRow key={execution.id} execution={execution} waitingForApproval={waitingIds.has(execution.id)} />
                 ));
               }
               const open = isGroupOpen(key, group.kind);
@@ -306,7 +335,7 @@ function Executions() {
                   </button>
                   {open
                     ? group.items.map((execution) => (
-                        <ExecutionRow key={execution.id} execution={execution} />
+                        <ExecutionRow key={execution.id} execution={execution} waitingForApproval={waitingIds.has(execution.id)} />
                       ))
                     : null}
                 </div>

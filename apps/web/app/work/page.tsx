@@ -12,7 +12,9 @@ import { toast } from "sonner";
 import { changeKeys, isReviewRequired, proposeAgentChange } from "@/lib/changes";
 
 import { RoleGate, useCan } from "@/components/role-gate";
+import { ActionNotice } from "@/components/action-notice";
 import { ConcurrencyNotice, useWorkerReadiness } from "@/components/worker-readiness";
+import { useConfirm } from "@/components/ui/confirm";
 import { ScheduleEditor, type ScheduleValue } from "@/components/schedule-editor";
 import { GuidedComposer } from "@/components/composer/guided-composer";
 import { Badge } from "@/components/ui/badge";
@@ -62,6 +64,9 @@ import { errorMessage } from "@orbit/api-client";
 import { cn, plural, titleCase } from "@/lib/utils";
 import { brandName, autonomyName } from "@/lib/presentation";
 import { browserTimeZone, cronError, describeSchedule } from "@/lib/schedule";
+
+/** Where the unfinished form is kept while the browser tab is open. */
+const WORK_DRAFT_KEY = "orbit.work.draft";
 
 type WhoType = "agent" | "team";
 type When = "manual" | "schedule";
@@ -152,29 +157,32 @@ function WorkComposer() {
   const [task, setTask] = useState("");
   const [repository, setRepository] = useState("");
 
-  // The Work draft survives a detour through Agent/Team Studio. Create Studio saves this
-  // marker before leaving; returning to Work restores the task and selection.
+  // What is typed here survives leaving the page: the draft is kept in this browser tab as
+  // it changes and put back on return, whether the detour was Agent Studio, a notification
+  // or any other page. It is cleared once the work has started.
+  const [restored, setRestored] = useState(false);
+  const started = useRef(false);
   useEffect(() => {
-    const creating = sessionStorage.getItem("orbit.work.creating");
-    if (!creating) return;
-    const raw = sessionStorage.getItem("orbit.work.draft");
+    const raw = sessionStorage.getItem(WORK_DRAFT_KEY);
     sessionStorage.removeItem("orbit.work.creating");
-    sessionStorage.removeItem("orbit.work.draft");
-    if (!raw) return;
-    try {
-      const draft = JSON.parse(raw) as Record<string, unknown>;
-      if (draft.when === "manual" || draft.when === "schedule") setWhen(draft.when);
-      if (draft.schedule && typeof draft.schedule === "object") setSchedule(draft.schedule as ScheduleValue);
-      if (draft.where === "auto" || draft.where === "local" || draft.where === "docker" || draft.where === "kubernetes") setWhere(draft.where);
-      if (typeof draft.harness === "string") setHarness(draft.harness);
-      if (draft.whoType === "agent" || draft.whoType === "team") setWhoType(draft.whoType);
-      if (typeof draft.who === "string") setWho(draft.who);
-      if (typeof draft.name === "string") setName(draft.name);
-      if (typeof draft.task === "string") setTask(draft.task);
-      if (typeof draft.repository === "string") setRepository(draft.repository);
-    } catch {
-      // A malformed draft must not block starting work.
+    if (raw) {
+      try {
+        const draft = JSON.parse(raw) as Record<string, unknown>;
+        if (draft.when === "manual" || draft.when === "schedule") setWhen(draft.when);
+        if (draft.schedule && typeof draft.schedule === "object") setSchedule(draft.schedule as ScheduleValue);
+        if (draft.where === "auto" || draft.where === "local" || draft.where === "docker" || draft.where === "kubernetes") setWhere(draft.where);
+        if (typeof draft.harness === "string") setHarness(draft.harness);
+        if (draft.whoType === "agent" || draft.whoType === "team") setWhoType(draft.whoType);
+        if (typeof draft.who === "string") setWho(draft.who);
+        if (typeof draft.name === "string") setName(draft.name);
+        if (typeof draft.task === "string") setTask(draft.task);
+        if (typeof draft.repository === "string") setRepository(draft.repository);
+      } catch {
+        // A malformed draft must not block starting work.
+        sessionStorage.removeItem(WORK_DRAFT_KEY);
+      }
     }
+    // Coming back from Agent or Team Studio with something new: it is the one to run.
     const params = new URLSearchParams(window.location.search);
     const createdAgent = params.get("createdAgent");
     const createdTeam = params.get("createdTeam");
@@ -185,12 +193,34 @@ function WorkComposer() {
       setWhoType("team");
       setWho(createdTeam);
     }
+    setRestored(true);
   }, []);
 
-  function saveWorkDraft() {
-    sessionStorage.setItem("orbit.work.creating", "1");
+  // Keep the draft as it changes. Not before the restore above, or the first render
+  // would overwrite a saved draft with an empty one.
+  useEffect(() => {
+    if (!restored || started.current) return;
+    // Nothing typed and nobody chosen: there is nothing to keep.
+    if (!task.trim() && !name.trim() && !repository.trim() && !who) {
+      sessionStorage.removeItem(WORK_DRAFT_KEY);
+      return;
+    }
     sessionStorage.setItem(
-      "orbit.work.draft",
+      WORK_DRAFT_KEY,
+      JSON.stringify({ when, schedule, where, harness, whoType, who, name, task, repository }),
+    );
+  }, [restored, when, schedule, where, harness, whoType, who, name, task, repository]);
+
+  /** The work started: the draft has done its job. */
+  function clearWorkDraft() {
+    started.current = true;
+    sessionStorage.removeItem(WORK_DRAFT_KEY);
+  }
+
+  /** Before a link away from this page: make sure the newest state is what comes back. */
+  function saveWorkDraft() {
+    sessionStorage.setItem(
+      WORK_DRAFT_KEY,
       JSON.stringify({ when, schedule, where, harness, whoType, who, name, task, repository }),
     );
   }
@@ -224,6 +254,35 @@ function WorkComposer() {
   // The agent's limit refused the last try; shown until the next one or another agent.
   const [limit, setLimit] = useState<{ active: number; maximum: number; agentId: string } | null>(null);
   const [guidedOpen, setGuidedOpen] = useState(false);
+  const confirm = useConfirm();
+  // Whether something was typed into Guided setup since it opened: closing it then asks first.
+  const guidedTyped = useRef(false);
+  const guidedAsking = useRef(false);
+  async function closeGuided(next: boolean) {
+    if (next) {
+      guidedTyped.current = false;
+      setGuidedOpen(true);
+      return;
+    }
+    if (guidedTyped.current) {
+      // The question is open already (a click on it also reaches this dialog): one is enough.
+      if (guidedAsking.current) return;
+      guidedAsking.current = true;
+      const discard = await confirm({
+        title: "Close guided setup?",
+        description: "What you typed in guided setup is not saved and will be lost.",
+        confirmLabel: "Close and discard",
+        cancelLabel: "Keep writing",
+        destructive: true,
+      });
+      guidedAsking.current = false;
+      if (!discard) return;
+    }
+    guidedTyped.current = false;
+    setGuidedOpen(false);
+  }
+  // A start that failed for a reason the person has to act on stays on the page.
+  const [failure, setFailure] = useState<string | null>(null);
   // Identifies this attempt to start work; renewed whenever what is being started changes.
   const runKey = useRef(randomId());
   useEffect(() => {
@@ -235,8 +294,8 @@ function WorkComposer() {
   // The notice sits above the sections; bring it into view from wherever the button was.
   const limitRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (limit) limitRef.current?.scrollIntoView({ block: "center" });
-  }, [limit]);
+    if (limit || failure) limitRef.current?.scrollIntoView({ block: "center" });
+  }, [limit, failure]);
 
   /**
    * "On a schedule" adds a schedule trigger (cron, time zone and this task) to the agent
@@ -288,12 +347,14 @@ function WorkComposer() {
       });
       void queryClient.invalidateQueries({ queryKey: changeKeys.lists });
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+      clearWorkDraft();
       toast.success("Schedule submitted for review");
       router.push(`/changes/${proposal.id}`);
       return;
     }
     void queryClient.invalidateQueries({ queryKey: queryKeys.agent(who) });
     void queryClient.invalidateQueries({ queryKey: queryKeys.agents() });
+    clearWorkDraft();
     toast.success("Schedule created");
     router.push(`/agents/${who}`);
   }
@@ -301,12 +362,13 @@ function WorkComposer() {
   async function createWork() {
     if (issues.length) {
       setShowIssues(true);
+      // Each section lists what it still needs; nothing to add in a passing message.
       go(issues[0].section);
-      toast.error(issues.length === 1 ? issues[0].message : "Fix the highlighted sections");
       return;
     }
     setCreating(true);
     setLimit(null);
+    setFailure(null);
     try {
       if (scheduled) {
         await createSchedule();
@@ -329,6 +391,7 @@ function WorkComposer() {
             headers: { "idempotency-key": runKey.current },
           }),
         );
+        clearWorkDraft();
         // The API says which harness the run got; the form's own answer is the fallback.
         const effectiveHarness =
           result.harnessKind ||
@@ -370,6 +433,7 @@ function WorkComposer() {
           harness || undefined,
           runKey.current,
         );
+        clearWorkDraft();
         toast.success("Team run started");
         router.push(`/agent-teams/runs/${result.run.id}`);
       }
@@ -378,7 +442,7 @@ function WorkComposer() {
       const refusal = whoType === "agent" ? concurrencyRefusal(error) : null;
       if (refusal) {
         setLimit({ ...refusal, agentId: who });
-      } else toast.error(errorMessage(error));
+      } else setFailure(errorMessage(error));
     } finally {
       setCreating(false);
     }
@@ -549,6 +613,19 @@ function WorkComposer() {
         </div>
       ) : null}
 
+      {failure ? (
+        <div ref={limit ? undefined : limitRef} className="scroll-mt-4">
+          <ActionNotice
+            title={scheduled ? "The schedule was not created" : "The work was not started"}
+            onDismiss={() => setFailure(null)}
+            onRetry={() => void createWork()}
+            retrying={creating}
+          >
+            {failure}
+          </ActionNotice>
+        </div>
+      ) : null}
+
       {/* Phones and tablets: the sections as a scrollable row of steps. */}
       <SectionPills label="Work sections" sections={navSections} active={active} onGo={go} />
 
@@ -599,16 +676,16 @@ function WorkComposer() {
               {canCreateWho ? (
                 <div className="flex flex-wrap gap-2">
                   {canWriteAgents.allowed ? (
-                    <Button type="button" size="sm" variant="outline" onClick={() => setGuidedOpen(true)}>
+                    <Button type="button" size="sm" variant="outline" onClick={() => void closeGuided(true)}>
                       <Sparkles /> Guided setup
                     </Button>
                   ) : null}
                   <Button asChild size="sm" variant="outline">
                     <Link
-                      href={`${whoType === "agent" ? "/agents/new" : "/agent-teams/new"}?returnTo=work`}
+                      href={whoType === "agent" ? "/agents/new?form=1&returnTo=work" : "/agent-teams/new?returnTo=work"}
                       onClick={saveWorkDraft}
                     >
-                      <Plus /> {whoType === "agent" ? "New agent" : "New team"}
+                      <Plus /> {whoType === "agent" ? "Set everything myself" : "New team"}
                     </Link>
                   </Button>
                 </div>
@@ -962,8 +1039,17 @@ function WorkComposer() {
         </div>
       </div>
 
-      <Dialog open={guidedOpen} onOpenChange={setGuidedOpen}>
-        <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto">
+      <Dialog open={guidedOpen} onOpenChange={(next) => void closeGuided(next)}>
+        <DialogContent
+          className="max-h-[92vh] max-w-3xl overflow-y-auto"
+          // Guided setup keeps its own text; note that something was typed, to ask before closing.
+          onInputCapture={(event) => {
+            const target = event.target as HTMLElement;
+            if (target instanceof HTMLTextAreaElement || (target instanceof HTMLInputElement && target.type === "text")) {
+              guidedTyped.current = true;
+            }
+          }}
+        >
           <DialogHeader>
             <DialogTitle>Create with guided setup</DialogTitle>
           </DialogHeader>
@@ -971,6 +1057,11 @@ function WorkComposer() {
             resources={["agent", "team"]}
             initialResource={whoType === "team" ? "team" : "agent"}
             onApply={applyGuidedDraft}
+            onCreated={(agentId) => {
+              setWhoType("agent");
+              setWho(agentId);
+              setGuidedOpen(false);
+            }}
             compact
           />
         </DialogContent>
