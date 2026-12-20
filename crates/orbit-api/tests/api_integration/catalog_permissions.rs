@@ -7992,6 +7992,98 @@ async fn workers_of_hidden_profiles_are_listed_without_their_details() {
     assert_eq!(redacted["isolation"], json!([]), "{redacted}");
 }
 
+/// A verdict is a decision on the team's work, so it needs use access to the team, not
+/// only sight of it: a viewer of the owning access team cannot record one, even with
+/// approvals:decide.
+#[tokio::test]
+async fn a_task_verdict_needs_use_access_to_the_team() {
+    let Some(app) = licensed_test_app().await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let owners = app
+        .store
+        .create_access_team(
+            app.org_id,
+            "Verdict owners",
+            &format!("verdict-{}", Uuid::now_v7()),
+            None,
+        )
+        .await
+        .unwrap()
+        .id;
+    app.store
+        .set_resource_visibility(app.org_id, "agent_teams", team, "team", Some(owners))
+        .await
+        .unwrap();
+    let item = app
+        .store
+        .try_enqueue_team_item(
+            app.org_id,
+            team,
+            "acme/app#9",
+            Some("acme/app"),
+            &json!({}),
+            1,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let watcher = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("verdict-watcher-{}@test.local", Uuid::now_v7()),
+            "Watcher",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Decider-{}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &[
+                "agents:read".into(),
+                "executions:read".into(),
+                "harnesses:read".into(),
+                "approvals:decide".into(),
+            ],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, watcher.id, &role)
+        .await
+        .unwrap();
+    app.store
+        .upsert_team_member(owners, watcher.id, "viewer")
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, watcher.id, "verdict-watcher").await;
+    let verdict = format!("/api/v1/agent-teams/{team}/queue/{}/verdict", item.id);
+    let (status, body) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/agent-teams/{team}"), &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "the watcher sees the team: {body}");
+    let (status, body) = send(
+        &app.router,
+        auth_post(&verdict, &token, json!({ "verdict": "accepted" })),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let recorded: Option<String> =
+        sqlx::query_scalar("SELECT verdict FROM task_verdicts WHERE queue_item_id = $1")
+            .bind(item.id)
+            .fetch_optional(app.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(recorded, None);
+}
+
 /// A user with a custom role that can create teams (settings:write) and read agents, but
 /// manages no agent.
 async fn team_author_without_manage(app: &TestApp) -> String {

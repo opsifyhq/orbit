@@ -69,3 +69,4 @@
 - The worker list follows worker token visibility: a worker of a profile the caller
   cannot see (or of no profile, for anyone but an Owner or Admin) is listed without its
   hostname, token, profile or credential findings.
+- Recording a task verdict needs use access to the agent team, not only sight of it.
