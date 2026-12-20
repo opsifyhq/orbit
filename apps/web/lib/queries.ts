@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
-import { apiErrorFromBody, handleUnauthorized, isNoAccessError, isSessionError, request } from "./http";
+import { isNoAccessError, isSessionError, request, unwrap } from "./http";
 import { listEnvMappings, workerProfileEnvMappings } from "./env-mappings";
 import { listOutputs } from "./outputs";
 import { queryKeys } from "./query-keys";
@@ -34,6 +34,7 @@ import type {
   AuditLogPage,
 } from "./types";
 import { AUDIT_PAGE_SIZE, auditNextCursor } from "./audit";
+import { fetchEventPages, type EventPages } from "./execution-event-pages";
 import {
   getAgentTeam,
   getTeamRun,
@@ -52,24 +53,7 @@ import {
   TERMINAL_RUN_STATUSES,
 } from "./team-run-pages";
 
-export function unwrap<T>(result: {
-  data?: T;
-  error?: unknown;
-  response: Response;
-}): T {
-  if (result.error) {
-    // Throw an ApiError so callers keep the HTTP status (401 vs 403 vs 5xx) and the message.
-    if (result.response.status === 401) handleUnauthorized();
-    throw apiErrorFromBody(result.response.status, result.error, result.response.statusText);
-  }
-  // DELETE and other no-content endpoints legitimately return no JSON body.
-  // Treat a successful 204 as a resolved void instead of an error.
-  if (result.response.status === 204) return undefined as T;
-  if (result.data === undefined) {
-    throw new Error(`HTTP ${result.response.status} ${result.response.statusText}`);
-  }
-  return result.data;
-}
+export { unwrap };
 
 export { queryKeys } from "./query-keys";
 
@@ -193,27 +177,29 @@ export function useAgents(
  */
 const ALL_AGENTS_MAX_PAGES = 10;
 
+export async function fetchAllAgents(status?: string): Promise<AgentPage> {
+  const items: AgentPage["items"] = [];
+  let cursor: string | undefined;
+  let total = 0;
+  for (let page = 0; page < ALL_AGENTS_MAX_PAGES; page += 1) {
+    const result = unwrap(
+      await api.GET("/api/v1/agents", { params: { query: { limit: 100, cursor, status } } }),
+    );
+    items.push(...result.items);
+    total = result.total;
+    cursor = result.nextCursor ?? undefined;
+    if (!cursor || result.items.length === 0 || items.length >= total) break;
+  }
+  return { items, total, nextCursor: cursor ?? null } as AgentPage;
+}
+
 export function useAllAgents(options: { status?: string; enabled?: boolean } = {}) {
   const { status, enabled = true } = options;
   return useQuery<AgentPage>({
     // Under the "agents" prefix, so every agent mutation refreshes it too.
     queryKey: queryKeys.agents(status ? { all: true, status } : { all: true }),
     enabled,
-    queryFn: async () => {
-      const items: AgentPage["items"] = [];
-      let cursor: string | undefined;
-      let total = 0;
-      for (let page = 0; page < ALL_AGENTS_MAX_PAGES; page += 1) {
-        const result = unwrap(
-          await api.GET("/api/v1/agents", { params: { query: { limit: 100, cursor, status } } }),
-        );
-        items.push(...result.items);
-        total = result.total;
-        cursor = result.nextCursor ?? undefined;
-        if (!cursor || result.items.length === 0 || items.length >= total) break;
-      }
-      return { items, total, nextCursor: cursor ?? null } as AgentPage;
-    },
+    queryFn: () => fetchAllAgents(status),
     placeholderData: (previous) => previous,
   });
 }
@@ -403,20 +389,20 @@ export function useExecution(id: string | undefined) {
   });
 }
 
-/** The API's shared page limit; asking for more returns 400. */
-const EXECUTION_EVENTS_LIMIT = 500;
-
+/** Every event of a run, read page by page; `complete` is false if reading stopped early. */
 export function useExecutionEvents(id: string | undefined, options?: { enabled?: boolean }) {
-  return useQuery<{ items: ExecutionEventRecord[] }>({
+  return useQuery<EventPages<ExecutionEventRecord>>({
     queryKey: queryKeys.executionEvents(id ?? ""),
-    queryFn: async () =>
-      unwrap(
-        await api.GET("/api/v1/executions/{execution_id}/events", {
-          params: {
-            path: { execution_id: id! },
-            query: { limit: EXECUTION_EVENTS_LIMIT },
-          },
-        }),
+    queryFn: () =>
+      fetchEventPages(async (afterSeq, limit) =>
+        unwrap(
+          await api.GET("/api/v1/executions/{execution_id}/events", {
+            params: {
+              path: { execution_id: id! },
+              query: { afterSeq, limit },
+            },
+          }),
+        ),
       ),
     enabled: Boolean(id) && (options?.enabled ?? true),
   });

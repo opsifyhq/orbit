@@ -182,7 +182,7 @@ const StepNode = memo(function StepNode({ id, data, selected }: NodeProps<Node<S
           {run ? (
             <span
               className={cn(
-                "flex h-4 shrink-0 items-center gap-1 text-[11px] font-medium",
+                "flex h-4 shrink-0 items-center gap-1 text-xs font-medium",
                 run.status === "running" && "text-primary",
                 run.status === "succeeded" && "text-success",
                 run.status === "failed" && "text-destructive",
@@ -211,12 +211,12 @@ const StepNode = memo(function StepNode({ id, data, selected }: NodeProps<Node<S
           <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden />
           <span className="min-w-0 flex-1 truncate">{data.agent ?? "Choose an agent"}</span>
           {run?.limitReached ? (
-            <span className="shrink-0 rounded-full bg-destructive/10 px-1.5 py-px text-[11px] font-medium text-destructive">
+            <span className="shrink-0 rounded-full bg-destructive/10 px-1.5 py-px text-xs font-medium text-destructive">
               limit reached
             </span>
           ) : data.loopLimit ? (
             <span
-              className="flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-px text-[11px] text-muted-foreground"
+              className="flex shrink-0 items-center gap-0.5 rounded-full border px-1.5 py-px text-xs text-muted-foreground"
               title={`On a loop: runs at most ${data.loopLimit} times in one run`}
             >
               <Repeat className="h-3 w-3" aria-hidden /> max {data.loopLimit}
@@ -229,7 +229,7 @@ const StepNode = memo(function StepNode({ id, data, selected }: NodeProps<Node<S
           {data.ports.map((port) => (
             <li
               key={port.id}
-              className="relative flex items-center justify-end pl-3 pr-3 text-[11px] leading-none"
+              className="relative flex items-center justify-end pl-3 pr-3 text-xs leading-none"
               style={{ height: PORT_ROW }}
             >
               <span
@@ -257,7 +257,7 @@ const StepNode = memo(function StepNode({ id, data, selected }: NodeProps<Node<S
           {data.extra.map((port) => (
             <li
               key={port.id}
-              className="relative flex items-center justify-end pl-3 pr-3 text-[11px] leading-none text-muted-foreground"
+              className="relative flex items-center justify-end pl-3 pr-3 text-xs leading-none text-muted-foreground"
               style={{ height: PORT_ROW }}
             >
               <span className="max-w-full truncate px-1.5 py-0.5">{port.label}</span>
@@ -329,7 +329,7 @@ const LineEdge = memo(function LineEdge({
         <EdgeLabelRenderer>
           <span
             style={{ transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`, color }}
-            className="nodrag nopan pointer-events-none absolute rounded-full border bg-card px-1.5 py-px text-[11px] font-semibold leading-4 shadow-sm"
+            className="nodrag nopan pointer-events-none absolute rounded-full border bg-card px-1.5 py-px text-xs font-semibold leading-4 shadow-sm"
             title={`Followed ${data.taken} times`}
           >
             <span className="tabular">{data.taken}×</span>

@@ -6,8 +6,9 @@ import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { request } from "@/lib/http";
+import type { components } from "@orbit/api-client";
 
-type Proposal = { id: string; resourceType: string; resourceId: string; status: string; rationale: string; estimatedToolCallsSaved: number; estimatedTokensSaved: number };
+type Proposal = components["schemas"]["SelfLearningProposal"];
 
 /** Optimization proposals generated from this execution (#820). */
 export function ExecutionProposals({ executionId }: { executionId: string }) {

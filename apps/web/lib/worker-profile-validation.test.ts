@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  agentScopeIssue,
   authSecretIssue,
   convertAmount,
   driverIssue,
@@ -162,6 +163,15 @@ test("a custom rule may not name a built-in tool", () => {
     ]),
     ["bash has its own row above.", undefined],
   );
+});
+
+test("selected agents need at least one agent", () => {
+  assert.match(agentScopeIssue("selected", []) ?? "", /at least one agent/);
+  assert.equal(agentScopeIssue("selected", ["a1"]), null);
+  // "All agents" ignores a leftover selection.
+  assert.equal(agentScopeIssue("all", []), null);
+  // The API refuses an empty selection at `agentIds`; the error lands on the agent list.
+  assert.equal(fieldForServerIssue({ path: "agentIds", message: "select at least one agent" }), "agents");
 });
 
 test("server issues map to form fields", () => {

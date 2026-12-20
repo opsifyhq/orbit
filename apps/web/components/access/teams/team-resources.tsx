@@ -44,7 +44,7 @@ import {
 } from "@/lib/access-teams";
 import { request } from "@/lib/http";
 import { humanizeIdentifier } from "@/lib/presentation";
-import { useAllAgents } from "@/lib/queries";
+import { fetchAllAgents, useAllAgents } from "@/lib/queries";
 import { queryKeys, sharingInvalidationKeys } from "@/lib/query-keys";
 import { listAgentTeams } from "@/lib/teams";
 import { cn, formatDateTime, relativeTime } from "@/lib/utils";
@@ -473,17 +473,7 @@ async function listShareable(path: string): Promise<Shareable[]> {
   if (path !== "agents") {
     return request<{ items: Shareable[] }>(`/api/v1/${path}?limit=500`).then((page) => page.items);
   }
-  const items: Shareable[] = [];
-  let cursor: string | undefined;
-  for (let page = 0; page < 10; page += 1) {
-    const result = await request<{ items: Shareable[]; nextCursor?: string | null }>(
-      `/api/v1/agents?limit=100${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
-    );
-    items.push(...result.items);
-    cursor = result.nextCursor ?? undefined;
-    if (!cursor || !result.items.length) break;
-  }
-  return items;
+  return (await fetchAllAgents()).items;
 }
 
 type BulkResult = { updated: string[]; failed: Array<{ id: string; message: string }> };

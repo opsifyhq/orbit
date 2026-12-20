@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  canSendToEveryAgent,
+  credentialPairMissing,
   deliveryFailed,
   deliveryReason,
   deliveryStatus,
@@ -69,4 +71,25 @@ test("outputInput carries every field and leaves the webhook URL out", () => {
   assert.equal(input.teamId, "t1");
   assert.equal(input.template, "Ping");
   assert.equal("webhookUrl" in input, false);
+});
+
+test("a two-part credential is complete or left alone", () => {
+  // Nothing stored: both parts are needed.
+  assert.equal(credentialPairMissing("", "", false), true);
+  assert.equal(credentialPairMissing("user", "", false), true);
+  assert.equal(credentialPairMissing("user", "secret", false), false);
+  // Stored: empty keeps it, any typed part replaces it and needs the other.
+  assert.equal(credentialPairMissing("", "", true), false);
+  assert.equal(credentialPairMissing("user", "", true), true);
+  assert.equal(credentialPairMissing("", "secret", true), true);
+  assert.equal(credentialPairMissing("", "", true, "session-token"), true);
+  assert.equal(credentialPairMissing("key", "secret", true, "session-token"), false);
+});
+
+test("only an owner or admin may send for every agent", () => {
+  assert.equal(canSendToEveryAgent("owner"), true);
+  assert.equal(canSendToEveryAgent("admin"), true);
+  assert.equal(canSendToEveryAgent("operator"), false);
+  assert.equal(canSendToEveryAgent("custom-release-manager"), false);
+  assert.equal(canSendToEveryAgent(undefined), false);
 });

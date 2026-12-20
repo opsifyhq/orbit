@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -9,22 +8,29 @@ import { toast } from "sonner";
 import { type CommitAccess } from "@/components/resource-access-fields";
 import { resourceSaveOutcome } from "@/lib/resource-save";
 import { ConnectionForm } from "@/components/connections/connection-form";
-import { Button } from "@/components/ui/button";
-import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
+import { LoadFailure } from "@/components/load-failure";
 import { updateConnection, useConnection, type ConnectionInput } from "@/lib/connections";
 import { queryKeys, useConnectors } from "@/lib/queries";
+import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
 
 export default function EditConnectionPage() {
   const params = useParams<{ id: string }>();
-  const connectionId = params.id;
+  // Keyed by id: moving from one edit page to another (the command palette does this
+  // without a full navigation) must start a fresh editor, never carry the previous
+  // object's form state or starting version into a save on this one.
+  return <EditConnectionEditor key={params.id} connectionId={params.id} />;
+}
+
+function EditConnectionEditor({ connectionId }: { connectionId: string }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const connection = useConnection(connectionId);
   const connectors = useConnectors();
   const [submitting, setSubmitting] = useState(false);
+  const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
 
   if (connection.isLoading || connectors.isLoading) {
     return (
@@ -36,20 +42,21 @@ export default function EditConnectionPage() {
   }
   if (!connection.data) {
     return (
-      <EmptyState
-        title="Connection not found"
-        description={connection.error ? errorMessage(connection.error) : "It may have been removed, or you cannot see it."}
-        action={
-          <Button asChild>
-            <Link href="/connections">Back to connections</Link>
-          </Button>
-        }
+      <LoadFailure
+        noun="connection"
+        error={connection.error}
+        // The list loaded without it: deleted, or not visible to this caller.
+        status={connection.isSuccess ? 404 : undefined}
+        back={{ href: "/connections", label: "Back to connections" }}
+        onRetry={() => void connection.refetch()}
+        retrying={connection.isFetching}
       />
     );
   }
 
   async function handleSubmit(input: ConnectionInput, commitAccess: CommitAccess) {
     setSubmitting(true);
+    setServerIssues([]);
     try {
       await updateConnection(connectionId, input);
       const accessSaved = await commitAccess();
@@ -63,7 +70,9 @@ export default function EditConnectionPage() {
       toast[outcome.tone](outcome.message);
       if (outcome.href) router.push(outcome.href);
     } catch (error) {
-      toast.error(errorMessage(error));
+      const details = validationDetails(error);
+      setServerIssues(details);
+      toast.error(details.length > 1 ? "Fix the highlighted sections" : errorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -83,6 +92,7 @@ export default function EditConnectionPage() {
         submitting={submitting}
         onSubmit={handleSubmit}
         cancelHref={`/connections/${connectionId}`}
+        serverIssues={serverIssues}
       />
     </div>
   );

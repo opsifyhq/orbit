@@ -13,6 +13,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { createConnection, type ConnectionInput } from "@/lib/connections";
 import { queryKeys, useConnectors } from "@/lib/queries";
+import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
 
 function NewConnection() {
@@ -21,9 +22,11 @@ function NewConnection() {
   const queryClient = useQueryClient();
   const connectors = useConnectors();
   const [submitting, setSubmitting] = useState(false);
+  const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
 
   async function handleSubmit(input: ConnectionInput, commitAccess: CommitAccess) {
     setSubmitting(true);
+    setServerIssues([]);
     try {
       const created = await createConnection(input);
       const accessSaved = await commitAccess(created.id);
@@ -40,7 +43,9 @@ function NewConnection() {
       toast[outcome.tone](outcome.message);
       if (outcome.href) router.push(outcome.href);
     } catch (error) {
-      toast.error(errorMessage(error));
+      const details = validationDetails(error);
+      setServerIssues(details);
+      toast.error(details.length > 1 ? "Fix the highlighted sections" : errorMessage(error));
     } finally {
       setSubmitting(false);
     }
@@ -67,6 +72,7 @@ function NewConnection() {
           submitting={submitting}
           onSubmit={handleSubmit}
           cancelHref="/connections"
+          serverIssues={serverIssues}
         />
       )}
     </div>

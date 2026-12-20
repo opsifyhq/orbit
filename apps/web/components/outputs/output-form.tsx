@@ -20,9 +20,17 @@ import {
 } from "@/components/ui/section-nav";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { OUTPUT_EVENTS, OUTPUT_KINDS, eventsLabel, kindLabel, type OutputKind } from "@/lib/output-meta";
+import {
+  OUTPUT_EVENTS,
+  OUTPUT_KINDS,
+  canSendToEveryAgent,
+  credentialPairMissing,
+  eventsLabel,
+  kindLabel,
+  type OutputKind,
+} from "@/lib/output-meta";
 import type { OutputInput, OutputView } from "@/lib/outputs";
-import { useAgentTeams, useAllAgents } from "@/lib/queries";
+import { useAgentTeams, useAllAgents, useMe } from "@/lib/queries";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { titleCase } from "@/lib/utils";
 
@@ -116,7 +124,9 @@ function draftFrom(output?: OutputView, initial?: { agentId?: string; teamId?: s
     smtpSubject: String(output?.config?.subject ?? ""),
     smtpUsername: "",
     smtpPassword: "",
-    scope: teamId ? "team" : agentIds.length ? "agent" : "all",
+    // A new output starts on specific agents: every agent is for owners and admins only,
+    // and the broader choice should be a deliberate one.
+    scope: teamId ? "team" : agentIds.length || !output ? "agent" : "all",
     agentIds,
     teamId,
     events: output?.events ?? [...OUTPUT_EVENTS],
@@ -171,6 +181,8 @@ export function OutputForm({
   const editing = Boolean(output);
   const agents = useAllAgents();
   const teams = useAgentTeams();
+  const me = useMe();
+  const everyAgentAllowed = canSendToEveryAgent(me.data?.user.role);
   const [draft, setDraft] = useState<Draft>(() => draftFrom(output, initial));
   useUnsavedChanges(draft);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }));
@@ -214,8 +226,13 @@ export function OutputForm({
     }
     if (!draft.smtpFrom.trim()) issues.push({ section: "destination", message: "Enter the from address." });
     if (!draft.smtpTo.trim()) issues.push({ section: "destination", message: "Enter at least one recipient." });
-    if (!storedCredential && (!draft.smtpUsername.trim() || !draft.smtpPassword)) {
-      issues.push({ section: "destination", message: "Enter the SMTP username and password." });
+    if (credentialPairMissing(draft.smtpUsername, draft.smtpPassword, storedCredential)) {
+      issues.push({
+        section: "destination",
+        message: storedCredential
+          ? "Enter both the SMTP username and password to replace the stored ones, or clear both to keep them."
+          : "Enter the SMTP username and password.",
+      });
     }
   } else if (isS3) {
     if (!draft.s3Bucket.trim()) issues.push({ section: "destination", message: "Enter the bucket name." });
@@ -228,8 +245,13 @@ export function OutputForm({
     if (draft.s3KeyPrefix && !draft.s3KeyPrefix.endsWith("/")) {
       issues.push({ section: "destination", message: "The key prefix must end with /." });
     }
-    if (!storedCredential && (!draft.s3AccessKeyId.trim() || !draft.s3SecretAccessKey.trim())) {
-      issues.push({ section: "destination", message: "Enter the access key id and secret access key." });
+    if (credentialPairMissing(draft.s3AccessKeyId, draft.s3SecretAccessKey, storedCredential, draft.s3SessionToken)) {
+      issues.push({
+        section: "destination",
+        message: storedCredential
+          ? "Enter both the access key id and secret access key to replace the stored ones, or clear every key field to keep them."
+          : "Enter the access key id and secret access key.",
+      });
     }
   } else {
     if (!url && !storedCredential) issues.push({ section: "destination", message: "Enter the webhook URL." });
@@ -241,6 +263,9 @@ export function OutputForm({
     issues.push({ section: "trigger", message: "Choose at least one agent." });
   }
   if (draft.scope === "team" && !draft.teamId) issues.push({ section: "trigger", message: "Choose the agent team." });
+  if (draft.scope === "all" && me.data && !everyAgentAllowed) {
+    issues.push({ section: "trigger", message: "Only an owner or admin can send for every agent. Choose specific agents or a team." });
+  }
   if (!draft.events.length) issues.push({ section: "trigger", message: "Choose at least one event." });
   for (const issue of serverIssues) issues.push({ section: sectionOfPath(issue.path), message: issue.message });
   const [showIssues, setShowIssues] = useState(false);
@@ -375,7 +400,10 @@ export function OutputForm({
         (isTelegram
           ? !chatId || (!botToken && !storedCredential)
           : isSmtp
-            ? !draft.smtpHost.trim() || !draft.smtpFrom.trim() || !draft.smtpTo.trim() || (!storedCredential && (!draft.smtpUsername.trim() || !draft.smtpPassword))
+            ? !draft.smtpHost.trim() ||
+              !draft.smtpFrom.trim() ||
+              !draft.smtpTo.trim() ||
+              credentialPairMissing(draft.smtpUsername, draft.smtpPassword, storedCredential)
             : !url && !storedCredential),
     },
     trigger: {
@@ -758,9 +786,14 @@ export function OutputForm({
                   <ChoiceCard
                     selected={draft.scope === "all"}
                     onSelect={() => set("scope", "all")}
+                    disabled={!everyAgentAllowed}
                     icon={<Globe />}
                     title="Every agent"
-                    description="One message per run of any agent."
+                    description={
+                      everyAgentAllowed
+                        ? "One message per run of any agent."
+                        : "Only an owner or admin can send for every agent."
+                    }
                   />
                   <ChoiceCard
                     selected={draft.scope === "agent"}

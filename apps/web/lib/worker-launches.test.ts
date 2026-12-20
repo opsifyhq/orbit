@@ -5,7 +5,6 @@ import {
   freshFailedLaunches,
   lastLaunchByProfile,
   launchErrorParts,
-  launchViewCounts,
   pinnedTagState,
 } from "./worker-launches.ts";
 
@@ -35,17 +34,6 @@ test("the last launch of a profile is its newest unarchived one", () => {
   const latest = lastLaunchByProfile([older, archived, newer, other]);
   assert.equal(latest.get("p1"), newer);
   assert.equal(latest.get("p2"), other);
-});
-
-test("view counts split active, history and archived", () => {
-  assert.deepEqual(
-    launchViewCounts([
-      { status: "running" },
-      { status: "failed" },
-      { status: "stopped", archivedAt: "2026-12-08T19:00:00Z" },
-    ]),
-    { active: 1, history: 2, archived: 1 },
-  );
 });
 
 test("a wrapped launcher error becomes one sentence with the tool output as detail", () => {

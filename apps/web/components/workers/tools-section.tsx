@@ -31,6 +31,7 @@ import {
 
 import { FormGroup } from "./shared";
 import type { WorkerFormApi } from "./worker-form";
+import { hasPermission } from "@/lib/access";
 
 /** Tools the OpenCode and Pi images always have; listed so nobody adds them twice. */
 const CORE_TOOLS = joinTools(CORE_IMAGE_TOOLS);
@@ -153,8 +154,8 @@ export function ToolPaletteFields({ form }: { form: WorkerFormApi }) {
 function ApprovalRules({ catalog, selected }: { catalog: CatalogTool[]; selected: string[] }) {
   const queryClient = useQueryClient();
   const me = useMe();
-  const canRead = me.data?.permissions?.includes("settings:read") ?? false;
-  const canWrite = me.data?.permissions?.includes("settings:write") ?? false;
+  const canRead = hasPermission(me.data?.permissions, "settings:read");
+  const canWrite = hasPermission(me.data?.permissions, "settings:write");
   const policies = useToolPolicies(canRead);
   const [adding, setAdding] = useState(false);
   const suggested = selectedInfrastructure(catalog, selected).filter((tool) => tool.suggestedApprovalRegex);

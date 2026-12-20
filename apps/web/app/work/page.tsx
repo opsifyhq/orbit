@@ -361,7 +361,14 @@ export default function WorkPage() {
         router.push(`/executions/${result.id}`);
       } else {
         const { startTeamRun } = await import("@/lib/teams");
-        const result = await startTeamRun(who, task.trim(), repository.trim() || undefined, false, harness || undefined);
+        const result = await startTeamRun(
+          who,
+          task.trim(),
+          repository.trim() || undefined,
+          false,
+          harness || undefined,
+          runKey.current,
+        );
         toast.success("Team run started");
         router.push(`/agent-teams/runs/${result.run.id}`);
       }
@@ -679,13 +686,27 @@ export default function WorkPage() {
               <ChoiceCard
                 selected={when === "schedule"}
                 onSelect={() => setWhen("schedule")}
-                // A schedule belongs to one agent, so it is not offered for a team.
+                // This step saves a schedule as an agent trigger. A team's schedules are its own
+                // triggers, edited in Team Studio, so the note below links there instead.
                 disabled={whoType === "team"}
                 title="On a schedule"
-                description={whoType === "team" ? "Schedules are set per agent, not per team" : "Repeats, for example every weekday morning"}
+                description={whoType === "team" ? "Team schedules are set in Team Studio" : "Repeats, for example every weekday morning"}
                 icon={<CalendarClock />}
               />
             </div>
+            {whoType === "team" ? (
+              <p className="text-[13px] text-muted-foreground">
+                To run a team on a schedule, add one under Triggers in{" "}
+                {who ? (
+                  <Link href={`/agent-teams/${who}/edit#triggers`} onClick={saveWorkDraft} className="font-medium text-primary underline-offset-4 hover:underline">
+                    the team&apos;s Team Studio
+                  </Link>
+                ) : (
+                  "the team's Team Studio"
+                )}
+                .
+              </p>
+            ) : null}
             <p className="text-[13px] text-muted-foreground">
               Starting work from an event or a connector message is coming later.
             </p>

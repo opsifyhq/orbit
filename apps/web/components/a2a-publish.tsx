@@ -9,7 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { copyText } from "@/lib/browser";
-import { setAgentA2a, setTeamA2a } from "@/lib/a2a";
+import { agentCardPath, setAgentA2a, setTeamA2a } from "@/lib/a2a";
 import { queryKeys } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 
@@ -41,8 +41,11 @@ export function A2aPublish({
     onError: (error) => toast.error(`A2A publishing failed: ${errorMessage(error)}`),
   });
 
+  // Only publishing returns the full URL; after a reload show the path the card is served at.
+  const shown = cardUrl || agentCardPath(kind, id);
+
   async function copyCard() {
-    if (await copyText(cardUrl)) toast.success("Agent Card URL copied");
+    if (await copyText(shown)) toast.success(cardUrl ? "Agent Card URL copied" : "Agent Card path copied");
     else toast.error("Copying is not available in this browser");
   }
 
@@ -58,14 +61,21 @@ export function A2aPublish({
           </p>
           <Badge variant={enabled ? "success" : "secondary"}>{enabled ? "Published" : "Not published"}</Badge>
         </div>
-        {enabled && cardUrl ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <code className="min-w-0 flex-1 break-all rounded-md border bg-subtle px-2 py-1.5 text-xs">
-              {cardUrl}
-            </code>
-            <Button type="button" size="sm" variant="outline" onClick={() => void copyCard()}>
-              <Copy /> Copy
-            </Button>
+        {enabled ? (
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <code className="min-w-0 flex-1 break-all rounded-md border bg-subtle px-2 py-1.5 text-xs">
+                {shown}
+              </code>
+              <Button type="button" size="sm" variant="outline" onClick={() => void copyCard()}>
+                <Copy /> Copy
+              </Button>
+            </div>
+            {cardUrl ? null : (
+              <p className="text-[13px] text-muted-foreground">
+                The Agent Card&apos;s path on ORBIT&apos;s public API address.
+              </p>
+            )}
           </div>
         ) : null}
         <Button

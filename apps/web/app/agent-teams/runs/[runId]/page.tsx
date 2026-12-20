@@ -35,6 +35,7 @@ import { ranButNotDelivered, resultCodeHost } from "@/lib/delivery-result";
 import { canStopTeamRun } from "@/lib/run-controls";
 import { cancelTeamRun, chooseStepOutcome, rerunTeamRun, retryTeamStep } from "@/lib/teams";
 import { cn, formatDateTime, formatDuration, relativeTime } from "@/lib/utils";
+import { hasPermission } from "@/lib/access";
 
 const DONE_STEP = new Set(["succeeded", "completed"]);
 
@@ -179,7 +180,7 @@ export default function TeamRunPage() {
             <Button variant="destructive" loading={stop.isPending} onClick={() => void confirmStop()}>
               <Square /> Stop run
             </Button>
-          ) : me.data?.permissions?.includes("executions:create") &&
+          ) : hasPermission(me.data?.permissions, "executions:create") &&
             ["succeeded", "failed", "cancelled"].includes(detail.status) ? (
             <Button loading={rerun.isPending} onClick={() => rerun.mutate()}>
               <RotateCw /> Run again
@@ -239,7 +240,7 @@ export default function TeamRunPage() {
         finished={["succeeded", "failed", "cancelled"].includes(detail.status)}
         delivery={detail.delivery?.result}
         finishedAt={detail.finishedAt}
-        canRetry={Boolean(me.data?.permissions?.includes("executions:create"))}
+        canRetry={hasPermission(me.data?.permissions, "executions:create")}
       />
 
       {workflow ? (

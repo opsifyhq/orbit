@@ -8,13 +8,14 @@ import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { useMe } from "@/lib/queries";
 import { signOut } from "@/lib/session";
+import { hasPermission } from "@/lib/access";
 
 /** Your own account: who you are, what your role allows, your API tokens, and sign out. */
 export default function AccountPage() {
   const me = useMe();
   const permissions = me.data?.permissions ?? [];
-  const canSeeTokens = permissions.includes("settings:read");
-  const canManageTokens = permissions.includes("settings:write");
+  const canSeeTokens = hasPermission(permissions, "settings:read");
+  const canManageTokens = hasPermission(permissions, "settings:write");
 
   return (
     <div className="max-w-3xl space-y-8">

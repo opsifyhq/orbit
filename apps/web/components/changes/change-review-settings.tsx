@@ -14,6 +14,7 @@ import { api } from "@/lib/api";
 import { changeKeys, useChangeReview } from "@/lib/changes";
 import { unwrap, useMe } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
+import { hasPermission } from "@/lib/access";
 
 const MODE_HINT: Record<string, string> = {
   off: "Changes save directly. Anyone who can edit agents or skills may still propose a change for review.",
@@ -29,7 +30,7 @@ const MODE_HINT: Record<string, string> = {
 export function ChangeReviewSettings() {
   const queryClient = useQueryClient();
   const me = useMe();
-  const canManage = me.data?.permissions.includes("settings:write") ?? false;
+  const canManage = hasPermission(me.data?.permissions, "settings:write");
   const review = useChangeReview();
   const save = useMutation({
     mutationFn: async (next: { mode: string; requireDifferentReviewer: boolean }) =>

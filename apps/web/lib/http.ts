@@ -152,3 +152,27 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(response.status, "The API returned a response that is not valid JSON.");
   }
 }
+
+/**
+ * The result of a generated-client call (`api.GET(...)`), or an `ApiError` carrying the
+ * HTTP status and the server's message.
+ */
+export function unwrap<T>(result: {
+  data?: T;
+  error?: unknown;
+  response: Response;
+}): T {
+  // Branch on the status, not on `error`: an empty error body leaves `error` undefined or "".
+  if (!result.response.ok) {
+    // Throw an ApiError so callers keep the HTTP status (401 vs 403 vs 5xx) and the message.
+    if (result.response.status === 401) handleUnauthorized();
+    throw apiErrorFromBody(result.response.status, result.error, result.response.statusText);
+  }
+  // DELETE and other no-content endpoints legitimately return no JSON body.
+  // Treat a successful 204 as a resolved void instead of an error.
+  if (result.response.status === 204) return undefined as T;
+  if (result.data === undefined) {
+    throw new Error(`HTTP ${result.response.status} ${result.response.statusText}`);
+  }
+  return result.data;
+}

@@ -21,13 +21,7 @@ type Paths<T, P extends string = ""> = T extends readonly (infer U)[]
 type ApiPaths = Paths<components["schemas"]["AgentSpec"]>;
 type ZodPaths = Paths<z.output<typeof agentSpecSchema>>;
 
-/**
- * Known OpenAPI inaccuracy: `ConnectorBinding` serializes through a repr that renames the
- * field to `connectionId`, but utoipa documents it as `connection_id`.
- */
-type KnownApiSchemaQuirks = "connectors.connection_id";
-
-type MissingFromZod = Exclude<ApiPaths, ZodPaths | KnownApiSchemaQuirks>;
+type MissingFromZod = Exclude<ApiPaths, ZodPaths>;
 
 /**
  * If this errors, the error text names the missing path(s) (e.g. `"harnessConfig"`):

@@ -21,6 +21,7 @@ import { toolSummary } from "@/lib/worker-tools";
 import { errorMessage } from "@orbit/api-client";
 
 import { targetLabel } from "./shared";
+import { hasPermission } from "@/lib/access";
 
 /** Workers that have reported a heartbeat. */
 export function LiveWorkersSection({
@@ -36,7 +37,7 @@ export function LiveWorkersSection({
   const me = useMe();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
-  const canRevoke = me.data?.permissions?.includes("settings:write") ?? false;
+  const canRevoke = hasPermission(me.data?.permissions, "settings:write");
   const platformVersion = meta.data?.version;
   const revoke = useMutation({
     mutationFn: async (tokenId: string) =>

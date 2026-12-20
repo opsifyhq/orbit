@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { DEFAULT_TEAM_SLUG, idpGroupsForTeam } from "@/lib/access";
+import { DEFAULT_TEAM_SLUG, idpGroupsForTeam, hasPermission } from "@/lib/access";
 import { request } from "@/lib/http";
 import { useLicense, useMe } from "@/lib/queries";
 
@@ -22,7 +22,7 @@ export function useTeamAccess() {
     teamsLicensed: !known || features.includes("teams"),
     /** Changing which team owns a resource, and its visibility. */
     ownershipLicensed: !known || (features.includes("teams") && features.includes("resource_permissions")),
-    canWriteSettings: permissions.includes("settings:write"),
+    canWriteSettings: hasPermission(permissions, "settings:write"),
     userId: me.data?.user.id,
   };
 }

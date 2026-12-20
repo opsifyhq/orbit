@@ -35,7 +35,8 @@ export async function streamExecutionEvents(
   },
 ): Promise<void> {
   const params = new URLSearchParams();
-  if (options.afterSeq !== undefined) params.set("after_seq", String(options.afterSeq));
+  // The API's query names are camelCase (`EventListQuery`); an unknown name is ignored.
+  if (options.afterSeq !== undefined) params.set("afterSeq", String(options.afterSeq));
   const query = params.toString();
   const url = `${eventStreamUrl(executionId)}${query ? `?${query}` : ""}`;
 

@@ -20,7 +20,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
@@ -30,6 +29,7 @@ import { useConnections } from "@/lib/queries";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
+import { LoadFailure } from "@/components/load-failure";
 
 export default function EnvironmentPage() {
   const params = useParams<{ id: string }>();
@@ -67,14 +67,14 @@ export default function EnvironmentPage() {
   }
   if (!mapping.data) {
     return (
-      <EmptyState
-        title="Environment not found"
-        description={mapping.error ? errorMessage(mapping.error) : "It may have been deleted, or you cannot see it."}
-        action={
-          <Button asChild>
-            <Link href="/environments">Back to environments</Link>
-          </Button>
-        }
+      <LoadFailure
+        noun="environment"
+        error={mapping.error}
+        // The list loaded without it: deleted, or not visible to this caller.
+        status={mapping.isSuccess ? 404 : undefined}
+        back={{ href: "/environments", label: "Back to environments" }}
+        onRetry={() => void mapping.refetch()}
+        retrying={mapping.isFetching}
       />
     );
   }

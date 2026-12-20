@@ -20,7 +20,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
@@ -35,6 +34,7 @@ import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 import { deleteFailureMessage } from "@/lib/delete-impact";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
+import { LoadFailure } from "@/components/load-failure";
 
 function configValue(value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
@@ -88,14 +88,14 @@ export default function ConnectionPage() {
   }
   if (!connection.data) {
     return (
-      <EmptyState
-        title="Connection not found"
-        description={connection.error ? errorMessage(connection.error) : "It may have been removed, or you cannot see it."}
-        action={
-          <Button asChild>
-            <Link href="/connections">Back to connections</Link>
-          </Button>
-        }
+      <LoadFailure
+        noun="connection"
+        error={connection.error}
+        // The list loaded without it: deleted, or not visible to this caller.
+        status={connection.isSuccess ? 404 : undefined}
+        back={{ href: "/connections", label: "Back to connections" }}
+        onRetry={() => void connection.refetch()}
+        retrying={connection.isFetching}
       />
     );
   }

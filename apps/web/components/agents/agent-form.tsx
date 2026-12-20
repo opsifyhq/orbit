@@ -32,7 +32,16 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { useConnections, useConnectors, useDefaultHarness, useProviders, useSkills, useMeta } from "@/lib/queries";
+import {
+  useConnections,
+  useConnectors,
+  useDefaultHarness,
+  useHarnesses,
+  useProviders,
+  useSkills,
+  useMeta,
+} from "@/lib/queries";
+import { platformModelIssues, takesPlatformModels } from "@/lib/model-management";
 import { HARNESS_NAMES } from "@/lib/harness-names";
 import type { AgentDefinition } from "@orbit/contracts";
 import {
@@ -40,8 +49,17 @@ import {
   agentDefinitionSchema,
   hasUnsupportedNetwork,
   emptyAgentDefinition,
+  MAX_AGENT_CONSTRAINTS,
+  MAX_AGENT_TRIGGERS,
 } from "@orbit/contracts";
-import { cn, plural, timeoutMinutes, titleCase } from "@/lib/utils";
+import {
+  cn,
+  plural,
+  settleTimeoutMinutes,
+  timeoutMinutes,
+  timeoutSecondsFromMinutes,
+  titleCase,
+} from "@/lib/utils";
 import { isOrbitManagedProvider } from "@/lib/provider-meta";
 import { connectorIssues, formatValidationPath } from "@/lib/connector-validation";
 import { brandName, cronDescription, effectLabel } from "@/lib/presentation";
@@ -151,7 +169,62 @@ function fieldIssues(definition: AgentDefinition): Array<{ path: string; message
         path: formatValidationPath(issue.path),
         message: issue.message,
       }));
-  return [...shapeIssues, ...connectorIssues(definition.spec.connectors)];
+  return [
+    ...shapeIssues,
+    ...connectorIssues(definition.spec.connectors),
+    ...platformModelIssues(definition.spec.model),
+  ];
+}
+
+/**
+ * Run timeout in minutes. Like "Run at most" in the workflow editor, the box can be emptied
+ * and retyped: while it has focus it shows what was typed and saves each time the API
+ * accepts; on blur an empty box means the default and a number out of range is clamped.
+ */
+function TimeoutField({
+  seconds,
+  error,
+  onChange,
+}: {
+  seconds: number;
+  error?: string;
+  onChange: (seconds: number) => void;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const typedError =
+    draft !== null && draft.trim() && timeoutSecondsFromMinutes(draft) === null
+      ? "Enter minutes from 0.02 (one second) to 1440 (24 hours)."
+      : undefined;
+  return (
+    <Field
+      label="Timeout (minutes)"
+      htmlFor="agent-timeout"
+      hint="Minutes before a run is stopped. Defaults to 5."
+      error={typedError ?? error}
+    >
+      <Input
+        id="agent-timeout"
+        type="number"
+        min={0.02}
+        max={1440}
+        step="any"
+        placeholder="5"
+        value={draft ?? String(timeoutMinutes(seconds))}
+        onChange={(event) => {
+          const text = event.target.value;
+          setDraft(text);
+          const next = timeoutSecondsFromMinutes(text);
+          if (next !== null && next !== seconds) onChange(next);
+        }}
+        onBlur={() => {
+          if (draft === null) return;
+          const next = settleTimeoutMinutes(draft, seconds);
+          if (next !== seconds) onChange(next);
+          setDraft(null);
+        }}
+      />
+    </Field>
+  );
 }
 
 function FormSection({
@@ -264,6 +337,16 @@ export function AgentForm({
   }, [selectedProviderRecord]);
 
   const harness = definition.spec.harness;
+  // Runs use the agent's legacy harness, else the installation default unless a run picks
+  // another. A harness that cannot take an ORBIT provider (its descriptor says so) gets its
+  // runs refused while ORBIT manages the model.
+  const harnesses = useHarnesses();
+  const { defaultHarness } = useDefaultHarness();
+  const runHarness = harness?.type ?? defaultHarness;
+  const platformRefused = !takesPlatformModels(runHarness, harnesses.data);
+  // Only the agent's own stored harness rules the option out: the installation default can
+  // still be replaced by another harness when a run starts.
+  const platformUnavailable = platformRefused && Boolean(harness);
 
   function updateSpec(patch: Partial<AgentDefinition["spec"]>) {
     setDefinition((current) => ({
@@ -426,6 +509,7 @@ export function AgentForm({
     return all;
   }, [issues, connectorProblems]);
   const issueFor = (path: string) => visibleIssues.find((issue) => issue.path === path)?.message;
+  const triggersFull = definition.spec.triggers.length >= MAX_AGENT_TRIGGERS;
   const autonomy = AUTONOMY_LEVELS.find((level) => level.level === spec.autonomy.level);
   const modelSummary =
     [spec.model.provider, spec.model.model].filter(Boolean).join(" / ") || "Harness default";
@@ -695,7 +779,8 @@ export function AgentForm({
             <Field
               label="Constraints"
               optional
-              hint="Short rules the agent must always follow, one per field."
+              hint={`Short rules the agent must always follow, one per field. At most ${MAX_AGENT_CONSTRAINTS}.`}
+              error={issueFor("spec.instructions.constraints")}
             >
               <div className="space-y-2">
                 {spec.instructions.constraints.map((constraint, index) => (
@@ -737,6 +822,7 @@ export function AgentForm({
                   type="button"
                   variant="outline"
                   size="sm"
+                  disabled={spec.instructions.constraints.length >= MAX_AGENT_CONSTRAINTS}
                   onClick={() =>
                     updateSpec({
                       instructions: {
@@ -763,7 +849,9 @@ export function AgentForm({
               htmlFor="agent-management"
               hint={
                 spec.model.management === "harness"
-                  ? "The harness owns the provider list and credentials."
+                  ? platformUnavailable
+                    ? `The harness owns the provider list and credentials. ${brandName(runHarness)} signs in with its own account, so it cannot use an ORBIT provider.`
+                    : "The harness owns the provider list and credentials."
                   : "ORBIT resolves the provider endpoint and injects the credential at run time."
               }
             >
@@ -780,7 +868,10 @@ export function AgentForm({
                 }
               >
                 <option value="harness">The harness</option>
-                <option value="platform">ORBIT provider</option>
+                {/* Stays selectable away from: an agent saved with it can switch to the harness. */}
+                <option value="platform" disabled={platformUnavailable}>
+                  {platformUnavailable ? `ORBIT provider (not on ${brandName(runHarness)})` : "ORBIT provider"}
+                </option>
               </Select>
             </Field>
 
@@ -855,7 +946,7 @@ export function AgentForm({
                         );
                       })}
                     </optgroup>
-                    <optgroup label="API key stored in ORBIT">
+                    <optgroup label="API key stored in ORBIT" disabled={platformUnavailable}>
                       {platformProviders.map((provider) => (
                         <option key={provider.id} value={provider.name}>
                           {provider.name}
@@ -876,7 +967,18 @@ export function AgentForm({
                   />
                 )}
               </Field>
-              <Field label="Model" htmlFor="agent-model" optional hint="Leave empty to use the provider's default.">
+              {/* An ORBIT provider has no default to fall back on: the API requires a model. */}
+              <Field
+                label="Model"
+                htmlFor="agent-model"
+                optional={spec.model.management !== "platform"}
+                error={issueFor("spec.model.model")}
+                hint={
+                  spec.model.management === "platform"
+                    ? "The model ID this agent uses at the provider."
+                    : "Leave empty to use the provider's default."
+                }
+              >
                 {modelOptions.length ? (
                   <Select
                     id="agent-model"
@@ -887,7 +989,13 @@ export function AgentForm({
                       })
                     }
                   >
-                    <option value="">Provider default</option>
+                    {spec.model.management === "platform" ? (
+                      <option value="" disabled>
+                        Choose a model
+                      </option>
+                    ) : (
+                      <option value="">Provider default</option>
+                    )}
                     {spec.model.model && !modelOptions.includes(spec.model.model) ? (
                       <option value={spec.model.model}>{spec.model.model} (custom)</option>
                     ) : null}
@@ -914,6 +1022,13 @@ export function AgentForm({
               </Field>
             </div>
 
+            {spec.model.management === "platform" && platformRefused ? (
+              <Callout tone="warning" title={`${brandName(runHarness)} cannot use an ORBIT provider`}>
+                {harness
+                  ? "It signs in with its own account, so runs on this agent's stored harness are refused while ORBIT manages the model. Choose the harness above, or clear the legacy harness and run the agent on one that takes ORBIT providers."
+                  : "It signs in with its own account, so runs on the installation default harness are refused while ORBIT manages the model. Choose the harness above, or pick a harness that takes ORBIT providers when you start a run."}
+              </Callout>
+            ) : null}
             {spec.model.management === "platform" && platformProviders.length === 0 ? (
               <Callout tone="warning" title="No ORBIT providers yet">
                 Add an ORBIT-managed provider under Model providers.
@@ -1266,6 +1381,7 @@ export function AgentForm({
                     label="Event subject"
                     htmlFor={`trigger-${index}`}
                     hint="Events cannot start work yet, so this trigger does not fire. New event triggers cannot be added; remove this one or keep it for later."
+                    error={issueFor(`spec.triggers[${index}].subject`)}
                   >
                     <Input
                       id={`trigger-${index}`}
@@ -1286,14 +1402,20 @@ export function AgentForm({
               </div>
             ))}
             <div className="flex flex-wrap gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={() => addTrigger("schedule")}>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={triggersFull}
+                onClick={() => addTrigger("schedule")}
+              >
                 <Plus /> Schedule
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={!webhooksEnabled}
+                disabled={!webhooksEnabled || triggersFull}
                 aria-describedby={webhooksEnabled ? undefined : "agent-webhook-unavailable"}
                 onClick={() => addTrigger("webhook")}
               >
@@ -1305,6 +1427,11 @@ export function AgentForm({
                 Webhook triggers are not enabled on this installation.
               </p>
             )}
+            {triggersFull || issueFor("spec.triggers") ? (
+              <p className={cn("text-[13px]", issueFor("spec.triggers") ? "text-destructive" : "text-muted-foreground")}>
+                An agent can have at most {MAX_AGENT_TRIGGERS} triggers.
+              </p>
+            ) : null}
           </FormSection>
 
           <FormSection
@@ -1398,31 +1525,13 @@ export function AgentForm({
                 </Callout>
               ) : null}
               <div className="grid gap-4 sm:grid-cols-2">
-                <Field
-                  label="Timeout (minutes)"
-                  htmlFor="agent-timeout"
-                  hint="Minutes before a run is stopped. Defaults to 5."
-                >
-                  <Input
-                    id="agent-timeout"
-                    type="number"
-                    min={0.02}
-                    max={1440}
-                    step="any"
-                    value={timeoutMinutes(spec.resources.timeoutSeconds)}
-                    onChange={(event) => {
-                      const minutes = Number(event.target.value);
-                      updateSpec({
-                        resources: {
-                          ...spec.resources,
-                          timeoutSeconds: Number.isFinite(minutes)
-                            ? Math.min(86_400, Math.max(1, Math.round(minutes * 60)))
-                            : 1,
-                        },
-                      });
-                    }}
-                  />
-                </Field>
+                <TimeoutField
+                  seconds={spec.resources.timeoutSeconds}
+                  error={issueFor("spec.resources.timeoutSeconds")}
+                  onChange={(timeoutSeconds) =>
+                    updateSpec({ resources: { ...spec.resources, timeoutSeconds } })
+                  }
+                />
                 <Field
                   label="Concurrent runs"
                   htmlFor="agent-concurrency"

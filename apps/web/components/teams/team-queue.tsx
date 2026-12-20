@@ -40,6 +40,7 @@ import { claimReleaseLine } from "@/lib/claim-release";
 import { nextStep } from "@/lib/delivery-result";
 import { queueSyncBadge } from "@/lib/issue-sync";
 import { holdButton, holdLine, needsDecision } from "@/lib/recovery";
+import { enqueueSummary } from "@/lib/team-queue";
 import { relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -76,11 +77,15 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
   }
 
   /** Runs one queue action; resolves to whether it succeeded. The list is refreshed either way. */
-  async function act(key: string, action: () => Promise<unknown>, success: string): Promise<boolean> {
+  async function act<T>(
+    key: string,
+    action: () => Promise<T>,
+    success: string | ((result: T) => string),
+  ): Promise<boolean> {
     setBusy(key);
     try {
-      await action();
-      toast.success(success);
+      const result = await action();
+      toast.success(typeof success === "function" ? success(result) : success);
       return true;
     } catch (error) {
       toast.error(errorMessage(error));
@@ -98,7 +103,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
     const added = await act(
       "add",
       () => enqueueTeamItems(team.id, parsed),
-      `${parsed.length === 1 ? "Item" : `${parsed.length} items`} added`,
+      enqueueSummary,
     );
     // Keep what was typed when the server refused it.
     if (added) setText("");
