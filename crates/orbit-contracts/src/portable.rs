@@ -572,6 +572,12 @@ pub(crate) fn holds_text(value: &Value) -> bool {
     }
 }
 
+/// Whether an export leaves out `key` with this `value`: a sensitive name that holds text.
+/// An import keeps exactly these from the stored config when a document has none.
+pub fn stripped_on_export(key: &str, value: &Value) -> bool {
+    sensitive_key(key) && holds_text(value)
+}
+
 /// Remove sensitive keys that hold text and secret-looking values from `value`,
 /// recording the JSON path of everything removed in `removed`.
 pub fn strip_secrets(value: &mut Value, path: &str, removed: &mut Vec<String>) {
@@ -584,7 +590,10 @@ pub fn strip_secrets(value: &mut Value, path: &str, removed: &mut Vec<String>) {
                 } else {
                     format!("{path}.{key}")
                 };
-                if sensitive_key(&key) && map.get(&key).is_some_and(holds_text) {
+                if map
+                    .get(&key)
+                    .is_some_and(|value| stripped_on_export(&key, value))
+                {
                     map.remove(&key);
                     removed.push(child_path);
                 } else if let Some(child) = map.get_mut(&key) {

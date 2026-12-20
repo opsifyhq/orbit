@@ -1172,12 +1172,15 @@ async fn update_checks(
 
 // ----------------------------------------------------------------------- apply
 
-/// Keep credential-shaped keys that exist on the stored config but are (by design)
-/// absent from portable documents, so an update never wipes them.
+/// Keep the credentials of the stored config that portable documents leave out by design
+/// (a credential-named key holding text), so an update never wipes them. A number or flag
+/// under such a name is exported like any setting, so the document decides it.
 fn preserve_sensitive_keys(existing: &Value, incoming: &mut Value) {
     if let (Some(existing), Some(incoming)) = (existing.as_object(), incoming.as_object_mut()) {
         for (key, value) in existing {
-            if orbit_contracts::portable::sensitive_key(key) && !incoming.contains_key(key) {
+            if orbit_contracts::portable::stripped_on_export(key, value)
+                && !incoming.contains_key(key)
+            {
                 incoming.insert(key.clone(), value.clone());
             }
         }
@@ -1661,4 +1664,40 @@ pub async fn import_portable(
         StatusCode::OK
     };
     Ok((status, Json(report)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::preserve_sensitive_keys;
+    use serde_json::json;
+
+    /// An export leaves out a credential-named key only when it holds text, so only such a
+    /// key is kept from the stored config when the document has none. A number or flag
+    /// under such a name is in the document: when the document leaves it out, it goes.
+    #[test]
+    fn only_keys_an_export_leaves_out_are_kept_from_the_stored_config() {
+        let stored = json!({
+            "apiToken": "stored-secret",
+            "credentials": { "user": "svc", "password": "stored" },
+            "tokenRefreshSeconds": 300,
+            "sendAuthorization": true,
+            "region": "eu",
+        });
+        let mut incoming = json!({ "region": "us" });
+        preserve_sensitive_keys(&stored, &mut incoming);
+        assert_eq!(
+            incoming,
+            json!({
+                "apiToken": "stored-secret",
+                "credentials": { "user": "svc", "password": "stored" },
+                "region": "us",
+            })
+        );
+        // A value the document carries wins, whatever its name.
+        let mut incoming = json!({ "tokenRefreshSeconds": 600, "sendAuthorization": false });
+        preserve_sensitive_keys(&stored, &mut incoming);
+        assert_eq!(incoming["tokenRefreshSeconds"], 600);
+        assert_eq!(incoming["sendAuthorization"], false);
+        assert_eq!(incoming["apiToken"], "stored-secret");
+    }
 }
