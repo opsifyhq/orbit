@@ -467,6 +467,22 @@ pub async fn probe_provider(
     )
     .await;
     state.metrics.provider_probe(kind.as_str(), result.ok);
+    // The stored credential went upstream: say who sent it where. The outcome is kept
+    // to a flag and a count; the error text is the upstream's and stays out.
+    audit::record(
+        &state,
+        &auth,
+        "provider.tested",
+        Some("provider"),
+        Some(provider_id),
+        serde_json::json!({
+            "name": provider.name,
+            "kind": provider.kind,
+            "ok": result.ok,
+            "models": result.models.len(),
+        }),
+    )
+    .await;
     if let Err(error) = state
         .store
         .record_provider_test(
@@ -1313,6 +1329,22 @@ pub async fn test_connection(
         }));
     };
     let latency_ms = started.elapsed().as_millis() as u64;
+    // The stored credential went upstream: say who sent it where, without the message,
+    // which is the service's own text.
+    audit::record(
+        &state,
+        &auth,
+        "connection.tested",
+        Some("connection"),
+        Some(connection_id),
+        serde_json::json!({
+            "name": row.connection.name,
+            "connector": row.connector_slug,
+            "ok": ok,
+            "status": status,
+        }),
+    )
+    .await;
     if let Err(error) = state
         .store
         .set_connection_check(auth.org_id, connection_id, ok, &message)

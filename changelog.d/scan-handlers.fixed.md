@@ -82,3 +82,5 @@
   policy list's `limit` and `cursor`, partial PATCH bodies for worker profiles, tool
   policies and access teams, and a nullable `expectedUpdatedAt` on the agent team
   PATCH.
+- Deleting a skill, tool policy, worker profile or access team records its name in the
+  audit log.

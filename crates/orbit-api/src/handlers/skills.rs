@@ -233,7 +233,7 @@ pub async fn delete_skill(
         "skill.deleted",
         Some("skill"),
         Some(skill_id),
-        serde_json::json!({}),
+        serde_json::json!({ "name": existing.name, "slug": existing.slug }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

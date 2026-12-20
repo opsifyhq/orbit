@@ -1140,7 +1140,7 @@ pub async fn delete_profile(
         "worker_profile.deleted",
         Some("worker_profile"),
         Some(profile_id),
-        serde_json::json!({}),
+        serde_json::json!({ "name": profile.name }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

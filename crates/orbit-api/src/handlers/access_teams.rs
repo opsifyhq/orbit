@@ -246,7 +246,7 @@ pub async fn delete(
         "access_team.deleted",
         Some("team"),
         Some(team_id),
-        serde_json::json!({}),
+        serde_json::json!({ "name": team.name, "slug": team.slug }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

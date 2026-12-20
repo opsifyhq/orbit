@@ -323,7 +323,7 @@ pub async fn delete(
         "tool_policy.deleted",
         Some("tool_policy"),
         Some(policy_id),
-        serde_json::json!({}),
+        serde_json::json!({ "name": existing.name }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)

@@ -70,3 +70,6 @@
   cannot see (or of no profile, for anyone but an Owner or Admin) is listed without its
   hostname, token, profile or credential findings.
 - Recording a task verdict needs use access to the agent team, not only sight of it.
+- Testing a stored provider or connection, which sends its stored credential upstream,
+  writes a `provider.tested` or `connection.tested` audit record (name, outcome; no
+  credential or upstream text).

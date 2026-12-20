@@ -3115,6 +3115,18 @@ async fn provider_probe_requires_manage_and_refuses_metadata_addresses() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["ok"], false);
     assert_eq!(body["error"], "endpoint refused (blocked)");
+    // A probe that would send the stored credential upstream is audited, by name.
+    let (rows, _) = app
+        .store
+        .list_audit_logs(app.org_id, 10, None, Some("provider.tested"))
+        .await
+        .unwrap();
+    let row = rows
+        .iter()
+        .find(|row| row.target_id == Some(provider.id))
+        .expect("the probe is audited");
+    assert_eq!(row.metadata["name"], "Metadata probe", "{}", row.metadata);
+    assert_eq!(row.metadata["ok"], false, "{}", row.metadata);
 }
 
 #[tokio::test]
@@ -3711,6 +3723,27 @@ async fn connection_test_endpoint_is_routed_and_honest_about_unsupported_connect
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["supported"], true);
     assert_eq!(body["ok"], true);
+    let tested = |id: String| {
+        let store = app.store.clone();
+        let org_id = app.org_id;
+        async move {
+            let (rows, _) = store
+                .list_audit_logs(org_id, 50, None, Some("connection.tested"))
+                .await
+                .unwrap();
+            rows.into_iter()
+                .filter(|row| row.target_id.map(|id| id.to_string()) == Some(id.clone()))
+                .collect::<Vec<_>>()
+        }
+    };
+    let audited = tested(mock_id.clone()).await;
+    assert_eq!(audited.len(), 1, "a test that ran is audited");
+    assert_eq!(
+        audited[0].metadata["name"], "mock test",
+        "{}",
+        audited[0].metadata
+    );
+    assert_eq!(audited[0].metadata["ok"], true);
     // `active` is the only status workers accept; the check time proves it ran.
     assert_eq!(status_of(mock_id.clone()).await, "active");
     let (_, list) = send(&app.router, get("/api/v1/connections")).await;
@@ -3766,7 +3799,9 @@ async fn connection_test_endpoint_is_routed_and_honest_about_unsupported_connect
     assert_eq!(body["ok"], false);
     assert!(body["message"].as_str().unwrap().contains("Telegram"));
     assert!(!body.to_string().contains("bot-secret"));
-    assert_eq!(status_of(telegram_id).await, before);
+    assert_eq!(status_of(telegram_id.clone()).await, before);
+    // Nothing was sent, so nothing is audited.
+    assert!(tested(telegram_id).await.is_empty());
 
     // Unknown connection → enveloped 404.
     let (status, body) = send(
@@ -8082,6 +8117,91 @@ async fn a_task_verdict_needs_use_access_to_the_team() {
             .await
             .unwrap();
     assert_eq!(recorded, None);
+}
+
+/// A delete names what it removed in its audit record, as the create and update do.
+#[tokio::test]
+async fn deletes_name_what_they_removed_in_the_audit() {
+    let Some(app) = licensed_test_app().await else {
+        return;
+    };
+    let suffix = Uuid::now_v7();
+    let created = |path: &'static str, body: Value| {
+        let router = app.router.clone();
+        async move {
+            let (status, body) = send(&router, post(path, body)).await;
+            assert_eq!(status, StatusCode::CREATED, "{path}: {body}");
+            body["id"].as_str().unwrap().to_string()
+        }
+    };
+    let skill = created(
+        "/api/v1/skills",
+        json!({ "name": format!("Gone skill {suffix}"), "slug": format!("gone-{suffix}"), "content": "# Skill" }),
+    )
+    .await;
+    let policy = created(
+        "/api/v1/tool-policies",
+        json!({ "name": format!("Gone rule {suffix}"), "action": "deny", "matcher": { "tool": "bash" } }),
+    )
+    .await;
+    let profile = created(
+        "/api/v1/worker-profiles",
+        profile_body(&format!("Gone profile {suffix}"), json!({})),
+    )
+    .await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/worker-profiles/{profile}/disable"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let team = created(
+        "/api/v1/teams",
+        json!({ "name": format!("Gone team {suffix}"), "slug": format!("gone-team-{suffix}") }),
+    )
+    .await;
+    for (path, action, name) in [
+        (
+            format!("/api/v1/skills/{skill}"),
+            "skill.deleted",
+            format!("Gone skill {suffix}"),
+        ),
+        (
+            format!("/api/v1/tool-policies/{policy}"),
+            "tool_policy.deleted",
+            format!("Gone rule {suffix}"),
+        ),
+        (
+            format!("/api/v1/worker-profiles/{profile}"),
+            "worker_profile.deleted",
+            format!("Gone profile {suffix}"),
+        ),
+        (
+            format!("/api/v1/teams/{team}"),
+            "access_team.deleted",
+            format!("Gone team {suffix}"),
+        ),
+    ] {
+        let request = Request::builder()
+            .method("DELETE")
+            .uri(&path)
+            .body(Body::empty())
+            .unwrap();
+        let (status, body) = send(&app.router, request).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{path}: {body}");
+        let (rows, _) = app
+            .store
+            .list_audit_logs(app.org_id, 50, None, Some(action))
+            .await
+            .unwrap();
+        assert!(
+            rows.iter().any(|row| row.metadata["name"] == name.as_str()),
+            "{action} names {name}"
+        );
+    }
 }
 
 /// A user with a custom role that can create teams (settings:write) and read agents, but
