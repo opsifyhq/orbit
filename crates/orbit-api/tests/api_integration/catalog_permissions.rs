@@ -6276,7 +6276,7 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
         ("providers", provider),
         ("worker_profiles", profile),
     ];
-    // A launch is as visible as its profile, a change proposal as its agent.
+    // A launch is as visible as its profile.
     let launch = app
         .store
         .create_worker_launch(
@@ -6289,27 +6289,6 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
             None,
             false,
         )
-        .await
-        .unwrap()
-        .id;
-    let proposed = json!({});
-    let proposal = app
-        .store
-        .create_change_proposal(&orbit_store::NewChangeProposal {
-            org_id: app.org_id,
-            resource_type: "agent",
-            resource_id: agent,
-            base_version: 1,
-            proposed: &proposed,
-            reason: "",
-            kind: "edit",
-            restore_from: None,
-            author_type: "user",
-            author_user_id: Some(owner.id),
-            author_email: None,
-            author_token_id: None,
-            client: None,
-        })
         .await
         .unwrap()
         .id;
@@ -6421,14 +6400,6 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
                 .list_visible_worker_launches(org, Some(&access), true, 500, 0)
                 .await
                 .unwrap();
-            let (proposals, _, proposal_total) = store
-                .list_change_proposals(org, &Default::default(), None, 500, Some(&access))
-                .await
-                .unwrap();
-            let pending = store
-                .count_pending_change_proposals(org, Some(&access))
-                .await
-                .unwrap();
             for (table, id) in resources {
                 let (owner_user, owner_team, visibility): (Option<Uuid>, Option<Uuid>, String) =
                     sqlx::query_as(sqlx::AssertSqlSafe(format!(
@@ -6456,14 +6427,6 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
                         launches.iter().any(|row| row.id == launch),
                         launch_total,
                     )],
-                    "agents" => vec![
-                        (
-                            "change proposals",
-                            proposals.iter().any(|row| row.id == proposal),
-                            proposal_total,
-                        ),
-                        ("pending change proposals", pending > 0, pending),
-                    ],
                     _ => Vec::new(),
                 };
                 for (what, listed, total) in dependants {

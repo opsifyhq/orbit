@@ -885,7 +885,8 @@ pub(crate) async fn start_step_with(
         },
     };
     // Shared execution preflight (#140), re-evaluated for every step with the identity
-    // that requested the run (falling back to the team owner).
+    // that requested the run, falling back to the team owner and then the step agent's
+    // owner: the identity the worker's context is later served for.
     let team = state.store.get_agent_team(run.org_id, run.team_id).await?;
     let team_connections = team_connection_ids(definition);
     match crate::preflight::evaluate_background(&crate::preflight::BackgroundPreflight {
@@ -898,6 +899,7 @@ pub(crate) async fn start_step_with(
                 .map(|contract| contract.authority.owner)
                 .or(run.requested_by),
             team.owner_user_id,
+            agent.owner_user_id,
         ],
         agent: &agent,
         spec: &spec,

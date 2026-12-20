@@ -32,6 +32,12 @@ gh auth status
 gh pr list
 ```
 
-Self-hosted GitLab uses `GITLAB_HOST` (hostname only); GitHub Enterprise uses `GH_HOST`.
+Self-hosted GitLab uses `GITLAB_HOST`: the connection's clone or API base as a URL, with
+`/api/v4` and a default port dropped and a path prefix kept. GitHub Enterprise uses
+`GH_HOST`: the host, and a non-default port, of the connection's API base. A connection
+with no base URL leaves the CLI on its default host. When every base URL the connection
+sets is refused (not http(s), or it holds credentials, a query or a fragment), the run's
+context is refused with 409 and the token is not handed out, so it never reaches the CLI's
+default host.
 The worker image must contain the binaries — the standard `orbit-worker-opencode` and
 `orbit-worker-pi` images do.

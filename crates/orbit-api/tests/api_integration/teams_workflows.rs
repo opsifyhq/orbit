@@ -966,6 +966,64 @@ async fn failed_next_step_start_is_retried_then_fails_the_run() {
     );
 }
 
+/// A step of a team with no owner, in a run nobody asked for by name, is checked as the
+/// step agent's owner, as the worker's context is later: an owner who may not use the
+/// team stops it at the start instead of after the step's execution exists.
+#[tokio::test]
+async fn an_ownerless_teams_step_is_checked_as_the_agents_owner() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let carol = operator(&app, &format!("ownerless-{}@example.test", Uuid::now_v7())).await;
+    let second = create_demo_agent(&app.store, app.org_id, carol.id).await;
+    let team = make_team(&app, vec![app.agent_id, second], json!({})).await;
+    let run_id = start_run(&app, team).await;
+    let pool = raw_pool().await;
+    sqlx::query(
+        "UPDATE agent_teams SET owner_user_id = NULL, owner_team_id = NULL, \
+         visibility = 'private' WHERE id = $1",
+    )
+    .bind(team)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE team_runs SET requested_by = NULL WHERE id = $1")
+        .bind(run_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET owner_user_id = $2, visibility = 'org' WHERE id = $1")
+        .bind(second)
+        .bind(carol.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    succeed_current_step(&app, run_id).await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    let advanced = orbit_api::team_runs::advance(&app.state, run).await;
+
+    let run_now = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    assert!(
+        steps
+            .iter()
+            .all(|step| step.agent_id != second || step.execution_id.is_none()),
+        "the second step's execution is not created: {advanced:?} {} {:?}",
+        run_now.status,
+        run_now.error
+    );
+    assert_eq!(run_now.status, "failed", "{:?}", run_now.error);
+    assert!(
+        run_now
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("agent team"),
+        "{:?}",
+        run_now.error
+    );
+}
+
 /// A stored agent spec that no longer reads fails a team run's start with a generic
 /// message; the parser's detail goes to the log, not into the response.
 #[tokio::test]
