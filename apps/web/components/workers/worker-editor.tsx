@@ -36,8 +36,10 @@ import {
   useHarnesses,
   useMeta,
   useWorkerProfileEnvMappings,
+  useWorkerProfiles,
 } from "@/lib/queries";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
+import { workerSetupName } from "@/lib/add-worker";
 import { brandName } from "@/lib/presentation";
 import { cn } from "@/lib/utils";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
@@ -102,6 +104,8 @@ export function WorkerEditor({
   const attachMappingId = editor.attachMappingId ?? null;
   const queryClient = useQueryClient();
   const newHarness = editor.harness ?? DEFAULT_WORKER_FORM.harness;
+  const otherProfiles = useWorkerProfiles();
+  const takenNames = (otherProfiles.data ?? []).map((profile) => profile.name);
   // A profile stored in a state that cannot be saved (an older one with "Selected agents"
   // and none picked) shows its problems as soon as it opens, so it can be fixed.
   const [attempted, setAttempted] = useState(
@@ -112,8 +116,9 @@ export function WorkerEditor({
       ? valuesFromProfile(editing)
       : {
           ...DEFAULT_WORKER_FORM,
-          // A name derived from the harness, never an OpenCode-specific suggestion.
-          name: newHarness ? `New ${brandName(newHarness)} setup` : DEFAULT_WORKER_FORM.name,
+          // Named after the harness ("OpenCode worker"), never after the button that opened
+          // the form. Without a harness the name waits for one.
+          name: newHarness ? workerSetupName(brandName(newHarness), takenNames) : DEFAULT_WORKER_FORM.name,
           harness: newHarness,
           target: editor.target ?? DEFAULT_WORKER_FORM.target,
         },
@@ -554,7 +559,11 @@ export function WorkerEditor({
           {section(
             "runtime",
             <>
-              <BasicsFields form={form} harnesses={harnesses.isSuccess ? harnesses.data : undefined} />
+              <BasicsFields
+                form={form}
+                harnesses={harnesses.isSuccess ? harnesses.data : undefined}
+                takenNames={editing ? undefined : takenNames}
+              />
               <ImageFields form={form} />
               <VersionFields form={form} platformVersion={platformVersion} />
               <AuthSecretField form={form} />

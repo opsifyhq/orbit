@@ -21171,7 +21171,8 @@
           "scheduledTriggers",
           "webhookTriggers",
           "oidc",
-          "apiTokens"
+          "apiTokens",
+          "workerLauncher"
         ],
         "properties": {
           "apiTokens": {
@@ -21194,6 +21195,10 @@
           },
           "webhookTriggers": {
             "type": "boolean"
+          },
+          "workerLauncher": {
+            "type": "boolean",
+            "description": "A worker launcher is configured, so `POST …/worker-profiles/{id}/launch` can start\nworkers. It says the launcher is set up, not that it answers right now. False\nmeans workers are started by hand from a setup's bootstrap output."
           }
         }
       },

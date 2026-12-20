@@ -30,6 +30,7 @@ export function ProfilesSection({
   liveWorkers,
   activityLoading,
   platformVersion,
+  launcher,
   launchPendingFor,
   launchPending,
   relaunchPendingFor,
@@ -51,6 +52,8 @@ export function ProfilesSection({
   /** Launches or live workers have not loaded yet, so whether a profile runs is unknown. */
   activityLoading: boolean;
   platformVersion: string | undefined;
+  /** Whether ORBIT can start workers itself. Undefined while that is not known yet. */
+  launcher: boolean | undefined;
   launchPendingFor: (profile: WorkerProfile) => boolean;
   launchPending: boolean;
   relaunchPendingFor: (profile: WorkerProfile) => boolean;
@@ -107,7 +110,11 @@ export function ProfilesSection({
     <Section
       title="Setups"
       count={profiles.data?.length}
-      description="Each setup is one worker definition. Launch starts a worker from it."
+      description={
+        launcher === false
+          ? "Each worker setup is one worker definition. Show command gives you the command that starts a worker from it."
+          : "Each worker setup is one worker definition. Launch starts a worker from it."
+      }
     >
       {profiles.isLoading ? (
         <Card className="overflow-hidden">
@@ -135,16 +142,16 @@ export function ProfilesSection({
           title="No worker setups yet"
           description={
             canManage.allowed || canManage.loading
-              ? "A setup says what a worker runs: its harness, where it starts, and which agents it may claim. Create one, then launch it."
-              : "A setup says what a worker runs: its harness, where it starts, and which agents it may claim."
+              ? "A worker setup says what a worker runs: its harness, where it starts, and which agents it may claim. Add a worker to get one with the usual settings."
+              : "A worker setup says what a worker runs: its harness, where it starts, and which agents it may claim."
           }
           action={
             canManage.allowed ? (
               <Button variant="outline" onClick={onCreate}>
-                <Plus /> New worker setup
+                <Plus /> Add a worker
               </Button>
             ) : canManage.loading ? undefined : (
-              <p className="text-[13px] text-muted-foreground">{canManage.reason("create worker setups")}</p>
+              <p className="text-[13px] text-muted-foreground">{canManage.reason("add workers")}</p>
             )
           }
         />
@@ -235,6 +242,7 @@ export function ProfilesSection({
                 }
                 activityLoading={activityLoading}
                 platformVersion={platformVersion}
+                launcher={launcher}
                 launching={launchPendingFor(profile)}
                 launchDisabled={launchPending}
                 relaunching={relaunchPendingFor(profile)}

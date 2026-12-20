@@ -12,6 +12,7 @@ import {
   RotateCw,
   ScrollText,
   Square,
+  Terminal,
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -74,6 +75,7 @@ export function WorkerCard({
   activityLoading = false,
   lastLaunch,
   platformVersion,
+  launcher,
   launching,
   launchDisabled,
   relaunching,
@@ -101,6 +103,8 @@ export function WorkerCard({
   /** The profile's newest launch, to say how the last attempt ended. */
   lastLaunch: WorkerLaunch | undefined;
   platformVersion: string | undefined;
+  /** Whether ORBIT can start workers itself. Undefined while that is not known yet. */
+  launcher?: boolean;
   launching: boolean;
   launchDisabled: boolean;
   relaunching: boolean;
@@ -200,8 +204,20 @@ export function WorkerCard({
             >
               <RotateCw /> Relaunch
             </Button>
+          ) : launcher === false ? (
+            // No launcher: Launch could only fail, so the row offers the command instead.
+            <Button
+              size="sm"
+              variant="outline"
+              className="max-md:flex-1"
+              disabled={!profile.enabled}
+              title={profile.enabled ? undefined : "Enable the setup to start a worker from it"}
+              onClick={onBootstrap}
+            >
+              <Terminal /> Show command
+            </Button>
           ) : (
-            // Outline: the page's one solid action is New profile.
+            // Outline: the page's one solid action is Add a worker.
             <Button
               size="sm"
               variant="outline"
@@ -226,9 +242,9 @@ export function WorkerCard({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {canManage ? (
+              {canManage && launcher !== false ? (
                 <DropdownMenuItem onSelect={onBootstrap}>
-                  <Boxes /> Bootstrap by hand
+                  <Boxes /> Start by hand
                 </DropdownMenuItem>
               ) : null}
               <DropdownMenuItem

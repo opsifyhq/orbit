@@ -197,7 +197,7 @@ query string (path `path` or `query`) is a 422.
 | `GET /api/v1/worker-tools` | the worker tool catalogue and whether the installer's allowlist (`ORBIT_WORKER_TOOLS`) allows each tool |
 | `GET/POST /api/v1/worker-profiles`, `GET/PATCH/DELETE /api/v1/worker-profiles/{id}` | worker profiles |
 | `POST /api/v1/worker-profiles/{id}/{enable,disable,token,launch}` | profile lifecycle |
-| `POST /api/v1/worker-profiles/{id}/bootstrap` | generated Docker, Compose or Kubernetes manifests; issues one additional worker token for the profile and leaves existing tokens alone |
+| `POST /api/v1/worker-profiles/{id}/bootstrap` | generated Docker, Compose or Kubernetes manifests; issues one additional worker token for the profile and leaves existing tokens alone. Docker and Compose set `ORBIT_API_URL` to `ORBIT_PUBLIC_BASE_URL` (a loopback host becomes `host.docker.internal`); Kubernetes uses `ORBIT_WORKER_API_URL` |
 | `GET /api/v1/worker-profiles/{id}/env-mappings` | environment mappings attached to a profile |
 | `GET /api/v1/worker-launches`, `GET/DELETE /api/v1/worker-launches/{id}` | launcher-managed workers (`includeInactive`) |
 | `POST /api/v1/worker-launches/{id}/{stop,archive,unarchive}`, `GET …/logs` | stop, archive or restore a launch, read its logs |

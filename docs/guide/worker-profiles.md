@@ -1,6 +1,6 @@
 # Workers and worker setups
 
-A worker is the process that does the work of an execution. A **worker setup** says what a
+A worker is the program that runs an agent's work. A **worker setup** says what a
 worker runs and where: its harness, its image, where it starts and which agents it may take
 work from. You create a setup once and launch workers from it. Open **Workers** in the
 Infrastructure group of the sidebar (`/workers`). Creating, changing and launching setups
@@ -8,26 +8,82 @@ needs `settings:write`.
 
 Without a worker online for the right harness, a run waits as Queued.
 
-## Create a setup and launch a worker
+## Add a worker
 
-1. Open **Workers** and choose **New worker setup**. The editor shows one section at a
-   time.
-2. **Runtime**: enter a **Name**, pick the **Harness** (for example OpenCode) and the
-   **Target** (where the worker runs, for example Docker or Kubernetes). Leave **Image** as it is
-   unless you built your own. For a harness that signs in by itself, enter the **Harness
-   auth secret**.
-3. **Agents**: let the worker take work from all agents, or select the agents.
-4. **Permissions**: turn on only what the worker needs, such as web search. The
-   switches here are off until you turn them on.
-5. **Variables**: attach a [variable set](#worker-variables) when the worker needs a key
-   or token in its environment.
-6. **Resources**: keep the defaults, or set CPU and memory.
-7. Choose **Create setup**.
-8. On the setup's card, choose **Launch**. The worker appears under **Live workers** when
-   it reports in. A disabled setup cannot be launched: choose **Enable setup** in its menu.
+1. Open **Workers** and choose **Add a worker**.
+2. Pick the **Harness** (for example OpenCode). ORBIT fills in the rest: the image of this
+   installation, all agents and the usual CPU and memory. The setup is named after the
+   harness, for example "OpenCode worker", with a number when that name is taken.
+3. Check **Runs on**. It starts at where this installation's workers run already (Docker
+   when there are none yet).
+4. Read **What the harness needs to sign in**. It says which login the harness needs
+   and where to put it, before you start a worker that cannot sign in. For Claude Code,
+   choose the [variable set](#worker-variables) that holds its key under **Variable set
+   with the login**.
+5. Choose **Start worker**. The worker appears under **Live workers** when it reports in.
 
-Which sign-in each harness needs is in
+When ORBIT cannot start workers itself, the page says so at the top ("ORBIT cannot start
+workers on this installation") and the button reads **Create and show the command**. See
+[Start a worker by hand](#start-a-worker-by-hand).
+
+Which sign-in each harness needs is also in
 [From the demo to a real run](first-real-run.md#3-get-a-worker-for-a-real-harness).
+
+### Advanced setup
+
+**Advanced setup** opens the full form, for when the defaults do not fit: your own image,
+a pinned version, a harness auth secret, selected agents, permissions, variables or
+resources. The editor shows one section at a time.
+
+1. **Runtime**: check the **Name**, pick the **Harness** and the **Target** (where the
+   worker runs, for example Docker or Kubernetes). Leave **Image** as it is unless you
+   built your own. For a harness that signs in by itself, enter the **Harness auth
+   secret**.
+2. **Agents**: let the worker take work from all agents, or select the agents.
+3. **Permissions**: turn on only what the worker needs, such as web search. The
+   switches here are off until you turn them on.
+4. **Variables**: attach a [variable set](#worker-variables) when the worker needs a key
+   or token in its environment.
+5. **Resources**: keep the defaults, or set CPU and memory.
+6. Choose **Create setup**.
+7. On the setup's card, choose **Launch**. A disabled setup cannot be launched: choose
+   **Enable setup** in its menu.
+
+### Start a worker by hand
+
+ORBIT starts workers through a launcher, a separate service an installation may leave
+out. `GET /api/v1/meta` reports `features.workerLauncher`: true when a launcher is
+configured (it does not say the launcher answers right now).
+
+Without a launcher there is no **Launch** button. Each setup's card has **Show command**
+instead, and **Add a worker** ends with the command. With a launcher the same dialog is
+under **Start by hand** in the setup's menu. When a launch is refused, the reason stays
+at the top of the page with **Show command** beside it.
+
+The dialog shows only what fits the setup's target:
+
+| Target | Shown |
+|---|---|
+| Kubernetes | A Kubernetes manifest |
+| Docker, Local | A `docker run` command and a Compose file |
+
+**Show the command** issues one new worker token for the setup and shows it once.
+Workers that are already running keep theirs. Run the command on the machine that should
+do the work.
+
+The command sets the address the worker calls (`ORBIT_API_URL`):
+
+- **Docker and Compose** use the installation's public address (`ORBIT_PUBLIC_BASE_URL`).
+  When that address is on the machine itself (`localhost`, `127.0.0.1`), a container
+  cannot use it, so the command uses `host.docker.internal` with the same port and maps
+  that name to the Docker host. That reaches ORBIT on the same Docker host only; for a
+  worker on another machine, put an address that machine can reach.
+- **Kubernetes** uses the address workers use inside the cluster
+  (`ORBIT_WORKER_API_URL`).
+
+The address must reach the API service itself. On a chart install the public address
+goes through the web app, which does not pass worker requests on, so a worker outside
+the cluster needs its own route to the API service.
 
 ## Day-to-day
 
@@ -147,9 +203,11 @@ with them in `details`, path `usedBy`); detach it first.
 **Workers** in the Infrastructure group has three parts:
 
 - **Setups**: one card per setup, with **Launch** (or **Relaunch**), a menu with
-  "Bootstrap by hand", Export as YAML, enable or disable, and delete (a setup must be
-  disabled first). The card lists the workers running from the setup, each with **Logs**
-  and **Stop**, and says when its last launch failed. **New worker setup** opens the
+  "Start by hand", Export as YAML, enable or disable, and delete (a setup must be
+  disabled first). Without a launcher the card has **Show command** in place of
+  **Launch**. The card lists the workers running from the setup, each with **Logs**
+  and **Stop**, and says when its last launch failed. **Add a worker** creates a setup
+  from a harness and starts it; **Advanced setup** opens the
   worker editor; **Import** loads a setup from YAML. The editor has the sections Runtime
   (which includes the harness auth secret), Agents, Permissions, Variables, Resources
   and Access control, and asks before you leave with unsaved changes.
@@ -165,7 +223,9 @@ with them in `details`, path `usedBy`); detach it first.
   connector kinds it advertised and the command-line tools it found. A worker older than the platform is marked
   **Outdated**; one that predates capability reporting is **Legacy**; one without a
   worker token is **Unmanaged**. **Revoke token** stops that worker from claiming new
-  work after its next request.
+  work after its next request. When a worker found login material where an agent could
+  read it, a notice above the list names the worker and what it found, and the row
+  carries "Login material in reach".
 
 Workers advertise their version and broker connectors on every heartbeat and claim. The
 API only gives an execution to a worker that supports every connector bound by the
@@ -224,8 +284,10 @@ to suggest a harness auth secret and to say which names are allowed.
   launches every 15 seconds, so this happens even when nobody has the Workers page open
 
 The setup can also generate copy-paste Docker/Compose/Kubernetes bootstrap output with a
-scoped token. Generating bootstrap output (an explicit **Generate** button in the dialog)
-issues one new token for the setup; workers that are already running keep theirs.
+scoped token (`POST /api/v1/worker-profiles/{id}/bootstrap`, which always returns all
+three). Generating it (the explicit **Show the command** button in the dialog) issues one
+new token for the setup; workers that are already running keep theirs. See
+[Start a worker by hand](#start-a-worker-by-hand).
 
 ### Tokens
 

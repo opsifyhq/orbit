@@ -201,6 +201,8 @@ pub async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
             webhook_triggers: false,
             oidc: state.auth.oidc.is_some(),
             api_tokens: state.auth.allow_api_tokens,
+            // The same condition the launch endpoint refuses on (`launcher_unavailable`).
+            worker_launcher: state.launcher_url.is_some() && state.launcher_token.is_some(),
         },
     })
 }

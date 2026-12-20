@@ -48,10 +48,10 @@ test("a wrapped launcher error becomes one sentence with the tool output as deta
   assert.equal(parts.launcherUnreachable, false);
 });
 
-test("an unreachable launcher points at Bootstrap", () => {
+test("an unreachable launcher points at starting by hand", () => {
   const parts = launchErrorParts("worker launcher request failed: error sending request");
   assert.equal(parts.launcherUnreachable, true);
-  assert.match(parts.summary, /Start this worker with Bootstrap/);
+  assert.match(parts.summary, /Start this worker by hand/);
 });
 
 test("an error the launcher did not wrap is shown as it is", () => {

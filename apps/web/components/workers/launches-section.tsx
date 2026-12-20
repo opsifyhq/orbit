@@ -50,6 +50,7 @@ function LaunchRow({
   onStop,
   onRelaunch,
   onBootstrap,
+  launcher,
   onArchive,
   onRestore,
   onDelete,
@@ -63,6 +64,8 @@ function LaunchRow({
   onStop: () => void;
   onRelaunch: () => void;
   onBootstrap?: () => void;
+  /** Whether ORBIT can start workers itself. Undefined while that is not known yet. */
+  launcher?: boolean;
   onArchive: () => void;
   onRestore: () => void;
   onDelete: () => void;
@@ -76,7 +79,10 @@ function LaunchRow({
   // Launches of one profile share its name; the start time tells them apart.
   const started = formatDateTime(item.createdAt);
   const which = `${item.name}, started ${started}`;
-  const needsBootstrap = Boolean(item.error && launchErrorParts(item.error).launcherUnreachable && onBootstrap);
+  // Without a launcher, launching again could only fail: offer the command instead.
+  const needsBootstrap = Boolean(
+    onBootstrap && (launcher === false || (item.error && launchErrorParts(item.error).launcherUnreachable)),
+  );
   return (
     <li className="border-b px-4 py-3 last:border-b-0 sm:px-5">
       <div className="flex flex-col gap-2.5 md:flex-row md:items-start md:justify-between md:gap-6">
@@ -110,8 +116,8 @@ function LaunchRow({
               <Square /> Stop
             </Button>
           ) : needsBootstrap ? (
-            <Button size="sm" variant="outline" onClick={onBootstrap} aria-label={`Bootstrap ${item.name} by hand`}>
-              <Boxes /> Bootstrap
+            <Button size="sm" variant="outline" onClick={onBootstrap} aria-label={`Start ${item.name} by hand`}>
+              <Boxes /> Start by hand
             </Button>
           ) : (
             <Button
@@ -173,6 +179,7 @@ export function LaunchesSection({
   onStop,
   onRelaunch,
   onBootstrap,
+  launcher,
   onArchive,
   onArchiveEnded,
   onRestore,
@@ -194,6 +201,8 @@ export function LaunchesSection({
   onRelaunch: (item: WorkerLaunch) => void;
   /** Open the by-hand bootstrap for the launch's profile; absent when the profile is gone. */
   onBootstrap: (item: WorkerLaunch) => (() => void) | undefined;
+  /** Whether ORBIT can start workers itself. Undefined while that is not known yet. */
+  launcher?: boolean;
   onArchive: (item: WorkerLaunch) => void;
   onArchiveEnded: (items: WorkerLaunch[]) => void;
   onRestore: (item: WorkerLaunch) => void;
@@ -275,6 +284,7 @@ export function LaunchesSection({
                 onStop={() => onStop(item)}
                 onRelaunch={() => onRelaunch(item)}
                 onBootstrap={onBootstrap(item)}
+                launcher={launcher}
                 onArchive={() => onArchive(item)}
                 onRestore={() => onRestore(item)}
                 onDelete={() => onDelete(item)}

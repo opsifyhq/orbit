@@ -1286,6 +1286,64 @@ fn compose_limits(cpu: Option<&str>, memory: Option<&str>) -> String {
     lines
 }
 
+/// The API addresses the bootstrap snippets hand to a worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BootstrapApiUrls {
+    /// `ORBIT_API_URL` in the Docker and Compose snippets.
+    pub container: String,
+    /// The container address stands in for a loopback public address, so the snippets
+    /// must map `host.docker.internal` to the Docker host.
+    pub host_gateway: bool,
+    /// `ORBIT_API_URL` in the Kubernetes manifest.
+    pub kubernetes: String,
+}
+
+/// The name Docker gives a container for the machine it runs on.
+const DOCKER_HOST_NAME: &str = "host.docker.internal";
+
+/// Which API address each bootstrap snippet uses.
+///
+/// - Docker and Compose: the installation's public address (`ORBIT_PUBLIC_BASE_URL`). When
+///   its host is loopback (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`) a container
+///   cannot use it, because loopback inside a container is the container. Only then the
+///   host becomes `host.docker.internal` (scheme, port and path are kept), which reaches
+///   an API on the same Docker host.
+/// - Kubernetes: the in-cluster address launched workers get (`ORBIT_WORKER_API_URL`). The
+///   public address of a chart install goes through the web proxy, which refuses the
+///   worker routes, and a pod never reaches `host.docker.internal`.
+pub(crate) fn bootstrap_api_urls(public_base_url: &str, worker_api_url: &str) -> BootstrapApiUrls {
+    let public = public_base_url.trim().trim_end_matches('/');
+    let kubernetes = worker_api_url.trim().trim_end_matches('/').to_string();
+    let rewritten = reqwest::Url::parse(public).ok().and_then(|mut url| {
+        let host = url.host_str()?;
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let loopback = match host.parse::<std::net::IpAddr>() {
+            Ok(address) => address.is_loopback(),
+            Err(_) => {
+                let name = host.trim_end_matches('.').to_ascii_lowercase();
+                name == "localhost" || name.ends_with(".localhost")
+            }
+        };
+        if !loopback {
+            return None;
+        }
+        url.set_host(Some(DOCKER_HOST_NAME)).ok()?;
+        Some(url.as_str().trim_end_matches('/').to_string())
+    });
+    match rewritten {
+        Some(container) => BootstrapApiUrls {
+            container,
+            host_gateway: true,
+            kubernetes,
+        },
+        None => BootstrapApiUrls {
+            container: public.to_string(),
+            host_gateway: false,
+            kubernetes,
+        },
+    }
+}
+
 /// Generate Docker, Compose and Kubernetes snippets for starting a worker by hand.
 ///
 /// Each call issues one new worker token for the profile and leaves the existing ones
@@ -1339,16 +1397,21 @@ pub async fn bootstrap(
     let memory_request = resources.requests.memory.clone().unwrap_or_default();
     let cpu_limit = resources.limits.cpu.clone().unwrap_or_default();
     let memory_limit = resources.limits.memory.clone().unwrap_or_default();
+    let api_urls = bootstrap_api_urls(&state.public_base_url, &state.worker_api_url);
 
-    let mut docker_lines = vec![
-        format!("docker run --rm --name {name}"),
+    let mut docker_lines = vec![format!("docker run --rm --name {name}")];
+    if api_urls.host_gateway {
+        // Docker Desktop knows the name already; Docker on Linux needs the mapping.
+        docker_lines.push(format!("  --add-host {DOCKER_HOST_NAME}:host-gateway"));
+    }
+    docker_lines.extend([
         format!("  -e ORBIT_WORKER_PROFILE_ID={}", profile.id),
         format!("  -e ORBIT_WORKER_TOKEN={}", issued.token),
         format!("  -e ORBIT_WORKER_HARNESSES={}", profile.harness_kind),
         format!("  -e ORBIT_WORKER_TARGET={}", profile.target),
         format!("  -e ORBIT_EXECUTION_DRIVER={}", profile.execution_driver),
-        "  -e ORBIT_API_URL=http://host.docker.internal:8080".into(),
-    ];
+        format!("  -e ORBIT_API_URL={}", api_urls.container),
+    ]);
     if let Some(cpu) = &docker_cpu {
         docker_lines.push(format!("  --cpus {cpu}"));
     }
@@ -1380,7 +1443,7 @@ pub async fn bootstrap(
     let docker = docker_lines.join(" \\\n");
 
     let compose = format!(
-        "services:\n  {name}:\n    image: {image}\n    restart: unless-stopped\n{limits}    extra_hosts:\n      - \"host.docker.internal:host-gateway\"\n    environment:\n      ORBIT_WORKER_PROFILE_ID: {id}\n      ORBIT_WORKER_TOKEN: {token}\n      ORBIT_WORKER_HARNESSES: {harness}\n      ORBIT_WORKER_TARGET: {target}\n      ORBIT_EXECUTION_DRIVER: {driver}\n      ORBIT_API_URL: http://host.docker.internal:8080\n{volumes}{command}",
+        "services:\n  {name}:\n    image: {image}\n    restart: unless-stopped\n{limits}{extra_hosts}    environment:\n      ORBIT_WORKER_PROFILE_ID: {id}\n      ORBIT_WORKER_TOKEN: {token}\n      ORBIT_WORKER_HARNESSES: {harness}\n      ORBIT_WORKER_TARGET: {target}\n      ORBIT_EXECUTION_DRIVER: {driver}\n      ORBIT_API_URL: {api_url}\n{volumes}{command}",
         name = name,
         image = image,
         id = profile.id,
@@ -1389,6 +1452,12 @@ pub async fn bootstrap(
         target = profile.target,
         driver = profile.execution_driver,
         limits = compose_limits(docker_cpu.as_deref(), docker_memory.as_deref()),
+        extra_hosts = if api_urls.host_gateway {
+            format!("    extra_hosts:\n      - \"{DOCKER_HOST_NAME}:host-gateway\"\n")
+        } else {
+            String::new()
+        },
+        api_url = api_urls.container,
         volumes = compose_volumes,
         command = compose_command
     );
@@ -1429,7 +1498,7 @@ spec:
             - name: ORBIT_EXECUTION_DRIVER
               value: "{driver}"
             - name: ORBIT_API_URL
-              value: "http://orbit-api:8080"
+              value: "{api_url}"
           resources:
             requests: {{ cpu: {cpu_request}, memory: {memory_request} }}
             limits: {{ cpu: "{cpu_limit}", memory: {memory_limit} }}
@@ -1444,6 +1513,7 @@ spec:
         harness = profile.harness_kind,
         target = profile.target,
         driver = profile.execution_driver,
+        api_url = api_urls.kubernetes,
         cpu_request = cpu_request,
         memory_request = memory_request,
         cpu_limit = cpu_limit,
@@ -1456,6 +1526,21 @@ spec:
         "Each generation issues a new worker token for this profile and leaves existing workers running; revoke tokens you no longer use.".into(),
         "Credentials are never included here; mount the harness auth Secret/volume.".into(),
         "Pin the image tag to a release and use the generated manifest as a starting point.".into(),
+        if api_urls.host_gateway {
+            format!(
+                "The public address of this installation is on this machine, so the Docker and Compose snippets set ORBIT_API_URL to {}. That reaches an API on the same Docker host. For a worker on another machine, use an address that machine can reach.",
+                api_urls.container
+            )
+        } else {
+            format!(
+                "The Docker and Compose snippets set ORBIT_API_URL to the public address of this installation ({}). It must reach the API service itself: the web app does not pass worker requests on.",
+                api_urls.container
+            )
+        },
+        format!(
+            "The Kubernetes manifest sets ORBIT_API_URL to the address workers use inside the cluster ({}).",
+            api_urls.kubernetes
+        ),
     ];
     if !profile.tools.is_empty() {
         notes.push(format!(
@@ -1719,5 +1804,62 @@ mod docker_limit_tests {
             "    cpus: 0.5\n    mem_limit: 268435456\n"
         );
         assert_eq!(compose_limits(None, None), "");
+    }
+}
+
+#[cfg(test)]
+mod bootstrap_api_url_tests {
+    use super::bootstrap_api_urls;
+
+    const CLUSTER: &str = "http://orbit-api:8080";
+
+    #[test]
+    fn a_public_address_is_used_as_it_is() {
+        for (public, expected) in [
+            ("https://orbit.example.com", "https://orbit.example.com"),
+            ("https://orbit.example.com/", "https://orbit.example.com"),
+            ("http://192.168.1.20:8080", "http://192.168.1.20:8080"),
+            ("https://example.com/orbit/", "https://example.com/orbit"),
+            // Not loopback, whatever the name contains.
+            (
+                "http://localhost.example.com",
+                "http://localhost.example.com",
+            ),
+        ] {
+            let urls = bootstrap_api_urls(public, CLUSTER);
+            assert_eq!(urls.container, expected, "{public}");
+            assert!(!urls.host_gateway, "{public}");
+            assert_eq!(urls.kubernetes, CLUSTER, "{public}");
+        }
+    }
+
+    #[test]
+    fn a_loopback_public_address_becomes_the_docker_host() {
+        for (public, expected) in [
+            ("http://localhost:8080", "http://host.docker.internal:8080"),
+            ("http://localhost", "http://host.docker.internal"),
+            ("http://LOCALHOST:8080/", "http://host.docker.internal:8080"),
+            ("http://127.0.0.1:8080", "http://host.docker.internal:8080"),
+            ("http://127.1.2.3:9000", "http://host.docker.internal:9000"),
+            ("http://[::1]:8080", "http://host.docker.internal:8080"),
+            (
+                "https://orbit.localhost/base",
+                "https://host.docker.internal/base",
+            ),
+        ] {
+            let urls = bootstrap_api_urls(public, CLUSTER);
+            assert_eq!(urls.container, expected, "{public}");
+            assert!(urls.host_gateway, "{public}");
+            // A pod never gets the Docker host name.
+            assert_eq!(urls.kubernetes, CLUSTER, "{public}");
+        }
+    }
+
+    #[test]
+    fn an_address_that_does_not_parse_is_left_alone() {
+        let urls = bootstrap_api_urls("orbit.example.com", "http://api:8080/");
+        assert_eq!(urls.container, "orbit.example.com");
+        assert!(!urls.host_gateway);
+        assert_eq!(urls.kubernetes, "http://api:8080");
     }
 }

@@ -3,18 +3,21 @@
 import { hasPermission } from "@/lib/access";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { Plus } from "lucide-react";
+import { Plus, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
+import { useCan } from "@/components/role-gate";
 import { Callout } from "@/components/ui/callout";
 import { PageHeader } from "@/components/ui/page-header";
 import { useMe, useMeta, useWorkerLaunches, useWorkerProfiles, useWorkers } from "@/lib/queries";
+import { defaultWorkerTarget } from "@/lib/add-worker";
 import type { LaunchView } from "@/lib/run-controls";
 import type { WorkerProfile } from "@/lib/types";
 import { freshFailedLaunches, launchErrorParts } from "@/lib/worker-launches";
 
+import { AddWorkerDialog } from "./add-worker-dialog";
 import { BootstrapDialog } from "./bootstrap-dialog";
 import { isSectionId } from "./editor-sections";
 import { LaunchesSection } from "./launches-section";
@@ -39,6 +42,11 @@ export function WorkersView() {
   const liveWorkers = useWorkers();
   const meta = useMeta();
   const platformVersion = meta.data?.version;
+  // Known only once meta has answered: "not loaded yet" must not read as "no launcher".
+  // An older API leaves the field out, and then Launch stays as it was.
+  const launcher: boolean | undefined = meta.data?.features.workerLauncher;
+  const can = useCan("settings:write");
+  const [adding, setAdding] = useState(false);
   const searchParams = useSearchParams();
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [editorKey, setEditorKey] = useState(0);
@@ -110,6 +118,17 @@ export function WorkersView() {
   // The editor takes the whole page; the dialogs below stay available either way.
   const dialogs = (
     <>
+      {canManage ? (
+        <AddWorkerDialog
+          open={adding}
+          onOpenChange={setAdding}
+          profiles={profileList}
+          defaultTarget={defaultWorkerTarget(liveWorkers.data ?? [], profileList)}
+          launcher={launcher}
+          onShowCommand={setBootstrapProfile}
+          onAdvanced={(choice) => openEditor({ profile: null, harness: choice.harness, target: choice.target })}
+        />
+      ) : null}
       <BootstrapDialog profile={bootstrapProfile} onClose={() => setBootstrapProfile(null)} />
       <LogsDialog
         open={actions.logsDialog.open}
@@ -144,19 +163,62 @@ export function WorkersView() {
     <div className="space-y-6">
       <PageHeader
         title="Workers"
-        description="Workers run agent executions. Each one starts from a setup: launch it here, or bootstrap it yourself with Docker, Compose or Kubernetes."
+        description="A worker is the program that runs an agent's work, and a run waits as Queued until a worker for its harness is online."
         meta={summary.length ? summary : undefined}
         actions={
           canManage ? (
             <div className="flex flex-wrap gap-2">
               <ImportPortableButton />
-              <Button onClick={() => openEditor({ profile: null })}>
-                <Plus /> New worker setup
+              <Button variant="outline" onClick={() => openEditor({ profile: null })}>
+                <SlidersHorizontal /> Advanced setup
+              </Button>
+              <Button onClick={() => setAdding(true)}>
+                <Plus /> Add a worker
               </Button>
             </div>
           ) : undefined
         }
       />
+
+      {launcher === false ? (
+        <Callout tone="info" title="ORBIT cannot start workers on this installation">
+          No worker launcher is set up here, so there is no Launch button.{" "}
+          {canManage
+            ? "Add a worker, or choose Show command on a worker setup, and run the command on the machine that should do the work."
+            : can.loading
+              ? ""
+              : `Someone starts each worker with a command. ${can.reason("add or start workers")}`}
+        </Callout>
+      ) : null}
+
+      {actions.launchProblem && canManage
+        ? (() => {
+            const problem = actions.launchProblem;
+            const profile = profileList.find((candidate) => candidate.id === problem.profileId);
+            return (
+              <Callout
+                tone="danger"
+                title={`ORBIT could not start ${profile ? `a worker for ${profile.name}` : "the worker"}`}
+                action={
+                  <>
+                    {profile ? (
+                      <Button size="sm" variant="outline" onClick={() => setBootstrapProfile(profile)}>
+                        Show command
+                      </Button>
+                    ) : null}
+                    <Button size="sm" variant="ghost" onClick={actions.dismissLaunchProblem}>
+                      Dismiss
+                    </Button>
+                  </>
+                }
+              >
+                {problem.launcherMissing
+                  ? "The worker launcher did not answer. Start the worker by hand with the command, or check the launcher and launch again."
+                  : launchErrorParts(problem.message).summary}
+              </Callout>
+            );
+          })()
+        : null}
 
       {firstFailure ? (
         <Callout
@@ -196,10 +258,11 @@ export function WorkersView() {
         liveWorkers={liveWorkers.data ?? []}
         activityLoading={launches.isPending || liveWorkers.isPending}
         platformVersion={platformVersion}
+        launcher={launcher}
         launchPendingFor={(profile) => actions.launch.isPending && actions.launch.variables === profile.id}
         launchPending={actions.launch.isPending}
         relaunchPendingFor={(profile) => actions.relaunch.isPending && actions.relaunch.variables === profile.id}
-        onCreate={() => openEditor({ profile: null })}
+        onCreate={() => setAdding(true)}
         onLaunch={(profile) => actions.launch.mutate(profile.id)}
         onRelaunch={(profile) => void actions.confirmRelaunchProfile(profile)}
         onBootstrap={setBootstrapProfile}
@@ -238,6 +301,7 @@ export function WorkersView() {
         onLogs={(item) => void actions.openLogs(item.id, item.name)}
         onStop={(item) => void actions.confirmStopLaunch(item)}
         onRelaunch={(item) => actions.launch.mutate(item.profileId)}
+        launcher={launcher}
         onBootstrap={(item) => {
           const profile = profileList.find((candidate) => candidate.id === item.profileId);
           return profile ? () => setBootstrapProfile(profile) : undefined;

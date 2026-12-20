@@ -7824,3 +7824,114 @@ async fn older_worker_tool_events_cannot_persist_private_content() {
     assert!(history.to_string().contains("redacted"));
     assert!(!history.to_string().contains("CANARY"));
 }
+
+/// The bootstrap output of one profile on an installation with this public address.
+async fn bootstrap_output_at(public_base_url: &str) -> Option<Value> {
+    let mut app = test_app(true).await?;
+    app.state.public_base_url = public_base_url.into();
+    app.state.worker_api_url = "http://orbit-api.orbit.svc:8080".into();
+    app.router = build_router(app.state.clone());
+    let profile = d2_profile(&app, &format!("address-{}", Uuid::now_v7())).await;
+    app.store
+        .set_worker_profile_enabled(app.org_id, profile, true)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/worker-profiles/{profile}/bootstrap"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    Some(body)
+}
+
+/// #950 U4: a worker started by hand is told the installation's public address, not a
+/// fixed `host.docker.internal:8080`.
+#[tokio::test]
+async fn bootstrap_output_uses_the_public_address() {
+    let Some(body) = bootstrap_output_at("https://orbit.example.com/").await else {
+        return;
+    };
+    let docker = body["docker"].as_str().unwrap();
+    let compose = body["compose"].as_str().unwrap();
+    let kubernetes = body["kubernetes"].as_str().unwrap();
+    assert!(
+        docker.contains("-e ORBIT_API_URL=https://orbit.example.com \\"),
+        "{docker}"
+    );
+    assert!(
+        compose.contains("ORBIT_API_URL: https://orbit.example.com\n"),
+        "{compose}"
+    );
+    // Nothing maps the Docker host when the address is not on it.
+    for output in [docker, compose, kubernetes] {
+        assert!(!output.contains("host.docker.internal"), "{output}");
+        assert!(!output.contains("host-gateway"), "{output}");
+    }
+    // A pod uses the address launched workers get, never the Docker host name.
+    assert!(
+        kubernetes.contains("value: \"http://orbit-api.orbit.svc:8080\""),
+        "{kubernetes}"
+    );
+    let notes = body["notes"].to_string();
+    assert!(notes.contains("https://orbit.example.com"), "{notes}");
+}
+
+/// A public address on loopback is the one case where a container needs the Docker
+/// host's name: scheme and port are kept and the snippets map the name themselves.
+#[tokio::test]
+async fn bootstrap_output_reaches_a_loopback_api_through_the_docker_host() {
+    let Some(body) = bootstrap_output_at("http://localhost:9080").await else {
+        return;
+    };
+    let docker = body["docker"].as_str().unwrap();
+    let compose = body["compose"].as_str().unwrap();
+    let kubernetes = body["kubernetes"].as_str().unwrap();
+    assert!(
+        docker.contains("-e ORBIT_API_URL=http://host.docker.internal:9080 \\"),
+        "{docker}"
+    );
+    assert!(
+        docker.contains("--add-host host.docker.internal:host-gateway"),
+        "{docker}"
+    );
+    assert!(
+        compose.contains("ORBIT_API_URL: http://host.docker.internal:9080\n"),
+        "{compose}"
+    );
+    assert!(
+        compose.contains("extra_hosts:\n      - \"host.docker.internal:host-gateway\""),
+        "{compose}"
+    );
+    assert!(!kubernetes.contains("host.docker.internal"), "{kubernetes}");
+    assert!(!kubernetes.contains("localhost"), "{kubernetes}");
+    assert!(
+        kubernetes.contains("value: \"http://orbit-api.orbit.svc:8080\""),
+        "{kubernetes}"
+    );
+}
+
+/// #950 U4: the web app reads from meta whether Launch can work at all.
+#[tokio::test]
+async fn meta_says_whether_a_worker_launcher_is_configured() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(&app.router, get("/api/v1/meta")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["features"]["workerLauncher"], false, "{body}");
+
+    // A URL without its token is not a launcher the API can call.
+    app.state.launcher_url = Some("http://launcher.invalid:8090".into());
+    app.router = build_router(app.state.clone());
+    let (_, body) = send(&app.router, get("/api/v1/meta")).await;
+    assert_eq!(body["features"]["workerLauncher"], false, "{body}");
+
+    app.state.launcher_token = Some("launcher-test-token".into());
+    app.router = build_router(app.state.clone());
+    let (_, body) = send(&app.router, get("/api/v1/meta")).await;
+    assert_eq!(body["features"]["workerLauncher"], true, "{body}");
+}
