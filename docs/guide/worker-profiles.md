@@ -91,7 +91,9 @@ an agent team ([agent teams](agent-teams.md)). Inline mappings on a profile over
 attached mappings for the same env var. Changes to a mapping or to a profile require a
 worker relaunch; the Workers UI asks whether to relaunch now or save only (running agents
 may be interrupted). API: `GET/POST /api/v1/env-mappings`,
-`PATCH/DELETE /api/v1/env-mappings/{id}`. Changing them needs `settings:write`.
+`PATCH/DELETE /api/v1/env-mappings/{id}`. Changing them needs `settings:write`. A mapping
+that an agent team or worker profile still attaches cannot be deleted (the API answers `409`
+with them in `details`, path `usedBy`); detach it first.
 
 ## Workers page
 

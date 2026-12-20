@@ -2,7 +2,8 @@
 //!
 //! When a TeamRun terminates, mirror its outcome back to the source issue through the
 //! configured connector: remove the claim label, add a done/failed label and (on success)
-//! post a comment with confirmed GitHub PRs or GitLab links from the output.
+//! post a comment that links only change requests the platform verified, never a URL
+//! from the agent's output.
 
 use serde_json::Value;
 
@@ -25,8 +26,10 @@ pub(crate) struct WorkSourceConnector {
 /// After this long, give up retrying source-side side effects (labels/comments) and just
 /// close the queue item, so a permanently broken connection cannot pin it `running`.
 const OUTCOME_RETRY_WINDOW_SECS: i64 = 3600;
-/// How long a caller waits for another caller's outcome lease before leaving it.
-const OUTCOME_WAIT_MS: u64 = 20_000;
+/// How long an operator's cancel waits for another caller's outcome lease before leaving
+/// the run to the outcome reconciler. Other callers do not wait: the reconciler's next
+/// pass applies what they leave.
+const CANCEL_OUTCOME_WAIT_MS: u64 = 20_000;
 
 /// Apply a terminal run's outcome to the queue item and its source issue.
 ///
@@ -36,14 +39,16 @@ const OUTCOME_WAIT_MS: u64 = 20_000;
 /// marker `list_team_runs_pending_outcome` selects, so a later tick retries. Side effects
 /// are idempotent (labels are recomputed from the issue's current labels, and an issue that
 /// already carries the done label is not commented on again).
+///
+/// The run's output is not read: the completion comment links only change requests
+/// the platform verified.
 pub(crate) async fn close_queue_loop(
     state: &AppState,
     run: &TeamRun,
     status: &str,
-    output: Option<&Value>,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
-    close_queue_loop_inner(state, run, status, output, error, true).await
+    close_queue_loop_inner(state, run, status, error, true, 0).await
 }
 
 /// An operator cancelled the run: mirror the `cancelled` outcome to the source issue
@@ -51,8 +56,9 @@ pub(crate) async fn close_queue_loop(
 /// are logged, not returned: the item then stays `running` next to a terminal run, which
 /// is what `reconcile_team_outcomes` retries.
 pub(crate) async fn close_cancelled_queue_loop(state: &AppState, run: &TeamRun, reason: &str) {
+    let wait_ms = CANCEL_OUTCOME_WAIT_MS;
     if let Err(error) =
-        close_queue_loop_inner(state, run, "cancelled", None, Some(reason), false).await
+        close_queue_loop_inner(state, run, "cancelled", Some(reason), false, wait_ms).await
     {
         tracing::warn!(%error, run_id = %run.id, "could not apply the cancelled outcome yet; it is retried");
     }
@@ -64,10 +70,9 @@ pub(crate) async fn close_queue_loop_without_retry(
     state: &AppState,
     run: &TeamRun,
     status: &str,
-    output: Option<&Value>,
     error: Option<&str>,
 ) -> anyhow::Result<()> {
-    close_queue_loop_inner(state, run, status, output, error, false).await
+    close_queue_loop_inner(state, run, status, error, false, 0).await
 }
 
 #[derive(Default)]
@@ -123,30 +128,35 @@ pub(crate) async fn github_outcome(
 /// One caller at a time per run, on the run as it is now: a second caller then finds
 /// the verification, the decision and the closed item of the first, instead of reading
 /// GitHub or commenting a second time. The lease holds no database connection. A
-/// caller that cannot get it in time leaves the run to the outcome reconciler.
+/// caller that cannot get it within `wait_ms` leaves the run to the outcome reconciler,
+/// which lists every terminal run whose item is still open. The durable "without retry"
+/// check in `apply_outcome_once` (#394) gives the reconciler the caller's decision.
 async fn close_queue_loop_inner(
     state: &AppState,
     run: &TeamRun,
     status: &str,
-    output: Option<&Value>,
     error: Option<&str>,
     retry_allowed: bool,
+    wait_ms: u64,
 ) -> anyhow::Result<()> {
     let mut waited = 0;
-    while !state.store.claim_team_run_outcome(run.id).await? {
-        if waited >= OUTCOME_WAIT_MS {
+    let lease = loop {
+        if let Some(lease) = state.store.claim_team_run_outcome(run.id).await? {
+            break lease;
+        }
+        if waited >= wait_ms {
             tracing::debug!(run_id = %run.id, "another caller is applying this run's outcome");
             return Ok(());
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         waited += 50;
-    }
+    };
     let applied = async {
         let run = state.store.get_team_run(run.org_id, run.id).await?;
-        apply_outcome_once(state, &run, status, output, error, retry_allowed).await
+        apply_outcome_once(state, &run, status, error, retry_allowed).await
     }
     .await;
-    if let Err(error) = state.store.release_team_run_outcome(run.id).await {
+    if let Err(error) = state.store.release_team_run_outcome(run.id, lease).await {
         tracing::warn!(%error, run_id = %run.id, "could not release the outcome lease; it expires");
     }
     applied
@@ -156,7 +166,6 @@ async fn apply_outcome_once(
     state: &AppState,
     run: &TeamRun,
     status: &str,
-    output: Option<&Value>,
     error: Option<&str>,
     retry_allowed: bool,
 ) -> anyhow::Result<()> {
@@ -292,14 +301,8 @@ async fn apply_outcome_once(
         _ => return Ok(()),
     };
     if let Some(connector) = &connector {
-        let applied = apply_outcome(
-            connector,
-            &item,
-            outcome,
-            if outcome == "done" { output } else { None },
-            &github.links,
-        )
-        .await;
+        // Only GitHub has verified links for a run without a delivery policy.
+        let applied = apply_outcome(state, run.id, connector, &item, outcome, &github.links).await;
         match applied {
             Ok(()) => {}
             // A foreign target never becomes valid: close the item without side effects.
@@ -469,7 +472,7 @@ async fn close_decided(
             .map(|number| format!("Pull request #{number}"))
             .into_iter()
             .collect();
-        match apply_outcome(connector, item, outcome, None, &links).await {
+        match apply_outcome(state, run.id, connector, item, outcome, &links).await {
             Ok(()) => {}
             Err(error) if error.is::<crate::work_sources::WorkSourceTargetRefused>() => {
                 tracing::warn!(%error, queue_item = %item.id, "skipping outcome side effects");
@@ -615,93 +618,123 @@ pub(crate) async fn connector_for_team(
     })
 }
 
+/// Write `outcome` to the source issue of `run`. `links` are the change requests the
+/// platform verified for the run; the completion comment names nothing else.
+///
+/// For `done` the labels the outcome takes off go first, then the comment, then the
+/// done label, which marks the whole outcome as applied. The comment is posted once:
+/// it is recorded on the run when the code host accepted it, and a retry after a
+/// failed label write writes only the labels. A comment whose answer was lost is not
+/// recorded and is posted again.
 async fn apply_outcome(
+    state: &AppState,
+    run: uuid::Uuid,
     connector: &WorkSourceConnector,
     item: &TeamQueueItem,
     outcome: &str,
-    output: Option<&Value>,
-    github_links: &[String],
+    links: &[String],
 ) -> anyhow::Result<()> {
     let number = parse_number(&item.external_key)?;
-    match connector.source.provider.as_str() {
-        "github" => {
-            let repository = item
-                .repository
-                .clone()
-                .or_else(|| connector.source.repository.clone())
-                .ok_or_else(|| anyhow::anyhow!("queue item has no repository"))?;
-            ensure_target_allowed(connector, &repository)?;
-            let current = current_labels(connector, &repository, number, None).await?;
-            // The done label is written last, so its presence means the outcome (comment
-            // included) was fully applied by an earlier attempt.
-            if outcome == "done" && current.contains(&connector.source.done_label) {
-                return Ok(());
-            }
-            let change = github_outcome_change(&connector.source, &current, outcome);
-            if outcome == "done" {
-                let body = success_comment(github_links);
-                work_sources::comment_github(
-                    &connector.client,
-                    &connector.base_url,
-                    connector.token.as_deref(),
-                    &repository,
-                    number,
-                    &body,
-                )
-                .await?;
-            }
-            // By name, never the whole list (#700): a label somebody adds while the
-            // outcome is written stays.
-            work_sources::change_github_labels(
-                &connector.client,
-                &connector.base_url,
-                connector.token.as_deref(),
-                &repository,
-                number,
-                &change,
-            )
-            .await?;
-        }
-        "gitlab" => {
-            let project = item
-                .repository
-                .clone()
-                .or_else(|| connector.source.project.clone())
-                .ok_or_else(|| anyhow::anyhow!("queue item has no GitLab project"))?;
-            ensure_target_allowed(connector, &project)?;
-            let current = current_labels(connector, &project, number, Some(&project)).await?;
-            // The done label is written last, so its presence means the outcome (comment
-            // included) was fully applied by an earlier attempt.
-            if outcome == "done" && current.contains(&connector.source.done_label) {
-                return Ok(());
-            }
-            let (add, remove) = gitlab_outcome_labels(&connector.source, &current, outcome);
-            if outcome == "done" {
-                let body = success_comment(&collect_links(output));
-                work_sources::comment_gitlab(
-                    &connector.client,
-                    &connector.base_url,
-                    connector.token.as_deref(),
-                    &project,
-                    number,
-                    &body,
-                )
-                .await?;
-            }
-            work_sources::update_gitlab_labels(
-                &connector.client,
-                &connector.base_url,
-                connector.token.as_deref(),
-                &project,
-                number,
-                &add,
-                &remove,
-            )
-            .await?;
-        }
+    let target = match connector.source.provider.as_str() {
+        "github" => item
+            .repository
+            .clone()
+            .or_else(|| connector.source.repository.clone())
+            .ok_or_else(|| anyhow::anyhow!("queue item has no repository"))?,
+        "gitlab" => item
+            .repository
+            .clone()
+            .or_else(|| connector.source.project.clone())
+            .ok_or_else(|| anyhow::anyhow!("queue item has no GitLab project"))?,
         other => anyhow::bail!("unsupported work source provider '{other}'"),
+    };
+    ensure_target_allowed(connector, &target)?;
+    let project = (connector.source.provider == "gitlab").then_some(target.as_str());
+    let current = current_labels(connector, &target, number, project).await?;
+    if outcome == "done" && current.contains(&connector.source.done_label) {
+        return Ok(());
     }
-    Ok(())
+    let change = outcome_label_change(&connector.source, &current, outcome);
+    if outcome != "done" {
+        return write_outcome_labels(connector, &target, number, &change).await;
+    }
+    let (add, remove) = (change.add, change.remove);
+    let removal = orbit_contracts::source_claim::LabelChange {
+        add: Vec::new(),
+        remove,
+    };
+    write_outcome_labels(connector, &target, number, &removal).await?;
+    if !state.store.team_run_outcome_comment_posted(run).await? {
+        post_completion_comment(connector, &target, number, links).await?;
+        state.store.record_team_run_outcome_comment(run).await?;
+    }
+    let addition = orbit_contracts::source_claim::LabelChange {
+        add,
+        remove: Vec::new(),
+    };
+    write_outcome_labels(connector, &target, number, &addition).await
+}
+
+async fn post_completion_comment(
+    connector: &WorkSourceConnector,
+    target: &str,
+    number: u64,
+    links: &[String],
+) -> anyhow::Result<()> {
+    let body = success_comment(links);
+    if connector.source.provider == "github" {
+        work_sources::comment_github(
+            &connector.client,
+            &connector.base_url,
+            connector.token.as_deref(),
+            target,
+            number,
+            &body,
+        )
+        .await
+    } else {
+        work_sources::comment_gitlab(
+            &connector.client,
+            &connector.base_url,
+            connector.token.as_deref(),
+            target,
+            number,
+            &body,
+        )
+        .await
+    }
+}
+
+/// By name, never the whole list (#700): a label somebody adds while the outcome is
+/// written stays. Nothing is sent for an empty change.
+async fn write_outcome_labels(
+    connector: &WorkSourceConnector,
+    target: &str,
+    number: u64,
+    change: &orbit_contracts::source_claim::LabelChange,
+) -> anyhow::Result<()> {
+    if connector.source.provider == "github" {
+        work_sources::change_github_labels(
+            &connector.client,
+            &connector.base_url,
+            connector.token.as_deref(),
+            target,
+            number,
+            change,
+        )
+        .await
+    } else {
+        work_sources::update_gitlab_labels(
+            &connector.client,
+            &connector.base_url,
+            connector.token.as_deref(),
+            target,
+            number,
+            &change.add,
+            &change.remove,
+        )
+        .await
+    }
 }
 
 /// The outcome writer only touches the work source's own repository or project, within
@@ -755,9 +788,13 @@ async fn current_labels(
     }
 }
 
-/// What an outcome still has to change on a GitHub issue: the labels the work source
-/// owns, and only those the issue lacks or still has.
-fn github_outcome_change(
+/// What an outcome still has to change on the source issue: the labels the work source
+/// owns, and only those the issue lacks or still has. On GitHub, which compares label
+/// names without regard to case, the comparison folds case. On GitLab it is exact, as
+/// in the claim path (`dispatcher::check_claim`, `has_label`) and
+/// `orbit_contracts::source_claim`; whether GitLab itself folds case is not verified
+/// (`issue_sync` folds it for both hosts).
+fn outcome_label_change(
     source: &WorkSourceDefinition,
     current: &[String],
     outcome: &str,
@@ -769,27 +806,8 @@ fn github_outcome_change(
         &source.failed_label,
         &source.labels,
     );
-    orbit_contracts::source_claim::LabelChange { add, remove }.outstanding(current, true)
-}
-
-fn gitlab_outcome_labels(
-    source: &WorkSourceDefinition,
-    current: &[String],
-    outcome: &str,
-) -> (Vec<String>, Vec<String>) {
-    let mut add = Vec::new();
-    let mut remove = vec![source.claim_label.clone()];
-    match outcome {
-        "done" => add.push(source.done_label.clone()),
-        "failed" | "cancelled" => add.push(source.failed_label.clone()),
-        "retry" => {
-            remove.extend(source.labels.clone());
-            add.extend(source.labels.clone());
-        }
-        _ => {}
-    }
-    let _ = current;
-    (add, remove)
+    orbit_contracts::source_claim::LabelChange { add, remove }
+        .outstanding(current, source.provider == "github")
 }
 
 pub(crate) fn parse_number(external_key: &str) -> anyhow::Result<u64> {
@@ -808,39 +826,6 @@ fn success_comment(links: &[String]) -> String {
         }
     }
     body
-}
-
-fn collect_links(value: Option<&Value>) -> Vec<String> {
-    fn walk(value: &Value, links: &mut Vec<String>) {
-        match value {
-            Value::String(value) => {
-                if (value.contains("pull/") || value.contains("merge_requests"))
-                    && (value.starts_with("http://") || value.starts_with("https://"))
-                {
-                    links.push(value.clone());
-                }
-            }
-            Value::Array(items) => {
-                for item in items {
-                    walk(item, links);
-                }
-            }
-            Value::Object(map) => {
-                for (_key, value) in map {
-                    walk(value, links);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut links = Vec::new();
-    if let Some(value) = value {
-        walk(value, &mut links);
-    }
-    links.sort();
-    links.dedup();
-    links.truncate(10);
-    links
 }
 
 #[cfg(test)]
@@ -877,27 +862,63 @@ mod tests {
         };
         let s = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
         let current = s(&["agent-ready", "agent-in-progress", "keep-me"]);
-        let done = github_outcome_change(&source, &current, "done");
+        let done = outcome_label_change(&source, &current, "done");
         // Only labels the source owns are named, and only those that must change.
         assert_eq!(done.add, s(&["agent-done"]));
         assert_eq!(done.remove, s(&["agent-in-progress", "agent-ready"]));
 
         let mut stale = current;
         stale.push(source.done_label.clone());
-        let failed = github_outcome_change(&source, &stale, "failed");
+        let failed = outcome_label_change(&source, &stale, "failed");
         assert_eq!(failed.add, s(&["agent-failed"]));
         assert!(failed.remove.contains(&source.done_label));
         assert!(!failed.remove.contains(&"keep-me".to_string()));
     }
 
+    /// GitLab names only the labels that must change, as GitHub does: a retry does not
+    /// remove and add the same ready labels, and an outcome takes off what an earlier
+    /// outcome left.
     #[test]
-    fn extracts_links_from_output() {
-        let output = serde_json::json!({
-            "pullRequests": [{ "htmlUrl": "https://github.com/acme/orbit/pull/12" }]
-        });
+    fn gitlab_label_transitions() {
+        let source = WorkSourceDefinition {
+            provider: "gitlab".into(),
+            labels: vec!["ready".into()],
+            ..Default::default()
+        };
+        let s = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        let current = s(&["ready", "agent-in-progress", "keep"]);
+        let retry = outcome_label_change(&source, &current, "retry");
+        assert!(retry.add.is_empty(), "{:?}", retry.add);
+        assert_eq!(retry.remove, s(&["agent-in-progress"]));
+
+        let stale = s(&["agent-in-progress", "agent-failed", "ready", "keep"]);
+        let done = outcome_label_change(&source, &stale, "done");
+        assert_eq!(done.add, s(&["agent-done"]));
         assert_eq!(
-            collect_links(Some(&output)),
-            vec!["https://github.com/acme/orbit/pull/12".to_string()]
+            done.remove,
+            s(&["agent-failed", "agent-in-progress", "ready"])
         );
+    }
+
+    /// GitHub label names compare without regard to case. Whether GitLab's do is not
+    /// verified, and this path compares them exactly there, as the claim path does.
+    #[test]
+    fn only_github_outcome_labels_fold_case() {
+        let s = |values: &[&str]| values.iter().map(|v| v.to_string()).collect::<Vec<_>>();
+        let current = s(&["Ready", "Agent-In-Progress"]);
+        for (provider, remove) in [
+            ("github", s(&["agent-in-progress", "ready"])),
+            ("gitlab", s(&[])),
+        ] {
+            let source = WorkSourceDefinition {
+                provider: provider.into(),
+                labels: vec!["ready".into()],
+                ..Default::default()
+            };
+            let mut done = outcome_label_change(&source, &current, "done");
+            done.remove.sort();
+            assert_eq!(done.add, s(&["agent-done"]), "{provider}");
+            assert_eq!(done.remove, remove, "{provider}");
+        }
     }
 }

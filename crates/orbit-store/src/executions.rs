@@ -89,7 +89,7 @@ pub const LIST_EXECUTIONS_TOTAL_SQL: &str = r#"
            OR CASE WHEN $8::bool AND a.owner_team_id IS NOT NULL
                 THEN a.owner_team_id = ANY($7)
                 ELSE a.visibility = 'org'
-                     OR (a.visibility = 'team' AND a.owner_team_id = ANY($7)) END)
+                     OR (a.visibility = 'team' AND a.owner_team_id = ANY($7)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $6 AND lm.role = 'lead') END)
 "#;
 
 /// The retention job's archive step (`$1` cutoff), across all organizations. The partial
@@ -279,7 +279,7 @@ impl Store {
                    OR CASE WHEN $11::bool AND a.owner_team_id IS NOT NULL
                         THEN a.owner_team_id = ANY($10)
                         ELSE a.visibility = 'org'
-                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) END)
+                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $9 AND lm.role = 'lead') END)
             ORDER BY e.created_at DESC, e.id DESC
             LIMIT $7
             "#,
@@ -949,39 +949,6 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(())
-    }
-
-    /// Profile-scoped variant of [`Self::claim_next_queued_with_capabilities`].
-    #[allow(clippy::too_many_arguments)]
-    pub async fn claim_next_queued_for_profile_with_capabilities(
-        &self,
-        org_id: Uuid,
-        worker_id: &str,
-        harnesses: &[String],
-        worker_target: &str,
-        agent_ids: &[Uuid],
-        profile_owner_team_id: Option<Uuid>,
-        worker_token_id: Option<Uuid>,
-        worker_connectors: &[String],
-        worker_version: Option<&str>,
-        worker_tools: &[String],
-    ) -> StoreResult<Option<ExecutionRecord>> {
-        self.claim_next_queued_inner(
-            org_id,
-            worker_id,
-            harnesses,
-            worker_target,
-            agent_ids,
-            true,
-            profile_owner_team_id,
-            worker_token_id,
-            Some(worker_connectors),
-            worker_version,
-            Some(worker_tools),
-            &[],
-            None,
-        )
-        .await
     }
 
     #[allow(clippy::too_many_arguments)]

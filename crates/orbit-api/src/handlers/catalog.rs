@@ -156,8 +156,9 @@ pub async fn get_provider(
 }
 
 /// The agents, agent teams and worker profiles that use the provider: what disabling it
-/// stops and what refuses its delete. Needs the rights to manage the provider, because the
-/// labels name records the caller may not otherwise see.
+/// stops. Its delete also refuses while a mapping names its stored credential, which this
+/// list leaves out. Needs the rights to manage the provider, because the labels name
+/// records the caller may not otherwise see.
 #[utoipa::path(get, path = "/api/v1/providers/{provider_id}/usage", tag = "providers", responses((status = 200, body = ProviderUsage)))]
 pub async fn provider_usage(
     State(state): State<AppState>,
@@ -371,7 +372,7 @@ pub async fn update_provider(
     Ok(Json(ProviderView::from_record(provider)))
 }
 
-#[utoipa::path(delete, path = "/api/v1/providers/{provider_id}", tag = "providers", responses((status = 204), (status = 409, description = "Refused while agents, agent teams or worker profiles use the provider; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
+#[utoipa::path(delete, path = "/api/v1/providers/{provider_id}", tag = "providers", responses((status = 204), (status = 409, description = "Refused while agents, agent teams, environment mappings or worker profiles use the provider; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
 pub async fn delete_provider(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -793,8 +794,8 @@ pub async fn list_connections(
     Ok(Json(Page::from_vec(rows, &query, 100)?))
 }
 
-/// What uses each connection: agents, agent teams, environment mappings and worker
-/// profiles, matched as the delete check matches them. Lists only connections the caller
+/// What uses each connection: agents, agent teams, environment mappings, worker profiles
+/// and responsibilities, matched as the delete check matches them. Lists only connections the caller
 /// can view, names only users the caller can view (and has the read permission for), and
 /// counts the rest in `hidden`.
 #[utoipa::path(get, path = "/api/v1/connections/usage", tag = "connectors", responses((status = 200, body = Vec<crate::dto::ConnectionUsage>)))]
@@ -825,13 +826,19 @@ pub async fn connection_usage(
                 hidden: 0,
             });
         let permission = match row.kind.as_str() {
-            "agent" => Permission::AgentsRead,
+            "agent" | "responsibility" => Permission::AgentsRead,
             "environment" => Permission::SettingsRead,
             _ => Permission::HarnessesRead,
         };
-        if auth.can(permission)
-            && access.can_view(row.owner_user_id, row.owner_team_id, &row.visibility)
-        {
+        // Responsibilities have no sharing columns: their own read rule applies.
+        let viewable = if row.kind == "responsibility" {
+            access.is_privileged()
+                || row.owner_user_id == Some(access.user_id)
+                || !access.team_isolation
+        } else {
+            access.can_view(row.owner_user_id, row.owner_team_id, &row.visibility)
+        };
+        if auth.can(permission) && viewable {
             entry.used_by.push(crate::dto::ConnectionUser {
                 kind: row.kind,
                 id: row.id,
@@ -1064,7 +1071,7 @@ fn changed_url_field(
         .find(|field| normalized(before, field) != normalized(after, field))
 }
 
-#[utoipa::path(delete, path = "/api/v1/connections/{connection_id}", tag = "connectors", responses((status = 204), (status = 409, description = "Refused while agents, agent teams, environment mappings or worker profiles use the connection; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
+#[utoipa::path(delete, path = "/api/v1/connections/{connection_id}", tag = "connectors", responses((status = 204), (status = 409, description = "Refused while agents, agent teams, environment mappings, worker profiles or responsibilities use the connection; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
 pub async fn delete_connection(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,

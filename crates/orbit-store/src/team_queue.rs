@@ -168,7 +168,6 @@ impl Store {
         .await?.unwrap_or_default())
     }
 
-    /// Most recent `limit` items for a team, returned oldest-first.
     /// The newest `limit` items, oldest first. With `before`, the newest items created
     /// before that item, so older items stay reachable page by page (#432).
     pub async fn list_team_queue(
@@ -669,8 +668,9 @@ impl Store {
         .await?)
     }
 
-    /// Most recent external keys for dedupe. Bounded; `try_enqueue_team_item` remains the
-    /// authoritative dedupe (`ON CONFLICT DO NOTHING`).
+    /// Most recent external keys, so a poll skips issues already queued. Bounded; the
+    /// insert of [`Self::enqueue_source_item_declared`] (`ON CONFLICT DO NOTHING`)
+    /// remains the authoritative dedupe.
     pub async fn list_team_queue_external_keys(
         &self,
         team_id: Uuid,
@@ -904,8 +904,6 @@ impl Store {
         .await?)
     }
 
-    /// Terminal runs whose queue item is still `running`: the outcome was never
-    /// (fully) applied and must be retried.
     /// Store the delivery result of a run. A final result is written once: a later
     /// call returns the stored one unchanged. A pending result may be replaced.
     pub async fn save_team_run_delivery(
@@ -936,24 +934,62 @@ impl Store {
     /// or two replicas, may reach the same run at once; the second must see what the
     /// first decided and wrote. Holds no connection. A lease left by a crashed holder
     /// expires after `OUTCOME_LEASE_SECS`.
-    pub async fn claim_team_run_outcome(&self, run_id: Uuid) -> StoreResult<bool> {
-        let claimed = sqlx::query(
-            "UPDATE team_runs SET outcome_claimed_at = now() WHERE id = $1
+    ///
+    /// Returns the lease's token, for [`Self::release_team_run_outcome`]; `None` while
+    /// another caller holds it.
+    pub async fn claim_team_run_outcome(&self, run_id: Uuid) -> StoreResult<Option<DateTime<Utc>>> {
+        Ok(sqlx::query_scalar(
+            "UPDATE team_runs SET outcome_claimed_at = clock_timestamp() WHERE id = $1
              AND (outcome_claimed_at IS NULL
-                  OR outcome_claimed_at < now() - make_interval(secs => $2))",
+                  OR outcome_claimed_at < now() - make_interval(secs => $2))
+             RETURNING outcome_claimed_at",
         )
         .bind(run_id)
         .bind(OUTCOME_LEASE_SECS as f64)
-        .execute(&self.pool)
-        .await?;
-        Ok(claimed.rows_affected() == 1)
+        .fetch_optional(&self.pool)
+        .await?)
     }
 
-    pub async fn release_team_run_outcome(&self, run_id: Uuid) -> StoreResult<()> {
-        sqlx::query("UPDATE team_runs SET outcome_claimed_at = NULL WHERE id = $1")
-            .bind(run_id)
-            .execute(&self.pool)
-            .await?;
+    /// Release the outcome lease, but only if `claimed_at` (the token returned by
+    /// [`Self::claim_team_run_outcome`]) is still the current lease. A holder whose
+    /// lease expired and was taken over must not clear the new holder's lease.
+    pub async fn release_team_run_outcome(
+        &self,
+        run_id: Uuid,
+        claimed_at: DateTime<Utc>,
+    ) -> StoreResult<bool> {
+        let released = sqlx::query(
+            "UPDATE team_runs SET outcome_claimed_at = NULL \
+             WHERE id = $1 AND outcome_claimed_at = $2",
+        )
+        .bind(run_id)
+        .bind(claimed_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(released.rows_affected() > 0)
+    }
+
+    /// Whether the completion comment of a run without a delivery policy was posted.
+    pub async fn team_run_outcome_comment_posted(&self, run_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT outcome_comment_posted_at IS NOT NULL FROM team_runs WHERE id = $1",
+        )
+        .bind(run_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(false))
+    }
+
+    /// Record that the run's completion comment was posted, so a retry of the outcome
+    /// writes only the labels. The first time is kept.
+    pub async fn record_team_run_outcome_comment(&self, run_id: Uuid) -> StoreResult<()> {
+        sqlx::query(
+            "UPDATE team_runs SET outcome_comment_posted_at = now() \
+             WHERE id = $1 AND outcome_comment_posted_at IS NULL",
+        )
+        .bind(run_id)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -1039,6 +1075,8 @@ impl Store {
         )
     }
 
+    /// Terminal runs whose queue item is still `running`: the outcome was never
+    /// (fully) applied and must be retried.
     pub async fn list_team_runs_pending_outcome(
         &self,
         limit: i64,

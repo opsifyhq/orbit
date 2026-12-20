@@ -740,6 +740,121 @@ async fn an_attempt_with_an_unknown_effect_blocks_the_next_one_until_it_is_known
     );
 }
 
+/// What a dispatcher follows: every attempt in flight with the run it started, read
+/// at once, oldest lease first. An ended attempt is not in it.
+#[tokio::test]
+async fn attempted_work_lists_open_attempts_with_their_runs() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let store = &world.store;
+    let first = world.queued(3).await;
+    let a = world.claim("a", 60).await.unwrap();
+    let second = world.queued(3).await;
+    let b = world.claim("b", 120).await.unwrap();
+    world.queued(3).await;
+    let c = world.claim("c", 180).await.unwrap();
+    let (execution, run) = (Uuid::now_v7(), Uuid::now_v7());
+    let started = |execution_id, team_run_id| Started {
+        execution_id,
+        team_run_id,
+    };
+    store
+        .start_work_attempt(a.fence(), started(Some(execution), None))
+        .await
+        .unwrap();
+    store
+        .start_work_attempt(b.fence(), started(None, Some(run)))
+        .await
+        .unwrap();
+    store
+        .end_work_attempt(c.fence(), AttemptEnd::Succeeded, None, None)
+        .await
+        .unwrap();
+    let listed: Vec<_> = store
+        .list_attempted_work(500)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|attempted| attempted.item.org_id == world.org)
+        .map(|attempted| {
+            (
+                attempted.item.id,
+                attempted.item.generation,
+                attempted.item.state,
+                attempted.execution_id,
+                attempted.team_run_id,
+            )
+        })
+        .collect();
+    let (first, second) = (world.get(first.id).await, world.get(second.id).await);
+    assert_eq!(
+        listed,
+        vec![
+            (
+                first.id,
+                first.generation,
+                "active".to_string(),
+                Some(execution),
+                None
+            ),
+            (
+                second.id,
+                second.generation,
+                "active".to_string(),
+                None,
+                Some(run)
+            ),
+        ]
+    );
+}
+
+/// Team runs started for work that is settled or gone are found by the work's id. A
+/// run whose work id is not one still counts as having no work, and the query does
+/// not fail on it.
+#[tokio::test]
+async fn team_runs_whose_work_ended_are_found_by_the_work_id() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let store = &world.store;
+    let team = store
+        .create_agent_team(world.org, "work", "", &json!({}), None)
+        .await
+        .unwrap();
+    let active = world.queued(3).await;
+    assert_eq!(world.claim("a", 60).await.unwrap().item.id, active.id);
+    let settled = world.queued(3).await;
+    let settled = store
+        .cancel_work(world.org, settled.id, None, None)
+        .await
+        .unwrap();
+    assert_eq!(settled.state, "settled");
+    let run_for = |work_id: String| async move {
+        let input = json!({"workContract": {}, "payload": {"workId": work_id}});
+        let key = format!("work:{}", Uuid::now_v7());
+        store
+            .create_team_run_with_key(world.org, team.id, &input, None, Some(&key))
+            .await
+            .unwrap()
+            .id
+    };
+    let following = run_for(active.id.to_string()).await;
+    let ended = run_for(settled.id.to_string()).await;
+    let gone = run_for(Uuid::now_v7().to_string()).await;
+    let malformed = run_for("not-a-work-id".into()).await;
+    let listed: Vec<Uuid> = store
+        .team_work_runs_without_work(500)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|run| run.org_id == world.org)
+        .map(|run| run.id)
+        .collect();
+    assert_eq!(listed, vec![ended, gone, malformed]);
+    assert!(!listed.contains(&following));
+}
+
 #[tokio::test]
 async fn cancelling_retrying_and_reopening_follow_the_attempt() {
     let Some(world) = world().await else {

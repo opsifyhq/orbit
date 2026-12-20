@@ -962,7 +962,8 @@ pub struct WorkerProfile {
 }
 
 /// Stored tool policy rule. `matcher` is JSON so the domain type is the single source of
-/// truth for matching fields; invalid rows are skipped when building execution context.
+/// truth for matching fields; a row whose action or matcher cannot be read becomes a
+/// `deny` rule when execution context is built, never a dropped one.
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolPolicy {
@@ -1150,12 +1151,13 @@ mod redaction_tests {
 }
 
 /// One record that refers to a connection, for the Connectors list's "Used by". The same
-/// four sources as the delete check: agents (current version), agent teams, environment
-/// mappings and worker profiles. The access fields let the API hide what a caller cannot see.
+/// sources as the delete check: agents (current version, or an active execution), agent
+/// teams, environment mappings, worker profiles and responsibilities that are not retired.
+/// The access fields let the API hide what a caller cannot see.
 #[derive(Debug, Clone, FromRow)]
 pub struct ConnectionUsageRow {
     pub connection_id: Uuid,
-    /// `agent`, `agent_team`, `environment` or `worker_profile`.
+    /// `agent`, `agent_team`, `environment`, `worker_profile` or `responsibility`.
     pub kind: String,
     pub id: Uuid,
     pub name: String,

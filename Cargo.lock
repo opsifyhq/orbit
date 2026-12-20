@@ -1629,6 +1629,7 @@ dependencies = [
  "hex",
  "http",
  "http-body-util",
+ "jsonwebtoken",
  "lettre",
  "orbit-contracts",
  "orbit-domain",

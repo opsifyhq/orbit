@@ -57,7 +57,9 @@ Each provider has a page with **Test connection**, **Edit**, and **Disable**, **
 YAML** and **Delete** under ⋯. **Used by** lists the agents, agent teams and worker profiles
 that name the provider. Disabling one that is in use asks first and names them, because their
 runs fail until it is enabled again. A provider that is still in use cannot be deleted (the
-API answers `409` with the users in `details`, path `usedBy`).
+API answers `409` with the users in `details`, path `usedBy`); the delete also lists
+environment mappings and worker profiles that name its stored credential, which **Used by**
+leaves out because disabling the provider does not affect them.
 
 **Add provider** and **Edit** open Provider Studio, one section at a time:
 
@@ -153,7 +155,8 @@ is no hardcoded provider or model inventory in the control plane.
 
 ## Renaming a provider
 
-Renaming a provider updates current agent specifications, Agent Team model/step overrides
-and worker profile provider fields in the same transaction. Historical agent versions are
-left unchanged so their checksums and audit trail stay intact. If a provider is removed,
-delete is refused while any agent, team or worker profile still references it.
+Renaming a provider updates current agent specifications, Agent Team model, step and
+workflow node overrides and worker profile provider fields in the same transaction.
+Historical agent versions are left unchanged so their checksums and audit trail stay intact.
+If a provider is removed, delete is refused while any agent, team or worker profile still
+references it, or an environment mapping names its stored credential.

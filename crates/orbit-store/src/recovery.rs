@@ -65,8 +65,9 @@ async fn lock_item_of(
 pub const CLAIM_KEPT_WHILE_HELD: &str = "The last attempt wrote to the code host and is not resolved. The issue stays with this team until the attempt is reconciled or shown to have left nothing.";
 
 impl Store {
-    /// Hold the item of `team_run_id` until that attempt is resolved. Applies whatever
-    /// the item's status is, so an item cancelled while its run was pushing is held too.
+    /// Hold the item of `team_run_id` until that attempt is resolved. Applies to an item
+    /// in any status but `succeeded`, so an item cancelled while its run was pushing is
+    /// held too.
     ///
     /// The item is locked first. A resolution is recorded in a transaction that also
     /// changes the item. Without the lock, this statement could find no resolution,
@@ -307,14 +308,17 @@ impl Store {
     }
 
     /// Earlier and current attempts of a queue item, oldest first. A run records its
-    /// item in its input, so the link survives retry and requeue.
+    /// item in its input, so the link survives retry and requeue. `input ? 'queueItemId'`
+    /// repeats the predicate of the partial index `team_runs_queue_item`, without which
+    /// the planner cannot use it.
     pub async fn team_queue_item_runs(
         &self,
         org_id: Uuid,
         item_id: Uuid,
     ) -> StoreResult<Vec<crate::TeamRun>> {
         Ok(sqlx::query_as(
-            "SELECT * FROM team_runs WHERE org_id = $1 AND input->>'queueItemId' = $2
+            "SELECT * FROM team_runs WHERE org_id = $1 AND input ? 'queueItemId'
+               AND input->>'queueItemId' = $2
              ORDER BY created_at",
         )
         .bind(org_id)

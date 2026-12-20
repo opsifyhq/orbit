@@ -186,8 +186,7 @@ impl Store {
         .await?)
     }
 
-    /// Atomically claim the next tick for a runtime. Only one API replica can create the
-    /// next execution; the short lease is released when the execution row is written.
+    /// Record that a running or stopping runtime is alive.
     pub async fn heartbeat_agent_runtime(&self, runtime_id: Uuid) -> StoreResult<()> {
         sqlx::query(
             "UPDATE agent_runtimes SET last_heartbeat_at = now(), updated_at = now() WHERE id = $1 AND status IN ('running','stopping')",
@@ -198,6 +197,8 @@ impl Store {
         Ok(())
     }
 
+    /// Atomically claim the next tick for a runtime. Only one API replica can create the
+    /// next execution; the short lease is released when the execution row is written.
     pub async fn claim_agent_runtime_tick(
         &self,
         runtime_id: Uuid,

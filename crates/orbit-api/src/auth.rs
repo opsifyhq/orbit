@@ -114,11 +114,19 @@ async fn resolve_api_token(state: &AppState, token: &str) -> Result<AuthContext,
         }
         bounded
     };
-    let store = state.store.clone();
-    let token_id = record.id;
-    tokio::spawn(async move {
-        let _ = store.touch_api_token(token_id).await;
-    });
+    // Only when the stored time is stale, as for worker tokens (`worker_auth.rs`): the
+    // store throttles the write too, but this also saves a task and a query on most
+    // requests (#447).
+    let stale = record
+        .last_used_at
+        .is_none_or(|used| chrono::Utc::now() - used > chrono::Duration::seconds(60));
+    if stale {
+        let store = state.store.clone();
+        let token_id = record.id;
+        tokio::spawn(async move {
+            let _ = store.touch_api_token(token_id).await;
+        });
+    }
     Ok(AuthContext {
         user_id: user.id,
         org_id: user.org_id,
@@ -178,10 +186,27 @@ async fn resolve_oidc(state: &AppState, token: Option<&str>) -> Result<AuthConte
                     to = %new_role.as_str(),
                     "syncing OIDC role from group mapping"
                 );
-                state
+                match state
                     .store
                     .set_user_role(user.org_id, user.id, new_role)
-                    .await?
+                    .await
+                {
+                    Ok(updated) => updated,
+                    // The store refuses to take the owner role from the last active
+                    // owner (its only conflict here). The login goes on with the role
+                    // kept, so the organization is not left without an owner and the
+                    // owner is not locked out; the next login tries again.
+                    Err(orbit_store::StoreError::Conflict(reason)) => {
+                        tracing::warn!(
+                            user_id = %user.id,
+                            to = %new_role.as_str(),
+                            %reason,
+                            "kept the OIDC user's owner role: the organization needs an active owner"
+                        );
+                        user
+                    }
+                    Err(err) => return Err(err.into()),
+                }
             } else {
                 user
             }

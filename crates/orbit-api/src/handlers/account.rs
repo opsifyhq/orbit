@@ -298,11 +298,7 @@ pub async fn deactivate_user(
     if target.status == "disabled" {
         return Ok(Json(target));
     }
-    if target.role == "owner" && state.store.count_active_owners(auth.org_id).await? <= 1 {
-        return Err(ApiError::conflict(
-            "the organization needs at least one active owner",
-        ));
-    }
+    // The store refuses to deactivate the last active owner (409).
     let user = state
         .store
         .set_user_status(auth.org_id, user_id, "disabled")

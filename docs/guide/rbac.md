@@ -87,7 +87,7 @@ and `visibility`:
 
 | Visibility | Visible to |
 |---|---|
-| `private` | owner and org owner/admin |
+| `private` | owner, Managers (`lead`) of the owning access team, and org owner/admin |
 | `team` | members of the owning access team, plus owner/admin |
 | `org` | every member of the organization |
 

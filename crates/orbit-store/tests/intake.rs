@@ -1360,3 +1360,38 @@ async fn no_incident_is_resolved_across_a_source_that_started_over() {
     assert!(real.admit(seen(&lease, 2, false)).await.unwrap().durable());
     assert_eq!(advance(5, 3, Phase::Resolved).await.unwrap(), 6);
 }
+
+/// Pausing does not read the configuration, so a source whose stored descriptor this
+/// release cannot read (written by a later one, say) can still be stopped and resumed.
+#[tokio::test]
+async fn a_source_with_a_descriptor_this_release_cannot_read_can_be_paused() {
+    let Some(store) = store().await else { return };
+    let real = Stored::new(store.clone());
+    let org = organization(&store).await;
+    let source = real.add_source(org, &shapes::kafka()).await;
+    sqlx::query(
+        "UPDATE intake_sources SET descriptor = descriptor || '{\"addedLater\": true}' \
+         WHERE id = $1",
+    )
+    .bind(source)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert!(store
+        .pause_intake_source(org, source, true, &because("unreadable descriptor"))
+        .await
+        .unwrap());
+    let paused = store.intake_status(org, source).await.unwrap();
+    assert_eq!(
+        paused.pause_reason.as_deref(),
+        Some("unreadable descriptor")
+    );
+    assert!(store
+        .pause_intake_source(org, source, false, &because("fixed"))
+        .await
+        .unwrap());
+    assert_eq!(
+        store.intake_status(org, source).await.unwrap().paused_at,
+        None
+    );
+}

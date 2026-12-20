@@ -513,9 +513,10 @@ impl Store {
     /// Permanently delete an agent together with its versions, executions and other
     /// agent-owned history, and return what went with it (for the audit entry).
     ///
-    /// Refused with [`StoreError::InUse`] while an agent team or worker profile still lists
-    /// the agent (#434), and with a `Conflict` while team run steps reference it: that
-    /// history belongs to the team, not to the agent.
+    /// Refused with [`StoreError::InUse`] while an agent team, worker profile or
+    /// responsibility that is not retired still names the agent (#434) or one of its
+    /// executions is active, and with a `Conflict` while team run steps reference it:
+    /// that history belongs to the team, not to the agent.
     pub async fn delete_agent(&self, org_id: Uuid, agent_id: Uuid) -> StoreResult<Vec<String>> {
         let mut tx = self.begin().await?;
         let removes = Self::delete_agent_in(&mut tx, org_id, agent_id).await?;
@@ -739,7 +740,7 @@ fn agent_filter_sql() -> String {
        OR CASE WHEN $11::bool AND a.owner_team_id IS NOT NULL
             THEN a.owner_team_id = ANY($10)
             ELSE a.visibility = 'org'
-                 OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) END)"#
+                 OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $9 AND lm.role = 'lead') END)"#
     )
 }
 

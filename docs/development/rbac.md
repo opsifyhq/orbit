@@ -101,7 +101,8 @@ Nobody can give out more than they hold:
   Deactivating or reactivating someone (`POST /users/{id}/deactivate|reactivate`) is refused
   for yourself, for an Owner unless you are one, for the last active Owner, and when the
   person's role holds permissions you lack. See [People](../guide/people.md).
-- Only an owner can assign the Owner role or change a user who is an owner.
+- Only an owner can assign the Owner role or change a user who is an owner. The last active
+  Owner cannot be given another role (`409`), also when two owners change each other at once.
 - Assigning a role (or replacing one) is refused when either role contains permissions
   the caller does not hold.
 - The same applies to sign-in mappings: changing the OIDC default role or a group-to-role

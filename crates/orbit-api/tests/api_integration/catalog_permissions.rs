@@ -1321,6 +1321,65 @@ async fn disabled_users_tokens_are_rejected() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// OIDC role sync goes through the store's owner guard. A login whose groups map to a
+/// lower role keeps the last active owner's role and still signs in; once another
+/// owner is active, the next login takes the mapped role.
+#[tokio::test]
+async fn oidc_role_sync_keeps_the_last_active_owner() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    use_oidc(&mut app, |oidc| {
+        oidc.group_roles = vec![("orbit-viewers".into(), UserRole::Viewer)];
+        oidc.sync_roles = true;
+    })
+    .await;
+    let subject = format!("owner-{}", Uuid::now_v7().simple());
+    let owner = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("{subject}@test.local"),
+            "OIDC Owner",
+            UserRole::Owner,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET oidc_issuer = $2, oidc_subject = $3 WHERE id = $1")
+        .bind(owner.id)
+        .bind(OIDC_ISSUER)
+        .bind(&subject)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    // The suite's own owner steps down, so the OIDC user is the only active owner.
+    let fixture_owner = app
+        .store
+        .get_user_by_email(app.org_id, "api@test.local")
+        .await
+        .unwrap()
+        .unwrap();
+    app.store
+        .set_user_role(app.org_id, fixture_owner.id, UserRole::Admin)
+        .await
+        .unwrap();
+
+    let token = oidc_token(&subject, &["orbit-viewers"]);
+    let (status, me) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let kept = app.store.get_user(app.org_id, owner.id).await.unwrap();
+    assert_eq!(kept.role, "owner");
+
+    app.store
+        .set_user_role(app.org_id, fixture_owner.id, UserRole::Owner)
+        .await
+        .unwrap();
+    let (status, me) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let synced = app.store.get_user(app.org_id, owner.id).await.unwrap();
+    assert_eq!(synced.role, "viewer");
+}
+
 #[tokio::test]
 async fn token_permissions_follow_the_owners_current_role() {
     let Some(app) = test_app(true).await else {
@@ -5867,6 +5926,283 @@ async fn in_use_providers_connections_and_agents_refuse_delete() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 }
 
+/// A team names its environment mappings in JSON and a worker profile links them through
+/// a table that cascades, so a delete must refuse while either still attaches the mapping.
+#[tokio::test]
+async fn in_use_env_mappings_refuse_delete() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({ "name": format!("attached-{suffix}"),
+                    "mappings": [{ "envVar": "GREETING", "value": "hello" }] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    let mapping_id: Uuid = mapping["id"].as_str().unwrap().parse().unwrap();
+    let team_name = format!("Uses mapping {suffix}");
+    let (status, team) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": team_name, "mode": "pipeline",
+                    "steps": [{ "agentId": app.agent_id }],
+                    "envMappingIds": [mapping_id] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let profile_name = format!("Mapping worker {suffix}");
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &profile_name,
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "test",
+            "all",
+            &[],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!({}),
+            &json!({}),
+            false,
+            false,
+            false,
+            false,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_worker_profile_env_mappings(app.org_id, profile.id, &[mapping_id])
+        .await
+        .unwrap();
+
+    let path = format!("/api/v1/env-mappings/{mapping_id}");
+    let (status, body) = send(&app.router, delete_req(&path)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["code"], "conflict");
+    assert_eq!(
+        used_by(&body),
+        [
+            format!("agent team {team_name}"),
+            format!("worker profile {profile_name}")
+        ]
+    );
+    let attached = app
+        .store
+        .list_worker_profile_env_mappings(profile.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        attached.len(),
+        1,
+        "the refused delete keeps the profile link"
+    );
+
+    // Once both let go of it, the delete goes through.
+    let (status, _) = send(
+        &app.router,
+        delete_req(&format!("/api/v1/agent-teams/{team_id}")),
+    )
+    .await;
+    assert!(status.is_success(), "{status}");
+    app.store
+        .set_worker_profile_env_mappings(app.org_id, profile.id, &[])
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, delete_req(&path)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+/// ADR 0011: a lead of the owning access team sees its private resources. With team
+/// isolation off, `can_view` (every GET by id) let the lead see them while every list
+/// hid them. Lists and GETs now agree for a lead, a member and someone outside the team,
+/// with isolation off and on. The scope is built directly: isolation is an installation
+/// setting, and flipping it would race other tests.
+#[tokio::test]
+async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
+    use orbit_api::access::AccessScope;
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let owner = operator(&app, &format!("lead-owner-{suffix}@test.local")).await;
+    let lead = operator(&app, &format!("lead-{suffix}@test.local")).await;
+    let member = operator(&app, &format!("lead-member-{suffix}@test.local")).await;
+    let outsider = operator(&app, &format!("lead-outsider-{suffix}@test.local")).await;
+    let team = app
+        .store
+        .create_access_team(app.org_id, "Leads", &format!("leads-{suffix}"), None)
+        .await
+        .unwrap();
+    for (user, role) in [(&lead, "lead"), (&member, "member")] {
+        app.store
+            .upsert_team_member(team.id, user.id, role)
+            .await
+            .unwrap();
+    }
+    let agent = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let skill = app
+        .store
+        .create_skill(
+            app.org_id,
+            &format!("lead-skill-{suffix}"),
+            "Lead skill",
+            "",
+            "# skill",
+            &json!({}),
+        )
+        .await
+        .unwrap()
+        .id;
+    let mapping = app
+        .store
+        .create_env_mapping(app.org_id, &format!("lead-map-{suffix}"), "", &json!([]))
+        .await
+        .unwrap()
+        .id;
+    let agent_team = app
+        .store
+        .create_agent_team(
+            app.org_id,
+            &format!("Lead team {suffix}"),
+            "",
+            &json!({}),
+            Some(owner.id),
+        )
+        .await
+        .unwrap()
+        .id;
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("lead-provider-{suffix}"),
+            "openai_compatible",
+            &json!({ "baseUrl": "http://localhost:9999/v1", "model": "m" }),
+            None,
+            true,
+        )
+        .await
+        .unwrap()
+        .id;
+    let resources = [
+        ("agents", agent),
+        ("skills", skill),
+        ("env_mappings", mapping),
+        ("agent_teams", agent_team),
+        ("providers", provider),
+    ];
+    for (table, id) in resources {
+        app.store
+            .set_resource_visibility(app.org_id, table, id, "private", Some(team.id))
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE {table} SET owner_user_id = $2 WHERE id = $1"
+        )))
+        .bind(id)
+        .bind(owner.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    }
+
+    for isolation in [false, true] {
+        for (user, role) in [
+            (&lead, Some("lead")),
+            (&member, Some("member")),
+            (&outsider, None),
+        ] {
+            let scope = AccessScope {
+                user_id: user.id,
+                role: UserRole::Operator,
+                teams: role
+                    .map(|role| [(team.id, role.to_string())].into_iter().collect())
+                    .unwrap_or_default(),
+                team_isolation: isolation,
+            };
+            let access = scope.store_access();
+            let store = &app.store;
+            let org = app.org_id;
+            let listed: Vec<Uuid> = [
+                store
+                    .list_agents(org, 500, None, &Default::default(), Some(&access))
+                    .await
+                    .unwrap()
+                    .0
+                    .into_iter()
+                    .map(|row| row.agent.id)
+                    .collect::<Vec<_>>(),
+                store
+                    .list_skills(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+                store
+                    .list_env_mappings(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+                store
+                    .list_agent_teams(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+                store
+                    .list_providers(org, Some(&access))
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect(),
+            ]
+            .concat();
+            for (table, id) in resources {
+                let (owner_user, owner_team, visibility): (Option<Uuid>, Option<Uuid>, String) =
+                    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                        "SELECT owner_user_id, owner_team_id, visibility FROM {table} WHERE id = $1"
+                    )))
+                    .bind(id)
+                    .fetch_one(store.pool())
+                    .await
+                    .unwrap();
+                let viewable = scope.can_view(owner_user, owner_team, &visibility);
+                assert_eq!(
+                    listed.contains(&id),
+                    viewable,
+                    "{table} for {role:?}, isolation {isolation}"
+                );
+                // The lead and, with isolation on, every member of the team see it.
+                let expected = role == Some("lead") || (isolation && role.is_some());
+                assert_eq!(
+                    viewable, expected,
+                    "{table} for {role:?}, isolation {isolation}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn bulk_activate_restores_archived_agents_with_a_preview() {
     let _serial = AGENT_COUNT_LOCK.lock().await;
@@ -6202,6 +6538,31 @@ async fn connection_usage_matches_the_delete_check() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    // A responsibility of Bob's acts through it. Responsibilities have no sharing of
+    // their own: with team isolation off everyone who may read agents sees them.
+    let duty_spec = json!({
+        "contract": 1,
+        "actor": { "kind": "agent", "id": shared_agent },
+        "connections": [connection_id],
+        "occurs": { "by": "cadence", "cron": "0 * * * *", "timezone": null },
+        "note": "watch it",
+    });
+    app.store
+        .create_responsibility(
+            app.org_id,
+            Some(bob.id),
+            &orbit_store::responsibilities::NewResponsibilityVersion {
+                name: "Bob duty",
+                owner_user_id: bob.id,
+                agent_id: Some(shared_agent),
+                agent_team_id: None,
+                cadence: Some(("0 * * * *", None)),
+                spec: &duty_spec,
+                digest: "digest-1",
+            },
+        )
+        .await
+        .unwrap();
 
     // The owner sees every user by name; an unused connection is left out.
     let (status, usage) = send(&app.router, get("/api/v1/connections/usage")).await;
@@ -6219,10 +6580,13 @@ async fn connection_usage_matches_the_delete_check() {
         .map(|user| user["kind"].as_str().unwrap())
         .collect();
     kinds.sort();
-    assert_eq!(kinds, vec!["agent", "agent", "environment"]);
+    assert_eq!(
+        kinds,
+        vec!["agent", "agent", "environment", "responsibility"]
+    );
     assert_eq!(row["hidden"], 0);
 
-    // The delete check refuses on the same three.
+    // The delete check refuses on the same four.
     let response = app
         .router
         .clone()
@@ -6279,8 +6643,81 @@ async fn connection_usage_matches_the_delete_check() {
         .iter()
         .find(|row| row["connectionId"] == connection_id.as_str())
         .unwrap_or_else(|| panic!("{usage}"));
-    assert_eq!(row["hidden"], 1, "{row}");
     assert!(!row.to_string().contains(&private_agent.to_string()));
+    // Bob's responsibility follows the responsibility read rule: named with team
+    // isolation off, counted with it on (the default). Tests only ever turn isolation
+    // on, so off after the request means it was off during it.
+    let isolation = app
+        .store
+        .get_platform_setting("team_isolation")
+        .await
+        .unwrap()
+        .is_none_or(|value| value["enabled"] != false);
+    let duty_named = row.to_string().contains("Bob duty");
+    if !isolation {
+        assert!(duty_named, "{row}");
+    }
+    assert_eq!(row["hidden"], if duty_named { 1 } else { 2 }, "{row}");
+
+    // A responsibility is read with `agents:read`: its owner sees it named with a role
+    // that may read connections and agents but not harnesses, whatever the isolation.
+    let role = format!("Duty reader {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["connections:read".into(), "agents:read".into()],
+        )
+        .await
+        .unwrap();
+    let carol = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "carol-usage@test.local",
+            "Carol",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, carol.id, &role)
+        .await
+        .unwrap();
+    app.store
+        .upsert_team_member(owner_team, carol.id, "member")
+        .await
+        .unwrap();
+    app.store
+        .create_responsibility(
+            app.org_id,
+            Some(carol.id),
+            &orbit_store::responsibilities::NewResponsibilityVersion {
+                name: "Carol duty",
+                owner_user_id: carol.id,
+                agent_id: Some(shared_agent),
+                agent_team_id: None,
+                cadence: Some(("0 * * * *", None)),
+                spec: &duty_spec,
+                digest: "digest-1",
+            },
+        )
+        .await
+        .unwrap();
+    let carol_token = token_for(&app.store, app.org_id, carol.id, "carol-usage").await;
+    let (status, usage) = send(
+        &app.router,
+        auth_get("/api/v1/connections/usage", &carol_token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    let row = usage
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["connectionId"] == connection_id.as_str())
+        .unwrap_or_else(|| panic!("{usage}"));
+    assert!(row.to_string().contains("Carol duty"), "{row}");
 
     // A failed test keeps its reason; a passing one clears it.
     let connection_uuid: Uuid = connection_id.parse().unwrap();
@@ -7223,4 +7660,108 @@ fn used_by(body: &Value) -> Vec<String> {
         .filter(|detail| detail["path"] == "usedBy")
         .filter_map(|detail| detail["message"].as_str().map(str::to_owned))
         .collect()
+}
+
+/// A trigger lists only to a caller who can see what it runs. A spec-managed schedule
+/// carries no access of its own, so a private agent's schedule, with its task, was
+/// listed to every member of the organization; a team trigger created through the
+/// API likewise kept the organization's visibility after its team went private.
+#[tokio::test]
+async fn triggers_of_a_private_agent_or_team_are_hidden_from_other_users() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@test.local", Uuid::now_v7())).await;
+    let bob = operator(&app, &format!("bob-{}@test.local", Uuid::now_v7())).await;
+    let mut spec = definition();
+    spec["spec"]["triggers"] = json!([
+        { "type": "schedule", "cron": "0 * * * *", "task": "Alice's private schedule task" }
+    ]);
+    let spec: orbit_domain::AgentDefinition = serde_json::from_value(spec).unwrap();
+    let (agent, _) = app
+        .store
+        .create_agent(app.org_id, Some(alice.id), &spec)
+        .await
+        .unwrap();
+    let managed = app
+        .store
+        .list_triggers(app.org_id, Some(agent.id), None)
+        .await
+        .unwrap();
+    assert_eq!(managed.len(), 1);
+    let schedule = managed[0].id;
+    let webhook = app
+        .store
+        .create_trigger(app.org_id, agent.id, "webhook", None, json!({}), true)
+        .await
+        .unwrap()
+        .id;
+    app.store
+        .assign_resource_owner(app.org_id, "triggers", webhook, alice.id)
+        .await
+        .unwrap();
+    let team = make_team(&app, vec![agent.id], json!({})).await;
+    let team_schedule = app
+        .store
+        .create_team_trigger(
+            app.org_id,
+            team,
+            "schedule",
+            json!({ "cron": "0 * * * *", "task": "Alice's team task" }),
+            true,
+        )
+        .await
+        .unwrap()
+        .id;
+    app.store
+        .assign_resource_owner(app.org_id, "triggers", team_schedule, alice.id)
+        .await
+        .unwrap();
+    let alice_token = token_for(&app.store, app.org_id, alice.id, "alice").await;
+    let bob_token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let listed = |token: String, query: String| {
+        let router = app.router.clone();
+        async move {
+            let (status, body) = send(
+                &router,
+                auth_get(&format!("/api/v1/triggers{query}"), &token),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{query}: {body}");
+            body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+                .collect::<Vec<_>>()
+        }
+    };
+    let views = [
+        (String::new(), vec![schedule, webhook, team_schedule]),
+        (format!("?agentId={}", agent.id), vec![schedule, webhook]),
+        (format!("?teamId={team}"), vec![team_schedule]),
+    ];
+    // Shared with the organization, everybody sees them.
+    for (query, triggers) in &views {
+        let seen = listed(bob_token.clone(), query.clone()).await;
+        assert!(
+            triggers.iter().all(|id| seen.contains(id)),
+            "{query}: {seen:?}"
+        );
+    }
+
+    make_private(&app.store, app.org_id, "agents", agent.id, alice.id).await;
+    make_private(&app.store, app.org_id, "agent_teams", team, alice.id).await;
+    for (query, triggers) in &views {
+        let seen = listed(bob_token.clone(), query.clone()).await;
+        assert!(
+            triggers.iter().all(|id| !seen.contains(id)),
+            "{query}: another user's private triggers are listed: {seen:?}"
+        );
+        let seen = listed(alice_token.clone(), query.clone()).await;
+        assert!(
+            triggers.iter().all(|id| seen.contains(id)),
+            "{query}: the owner no longer sees her triggers: {seen:?}"
+        );
+    }
 }

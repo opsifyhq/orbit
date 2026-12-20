@@ -588,6 +588,92 @@ async fn advance_resumes_after_step_finished_without_next_step() {
     assert_eq!(app.store.list_team_steps(run_id).await.unwrap().len(), 2);
 }
 
+/// #393: a cancel that lands while the next step is being started, after the run was
+/// seen running and before its execution exists, slips past both of the cancel's
+/// sweeps. The step creator then finds the run ended and stops the step itself.
+#[tokio::test]
+async fn a_cancel_while_a_step_starts_stops_that_step() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let second = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let team = make_team(&app, vec![app.agent_id, second], json!({})).await;
+    let run_id = start_run(&app, team).await;
+    succeed_current_step(&app, run_id).await;
+    let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+
+    // Hold the second step's agent row. The step's execution refers to it, so its
+    // insert waits for this transaction: after the advance lease was taken on a running
+    // run, before anything of the step exists.
+    let pool = raw_pool().await;
+    let mut hold = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM agents WHERE id = $1 FOR UPDATE")
+        .bind(second)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *hold)
+        .await
+        .unwrap();
+    let state = app.state.clone();
+    let advancing = tokio::spawn(async move { orbit_api::team_runs::advance(&state, run).await });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(holder)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        assert!(
+            !advancing.is_finished() && std::time::Instant::now() < deadline,
+            "the advance never reached the second step's execution"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // The operator cancels now. Both sweeps run before the step's execution exists.
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{run_id}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    hold.rollback().await.unwrap();
+    advancing.await.unwrap().unwrap();
+
+    let (status, started): (String, bool) = sqlx::query_as(
+        "SELECT status, cancel_requested FROM executions \
+         WHERE team_run_id = $1 AND team_step_index = 1",
+    )
+    .bind(run_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (status.as_str(), started),
+        ("cancelled", true),
+        "the step's execution must not wait for a worker"
+    );
+    let steps = app.store.list_team_steps(run_id).await.unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[1].status, "cancelled");
+    assert_eq!(
+        app.store
+            .get_team_run(app.org_id, run_id)
+            .await
+            .unwrap()
+            .status,
+        "cancelled"
+    );
+}
+
 /// #305: a step held back by its agent's hourly quota waits for the quota instead of
 /// failing the run, and fails only when the longer limit window has passed.
 #[tokio::test]

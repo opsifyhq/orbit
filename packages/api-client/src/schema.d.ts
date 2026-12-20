@@ -1146,8 +1146,8 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * What uses each connection: agents, agent teams, environment mappings and worker
-         *     profiles, matched as the delete check matches them. Lists only connections the caller
+         * What uses each connection: agents, agent teams, environment mappings, worker profiles
+         *     and responsibilities, matched as the delete check matches them. Lists only connections the caller
          *     can view, names only users the caller can view (and has the read permission for), and
          *     counts the rest in `hidden`.
          */
@@ -1765,8 +1765,9 @@ export interface paths {
         };
         /**
          * The agents, agent teams and worker profiles that use the provider: what disabling it
-         *     stops and what refuses its delete. Needs the rights to manage the provider, because the
-         *     labels name records the caller may not otherwise see.
+         *     stops. Its delete also refuses while a mapping names its stored credential, which this
+         *     list leaves out. Needs the rights to manage the provider, because the labels name
+         *     records the caller may not otherwise see.
          */
         get: operations["provider_usage"];
         put?: never;
@@ -4250,7 +4251,10 @@ export interface components {
             kind: string;
             /** Format: uuid */
             orgId: string;
-            /** @description Agent: the proposed `AgentDefinition`. Skill: `{ name, description, content, files }`. */
+            /**
+             * @description Agent: the proposed `AgentDefinition`. Skill:
+             *     `{ name, description, content, files, requiredTools }`.
+             */
             proposed: unknown;
             reason: string;
             /** Format: uuid */
@@ -4438,7 +4442,7 @@ export interface components {
         ConnectionUser: {
             /** Format: uuid */
             id: string;
-            /** @description `agent`, `agent_team`, `environment` or `worker_profile`. */
+            /** @description `agent`, `agent_team`, `environment`, `worker_profile` or `responsibility`. */
             kind: string;
             name: string;
         };

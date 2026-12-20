@@ -4865,7 +4865,7 @@
         "tags": [
           "connectors"
         ],
-        "summary": "What uses each connection: agents, agent teams, environment mappings and worker\nprofiles, matched as the delete check matches them. Lists only connections the caller\ncan view, names only users the caller can view (and has the read permission for), and\ncounts the rest in `hidden`.",
+        "summary": "What uses each connection: agents, agent teams, environment mappings, worker profiles\nand responsibilities, matched as the delete check matches them. Lists only connections the caller\ncan view, names only users the caller can view (and has the read permission for), and\ncounts the rest in `hidden`.",
         "operationId": "connection_usage",
         "responses": {
           "200": {
@@ -7440,7 +7440,7 @@
         "tags": [
           "providers"
         ],
-        "summary": "The agents, agent teams and worker profiles that use the provider: what disabling it\nstops and what refuses its delete. Needs the rights to manage the provider, because the\nlabels name records the caller may not otherwise see.",
+        "summary": "The agents, agent teams and worker profiles that use the provider: what disabling it\nstops. Its delete also refuses while a mapping names its stored credential, which this\nlist leaves out. Needs the rights to manage the provider, because the labels name\nrecords the caller may not otherwise see.",
         "operationId": "provider_usage",
         "parameters": [
           {
@@ -16740,7 +16740,7 @@
             "format": "uuid"
           },
           "proposed": {
-            "description": "Agent: the proposed `AgentDefinition`. Skill: `{ name, description, content, files }`."
+            "description": "Agent: the proposed `AgentDefinition`. Skill:\n`{ name, description, content, files, requiredTools }`."
           },
           "reason": {
             "type": "string"
@@ -17305,7 +17305,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "`agent`, `agent_team`, `environment` or `worker_profile`."
+            "description": "`agent`, `agent_team`, `environment`, `worker_profile` or `responsibility`."
           },
           "name": {
             "type": "string"

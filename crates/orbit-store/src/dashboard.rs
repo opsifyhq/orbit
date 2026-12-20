@@ -13,7 +13,7 @@ fn visible(alias: &str) -> String {
            OR CASE WHEN $5::bool AND {a}.owner_team_id IS NOT NULL \
                 THEN {a}.owner_team_id = ANY($4) \
                 ELSE {a}.visibility = 'org' \
-                     OR ({a}.visibility = 'team' AND {a}.owner_team_id = ANY($4)) END)",
+                     OR ({a}.visibility = 'team' AND {a}.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = {a}.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)",
         a = alias
     )
 }
@@ -82,9 +82,20 @@ impl Store {
         .fetch_one(&self.pool)
         .await?;
 
+        // As the trigger list: the caller must see the trigger and what it runs, since a
+        // spec-managed or API-created trigger does not follow its agent's or team's access.
         let trigger_ok = visible("t");
+        let target_agent_ok = visible("ta");
+        let target_team_ok = visible("tg");
         let enabled_triggers: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            "SELECT COUNT(*) FROM triggers t WHERE t.org_id = $1 AND t.enabled AND {trigger_ok}"
+            r#"
+            SELECT COUNT(*) FROM triggers t
+            LEFT JOIN agents ta ON ta.org_id = t.org_id AND ta.id = t.agent_id
+            LEFT JOIN agent_teams tg ON tg.org_id = t.org_id AND tg.id = t.agent_team_id
+            WHERE t.org_id = $1 AND t.enabled AND {trigger_ok}
+              AND (t.agent_id IS NULL OR {target_agent_ok})
+              AND (t.agent_team_id IS NULL OR {target_team_ok})
+            "#
         )))
         .bind(org_id)
         .bind(privileged)

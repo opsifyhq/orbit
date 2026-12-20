@@ -204,6 +204,8 @@ impl Store {
     /// (`enqueue_cursor`, minus a safety overlap for late commits), never earlier than
     /// `enqueue_from` (creation / last re-enable), so an outage of any length still
     /// delivers each finished run once and a new output does not back-fill old runs.
+    /// Archived runs are skipped: archiving moves `updated_at`, and the run's delivery
+    /// may have been pruned by then, so it would otherwise be delivered a second time.
     pub async fn enqueue_output_deliveries(&self) -> StoreResult<u64> {
         let mut tx = self.pool.begin().await?;
         let result = sqlx::query(
@@ -217,6 +219,8 @@ impl Store {
              AND e.status = ANY(o.events)
              AND e.updated_at >= GREATEST(o.enqueue_from, o.enqueue_cursor - interval '5 minutes')
              AND COALESCE(e.finished_at, e.updated_at) >= o.enqueue_from
+             -- Archiving touches `updated_at`; an archived run was delivered before.
+             AND e.archived_at IS NULL
             WHERE o.enabled AND o.team_id IS NULL
             ON CONFLICT (output_id, execution_id) DO NOTHING
             "#,
@@ -246,6 +250,7 @@ impl Store {
              AND t.status = ANY(o.events)
              AND t.updated_at >= GREATEST(o.enqueue_from, o.enqueue_cursor - interval '5 minutes')
              AND COALESCE(t.finished_at, t.updated_at) >= o.enqueue_from
+             AND t.archived_at IS NULL
             WHERE o.enabled AND o.team_id IS NOT NULL
             ON CONFLICT (output_id, team_run_id) WHERE team_run_id IS NOT NULL DO NOTHING
             "#,
@@ -435,7 +440,7 @@ impl Store {
                          OR CASE WHEN $5::bool AND a.owner_team_id IS NOT NULL
                               THEN a.owner_team_id = ANY($4)
                               ELSE a.visibility = 'org'
-                                   OR (a.visibility = 'team' AND a.owner_team_id = ANY($4)) END
+                                   OR (a.visibility = 'team' AND a.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END
                   )
                   OR (
                       o.team_id IS NOT NULL
@@ -443,7 +448,7 @@ impl Store {
                            OR CASE WHEN $5::bool AND tm.owner_team_id IS NOT NULL
                                 THEN tm.owner_team_id = ANY($4)
                                 ELSE tm.visibility = 'org'
-                                     OR (tm.visibility = 'team' AND tm.owner_team_id = ANY($4)) END)
+                                     OR (tm.visibility = 'team' AND tm.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = tm.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
                   )
               )
             "#,
