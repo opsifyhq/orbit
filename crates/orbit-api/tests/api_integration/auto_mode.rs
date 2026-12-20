@@ -323,6 +323,79 @@ async fn weakening_approval_controls_needs_every_permission() {
     assert_eq!(status, StatusCode::OK, "{body}");
 }
 
+/// Naming a provider in the auto mode settings spends its credential, so a provider
+/// the writer cannot use is refused at providerId, as one they cannot see is not found,
+/// even while auto mode stays off.
+#[tokio::test]
+async fn auto_mode_settings_need_use_of_the_provider_they_name() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let writer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("auto-provider-{}@example.test", Uuid::now_v7()),
+            "Writer",
+            orbit_domain::UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Auto provider writer {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &[
+                "settings:read".to_string(),
+                "settings:write".to_string(),
+                "providers:read".to_string(),
+            ],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, writer.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, writer.id, "auto-provider").await;
+    let owner = owner_user(&app).await;
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            &format!("private-reviewer-{}", Uuid::now_v7()),
+            "openai_compatible",
+            &json!({ "baseUrl": "http://127.0.0.1:9/v1" }),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    make_private(&app.store, app.org_id, "providers", provider.id, owner.id).await;
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "PUT",
+            "/api/v1/settings/auto-mode",
+            &token,
+            json!({ "settings": { "enabled": false, "providerId": provider.id } }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(body["error"]["details"][0]["path"], "providerId", "{body}");
+    assert_eq!(
+        body["error"]["details"][0]["message"], "provider not found",
+        "{body}"
+    );
+}
+
 /// A settings value of the wrong type is refused without echoing it: it may be a
 /// credential pasted into the wrong field.
 #[tokio::test]
