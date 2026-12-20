@@ -23,7 +23,9 @@ for tool policies in the web app: manage them through the API or an
 | `commandRegex` | `^rm -rf`, `^git push` |
 
 All configured fields must match. Empty matchers match everything (use for a default
-`require_approval`).
+`require_approval`). Unknown matcher keys are refused when a policy is saved or imported,
+so a misspelled key cannot leave a rule that matches every call, and so is a blank
+`commandRegex`.
 
 The `capability` and `connection` matchers only apply to connector tools. Native harness
 tools (`bash`, `edit` and so on) carry no capability or connection, so a rule that sets
@@ -34,6 +36,7 @@ either never matches them, even a `deny` rule. Use `tool`, `effect`, `pathGlob` 
 
 | Case | `deny` / `require_approval` rule | `allow` rule |
 |---|---|---|
+| `pathGlob` set, several paths in the arguments (the working directory included) | matches when **any** path matches | matches only when **every** path matches |
 | `pathGlob` set, no path can be extracted from the arguments | **matches** | does not match |
 | `commandRegex` set, no command can be extracted | **matches** | does not match |
 | `commandRegex` set but not a valid regex | **matches** | does not match |
@@ -51,7 +54,11 @@ Extracted path keys: `path`, `file_path`, `filePath`, `paths`, `files`, `file`,
 `workingDirectory`, `old_path`, `oldPath`, `new_path`, `newPath`, `src`, `dst`, `source`,
 `dest`. `pattern` is a path only for `glob`/`find`/`ls`/`list`; for `grep` it is a content
 regex and is ignored. For `deny`/`require_approval` rules, path-like strings (containing
-`/`, or starting with `~` or `..`) under any other key are inspected as well. Command keys:
+`/`, or starting with `~` or `..`) under any other key are inspected as well. An `allow`
+rule needs a path under one of the keys above, and every string under these keys or a
+key whose last word is `path`, `file`, `dir`, `directory`, `folder`, `cwd` or `root`
+(such as `notebook_path` or `targetDir`), at any depth, must match too. Text such as
+`content`, `old_string` or `command`, and paths under other keys, are not read for it. Command keys:
 `command`, `cmd`, `script`, `commandLine`, `command_line`, `cmdline`, `argv`.
 
 **Limits.** `commandRegex` is a best-effort filter over the command text, not a sandbox:

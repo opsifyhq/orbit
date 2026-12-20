@@ -95,6 +95,89 @@ async fn unsupported_output_cap_blocks_save_and_legacy_runs_but_preserves_reads(
 }
 
 #[tokio::test]
+async fn platform_models_on_claude_code_block_saves_and_runs_but_preserve_reads() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    app.store
+        .create_provider(
+            app.org_id,
+            "cc-platform",
+            "openai_compatible",
+            &json!({ "baseUrl": "http://127.0.0.1:9/v1", "model": "m" }),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let harness = json!({ "type": "claude_code", "executionMode": "on_demand", "config": {} });
+    let platform = json!({ "management": "platform", "provider": "cc-platform", "model": "m" });
+    let mut claude = definition();
+    claude["spec"]["harness"] = harness.clone();
+    claude["spec"]["model"] = platform.clone();
+    let (status, body) = send(&app.router, post("/api/v1/agents", claude.clone())).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "spec.model.management");
+
+    // An agent that pins no harness saves with a platform model whatever the default
+    // is (a run picks its harness), and so do harness management on Claude Code and a
+    // platform model on OpenCode.
+    let mut unpinned = claude.clone();
+    unpinned["spec"].as_object_mut().unwrap().remove("harness");
+    unpinned["metadata"]["name"] = json!("Unpinned platform agent");
+    let (status, body) = send(&app.router, post("/api/v1/agents", unpinned)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mut harness_managed = claude.clone();
+    harness_managed["spec"]["model"] = json!({ "management": "harness" });
+    let (status, body) = send(&app.router, post("/api/v1/agents", harness_managed)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let mut opencode = claude.clone();
+    opencode["spec"]["harness"]["type"] = json!("opencode");
+    opencode["metadata"]["name"] = json!("OpenCode platform agent");
+    let (status, created) = send(&app.router, post("/api/v1/agents", opencode)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+
+    // Moving that agent to Claude Code is refused like a create.
+    let url = format!("/api/v1/agents/{}", created["id"].as_str().unwrap());
+    let (status, body) = send(
+        &app.router,
+        patch_json(&url, json!({ "definition": claude })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "spec.model.management");
+
+    // An agent stored before the check still reads and lists, and its runs are refused.
+    sqlx::query(
+        "UPDATE agent_versions SET spec = jsonb_set(jsonb_set(spec, '{harness}', $2), '{model}', $3) WHERE agent_id = $1",
+    )
+    .bind(app.agent_id)
+    .bind(&harness)
+    .bind(&platform)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let url = format!("/api/v1/agents/{}", app.agent_id);
+    let (status, agent) = send(&app.router, get(&url)).await;
+    assert_eq!(status, StatusCode::OK, "{agent}");
+    assert_eq!(agent["spec"]["model"]["management"], "platform");
+    let (status, list) = send(&app.router, get("/api/v1/agents")).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert!(
+        list.to_string().contains(&app.agent_id.to_string()),
+        "{list}"
+    );
+    let (status, body) = send(
+        &app.router,
+        post(&format!("{url}/executions"), json!({ "task": "test" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "spec.model.management");
+    assert_eq!(execution_count(app.store.pool(), app.agent_id).await, 0);
+}
+
+#[tokio::test]
 async fn oversized_tasks_are_rejected_before_the_harness() {
     let Some(app) = test_app(true).await else {
         return;

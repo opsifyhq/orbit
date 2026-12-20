@@ -5226,7 +5226,11 @@ export interface components {
             defaultHarness?: string | null;
         };
         HarnessSpec: {
-            /** @description Harness-specific configuration. Validated by the adapter, opaque to the core. */
+            /**
+             * @description Harness-specific configuration. Validated by the adapter, opaque to the core.
+             *     `null` when not given, and written so: leaving it out would change the stored
+             *     checksum of every such spec. Clients read a `null` as `{}`.
+             */
             config?: unknown;
             executionMode?: components["schemas"]["ExecutionMode"];
             /** @description Where the agent may execute. `auto` lets any matching worker claim it. */
@@ -8034,8 +8038,10 @@ export interface components {
             /** @default null */
             effect: components["schemas"]["CapabilityEffect"] | null;
             /**
-             * @description Glob against path-like arguments (`path`, `file_path`, `paths`, …). Deny and
-             *     require-approval rules also match when no path can be extracted (fail closed).
+             * @description Glob against path-like arguments (`path`, `file_path`, `paths`, `cwd`, …). Deny and
+             *     require-approval rules match when any path matches, or when no path can be
+             *     extracted (fail closed); allow rules only when every path matches, including
+             *     paths under other path-named keys such as `notebook_path`.
              * @default null
              */
             pathGlob: string | null;
@@ -8051,6 +8057,7 @@ export interface components {
             agentId?: string | null;
             enabled?: boolean;
             impact?: string | null;
+            /** @description Unknown matcher keys are refused: a misspelled one would match every call. */
             matcher?: components["schemas"]["ToolPolicyMatcher"];
             name: string;
             /** Format: int32 */

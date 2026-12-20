@@ -169,6 +169,89 @@ pub fn provider_endpoint(kind: ProviderKind, config: &serde_json::Value) -> Opti
     }
 }
 
+/// Checks shared by the endpoint kinds. `baseUrl` is a prefix that request paths such as
+/// `/models` are appended to, and it is returned by the API: it must be an absolute
+/// http(s) URL with a host and nothing else in its authority (a key in `user:key@` would
+/// be stored and shown in plain text), no query or fragment (an appended path would land
+/// inside them) and no trailing slash.
+fn check_endpoint(report: &mut ValidationReport, base_url: &str, model: &str) {
+    let authority = base_url
+        .split_once("://")
+        .map(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or(""));
+    match url::Url::parse(base_url) {
+        Ok(url) if matches!(url.scheme(), "http" | "https") && authority.is_some() => {
+            let authority = authority.unwrap_or("");
+            if authority.contains('@') {
+                report.push(
+                    "baseUrl",
+                    "must not contain credentials; configure the API key as a credential",
+                );
+            } else if authority.is_empty() {
+                report.push("baseUrl", "must name a host");
+            }
+            if url.query().is_some() {
+                report.push("baseUrl", "must not contain a query string");
+            }
+            if url.fragment().is_some() {
+                report.push("baseUrl", "must not contain a fragment");
+            }
+        }
+        _ => report.push("baseUrl", "must be an http(s) URL"),
+    }
+    if base_url.ends_with('/') {
+        report.push("baseUrl", "must not end with a slash");
+    }
+    if model.trim().is_empty() {
+        report.push("model", "model id is required");
+    }
+}
+
+/// A header name that carries a credential: one the export redaction rule
+/// ([`crate::portable::sensitive_key`]) names, so what passes also survives an export
+/// round trip, and the API-gateway and auth headers it does not, such as
+/// `Ocp-Apim-Subscription-Key`, `X-Functions-Key`, `X-Auth-Key` (any name ending in
+/// `key`) or `Helicone-Auth` (ending in `auth`).
+fn credential_header(name: &str) -> bool {
+    let normalized = name.to_ascii_lowercase().replace(['-', '_'], "");
+    crate::portable::sensitive_key(name)
+        || normalized.ends_with("key")
+        || normalized.ends_with("auth")
+        || normalized.contains("subscriptionkey")
+        || normalized.contains("authkey")
+}
+
+/// The path of the first request parameter that holds a credential: a key the export
+/// redaction rule names whose value contains text, or text that looks like a key under
+/// any name, at any depth. Numbers and flags under such a name (`skip_special_tokens`,
+/// `stop_token_ids`) are model parameters, not credentials.
+fn credential_param(value: &serde_json::Value) -> Option<String> {
+    fn find(value: &serde_json::Value, path: &str) -> Option<String> {
+        match value {
+            serde_json::Value::Object(map) => map.iter().find_map(|(key, value)| {
+                let path = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                if crate::portable::sensitive_key(key) && crate::portable::holds_text(value) {
+                    Some(path)
+                } else {
+                    find(value, &path)
+                }
+            }),
+            serde_json::Value::Array(items) => items
+                .iter()
+                .enumerate()
+                .find_map(|(index, item)| find(item, &format!("{path}[{index}]"))),
+            serde_json::Value::String(text) if crate::portable::secret_like_value(text) => {
+                Some(path.to_owned())
+            }
+            _ => None,
+        }
+    }
+    find(value, "")
+}
+
 /// Validate a provider configuration document for the given kind.
 pub fn validate_provider_config(
     kind: ProviderKind,
@@ -179,31 +262,34 @@ pub fn validate_provider_config(
         ProviderKind::OpenAiCompatible => {
             match serde_json::from_value::<OpenAiCompatibleConfig>(config.clone()) {
                 Ok(parsed) => {
-                    if !(parsed.base_url.starts_with("http://")
-                        || parsed.base_url.starts_with("https://"))
-                    {
-                        report.push("baseUrl", "must be an http(s) URL");
-                    }
-                    if parsed.base_url.ends_with('/') {
-                        report.push("baseUrl", "must not end with a slash");
-                    }
-                    if parsed.model.trim().is_empty() {
-                        report.push("model", "model id is required");
-                    }
+                    check_endpoint(&mut report, &parsed.base_url, &parsed.model);
                     if let Some(window) = parsed.context_window {
                         if window < 128 {
                             report.push("contextWindow", "must be >= 128");
                         }
                     }
-                    for name in parsed.headers.keys() {
-                        if name.eq_ignore_ascii_case("authorization")
-                            || name.eq_ignore_ascii_case("x-api-key")
-                        {
+                    for (name, value) in &parsed.headers {
+                        // The config is returned by the API and exported: a credential in
+                        // a header would leak.
+                        if credential_header(name) || crate::portable::secret_like_value(value) {
                             report.push(
                                 "headers",
                                 format!("{name} must be configured as a credential, not a header"),
                             );
                         }
+                    }
+                    if let Some(path) = credential_param(&parsed.request_params) {
+                        let name = if path.is_empty() {
+                            "requestParams".into()
+                        } else {
+                            path
+                        };
+                        report.push(
+                            "requestParams",
+                            format!(
+                                "{name} must be configured as a credential, not a request parameter"
+                            ),
+                        );
                     }
                 }
                 Err(err) => {
@@ -214,17 +300,7 @@ pub fn validate_provider_config(
         ProviderKind::Anthropic => {
             match serde_json::from_value::<AnthropicConfig>(config.clone()) {
                 Ok(parsed) => {
-                    if !(parsed.base_url.starts_with("http://")
-                        || parsed.base_url.starts_with("https://"))
-                    {
-                        report.push("baseUrl", "must be an http(s) URL");
-                    }
-                    if parsed.base_url.ends_with('/') {
-                        report.push("baseUrl", "must not end with a slash");
-                    }
-                    if parsed.model.trim().is_empty() {
-                        report.push("model", "model id is required");
-                    }
+                    check_endpoint(&mut report, &parsed.base_url, &parsed.model);
                     if parsed.context_window.is_some_and(|window| window < 128) {
                         report.push("contextWindow", "must be >= 128");
                     }
@@ -413,6 +489,167 @@ mod tests {
         });
         let report = validate_provider_config(ProviderKind::OpenAiCompatible, &config);
         assert!(!report.is_valid());
+    }
+
+    #[test]
+    fn rejects_every_credential_header() {
+        for header in [
+            "Authorization",
+            "x-api-key",
+            "api-key",
+            "x-goog-api-key",
+            "Proxy-Authorization",
+            "Cookie",
+            "X-Auth-Token",
+        ] {
+            let config = serde_json::json!({
+                "baseUrl": "https://gateway.example.com/v1",
+                "model": "qwen",
+                "headers": { header: "value" }
+            });
+            let report = validate_provider_config(ProviderKind::OpenAiCompatible, &config);
+            assert!(
+                report.issues.iter().any(|issue| issue.path == "headers"),
+                "{header} must be refused: {report:?}"
+            );
+        }
+        let secret_value = serde_json::json!({
+            "baseUrl": "https://gateway.example.com/v1",
+            "model": "qwen",
+            "headers": { "X-Custom": "sk-live-value" }
+        });
+        assert!(
+            !validate_provider_config(ProviderKind::OpenAiCompatible, &secret_value).is_valid()
+        );
+        let plain = serde_json::json!({
+            "baseUrl": "https://gateway.example.com/v1",
+            "model": "qwen",
+            "headers": { "X-Tenant": "orbit", "OpenAI-Organization": "org-1" }
+        });
+        let report = validate_provider_config(ProviderKind::OpenAiCompatible, &plain);
+        assert!(report.is_valid(), "{report:?}");
+    }
+
+    /// API-gateway and auth headers that the export redaction rule alone does not
+    /// name are credentials too; ordinary request headers stay allowed.
+    #[test]
+    fn refuses_gateway_key_headers_and_keeps_plain_ones() {
+        let hex = "0123456789abcdef0123456789abcdef";
+        for header in [
+            "Ocp-Apim-Subscription-Key",
+            "X-Auth-Key",
+            "X-Functions-Key",
+            "X-Portkey-Virtual-Key",
+            "x-subscription-key-id",
+            "Helicone-Auth",
+        ] {
+            let config = serde_json::json!({
+                "baseUrl": "https://gateway.example.com/v1",
+                "model": "qwen",
+                "headers": { header: hex }
+            });
+            let report = validate_provider_config(ProviderKind::OpenAiCompatible, &config);
+            assert!(
+                report.issues.iter().any(|issue| issue.path == "headers"),
+                "{header} must be refused: {report:?}"
+            );
+        }
+        let plain = serde_json::json!({
+            "baseUrl": "https://gateway.example.com/v1",
+            "model": "qwen",
+            "headers": {
+                "anthropic-version": "2023-06-01",
+                "anthropic-beta": "tools-2024-04-04",
+                "OpenAI-Organization": "org-1",
+                "OpenAI-Project": "proj_1",
+                "X-Tenant": "orbit",
+                "HTTP-Referer": "https://orbit.example.com",
+                "X-Title": "ORBIT",
+                "X-Auth-Email": "ops@example.com"
+            }
+        });
+        let report = validate_provider_config(ProviderKind::OpenAiCompatible, &plain);
+        assert!(report.is_valid(), "{report:?}");
+    }
+
+    /// Request parameters are stored in the config and returned by the API, like
+    /// headers: a credential-named parameter that holds text is refused, at any depth.
+    /// Token budgets, counts and flags are model parameters and stay allowed.
+    #[test]
+    fn refuses_credentials_in_request_params() {
+        for params in [
+            serde_json::json!({ "api_key": "abc123" }),
+            serde_json::json!({ "extra_body": { "access_token": "abc123" } }),
+            serde_json::json!({ "auth": [{ "password": "hunter2" }] }),
+            serde_json::json!({ "apiKey": { "value": "abc123" } }),
+            serde_json::json!({ "metadata": { "note": "sk-live-value" } }),
+        ] {
+            let config = serde_json::json!({
+                "baseUrl": "https://gateway.example.com/v1",
+                "model": "qwen",
+                "requestParams": params
+            });
+            let report = validate_provider_config(ProviderKind::OpenAiCompatible, &config);
+            assert!(
+                report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.path == "requestParams"),
+                "{params} must be refused: {report:?}"
+            );
+        }
+        let plain = serde_json::json!({
+            "baseUrl": "https://gateway.example.com/v1",
+            "model": "qwen",
+            "requestParams": {
+                "max_tokens": 4096,
+                "max_completion_tokens": 2048,
+                "temperature": 0.2,
+                "reasoning_effort": "high",
+                "thinking": { "type": "enabled", "budget_tokens": 1024 },
+                "skip_special_tokens": false,
+                "stop_token_ids": [128001, 128009],
+                "stop": ["</answer>"]
+            }
+        });
+        let report = validate_provider_config(ProviderKind::OpenAiCompatible, &plain);
+        assert!(report.is_valid(), "{report:?}");
+    }
+
+    #[test]
+    fn base_url_must_be_a_plain_endpoint() {
+        for kind in [ProviderKind::OpenAiCompatible, ProviderKind::Anthropic] {
+            for base_url in [
+                "https://user:key@gateway.example.com/v1",
+                "https://:key@gateway.example.com/v1",
+                "https://key@gateway.example.com/v1",
+                "https://@gateway.example.com/v1",
+                "https://gateway.example.com/v1?key=secret",
+                "https://gateway.example.com/v1#frag",
+                "https:///v1",
+                "https://",
+                "ftp://gateway.example.com/v1",
+                "gateway.example.com/v1",
+                "https://gateway.example.com/v1/",
+            ] {
+                let config = serde_json::json!({ "baseUrl": base_url, "model": "m" });
+                let report = validate_provider_config(kind, &config);
+                assert!(
+                    report.issues.iter().any(|issue| issue.path == "baseUrl"),
+                    "{kind:?} must refuse {base_url}: {report:?}"
+                );
+            }
+            for base_url in [
+                "https://gateway.example.com/v1",
+                "http://127.0.0.1:8000/v1",
+                "http://[::1]:8000",
+                "https://gateway.example.com",
+            ] {
+                let config = serde_json::json!({ "baseUrl": base_url, "model": "m" });
+                let report = validate_provider_config(kind, &config);
+                assert!(report.is_valid(), "{kind:?} {base_url}: {report:?}");
+            }
+        }
     }
 
     #[test]

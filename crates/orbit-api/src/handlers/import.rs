@@ -53,16 +53,6 @@ fn field<'a>(yaml: &'a serde_yaml::Value, key: &str) -> Option<&'a str> {
     yaml.get(key).and_then(|value| value.as_str())
 }
 
-fn slugify(value: &str) -> String {
-    value
-        .to_lowercase()
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
-        .collect::<String>()
-        .trim_matches('-')
-        .to_string()
-}
-
 fn name_from_filename(filename: &str) -> Option<String> {
     let stem = filename
         .rsplit('/')
@@ -193,16 +183,15 @@ pub async fn import_markdown(
                         "SKILL.md frontmatter name is required",
                     )])
                 })?;
-            let slug = field(&frontmatter, "slug")
-                .map(slugify)
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| slugify(&name));
-            if slug.is_empty() {
+            let Some(slug) = field(&frontmatter, "slug")
+                .and_then(orbit_domain::try_slugify)
+                .or_else(|| orbit_domain::try_slugify(&name))
+            else {
                 return Err(ApiError::validation(vec![ValidationIssue::new(
                     "slug",
                     "skill name must contain letters or digits",
                 )]));
-            }
+            };
             let description = field(&frontmatter, "description").unwrap_or("");
             let skill = state
                 .store
@@ -264,6 +253,9 @@ mod tests {
             Some("docs agent")
         );
         assert_eq!(name_from_filename("SKILL.md"), None);
-        assert_eq!(slugify("Docs Agent!"), "docs-agent");
+        assert_eq!(
+            orbit_domain::try_slugify("Docs Agent!").as_deref(),
+            Some("docs-agent")
+        );
     }
 }

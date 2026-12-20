@@ -64,7 +64,8 @@ Rules that hold for every kind:
   credential (`token`, `secret`, `password`, `apiKey`, `authorization`, `privateKey`,
   `webhookUrl`, `secretRef`, `authSecretName`, `credential`, ...) and every value that looks
   like one (`orbit_sk_...`, `ghp_...`, `glpat-...`, `xoxb-...`, PEM blocks, URLs with
-  `user:password@`). Model parameters such as `maxTokens` are not credentials and are kept.
+  `user:password@`). Model parameters such as `maxTokens`, and numbers or flags under such
+  a name (`skip_special_tokens: false`), are not credentials and are kept.
   Free text (agent instructions, skill content, team instructions) is not scanned, so read
   it before sharing.
 - **References use names, never ids.** A skill is its `slug`, an agent its `name`, a

@@ -19,3 +19,4 @@ chrono.workspace = true
 thiserror.workspace = true
 utoipa.workspace = true
 serde_yaml.workspace = true
+url.workspace = true

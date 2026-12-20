@@ -30,6 +30,11 @@ The card also says whether the harness is enabled and its health (with the time 
 last report when there is one; hover for the message). Health comes from the heartbeats of
 live workers that offer the harness, not from a check the API runs itself.
 
+A harness without platform providers (Claude Code) cannot use an ORBIT provider model. A
+run on it of an agent whose model ORBIT manages is refused, and an agent that pins it as
+its harness cannot be saved with such a model. Set **Who manages the model** to **The
+harness**, or run the agent on OpenCode or Pi.
+
 ## Workers
 
 Below the harnesses, **Workers** says how many live workers are reporting in and which

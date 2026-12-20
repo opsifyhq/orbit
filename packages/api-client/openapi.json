@@ -19567,7 +19567,7 @@
         ],
         "properties": {
           "config": {
-            "description": "Harness-specific configuration. Validated by the adapter, opaque to the core."
+            "description": "Harness-specific configuration. Validated by the adapter, opaque to the core.\n`null` when not given, and written so: leaving it out would change the stored\nchecksum of every such spec. Clients read a `null` as `{}`."
           },
           "executionMode": {
             "$ref": "#/components/schemas/ExecutionMode"
@@ -27175,7 +27175,7 @@
               "string",
               "null"
             ],
-            "description": "Glob against path-like arguments (`path`, `file_path`, `paths`, …). Deny and\nrequire-approval rules also match when no path can be extracted (fail closed).",
+            "description": "Glob against path-like arguments (`path`, `file_path`, `paths`, `cwd`, …). Deny and\nrequire-approval rules match when any path matches, or when no path can be\nextracted (fail closed); allow rules only when every path matches, including\npaths under other path-named keys such as `notebook_path`.",
             "default": null
           },
           "tool": {
@@ -27215,7 +27215,8 @@
             ]
           },
           "matcher": {
-            "$ref": "#/components/schemas/ToolPolicyMatcher"
+            "$ref": "#/components/schemas/ToolPolicyMatcher",
+            "description": "Unknown matcher keys are refused: a misspelled one would match every call."
           },
           "name": {
             "type": "string"

@@ -832,10 +832,10 @@ async fn translate(
             let matcher = if spec.matcher.is_null() {
                 ToolPolicyMatcher::default()
             } else {
-                match serde_json::from_value::<ToolPolicyMatcher>(spec.matcher.clone()) {
+                match ToolPolicyMatcher::from_value_strict(&spec.matcher) {
                     Ok(matcher) => matcher,
                     Err(error) => {
-                        found.issue("spec.matcher", error.to_string());
+                        found.issue("spec.matcher", error);
                         ToolPolicyMatcher::default()
                     }
                 }

@@ -96,6 +96,8 @@ pub struct HarnessSpec {
     #[serde(default)]
     pub placement: PlacementTarget,
     /// Harness-specific configuration. Validated by the adapter, opaque to the core.
+    /// `null` when not given, and written so: leaving it out would change the stored
+    /// checksum of every such spec. Clients read a `null` as `{}`.
     #[serde(default)]
     pub config: Value,
 }
@@ -244,7 +246,7 @@ pub enum ApprovalMode {
     Auto,
     /// Writes and side effects always require approval.
     Always,
-    /// Only external side effects require approval.
+    /// Legacy alias of `Always`: every write and external side effect requires approval.
     Writes,
 }
 
@@ -493,7 +495,7 @@ impl AgentSpec {
                     .model
                     .provider
                     .as_deref()
-                    .is_some_and(|p| p.len() > 120)
+                    .is_some_and(|p| p.chars().count() > 120)
                 {
                     report.push("spec.model.provider", "provider name is too long");
                 }
@@ -566,7 +568,10 @@ impl AgentSpec {
                     timezone,
                     task,
                 } => {
-                    if task.as_deref().is_some_and(|task| task.len() > 20_000) {
+                    if task
+                        .as_deref()
+                        .is_some_and(|task| task.chars().count() > 20_000)
+                    {
                         report.push(
                             format!("spec.triggers[{idx}].task"),
                             "task is too long (max 20000 characters)",
@@ -742,6 +747,69 @@ spec:
         let roundtrip = AgentDefinition::from_yaml(&definition.to_yaml().unwrap()).unwrap();
         assert_eq!(roundtrip, definition);
         assert_eq!(roundtrip.checksum(), definition.checksum());
+    }
+
+    #[test]
+    fn legacy_harness_without_config_keeps_its_checksum() {
+        // Agent versions store this digest, and an unchanged save is recognised by it: a
+        // legacy spec whose harness has no `config` must hash as it always has, with
+        // `"config":null` (the web schema reads that `null` as `{}`).
+        let spec: AgentSpec = serde_json::from_value(serde_json::json!({
+            "harness": { "type": "opencode" },
+            "instructions": { "system": "s" }
+        }))
+        .unwrap();
+        // The digest of that compact JSON as such specs were stored, computed outside
+        // this code.
+        let compact = String::from_utf8(serde_json::to_vec(&spec).unwrap()).unwrap();
+        assert!(
+            compact.contains(r#""placement":"auto","config":null}"#),
+            "{compact}"
+        );
+        assert_eq!(
+            canonical_checksum(&spec),
+            "9d0c006ba51e70aa2ddf990e317bb3a9eca93b0f0c37e0250c1b8410db9f8f8c",
+            "{compact}"
+        );
+        // The generic harness still has to name its config explicitly.
+        let generic: AgentSpec = serde_json::from_value(serde_json::json!({
+            "harness": { "type": "generic" },
+            "instructions": { "system": "s" }
+        }))
+        .unwrap();
+        assert!(generic
+            .validate()
+            .issues
+            .iter()
+            .any(|issue| issue.path == "spec.harness.config"));
+    }
+
+    #[test]
+    fn text_limits_count_characters_not_bytes() {
+        let mut spec = minimal_spec();
+        spec.triggers.push(TriggerSpec::Schedule {
+            cron: "0 9 * * *".into(),
+            timezone: None,
+            task: Some("é".repeat(15_000)),
+        });
+        spec.model.provider = Some("é".repeat(100));
+        let report = spec.validate();
+        assert!(report.is_valid(), "{report:?}");
+        spec.triggers[0] = TriggerSpec::Schedule {
+            cron: "0 9 * * *".into(),
+            timezone: None,
+            task: Some("é".repeat(20_001)),
+        };
+        spec.model.provider = Some("é".repeat(121));
+        let paths: Vec<String> = spec.validate().issues.into_iter().map(|i| i.path).collect();
+        assert!(
+            paths.contains(&"spec.triggers[0].task".to_string()),
+            "{paths:?}"
+        );
+        assert!(
+            paths.contains(&"spec.model.provider".to_string()),
+            "{paths:?}"
+        );
     }
 
     #[test]

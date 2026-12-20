@@ -6,6 +6,9 @@
 //! grants authoritative while allowing argument-level restrictions (paths, shell
 //! commands, connections) on top.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock, PoisonError};
+
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -56,8 +59,10 @@ pub struct ToolPolicyMatcher {
     /// Glob against the connection name/slug.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
-    /// Glob against path-like arguments (`path`, `file_path`, `paths`, …). Deny and
-    /// require-approval rules also match when no path can be extracted (fail closed).
+    /// Glob against path-like arguments (`path`, `file_path`, `paths`, `cwd`, …). Deny and
+    /// require-approval rules match when any path matches, or when no path can be
+    /// extracted (fail closed); allow rules only when every path matches, including
+    /// paths under other path-named keys such as `notebook_path`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path_glob: Option<String>,
     /// Regular expression against shell commands (`command`, `cmd`). Best-effort, not a
@@ -67,6 +72,39 @@ pub struct ToolPolicyMatcher {
 }
 
 impl ToolPolicyMatcher {
+    /// The JSON field names of a matcher.
+    pub const FIELDS: [&'static str; 6] = [
+        "tool",
+        "capability",
+        "effect",
+        "connection",
+        "pathGlob",
+        "commandRegex",
+    ];
+
+    /// Parse a matcher a caller wrote (API request, import), refusing keys it does not
+    /// know. The `Deserialize` impl drops them, so a misspelled `comandRegex` would leave
+    /// a matcher that matches every call. Stored matchers keep using that lenient impl,
+    /// so a stored row always loads.
+    pub fn from_value_strict(value: &serde_json::Value) -> Result<Self, String> {
+        let Some(object) = value.as_object() else {
+            return Err("matcher must be an object".into());
+        };
+        let unknown: Vec<&str> = object
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !Self::FIELDS.contains(key))
+            .collect();
+        if !unknown.is_empty() {
+            return Err(format!(
+                "unknown matcher field(s) {}; expected {}",
+                unknown.join(", "),
+                Self::FIELDS.join(", ")
+            ));
+        }
+        serde_json::from_value(value.clone()).map_err(|error| error.to_string())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.tool.is_none()
             && self.capability.is_none()
@@ -86,6 +124,15 @@ impl ToolPolicyMatcher {
             .map(Regex::new)
             .transpose()
     }
+}
+
+/// `deserialize_with` helper for request bodies: [`ToolPolicyMatcher::from_value_strict`].
+pub fn deserialize_matcher_strict<'de, D>(deserializer: D) -> Result<ToolPolicyMatcher, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    ToolPolicyMatcher::from_value_strict(&value).map_err(serde::de::Error::custom)
 }
 
 /// A stored rule. `priority` orders evaluation for reporting only; the deny >
@@ -245,6 +292,10 @@ pub fn validate_tool_policy(rule: &ToolPolicyRule) -> Vec<String> {
         ("matcher.capability", rule.matcher.capability.as_deref()),
         ("matcher.connection", rule.matcher.connection.as_deref()),
         ("matcher.pathGlob", rule.matcher.path_glob.as_deref()),
+        (
+            "matcher.commandRegex",
+            rule.matcher.command_regex.as_deref(),
+        ),
     ] {
         if let Some(value) = value {
             if value.trim().is_empty() {
@@ -298,12 +349,19 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
     }
     if let Some(pattern) = &matcher.path_glob {
         let paths = argument_paths(&call.tool, &call.arguments, fail_closed);
+        let inside = |path: &String| path_matches(pattern, path, call.cwd.as_deref(), fail_closed);
         let hit = if paths.is_empty() {
             fail_closed
+        } else if fail_closed {
+            // Restrictive rules apply when any path is inside.
+            paths.iter().any(inside)
         } else {
-            paths
-                .iter()
-                .any(|path| path_matches(pattern, path, call.cwd.as_deref(), fail_closed))
+            // An allow rule covers the call only when every path is inside, so a path
+            // outside cannot ride along with one inside: those under other path keys at
+            // any depth ([`named_paths`]) count too.
+            let mut every = paths;
+            named_paths(&call.arguments, &mut every);
+            every.iter().all(inside)
         };
         if !hit {
             return false;
@@ -311,16 +369,18 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
     }
     if let Some(pattern) = &matcher.command_regex {
         let pattern = pattern.trim();
+        // Validation rejects a blank pattern; one stored before that must not disarm a
+        // restrictive rule.
         let hit = if pattern.is_empty() {
-            false
+            fail_closed
         } else {
-            match Regex::new(pattern) {
-                Ok(regex) => match argument_command(&call.arguments) {
+            match command_pattern(pattern) {
+                Some(regex) => match argument_command(&call.arguments) {
                     Some(command) => regex.is_match(&command),
                     None => fail_closed,
                 },
                 // A rule that cannot be evaluated must not silently stop restricting.
-                Err(_) => fail_closed,
+                None => fail_closed,
             }
         };
         if !hit {
@@ -329,6 +389,28 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
     }
     true
 }
+
+/// The compiled `commandRegex`, kept so a rule's pattern is not compiled again for every
+/// tool call. `None` for a pattern that does not compile (also cached). The cache is
+/// cleared when it reaches [`MAX_CACHED_PATTERNS`], so it stays small.
+fn command_pattern(pattern: &str) -> Option<Regex> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Regex>>>> = OnceLock::new();
+    let mut cache = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if let Some(compiled) = cache.get(pattern) {
+        return compiled.clone();
+    }
+    let compiled = Regex::new(pattern).ok();
+    if cache.len() >= MAX_CACHED_PATTERNS {
+        cache.clear();
+    }
+    cache.insert(pattern.to_string(), compiled.clone());
+    compiled
+}
+
+const MAX_CACHED_PATTERNS: usize = 256;
 
 const COMMAND_KEYS: [&str; 7] = [
     "command",
@@ -421,6 +503,77 @@ fn collect_pathlike(value: &serde_json::Value, paths: &mut Vec<String>) {
         }
         serde_json::Value::Array(items) => items.iter().for_each(|i| collect_pathlike(i, paths)),
         serde_json::Value::Object(map) => map.values().for_each(|v| collect_pathlike(v, paths)),
+        _ => {}
+    }
+}
+
+/// Every string, at any depth, under a key whose name says it holds a path: one of the
+/// [`PATH_KEYS`], or a key whose last word is `path`, `file`, `dir`, `directory`,
+/// `folder`, `cwd` or `root` (`notebook_path`, `targetDir`, `context_path`, `output-file`).
+/// What an allow rule must also find inside its glob. Unlike the deep search of
+/// restrictive rules, text and names that contain a slash (`content`, `old_string`,
+/// `command`, `repository`, `branch`) are not read, so an allow rule keeps covering a
+/// write whose content mentions `/etc/hosts`.
+fn named_paths(value: &serde_json::Value, paths: &mut Vec<String>) {
+    /// The last word of a key in snake, kebab or camel case, lowercased.
+    fn last_word(key: &str) -> String {
+        let mut word = String::new();
+        let mut after_lower = false;
+        for c in key.chars() {
+            if matches!(c, '_' | '-' | '.') {
+                word.clear();
+                after_lower = false;
+                continue;
+            }
+            if c.is_ascii_uppercase() && after_lower {
+                word.clear();
+            }
+            after_lower = c.is_ascii_lowercase() || c.is_ascii_digit();
+            word.push(c.to_ascii_lowercase());
+        }
+        word
+    }
+    fn path_named(key: &str) -> bool {
+        let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
+        PATH_KEYS
+            .iter()
+            .any(|known| known.to_ascii_lowercase().replace('_', "") == normalized)
+            || matches!(
+                last_word(key).as_str(),
+                "path"
+                    | "paths"
+                    | "file"
+                    | "files"
+                    | "dir"
+                    | "dirs"
+                    | "directory"
+                    | "directories"
+                    | "folder"
+                    | "folders"
+                    | "cwd"
+                    | "workdir"
+                    | "root"
+            )
+    }
+    fn strings(value: &serde_json::Value, paths: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(path) => paths.push(path.clone()),
+            serde_json::Value::Array(items) => items.iter().for_each(|item| strings(item, paths)),
+            serde_json::Value::Object(_) => named_paths(value, paths),
+            _ => {}
+        }
+    }
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, value) in map {
+                if path_named(key) {
+                    strings(value, paths);
+                } else {
+                    named_paths(value, paths);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|item| named_paths(item, paths)),
         _ => {}
     }
 }
@@ -762,6 +915,121 @@ mod tests {
     }
 
     #[test]
+    fn blank_command_regex_is_rejected_and_never_disarms_a_deny_rule() {
+        for blank in ["", "   "] {
+            let deny = rule(
+                "deny shell",
+                ToolPolicyAction::Deny,
+                ToolPolicyMatcher {
+                    tool: Some("Bash".into()),
+                    command_regex: Some(blank.into()),
+                    ..Default::default()
+                },
+            );
+            assert!(
+                validate_tool_policy(&deny)
+                    .iter()
+                    .any(|issue| issue.contains("matcher.commandRegex")),
+                "blank {blank:?} must not validate"
+            );
+            // A stored rule from before validation rejected it still restricts.
+            let call = call("Bash", serde_json::json!({ "command": "rm -rf /" }));
+            assert!(matches(&deny, &call));
+            let outcome = evaluate_tool_call(
+                PolicyDecision::Allow,
+                PolicyDecision::Allow,
+                std::slice::from_ref(&deny),
+                &call,
+            );
+            assert_eq!(outcome.decision, PolicyDecision::Deny);
+            // An allow rule never gains anything from a blank pattern.
+            let allow = ToolPolicyRule {
+                action: ToolPolicyAction::Allow,
+                ..deny
+            };
+            assert!(!matches(&allow, &call));
+        }
+    }
+
+    #[test]
+    fn strict_matcher_parse_refuses_unknown_fields() {
+        // A misspelled key must not leave an empty matcher that matches everything.
+        let error = ToolPolicyMatcher::from_value_strict(
+            &serde_json::json!({ "tool": "Bash", "comandRegex": "rm" }),
+        )
+        .unwrap_err();
+        assert!(error.contains("comandRegex"), "{error}");
+        assert!(ToolPolicyMatcher::from_value_strict(&serde_json::json!("Bash")).is_err());
+        assert!(ToolPolicyMatcher::from_value_strict(&serde_json::json!({ "tool": 1 })).is_err());
+
+        // The lenient impl, which stored rows use, still drops the key.
+        let lenient: ToolPolicyMatcher =
+            serde_json::from_value(serde_json::json!({ "comandRegex": "rm" })).unwrap();
+        assert!(lenient.is_empty());
+
+        // Request bodies go through the strict parse.
+        #[derive(Deserialize)]
+        struct Body {
+            #[serde(default, deserialize_with = "deserialize_matcher_strict")]
+            #[allow(dead_code)]
+            matcher: ToolPolicyMatcher,
+        }
+        assert!(
+            serde_json::from_value::<Body>(serde_json::json!({ "matcher": { "too": "x" } }))
+                .is_err()
+        );
+        assert!(serde_json::from_value::<Body>(serde_json::json!({})).is_ok());
+
+        // FIELDS lists exactly what a full matcher serializes.
+        let full = ToolPolicyMatcher {
+            tool: Some("t".into()),
+            capability: Some("c".into()),
+            effect: Some(CapabilityEffect::Write),
+            connection: Some("n".into()),
+            path_glob: Some("p".into()),
+            command_regex: Some("r".into()),
+        };
+        let value = serde_json::to_value(&full).unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut fields = ToolPolicyMatcher::FIELDS.to_vec();
+        keys.sort_unstable();
+        fields.sort_unstable();
+        assert_eq!(keys, fields);
+        assert_eq!(ToolPolicyMatcher::from_value_strict(&value).unwrap(), full);
+    }
+
+    #[test]
+    fn compiled_command_patterns_are_reused_and_bounded() {
+        assert!(command_pattern("^git status$").is_some_and(|r| r.is_match("git status")));
+        assert!(command_pattern("^git status$").is_some_and(|r| !r.is_match("git push")));
+        assert!(command_pattern("([").is_none());
+        assert!(command_pattern("([").is_none());
+        for index in 0..(MAX_CACHED_PATTERNS + 10) {
+            assert!(command_pattern(&format!("^cmd{index}$")).is_some());
+        }
+        // An uncompilable stored pattern keeps a deny rule restrictive on every call.
+        let deny = rule(
+            "bad",
+            ToolPolicyAction::Deny,
+            ToolPolicyMatcher {
+                command_regex: Some("([".into()),
+                ..Default::default()
+            },
+        );
+        for _ in 0..2 {
+            assert!(matches(
+                &deny,
+                &call("Bash", serde_json::json!({ "command": "ls" }))
+            ));
+        }
+    }
+
+    #[test]
     fn invalid_regex_is_rejected_by_validation() {
         let bad = rule(
             "bad",
@@ -808,6 +1076,129 @@ mod tests {
             &call("Read", serde_json::json!({ "weird": 1 }))
         ));
         assert!(!matches(&allow, &call("Read", serde_json::json!({}))));
+    }
+
+    #[test]
+    fn allow_path_glob_needs_every_path_inside() {
+        let allow = path_rule(ToolPolicyAction::Allow, "/work/**");
+        assert!(matches(
+            &allow,
+            &call(
+                "Edit",
+                serde_json::json!({ "paths": ["/work/a", "/work/b"] })
+            )
+        ));
+        // One path outside the glob must not ride along with one inside.
+        assert!(!matches(
+            &allow,
+            &call(
+                "Edit",
+                serde_json::json!({ "paths": ["/work/a", "/etc/passwd"] })
+            )
+        ));
+        assert!(!matches(
+            &allow,
+            &call(
+                "Move",
+                serde_json::json!({ "source": "/work/a", "destination": "/etc/cron.d/x" })
+            )
+        ));
+        // A working directory outside the glob counts as a path too.
+        assert!(!matches(
+            &allow,
+            &call(
+                "Read",
+                serde_json::json!({ "path": "/work/a", "cwd": "/tmp" })
+            )
+        ));
+        // Deny still matches when any path is inside.
+        let deny = path_rule(ToolPolicyAction::Deny, "/etc/**");
+        assert!(matches(
+            &deny,
+            &call(
+                "Edit",
+                serde_json::json!({ "paths": ["/work/a", "/etc/passwd"] })
+            )
+        ));
+    }
+
+    /// A path under a key the allow rule does not list (`notebook_path`, a nested
+    /// `file_path`) counts for "every path inside" too.
+    #[test]
+    fn allow_path_glob_sees_paths_under_other_path_keys() {
+        let allow = path_rule(ToolPolicyAction::Allow, "/work/**");
+        for arguments in [
+            serde_json::json!({ "path": "/work/x", "notebook_path": "/etc/y" }),
+            serde_json::json!({ "path": "/work/x", "edits": [{ "file_path": "/etc/y" }] }),
+            serde_json::json!({ "path": "/work/x", "output": { "targetDir": ["/etc"] } }),
+            serde_json::json!({ "path": "/work/x", "context_path": "/etc/y" }),
+            serde_json::json!({ "path": "/work/x", "content_dir": "/etc" }),
+            serde_json::json!({ "path": "/work/x", "output-file": "~/y" }),
+        ] {
+            assert!(
+                !matches(&allow, &call("Edit", arguments.clone())),
+                "{arguments}"
+            );
+        }
+        // A bare name under such a key is a path relative to the working directory.
+        let mut bare = call(
+            "Edit",
+            serde_json::json!({ "path": "/work/x", "notebook_path": "y.ipynb" }),
+        );
+        bare.cwd = Some("/tmp".into());
+        assert!(!matches(&allow, &bare));
+        bare.cwd = Some("/work/repo".into());
+        assert!(matches(&allow, &bare));
+        assert!(matches(
+            &allow,
+            &call(
+                "Edit",
+                serde_json::json!({ "path": "/work/x", "notebook_path": "/work/y.ipynb" })
+            )
+        ));
+        // A path only under an unlisted key still grants nothing.
+        assert!(!matches(
+            &allow,
+            &call(
+                "NotebookEdit",
+                serde_json::json!({ "notebook_path": "/work/y" })
+            )
+        ));
+    }
+
+    /// Text and other values that contain a slash are not paths: an allow rule keeps
+    /// covering a write whose content, edited lines, repository or branch has one.
+    #[test]
+    fn allow_path_glob_ignores_slashes_in_text_and_names() {
+        let allow = path_rule(ToolPolicyAction::Allow, "/work/**");
+        for arguments in [
+            serde_json::json!({ "path": "/work/x", "content": "see /etc/hosts" }),
+            serde_json::json!({
+                "file_path": "/work/a.rs", "old_string": "// old", "new_string": "/// new"
+            }),
+            serde_json::json!({ "file_path": "/work/a.txt", "file_text": "/etc/passwd" }),
+            serde_json::json!({ "cwd": "/work/repo", "command": "cat /etc/hosts" }),
+            // Names that merely contain a path word are not path keys.
+            serde_json::json!({
+                "path": "/work/x", "profile": "/etc/p", "direction": "../up",
+                "redirect_uri": "/etc/cb", "file_text": "/etc/passwd", "fileId": "/etc/f"
+            }),
+        ] {
+            assert!(
+                matches(&allow, &call("Write", arguments.clone())),
+                "{arguments}"
+            );
+        }
+        let docs = path_rule(ToolPolicyAction::Allow, "docs/**");
+        assert!(matches(
+            &docs,
+            &call(
+                "github_contents_write",
+                serde_json::json!({
+                    "path": "docs/x.md", "repository": "acme/app", "branch": "orbit/12"
+                })
+            )
+        ));
     }
 
     #[test]

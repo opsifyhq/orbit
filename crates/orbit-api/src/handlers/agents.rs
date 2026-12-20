@@ -201,6 +201,8 @@ pub async fn create_agent(
 /// policy hook (`orbitMcp`) or point at a shared server are the platform's, not the agent
 /// author's, and are rejected. Everything else goes through the adapter's own
 /// `validate_config`, so the contract's promise that harness config is validated holds.
+/// A fixed harness that cannot take a platform provider also refuses platform model
+/// management.
 pub(crate) async fn validate_harness_config(
     state: &AppState,
     spec: &orbit_domain::AgentSpec,
@@ -215,6 +217,11 @@ pub(crate) async fn validate_harness_config(
         }
     }
     if let Some(harness) = &spec.harness {
+        issues.extend(crate::preflight::unsupported_model_issue(
+            &state.registry,
+            harness.kind,
+            spec,
+        ));
         if !harness.config.is_null() {
             configs.push((
                 "spec.harness.config".into(),
