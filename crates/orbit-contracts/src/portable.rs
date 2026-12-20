@@ -521,9 +521,14 @@ const TOKEN_BUDGET_KEYS: [&str; 20] = [
 ];
 
 /// Whole keys (normalised like [`SENSITIVE_KEYS`]) of model request parameters whose names
-/// look like credentials but whose numbers are token ids or counts: their numbers and lists
-/// of numbers survive an export. Text under them is still removed.
-const TOKEN_PARAMETER_KEYS: [&str; 10] = [
+/// look like credentials but whose numbers are token ids, counts or limits (vLLM, SGLang,
+/// TGI and the Anthropic text completion API): their numbers and lists of numbers survive
+/// an export and provider validation. Text under them is still removed.
+const TOKEN_PARAMETER_KEYS: [&str; 14] = [
+    "minnewtokens",
+    "maxtokenstosample",
+    "maxthinkingtokens",
+    "topntokens",
     "stoptokenids",
     "allowedtokenids",
     "eostokenid",

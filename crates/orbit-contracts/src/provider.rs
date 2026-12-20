@@ -324,7 +324,9 @@ pub fn validate_provider_config_update(
                         report.push(
                             "requestParams",
                             format!(
-                                "{name} must be configured as a credential, not a request parameter"
+                                "{name} looks like a credential; request parameters are stored in plain \
+                                 text and returned by the API, so remove it. ORBIT sends the provider's \
+                                 credential only as Authorization: Bearer"
                             ),
                         );
                     }
@@ -701,6 +703,21 @@ mod tests {
             serde_json::json!({ "password": 12345678 }),
             serde_json::json!({ "extra_body": { "apiKey": 1234567890 } }),
         ] {
+            let report = validate_provider_config(
+                ProviderKind::OpenAiCompatible,
+                &serde_json::json!({
+                    "baseUrl": "https://gateway.example.com/v1",
+                    "model": "qwen",
+                    "requestParams": params.clone()
+                }),
+            );
+            assert!(
+                report
+                    .issues
+                    .iter()
+                    .all(|issue| !issue.message.contains("must be configured as a credential")),
+                "{params}: the refusal promises no credential option: {report:?}"
+            );
             let config = serde_json::json!({
                 "baseUrl": "https://gateway.example.com/v1",
                 "model": "qwen",
@@ -727,6 +744,13 @@ mod tests {
                 "skip_special_tokens": false,
                 "stop_token_ids": [128001, 128009],
                 "eos_token_id": 2,
+                "min_tokens": 1,
+                "max_new_tokens": 512,
+                "min_new_tokens": 1,
+                "max_tokens_to_sample": 512,
+                "max_thinking_tokens": 1024,
+                "top_n_tokens": 5,
+                "truncate_prompt_tokens": 8192,
                 "stop": ["</answer>"]
             }
         });
