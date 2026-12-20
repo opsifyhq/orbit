@@ -457,6 +457,16 @@ fn may_link_by_email(email_verified: Option<bool>, require_verified_email: bool)
     }
 }
 
+fn synced_role(
+    current: &str,
+    mapped: Option<UserRole>,
+    sync_roles: bool,
+    has_groups: bool,
+) -> Option<UserRole> {
+    let mapped = mapped?;
+    (sync_roles && has_groups && current != mapped.as_str()).then_some(mapped)
+}
+
 /// Records that role sync kept the last active owner's role: a warning the first time
 /// for a user in this process, a debug line after that, since every request of that
 /// owner gets here.
@@ -480,16 +490,6 @@ fn first_kept_owner_notice(user_id: uuid::Uuid) -> bool {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(user_id)
-}
-
-fn synced_role(
-    current: &str,
-    mapped: Option<UserRole>,
-    sync_roles: bool,
-    has_groups: bool,
-) -> Option<UserRole> {
-    let mapped = mapped?;
-    (sync_roles && has_groups && current != mapped.as_str()).then_some(mapped)
 }
 
 #[cfg(test)]
