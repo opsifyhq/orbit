@@ -130,12 +130,12 @@ export default function OutputsPage() {
     <div className="space-y-6">
       <PageHeader
         back={returnToWork ? { href: "/work", label: "Start work" } : undefined}
-        title="Outputs"
+        title="Notifications"
         description="Send results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when a run finishes, so people hear about them without watching ORBIT."
         actions={
           <Button asChild>
             <Link href={newHref}>
-              <Plus /> New output
+              <Plus /> New notification
             </Link>
           </Button>
         }
@@ -146,10 +146,10 @@ export default function OutputsPage() {
           value={search}
           onChange={setSearch}
           placeholder="Filter by name, destination or agent"
-          label="Filter outputs"
+          label="Filter notifications"
         />
         <Segmented
-          label="Output status"
+          label="Notification status"
           value={filter}
           onChange={setFilter}
           options={(Object.keys(FILTER_LABEL) as Filter[]).map((value) => ({
@@ -163,10 +163,10 @@ export default function OutputsPage() {
       {outputs.isLoading ? (
         <ListSkeleton />
       ) : outputs.isError ? (
-        <LoadError title="Outputs could not be loaded" query={outputs} />
+        <LoadError title="Notifications could not be loaded" query={outputs} />
       ) : visible.length ? (
         <>
-          <ListCard columns={["Output", "Status", "Sends", "Updated"]} accessColumn="Applies to" selectable={false}>
+          <ListCard columns={["Notification", "Status", "Sends", "Updated"]} accessColumn="Applies to" selectable={false}>
             {visible.map((output) => {
               const problem = outputProblem(output);
               const target = appliesTo(output);
@@ -220,24 +220,24 @@ export default function OutputsPage() {
               );
             })}
           </ListCard>
-          <ListCount shown={visible.length} total={counts[filter]} singular="output" plural="outputs" />
+          <ListCount shown={visible.length} total={counts[filter]} singular="notification" plural="notifications" />
         </>
       ) : (
         <EmptyState
           icon={<Megaphone />}
           title={
             search
-              ? `No outputs match “${search}”`
+              ? `No notifications match “${search}”`
               : all.length === 0
-                ? "No outputs yet"
-                : `No outputs that are “${FILTER_LABEL[filter].toLowerCase()}”`
+                ? "No notifications yet"
+                : `No notifications that are “${FILTER_LABEL[filter].toLowerCase()}”`
           }
           description={
             search
-              ? "Try a shorter term, or clear the filter to see every output."
+              ? "Try a shorter term, or clear the filter to see every notification."
               : all.length === 0
-                ? "Add an output to send results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when an agent or team run succeeds, fails or is cancelled."
-                : "Outputs with another status are one tap away in the filter."
+                ? "Add a notification to send results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when an agent or team run succeeds, fails or is cancelled."
+                : "Notifications with another status are one tap away in the filter."
           }
           action={
             search ? (
@@ -247,12 +247,12 @@ export default function OutputsPage() {
             ) : all.length === 0 ? (
               <Button asChild variant="outline">
                 <Link href={newHref}>
-                  <Plus /> New output
+                  <Plus /> New notification
                 </Link>
               </Button>
             ) : (
               <Button variant="outline" onClick={() => setFilter("all")}>
-                Show all outputs
+                Show all notifications
               </Button>
             )
           }

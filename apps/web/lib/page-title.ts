@@ -9,8 +9,8 @@ const NOUNS: Record<string, string> = {
   skills: "skill",
   connections: "connection",
   models: "model provider",
-  outputs: "output",
-  environments: "environment",
+  outputs: "notification",
+  environments: "variable set",
 };
 
 export function pageTitle(pathname: string, sectionLabel: string): string {

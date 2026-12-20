@@ -80,7 +80,7 @@ type Resources = {
  * worker profile.
  */
 export const DEFAULT_WORKER_FORM: WorkerFormValues = {
-  name: "New worker profile",
+  name: "New worker setup",
   harness: "",
   target: "docker",
   driver: "process",
@@ -168,7 +168,7 @@ export function validateWorkerForm(values: WorkerFormValues): EditorIssue[] {
   const add = (field: ProfileField, message: string, live: boolean) =>
     issues.push({ section: FIELD_SECTION[field], field, message, live });
 
-  if (!values.name.trim()) add("name", "Give the profile a name.", false);
+  if (!values.name.trim()) add("name", "Give the setup a name.", false);
   if (!values.harness) add("harness", "Choose a harness.", false);
   const driver = driverIssue(values.target, values.driver);
   if (driver) add("driver", driver, true);

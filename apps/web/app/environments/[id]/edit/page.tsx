@@ -41,11 +41,11 @@ function EditEnvironmentEditor({ id }: { id: string }) {
   if (!mapping.data) {
     return (
       <LoadFailure
-        noun="environment"
+        noun="variable set"
         error={mapping.error}
         // The list loaded without it: deleted, or not visible to this caller.
         status={mapping.isSuccess ? 404 : undefined}
-        back={{ href: "/environments", label: "Back to environments" }}
+        back={{ href: "/environments", label: "Back to worker variables" }}
         onRetry={() => void mapping.refetch()}
         retrying={mapping.isFetching}
       />
@@ -64,7 +64,7 @@ function EditEnvironmentEditor({ id }: { id: string }) {
       ]);
       const outcome = resourceSaveOutcome({
         mode: "edit",
-        saved: "Environment saved",
+        saved: "Variable set saved",
         href: `/environments/${id}`,
         accessSaved,
       });

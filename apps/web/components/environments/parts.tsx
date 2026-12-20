@@ -78,7 +78,7 @@ export function AttachedWorkers({
   if (!profiles.length) {
     return (
       <span>
-        No worker profiles yet.{" "}
+        No worker setups yet.{" "}
         <Link href="/workers?create=1" className="font-medium text-primary underline-offset-4 hover:underline">
           Create one in Workers
         </Link>

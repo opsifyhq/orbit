@@ -95,7 +95,7 @@ export function LiveWorkersSection({
         <EmptyState
           icon={<Server />}
           title="No workers are connected"
-          description="Launch a profile above, or choose Bootstrap by hand in its menu to start one yourself. A worker appears here after its first heartbeat."
+          description="Launch a setup above, or choose Bootstrap by hand in its menu to start one yourself. A worker appears here after its first heartbeat."
         />
       ) : (
         <Card className="overflow-hidden">

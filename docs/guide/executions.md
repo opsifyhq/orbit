@@ -99,7 +99,7 @@ ended is expired and cannot be decided (409).
   disappeared, so the outcome is unknown. Check whether it changed anything before running
   it again.
 - `worker_oom` (a `failed` run): the container runtime OOM-killed the worker. Raise the
-  memory limit on its worker profile, then check for side effects before running it again.
+  memory limit on its worker setup, then check for side effects before running it again.
 - `worker_evicted` (a `failed` run): the cluster evicted the worker pod (node pressure, a
   drain or preemption). The run did not finish; check for side effects before rerunning.
 - `worker_exited` (a `failed` run): the worker container exited non-zero. Its logs on the

@@ -1,19 +1,19 @@
-# Outputs (webhooks, Slack, Mattermost, Telegram, S3, email)
+# Notifications (webhooks, Slack, Mattermost, Telegram, S3, email)
 
-Outputs deliver an execution result after it reaches a terminal state. Manage them under
-**Outputs** in the sidebar (or via the API below).
+Notifications deliver an execution result after it reaches a terminal state. Manage them under
+**Notifications** in the sidebar (or via the API below).
 
 ## UI
 
-Agent and Agent Team detail pages show their linked outputs, an **Add output** link that
-opens Output Studio with that agent/team preselected, and **Link existing** to attach an
-already configured output. The Work wizard's **Then**
-section ([Start work](start-work.md)) lists the enabled outputs that apply to the selected
+Agent and Agent Team detail pages show their linked notifications, an **Add notification** link that
+opens Notification Studio with that agent/team preselected, and **Link existing** to attach an
+already configured notification. The Work wizard's **Then**
+section ([Start work](start-work.md)) lists the enabled notifications that apply to the selected
 agent or team before the run is created.
 
-**Outputs** lists every output with whether it will send: **On**, **Failing** (its last
+**Notifications** lists every notification with whether it will send: **On**, **Failing** (its last
 message was refused or gave up), **Off**, or **Cannot send** (no credential or no events),
-and how its last delivery went. **New output** opens Output Studio:
+and how its last delivery went. **New notification** opens Notification Studio:
 
 - **Destination**: Slack, Mattermost, Telegram, Webhook, S3 or Email (SMTP), a name, and
   the destination credential (incoming webhook URL, Telegram bot token, S3 access-key JSON,
@@ -22,31 +22,31 @@ and how its last delivery went. **New output** opens Output Studio:
   message (succeeded, failed, cancelled). Agent and team targets are stored separately;
   selecting several agents sends one message per selected agent run.
 - **Message**: an optional note added under the run summary, an example of the message, and
-  whether the output is on.
+  whether the notification is on.
 
-For Telegram, Output Studio also asks for a numeric **chat id** and an optional numeric
+For Telegram, Notification Studio also asks for a numeric **chat id** and an optional numeric
 **message thread id** (forum topic). The bot token is password-masked and write-only; the chat
 id and topic id are returned by the API so they remain editable.
 
-`/outputs/new?agent=<id>` or `?team=<id>` starts with that agent or team chosen. The output
+`/outputs/new?agent=<id>` or `?team=<id>` starts with that agent or team chosen. The notification
 page has **Send test** (a test message, with the note), **Edit**, and **Turn off/on** and
-**Delete** under ⋯. Runs that finish while an output is off are not sent later.
+**Delete** under ⋯. Runs that finish while a notification is off are not sent later.
 
-Creating, changing, deleting and testing outputs needs `settings:write`.
+Creating, changing, deleting and testing notifications needs `settings:write`.
 
 ## S3 object storage
 
-An S3 output uploads the rendered run text (the same summary plus template note) to
+An S3 notification uploads the rendered run text (the same summary plus template note) to
 Amazon S3 or RustFS. Configure the provider, bucket, optional key prefix, endpoint,
 region and path-style toggle. The object key is `<keyPrefix><deliveryId>.txt`, so a retry
 overwrites the same object instead of creating a duplicate.
 
-An output writes only to the bucket it names: that bucket is its allowlist, so there is no
-separate `allowedBuckets` to fill in. Saving an S3 output without a valid bucket (or with an
+A notification writes only to the bucket it names: that bucket is its allowlist, so there is no
+separate `allowedBuckets` to fill in. Saving an S3 notification without a valid bucket (or with an
 `allowedBuckets` list that leaves the bucket out) is refused with a validation error. A
 delivery that S3 refuses for a permanent reason (403 access denied, 404 no such bucket, or
 an endpoint the outbound policy blocks) fails at once instead of being retried; 5xx, 429
-and network errors are retried like other outputs.
+and network errors are retried like other notifications.
 
 The credential is write-only JSON:
 
@@ -69,7 +69,7 @@ to every bucket.
 
 ## Email (SMTP)
 
-An email output sends the rendered run text as a plain-text message. Configure the SMTP
+An email notification sends the rendered run text as a plain-text message. Configure the SMTP
 host, port, security mode (`starttls`, `tls` or `none`), from address, recipients, optional
 Cc/Bcc and subject.
 
@@ -119,7 +119,7 @@ not supported by this first slice.
    a 400 and ORBIT shows the setup hint.
 3. Find the numeric chat id (for example `-1001234567890`). `@channel` usernames are not
    accepted by `sendMessage`. A forum topic needs its numeric `message_thread_id`.
-4. Create a Telegram output, then use **Send test**. The test message is
+4. Create a Telegram notification, then use **Send test**. The test message is
    `ORBIT test notification — your output is configured correctly.` plus the note (if any);
    Telegram error descriptions are shown in the failure toast.
 
@@ -146,7 +146,7 @@ curl -X POST "$API/api/v1/outputs" \
 
 - `kind`: `slack`, `mattermost`, `webhook`, `telegram`, `s3` or `smtp`
 - `agentId` or `teamId`: set one, not both (the API returns a validation error for
-  both). With neither, the output applies to every execution in the organization, and
+  both). With neither, the notification applies to every execution in the organization, and
   creating or changing it needs `settings:write` and the owner or admin role: in practice an
   Owner, because the built-in Admin lacks `settings:write`.
 - `teamId` fires once when the team run finishes, not per child execution.
@@ -232,8 +232,8 @@ still guarded on every send and is never tenant-configurable.
 
 Delivery is **at-least-once** and driven by a background outbox loop on every API replica.
 
-- **Enqueue**: each output keeps a high-water mark and only delivers runs that finished
-  after it was created (or last re-enabled), so a new output never back-fills history and an
+- **Enqueue**: each notification keeps a high-water mark and only delivers runs that finished
+  after it was created (or last re-enabled), so a new notification never back-fills history and an
   API outage of any length still delivers every finished run once. Deliveries are unique per
   `(output, execution)` / `(output, team run)`.
 - **Claim**: rows are claimed atomically (`FOR UPDATE SKIP LOCKED`) with a 120 s lease, so
@@ -254,17 +254,17 @@ Delivery is **at-least-once** and driven by a background outbox loop on every AP
 | 2xx | `succeeded` |
 | 5xx, 408, 429, network error/timeout | retry with backoff (30 s x attempt); `dead` after 5 attempts |
 | other 4xx / 3xx, missing credential, Telegram auth/chat error, S3 configuration or blocked endpoint | `failed` immediately, never retried |
-| output disabled or deleted, run deleted | `skipped` (no request sent) |
+| notification disabled or deleted, run deleted | `skipped` (no request sent) |
 
-- List outputs: `GET /api/v1/outputs`; update/delete via `PATCH/DELETE /api/v1/outputs/{id}`.
+- List notifications: `GET /api/v1/outputs`; update/delete via `PATCH/DELETE /api/v1/outputs/{id}`.
 
 ## Delivery history
 
-The output page lists **Recent deliveries**: Delivered, Refused (`failed`), Gave up
+The notification page lists **Recent deliveries**: Delivered, Refused (`failed`), Gave up
 (`dead`), Retrying (with the next try), Queued, Sending or Skipped, with the run each one
 reported on, the HTTP status and error, and the number of attempts. Test messages are sent
-directly and are not listed. When the newest delivery of an output that is on was refused
-or gave up, the list shows the output as **Failing** and its page says why.
+directly and are not listed. When the newest delivery of a notification that is on was refused
+or gave up, the list shows the notification as **Failing** and its page says why.
 
 ```bash
 curl "$API/api/v1/outputs/$OUTPUT_ID/deliveries?limit=50" \
@@ -275,15 +275,15 @@ Newest first, over the newest 500 deliveries; `limit` is 1–500 (default 50) an
 is the previous page's `nextCursor`. Each item has `status`, `attempts`,
 `responseStatus`, `error` (never the webhook URL or bot token), `nextAttemptAt` for a
 pending delivery, and the run: `executionId` or `teamRunId`, `task` and `agentName`.
-`GET /api/v1/outputs` adds `lastDelivery` (the same fields without the run) to each output
+`GET /api/v1/outputs` adds `lastDelivery` (the same fields without the run) to each notification
 that has one.
 
-The run fields are left out unless the caller may see the run: an output for one agent or
-team shows them to anyone who can see that agent or team, an organization-wide output only
+The run fields are left out unless the caller may see the run: a notification for one agent or
+team shows them to anyone who can see that agent or team, an organization-wide notification only
 to an owner or admin, because it reports on every agent's runs.
 
-Outputs that name an agent or team need manage access to it; an organization-wide output
-is visible to everyone with `settings:read`.
+Notifications that name an agent or team need manage access to it; an organization-wide
+notification is visible to everyone with `settings:read`.
 
 Terminal delivery rows (`succeeded`, `failed`, `dead`, `skipped`) are pruned after 30 days
 by the background reaper; pending and in-flight deliveries are never removed. Set
@@ -300,13 +300,13 @@ success, 401 auth failure, chat-not-found, long text splitting and the outbound 
 A live check is deliberately manual because it needs a real bot token and destination:
 
 1. Create a private group, add the bot, and read its numeric chat id.
-2. Create a Telegram output with that token/chat id in a disposable ORBIT organisation.
+2. Create a Telegram notification with that token/chat id in a disposable ORBIT organisation.
 3. Press **Send test** and confirm the group receives
    `ORBIT test notification — your output is configured correctly.`
 4. Run a short agent execution subscribed to `succeeded` and confirm its rendered summary
    (plus template note) arrives. Optionally force a `failed` run and a very long output to
    verify the error description and message splitting.
-5. Delete or disable the output afterwards. Never commit the token or chat id to a workspace,
+5. Delete or disable the notification afterwards. Never commit the token or chat id to a workspace,
    fixture or issue.
 
 Not yet implemented: HMAC signing for generic webhooks and placeholders in the note.

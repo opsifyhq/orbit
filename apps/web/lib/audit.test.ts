@@ -48,7 +48,7 @@ test("access teams and agent teams read differently, including older team rows",
   assert.equal(auditActionLabel("team.member_changed", humanize, "team"), "Access team membership changed");
   assert.equal(auditTargetTypeLabel("team"), "access team");
   assert.equal(auditTargetTypeLabel("agent_team"), "agent team");
-  assert.equal(auditTargetTypeLabel("worker_profile"), "worker profile");
+  assert.equal(auditTargetTypeLabel("worker_profile"), "worker setup");
 });
 
 test("people events have their own labels", () => {

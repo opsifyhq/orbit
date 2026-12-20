@@ -79,7 +79,7 @@ export function WorkersView() {
     window.history.replaceState(null, "", window.location.pathname);
     const profile = profiles.data.find((candidate) => candidate.id === editId);
     if (!profile) {
-      toast.error("That worker profile no longer exists");
+      toast.error("That worker setup no longer exists");
       return;
     }
     openEditor({ profile, attachMappingId: searchParams.get("attach") || undefined });
@@ -138,13 +138,13 @@ export function WorkersView() {
     <div className="space-y-6">
       <PageHeader
         title="Workers"
-        description="Workers run agent executions. Each one starts from a profile: launch it here, or bootstrap it yourself with Docker, Compose or Kubernetes."
+        description="Workers run agent executions. Each one starts from a setup: launch it here, or bootstrap it yourself with Docker, Compose or Kubernetes."
         meta={summary.length ? summary : undefined}
         actions={
           <div className="flex flex-wrap gap-2">
             <ImportPortableButton />
             <Button onClick={() => openEditor({ profile: null })}>
-              <Plus /> New worker profile
+              <Plus /> New worker setup
             </Button>
           </div>
         }

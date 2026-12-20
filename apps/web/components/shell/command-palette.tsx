@@ -200,7 +200,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
         (id) => `/models/${id}`,
       ),
       ...resource(
-        "Outputs",
+        "Notifications",
         Megaphone,
         outputs.data?.map((item) => ({ id: item.id, name: item.name, keywords: item.kind })),
         (id) => `/outputs/${id}`,

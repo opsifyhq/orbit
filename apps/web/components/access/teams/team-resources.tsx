@@ -462,8 +462,8 @@ const ADDABLE_TYPES = [
   { value: "skills", label: "Skills", path: "skills" },
   { value: "connections", label: "Connections", path: "connections" },
   { value: "providers", label: "Model providers", path: "providers" },
-  { value: "env_mappings", label: "Environments", path: "env-mappings" },
-  { value: "worker_profiles", label: "Worker profiles", path: "worker-profiles" },
+  { value: "env_mappings", label: "Worker variables", path: "env-mappings" },
+  { value: "worker_profiles", label: "Worker setups", path: "worker-profiles" },
 ] as const;
 
 type Shareable = { id: string; name: string; ownerTeamId?: string | null; visibility: string };

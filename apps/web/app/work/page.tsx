@@ -340,7 +340,7 @@ export default function WorkPage() {
                 params: { path: { profile_id: created.id } },
               }),
             );
-            toast.success("Worker profile created");
+            toast.success("Worker setup created");
           } catch (error) {
             toast.error(errorMessage(error));
           }
@@ -473,8 +473,8 @@ export default function WorkPage() {
     },
     then: {
       value: visibleOutputs.length
-        ? plural(visibleOutputs.length, "output")
-        : "No outputs",
+        ? plural(visibleOutputs.length, "notification")
+        : "No notifications",
     },
   };
 
@@ -787,7 +787,7 @@ export default function WorkPage() {
                     </p>
                   ) : harnessProfiles.length ? (
                     <div className="space-y-1.5">
-                      <p className="text-[13px] font-medium">Worker profiles for {brandName(harness)}</p>
+                      <p className="text-[13px] font-medium">Worker setups for {brandName(harness)}</p>
                       <ul className="divide-y rounded-lg border bg-card">
                         {harnessProfiles.map((p) => (
                           <li key={p.id} className={cn("flex items-center justify-between gap-3 px-3 py-2 text-sm", !p.enabled && "text-muted-foreground")}>
@@ -802,14 +802,14 @@ export default function WorkPage() {
                   ) : (
                     <Callout
                       tone="warning"
-                      title={`No worker profile for ${brandName(harness)}`}
+                      title={`No worker setup for ${brandName(harness)}`}
                       action={
                         <Button asChild size="sm" variant="outline">
-                          <Link href={`/workers?create=1&harness=${harness}&placement=${where}`}>Create profile</Link>
+                          <Link href={`/workers?create=1&harness=${harness}&placement=${where}`}>Create setup</Link>
                         </Button>
                       }
                     >
-                      A worker profile sets the image, credentials and resources for this harness. One is
+                      A worker setup sets the image, credentials and resources for this harness. One is
                       created for you when you start the work, or you can set it up yourself first.
                     </Callout>
                   )
@@ -828,7 +828,7 @@ export default function WorkPage() {
             </p>
             <div className="rounded-lg border bg-card p-3">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-sm font-medium">Outputs</p>
+                <p className="text-sm font-medium">Notifications</p>
                 <div className="flex items-center gap-3 text-[13px] font-medium">
                   {who ? (
                     <Link
@@ -837,7 +837,7 @@ export default function WorkPage() {
                       onClick={saveWorkDraft}
                       className="text-primary underline-offset-4 hover:underline"
                     >
-                      New output
+                      New notification
                     </Link>
                   ) : null}
                   <Link href="/outputs" onClick={saveWorkDraft} className="text-muted-foreground underline-offset-4 hover:underline">
@@ -846,7 +846,7 @@ export default function WorkPage() {
                 </div>
               </div>
               {outputs.isLoading ? (
-                <p className="mt-1.5 text-[13px] text-muted-foreground">Loading outputs</p>
+                <p className="mt-1.5 text-[13px] text-muted-foreground">Loading notifications</p>
               ) : visibleOutputs.length ? (
                 <ul className="mt-2 divide-y text-[13px]">
                   {visibleOutputs.map((output) => (
@@ -861,7 +861,7 @@ export default function WorkPage() {
               ) : (
                 <p className="mt-1.5 text-[13px] text-muted-foreground">
                   {who
-                    ? `Nothing is notified when this ${whoType === "agent" ? "agent" : "team"} finishes. Add a Slack, Mattermost, Telegram or webhook output to change that.`
+                    ? `Nothing is notified when this ${whoType === "agent" ? "agent" : "team"} finishes. Add a Slack, Mattermost, Telegram or webhook notification to change that.`
                     : "Choose who does the work to see where results are sent."}
                 </p>
               )}

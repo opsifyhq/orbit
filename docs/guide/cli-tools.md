@@ -3,7 +3,7 @@
 The OpenCode and Pi worker images include `glab` and `gh`. ORBIT still recommends the
 connector/broker tools; the CLIs are an opt-in escape hatch.
 
-## Enable per worker profile
+## Enable per worker setup
 
 - `allowGlab`: inject `GITLAB_TOKEN` / `GITLAB_HOST`
 - `allowGh`: inject `GH_TOKEN` / `GH_HOST`
@@ -12,7 +12,7 @@ Tokens are injected only when the flag is enabled **and** a GitLab/GitHub connec
 has a stored credential reaches the run: either a connection attached to the Agent Team,
 or one bound on the agent itself (so single-agent runs get tokens too). The token is then visible to any shell/tool in that execution
 and bypasses broker capability allowlists, approvals and audit. Use a dedicated
-least-privilege token and a separate worker profile.
+least-privilege token and a separate worker setup.
 
 ## Work under a completion policy
 

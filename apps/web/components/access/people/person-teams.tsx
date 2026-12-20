@@ -279,11 +279,11 @@ const RESOURCE_LABELS: Record<string, string> = {
   skills: "Skills",
   connections: "Connections",
   providers: "Model providers",
-  worker_profiles: "Worker profiles",
+  worker_profiles: "Worker setups",
   agent_teams: "Agent teams",
   triggers: "Triggers",
   tool_policies: "Tool policies",
-  env_mappings: "Environments",
+  env_mappings: "Worker variables",
 };
 
 /** The page that shows a resource, or null when it has none of its own. */

@@ -30,8 +30,8 @@ Teams (workflows); see [agent-teams.md](agent-teams.md).
 
 ## Visibility
 
-Every shareable resource (agent, skill, connection, provider, worker profile, trigger,
-tool policy, Agent Team, environment mapping) has `ownerUserId`, `ownerTeamId` and `visibility`:
+Every shareable resource (agent, skill, connection, provider, worker setup, trigger,
+tool policy, Agent Team, worker variable set) has `ownerUserId`, `ownerTeamId` and `visibility`:
 
 | Visibility | Who can see it |
 |---|---|
@@ -43,7 +43,7 @@ The table applies as written only when a resource has no owning team or
 [strict team isolation](#strict-team-isolation) is off. With isolation on (the default),
 the owning team decides whatever the visibility: every member of that team sees the
 resource, Managers and Contributors can use it, and other teams do not see it. New
-resources belong to the **Default** team unless you choose another (environment mappings
+resources belong to the **Default** team unless you choose another (worker variable sets
 start with no owning team), and every user joins Default, so `private` narrows nothing for
 a Default-owned resource. With isolation off, the owning team's Managers also see the
 resource whatever its visibility.
@@ -108,8 +108,8 @@ list endpoints: the server applies `AccessScope` to every row.
 - **Overview**: member counts by team role (Manager, Contributor, Read-only) and visible resource counts by type.
   A warning counts resources owned by this team but marked `org` visibility — wider than the
   team intended.
-- **Resources**: rows grouped by agents, skills, connections, providers, worker profiles,
-  Agent Teams, triggers, tool policies and environment mappings. Each row shows the owner user,
+- **Resources**: rows grouped by agents, skills, connections, providers, worker setups,
+  Agent Teams, triggers, tool policies and worker variable sets. Each row shows the owner user,
   owning team, visibility, whether this team owns it, its last update, and the caller's effective
   `view`/`use`/`manage` level. Managers and org owners/admins can open the same access editor used on
   the resource page from the row's **Access** action.
@@ -129,6 +129,6 @@ and it applies the same visibility predicate as resource lists, so strict team i
 invisible resources are respected. Org owners/admins see the same team-scoped set, not a global
 matrix.
 
-Outputs are intentionally absent: they are delivery records attached to an agent or Agent Team,
+Notifications are intentionally absent: they are delivery records attached to an agent or Agent Team,
 with no `owner_team_id` or `visibility` column, so they are not shareable resources. The UI states
 this rather than showing invented ownership or access data.

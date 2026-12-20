@@ -1,7 +1,8 @@
-# Worker profiles
+# Worker setups
 
-A worker profile is a launchable execution-plane worker: image, harness, placement,
-agents, sizing and auth. Platform workers are normally launched from a profile by the
+A worker setup (`workerProfile` in the API, which calls it a worker profile) is a
+launchable execution-plane worker: image, harness, placement,
+agents, sizing and auth. Platform workers are normally launched from a setup by the
 in-cluster launcher; the API mints a scoped token per launch and revokes it on stop.
 
 ## Fields
@@ -12,21 +13,21 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 | `image` / `imageTag` | Execution-plane image. Empty tag defaults to `ORBIT_IMAGE_TAG`, which the chart sets to the release version (never `latest` in a release install) |
 | `target` / `executionDriver` | `local`, `docker`, `kubernetes` (default `docker`); `process` or `docker` (default `process`). Kubernetes worker pods have no Docker socket, so the editor offers only `process` there |
 | `agentScope` | `all` (dynamic: new agents included) or `selected` |
-| `agentIds` | Allowlist when scope is `selected`. `selected` needs at least one agent: saving or importing it with none is a 422. A profile stored that way by an older release serves no agent and claims nothing until you choose agents or switch to `all` |
-| `authSecretName` | Existing Secret with harness auth (OpenCode/Pi). Must be allowed by the installer (`launcher.authSecrets`, default `orbit-opencode-auth*,orbit-pi-auth*`). Binding a new Secret needs `settings:write` and the owner or admin role, so in practice an Owner (the built-in Admin lacks `settings:write`); other profile editors can keep, clear or reuse a Secret already bound to a profile they manage. See [Kubernetes launcher](../development/kubernetes-launcher.md) |
+| `agentIds` | Allowlist when scope is `selected`. `selected` needs at least one agent: saving or importing it with none is a 422. A setup stored that way by an older release serves no agent and claims nothing until you choose agents or switch to `all` |
+| `authSecretName` | Existing Secret with harness auth (OpenCode/Pi). Must be allowed by the installer (`launcher.authSecrets`, default `orbit-opencode-auth*,orbit-pi-auth*`). Binding a new Secret needs `settings:write` and the owner or admin role, so in practice an Owner (the built-in Admin lacks `settings:write`); other setup editors can keep, clear or reuse a Secret already bound to a setup they manage. See [Kubernetes launcher](../development/kubernetes-launcher.md) |
 | `env` | Static env. Values are write-only: responses list names as `{ "NAME": { "hasValue": true } }` and never return a value |
 | `envMappings` | Connection/secret → env mappings (inline). References only (`envVar` plus `connectionId`, `secretKey` or `secretRef`); other keys are rejected |
-| `envMappingIds` | Reusable environment mappings shared across profiles |
+| `envMappingIds` | Variable sets shared across setups; see [Worker variables](#worker-variables) |
 | `resources` | CPU/memory requests + limits and workspace size |
 | `allowWebSearch` / `allowWebFetch` | Allow the built-in web search and web fetch tools of OpenCode and Claude Code. Both are off by default for headless runs. Switched off, a Claude Code run does not have the tool at all, in subagents either |
 | `allowGlab` / `allowGh` | Inject GitLab or GitHub CLI tokens; see [CLI tools](cli-tools.md) |
 | `nativeToolPermissions` | OpenCode per-tool `allow`/`ask`/`deny` map; see [below](#native-opencode-tool-permissions) |
 | `tools` | Extra command-line tools from the catalog (`GET /api/v1/worker-tools`); see [below](#extra-command-line-tools) |
-| `enabled` | Only enabled profiles launch |
+| `enabled` | Only enabled setups launch |
 
-Provider and model are chosen on the **agent or team**, not on the worker profile. Older
-profiles may still contain a provider/model pair; it is ignored and migration `0070` clears
-those values. The harness auth secret remains a profile field.
+Provider and model are chosen on the **agent or team**, not on the worker setup. Older
+setups may still contain a provider/model pair; it is ignored and migration `0070` clears
+those values. The harness auth secret remains a setup field.
 
 ## Updating `env`
 
@@ -37,8 +38,8 @@ Send `env` as a map of name to value on create and update:
   `env.<NAME>`);
 - a name you leave out is removed.
 
-The Workers editor cannot add static variables: its Environment section only offers
-mappings, and saving keeps the variables a profile already has. Set static values through
+The Workers editor cannot add static variables: its Variables section only offers
+mappings, and saving keeps the variables a setup already has. Set static values through
 the API or an import.
 
 Values are stored unencrypted in the `worker_profiles.env` column (they are not in the
@@ -57,57 +58,57 @@ mapping to a secret or connection for real credentials.
 
 Validated as Kubernetes quantities, request ≤ limit; defaults are applied when omitted.
 The launcher sets container resources on the Deployment/Job and `--cpus/--memory` for the
-Docker driver. Docker refuses a CPU limit below `10m` (0.01 CPU), so a `docker` profile
+Docker driver. Docker refuses a CPU limit below `10m` (0.01 CPU), so a `docker` setup
 cannot save, import or launch one, and its bootstrap output is refused. Another target keeps
 such a limit in its Kubernetes manifest; its Docker and Compose snippets then set no CPU
 limit and say so in a note. **Worker CPU/memory belong here, not in the agent definition.**
 
-## Environments
+## Worker variables
 
-Reusable environment mappings are sets of environment variables for worker processes. A
-value comes from a connection's credential, a stored secret, or a literal value. Literal
+A variable set is a named set of environment variables for worker processes (the API calls
+it an env mapping). A value comes from a connection's credential, a stored secret, or a literal value. Literal
 values are write-only: responses expose `hasValue`, never the value, and leaving the field
-blank while editing keeps the stored value. Manage them under **Environments** in the
+blank while editing keeps the stored value. Manage them under **Worker variables** in the
 Infrastructure group of the sidebar (`/environments`; the old `/environment-mappings`
 address redirects there).
 
 The list works like the other registries: search by name, variable or connection, a filter
-**All / In use / Unused / Needs attention** with counts, which worker profiles use each one,
+**All / In use / Unused / Needs attention** with counts, which worker setups use each one,
 and row checkboxes for **Change access**. **Needs attention** means a variable cannot be
 resolved because its connection was removed or has no credential. A run whose worker uses
-such an environment fails before the harness starts, with the variable name in the error;
+such a variable set fails before the harness starts, with the variable name in the error;
 it never starts without the variable.
 
-**New environment** opens Environment Studio, one section at a time: **Details** (name and
+**New variable set** opens its editor, one section at a time: **Details** (name and
 optional description), **Variables** and **Access control**. For each variable choose **Add
 variable**, enter the **Variable name** (for example `GITLAB_TOKEN`) and a source: either
 **Connection** (pick a connection; the name is suggested from it), **Secret** (the key of
-a stored secret) or **Value** (a literal value). An environment needs at least one variable,
+a stored secret) or **Value** (a literal value). A variable set needs at least one variable,
 and names must be unique. Use a secret for credentials; a literal value is stored in the
-environment mapping and is only hidden from API responses.
+variable set and is only hidden from API responses.
 
-Each environment has a page with its variables and sources, the worker profiles that use
+Each variable set has a page with its variables and sources, the worker setups that use
 it with **Attach to a worker**, **Edit**, and **Duplicate** and **Delete** under ⋯.
 
-Attach a mapping to many worker profiles in the worker editor's Environment section, or to
-an agent team ([agent teams](agent-teams.md)). Inline mappings on a profile override
-attached mappings for the same env var. Changes to a mapping or to a profile require a
+Attach a variable set to many worker setups in the worker editor's Variables section, or to
+an agent team ([agent teams](agent-teams.md)). Inline mappings on a setup override
+attached variable sets for the same env var. Changes to a variable set or to a setup require a
 worker relaunch; the Workers UI asks whether to relaunch now or save only (running agents
 may be interrupted). API: `GET/POST /api/v1/env-mappings`,
-`PATCH/DELETE /api/v1/env-mappings/{id}`. Changing them needs `settings:write`. A mapping
-that an agent team or worker profile still attaches cannot be deleted (the API answers `409`
+`PATCH/DELETE /api/v1/env-mappings/{id}`. Changing them needs `settings:write`. A variable set
+that an agent team or worker setup still attaches cannot be deleted (the API answers `409`
 with them in `details`, path `usedBy`); detach it first.
 
 ## Workers page
 
 **Workers** in the Infrastructure group has three parts:
 
-- **Profiles**: one card per profile, with **Launch** (or **Relaunch**), a menu with
-  "Bootstrap by hand", Export as YAML, enable or disable, and delete (a profile must be
-  disabled first). The card lists the workers running from the profile, each with **Logs**
-  and **Stop**, and says when its last launch failed. **New worker profile** opens the
-  worker editor; **Import** loads a profile from YAML. The editor has the sections Runtime
-  (which includes the harness auth secret), Agents, Permissions, Environment, Resources
+- **Setups**: one card per setup, with **Launch** (or **Relaunch**), a menu with
+  "Bootstrap by hand", Export as YAML, enable or disable, and delete (a setup must be
+  disabled first). The card lists the workers running from the setup, each with **Logs**
+  and **Stop**, and says when its last launch failed. **New worker setup** opens the
+  worker editor; **Import** loads a setup from YAML. The editor has the sections Runtime
+  (which includes the harness auth secret), Agents, Permissions, Variables, Resources
   and Access control, and asks before you leave with unsaved changes.
 - **Launch history**: launches that have ended, with a "History" / "Archived" switch.
   Each launch shows its status and, when it failed, the error. **Launch again** starts a
@@ -115,7 +116,7 @@ with them in `details`, path `usedBy`); detach it first.
   has **Archive**, which moves it from History to Archived, and **Delete**, which removes
   the launch record after you confirm. **Archive all ended** archives every launch in
   History at once, and **Restore** on an archived launch moves it back. Running launches
-  are on their profile's card, not here.
+  are on their setup's card, not here.
 - **Live workers**: workers that have reported a heartbeat, marked Live or Stale. A
   worker is stale when its heartbeat stops. Each row shows the worker build version, the
   connector kinds it advertised and the command-line tools it found. A worker older than the platform is marked
@@ -126,7 +127,7 @@ with them in `details`, path `usedBy`); detach it first.
 Workers advertise their version and broker connectors on every heartbeat and claim. The
 API only gives an execution to a worker that supports every connector bound by the
 agent's current version, so an old worker without Exchange tools cannot claim an Exchange
-run. A profile-bound token still narrows this further to its harness, target and agents.
+run. A setup-bound token still narrows this further to its harness, target and agents.
 
 At startup a worker also looks on its `PATH` for the command-line tools ORBIT knows
 (`git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `nc`, `kubectl`, `helm`, `tofu`, `python3`,
@@ -146,23 +147,23 @@ revoked when their launch stops; revoking a token is immediate for new requests.
 
 Launches that are old enough are archived automatically (see
 [Executions](executions.md#statuses-and-retention)). Creating, changing, launching and
-stopping profiles, and archiving or deleting launches, needs `settings:write`. The API is
+stopping setups, and archiving or deleting launches, needs `settings:write`. The API is
 `POST /api/v1/worker-launches/{id}/archive` and `DELETE /api/v1/worker-launches/{id}`;
 both refuse a launch that has not ended (409). An archived launch goes back to the
 history with `POST /api/v1/worker-launches/{id}/unarchive`, or **Restore** under Archived
 on the Workers page; **Archive all ended** there archives every ended launch in one go.
 
-On the Workers page a profile's row shows what is running from it: each active launch with
-its worker and heartbeat, and any worker started by hand with that profile. **Launch
+On the Workers page a setup's row shows what is running from it: each active launch with
+its worker and heartbeat, and any worker started by hand with that setup. **Launch
 history** below lists the launches that have ended.
 
 `GET /api/v1/worker-profiles/auth-secrets` returns the installer's allowlist (`patterns`)
-and the Secret names already bound to profiles you can see (`inUse`). The editor uses it
+and the Secret names already bound to setups you can see (`inUse`). The editor uses it
 to suggest a harness auth secret and to say which names are allowed.
 
 ## Launch lifecycle
 
-- Long-lived profile → a Kubernetes **Deployment** (recreated after drains/evictions)
+- Long-lived setup → a Kubernetes **Deployment** (recreated after drains/evictions)
 - Single execution → a **Job** with TTL cleanup
 - Stop deletes the workload; logs are read by the `orbit.launch-id` label
 - A worker stopped by the runtime is surfaced as a failed launch with a structured reason:
@@ -179,9 +180,9 @@ to suggest a harness auth secret and to say which names are allowed.
   first (for example with its own `succeeded` result) keeps its result. The API polls live
   launches every 15 seconds, so this happens even when nobody has the Workers page open
 
-The profile can also generate copy-paste Docker/Compose/Kubernetes bootstrap output with a
+The setup can also generate copy-paste Docker/Compose/Kubernetes bootstrap output with a
 scoped token. Generating bootstrap output (an explicit **Generate** button in the dialog)
-issues one new token for the profile; workers that are already running keep theirs.
+issues one new token for the setup; workers that are already running keep theirs.
 
 ## Tokens
 
@@ -191,21 +192,21 @@ NATS or master-key credentials.
 
 ## Team scoping
 
-A worker profile has an owning access team (`ownerTeamId`, default **Default**). Claim is
+A worker setup has an owning access team (`ownerTeamId`, default **Default**). Claim is
 restricted to queued executions whose agent is `org`-visible or owned by that team; a
-profile can never claim another team's private agent. **Profile visibility is not claim
-scope:** making the profile organization-visible does not let it claim agents from other
+setup can never claim another team's private agent. **Setup visibility is not claim
+scope:** making the setup organization-visible does not let it claim agents from other
 teams. Execution context/running/events/completion/cancel endpoints re-check the same rule,
 so knowing an execution ID is not enough. Agent references on create/update must be visible to the caller.
 
 If a run stays queued while its worker is online, check the agent's `visibility` and
-`ownerTeamId` against the profile's owning team. Move the agent, change its visibility, add
-it to a `selected` profile, or remove the profile's owning team (if that is safe).
+`ownerTeamId` against the setup's owning team. Move the agent, change its visibility, add
+it to a `selected` setup, or remove the setup's owning team (if that is safe).
 
 ## Extra command-line tools
 
 The OpenCode and Pi images include `git`, `curl`, `gh`, `glab`, `jq`, `rg` and `nc`. A
-profile can add more from a small catalog of pinned, checksum-verified tools
+setup can add more from a small catalog of pinned, checksum-verified tools
 (`GET /api/v1/worker-tools`):
 
 | Tool | Class | Version |
@@ -254,13 +255,13 @@ from the tools workers report: `git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `n
 - **The screens say what is missing.**
   - A queued run whose matching live workers all lack a tool shows "No worker has the
     tools this run needs" and names them.
-  - The worker editor's Extra command-line tools group warns when an agent the profile
-    is limited to, or a skill on that agent, needs a tool the profile does not add. For a
-    profile with its own image it only asks you to check, since ORBIT cannot see what the
+  - The worker editor's Extra command-line tools group warns when an agent the setup
+    is limited to, or a skill on that agent, needs a tool the setup does not add. For a
+    setup with its own image it only asks you to check, since ORBIT cannot see what the
     image holds until a worker reports it.
 
-> **Warning:** infrastructure tools act with any credential the worker holds (an
-> environment mapping or a harness auth Secret), outside connector capabilities and
+> **Warning:** infrastructure tools act with any credential the worker holds (a
+> variable set or a harness auth Secret), outside connector capabilities and
 > approvals. Use the [Kubernetes connector](kubernetes-connector.md) for governed cluster
 > actions. To require approval for commands that change resources, use **Add approval
 > rules** in the editor's warning: it adds an org-wide [tool policy](tool-policies.md)
@@ -270,7 +271,7 @@ from the tools workers report: `git`, `curl`, `gh`, `glab`, `rg`, `jq`, `yq`, `n
 ## Native OpenCode tool permissions
 
 OpenCode can enforce per-tool `allow | ask | deny` permissions. Set a JSON map on the
-worker profile (`nativeToolPermissions`):
+worker setup (`nativeToolPermissions`):
 
 ```json
 {
@@ -281,7 +282,7 @@ worker profile (`nativeToolPermissions`):
 }
 ```
 
-In the web app, **Permissions** shows this map as a table for OpenCode profiles: each known
+In the web app, **Permissions** shows this map as a table for OpenCode setups: each known
 tool is Default (left out of the map), Allow, Ask or Deny, and **Another tool** adds a rule
 for any other tool name. A rule can only tighten what the agent's autonomy level allows (the
 stricter decision wins), and `webfetch` and `websearch` always follow `allowWebFetch` and

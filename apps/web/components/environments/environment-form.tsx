@@ -180,7 +180,7 @@ export function EnvironmentForm({
         : "None yet",
       missing: !names.length,
     },
-    sharing: { value: editing ? "Who can see and use it" : "Saved with the environment" },
+    sharing: { value: editing ? "Who can see and use it" : "Saved with the variable set" },
   };
   const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
     id,
@@ -219,11 +219,11 @@ export function EnvironmentForm({
 
   return (
     <div className="pb-24 lg:pb-0">
-      <SectionPills label="Environment sections" sections={navSections} active={active} onGo={go} className="mb-4" />
+      <SectionPills label="Variable set sections" sections={navSections} active={active} onGo={go} className="mb-4" />
 
       <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
         <aside className="hidden lg:sticky lg:top-6 lg:block">
-          <SectionRail label="Environment sections" sections={navSections} active={active} onGo={go} wrapValues />
+          <SectionRail label="Variable set sections" sections={navSections} active={active} onGo={go} wrapValues />
           <div className="mt-4 space-y-2 border-t pt-4">
             {showIssues && issues.length ? (
               <p className="text-[13px] text-destructive" role="status">
@@ -243,7 +243,7 @@ export function EnvironmentForm({
         <div className="min-w-0 max-w-3xl space-y-5">
           {section(
             "details",
-            "What this set of variables is for. Worker profiles list it by name.",
+            "What this set of variables is for. Worker setups list it by name.",
             <>
               <Field label="Name" htmlFor="env-name">
                 <Input id="env-name" value={name} placeholder="GitLab and notifications" onChange={(event) => setName(event.target.value)} />
@@ -261,7 +261,7 @@ export function EnvironmentForm({
 
           {section(
             "variables",
-            "Each variable takes its value from a connection, a stored secret or a literal value. Literal values are write-only: they are not returned after saving. A variable set directly on a worker profile still wins over these.",
+            "Each variable takes its value from a connection, a stored secret or a literal value. Literal values are write-only: they are not returned after saving. A variable set directly on a worker setup still wins over these.",
             <>
               <ul className="space-y-2">
                 {rows.map((row, index) => {
@@ -392,7 +392,7 @@ export function EnvironmentForm({
                 <h2 id="section-sharing-title" className="text-[15px] font-semibold leading-6">
                   {SECTION_TITLES.sharing}
                 </h2>
-                <p className="text-[13px] text-muted-foreground">Who can see this environment and attach it to worker profiles.</p>
+                <p className="text-[13px] text-muted-foreground">Who can see this variable set and attach it to worker setups.</p>
               </CardHeader>
               <CardContent className="space-y-5">
                 <ResourceAccessFields

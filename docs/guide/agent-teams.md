@@ -14,7 +14,7 @@ An Agent Team coordinates several agents for one outcome. Teams have three modes
   marked "Primary". Each step can have an optional model override, and the team can have
   a team-level model override. A step has no instructions of its own: each agent's own
   instructions define its role, and the team's shared instructions go to every step.
-- Shared instructions (the goal), skills, connections and environment mappings
+- Shared instructions (the goal), skills, connections and worker variable sets
 - `harness` for the team's steps, `timeoutSeconds` per step (when empty, each step uses its
   agent's own timeout, but at least one hour), and an optional `workerProfileId` with
   `autoLaunch` for automatic worker launch
@@ -307,7 +307,7 @@ operate on the worker workspace, not the control plane.
 ## Execution and limits
 
 Team runs are executions (and count against the license's executions/day limit) and use
-the same worker profiles, skills, tool policy and approvals as single agents.
+the same worker setups, skills, tool policy and approvals as single agents.
 
 Start a run with `POST /api/v1/agent-teams/{team_id}/runs` (body `task`, `payload`,
 `autoApprove`, `harness` and `idempotencyKey`). `harness` overrides the team's harness for
@@ -325,16 +325,16 @@ enough. Creating, updating and deleting a team requires the
 `settings:write` permission (owners, or a custom role that has it) as well as manage access;
 Admin and Operator roles do not have `settings:write` ([roles](rbac.md)).
 
-## Team connections and environment mappings
+## Team connections and worker variable sets
 
 A team can attach `connectionIds` and `envMappingIds` directly in the Agent Team editor.
 Team connections are validated against visibility and merged into every step's grant set
 (capabilities come from the connection scopes, or read-only manifest defaults). Team
-environment mappings are resolved into the execution environment for every step. This
+worker variable sets are resolved into the execution environment for every step. This
 avoids duplicating the same GitLab/cloud integration on each step agent. A team
 connection's credential stays in the broker, which fetches it for each tool call, with two
-exceptions that put it in the harness environment: an environment mapping that names the
-connection, and a worker profile with `allowGh` or `allowGlab`, which injects a GitHub or
+exceptions that put it in the harness environment: a worker variable set that names the
+connection, and a worker setup with `allowGh` or `allowGlab`, which injects a GitHub or
 GitLab token from a connection that reaches the run ([CLI tools](cli-tools.md)).
 
 ## Team autonomy
@@ -372,8 +372,8 @@ the primary execution runs with the strictest result, because subagents inherit 
 ## Auto-approve
 
 Starting a run with `autoApprove: true` requires the `approvals:decide` permission;
-without it the API returns 403. The checkbox is "Auto-approve approvals for this run" in
-the "Run <team>" dialog. In [Start work](start-work.md) the "Auto-approve writes"
+without it the API returns 403. The checkbox is "Auto-approve writes for this run" in
+the "Run <team>" dialog. In [Start work](start-work.md) the same
 option is shown disabled. The API marks each step execution with a server-set
 `approvalOverride: "auto"`. The worker applies it only to step agents whose own autonomy
 level is Prepare (L3) or higher, and only by switching the approval mode to `Auto`. It
@@ -441,7 +441,7 @@ it stays queued and the run says why. Workers started from the worker images wit
 extra credentials qualify. A worker run by hand from a developer's home directory
 usually does not.
 
-A team environment mapping that sets a token variable for the code host (`GH_TOKEN`,
+A team worker variable set that sets a token variable for the code host (`GH_TOKEN`,
 `GITHUB_TOKEN`, `GITLAB_TOKEN` and their variants), or any variable that carries the
 credential of a connection of that code host (the run's own or another one of the
 organization), refuses the run with the variable's name. Remove the

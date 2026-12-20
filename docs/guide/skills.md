@@ -50,7 +50,7 @@ kept as text but does not gate runs. Use the Required tools section instead.
 
 Attach skills to an agent (Agent Studio, "Connectors and skills"), an agent team or an
 execution request (`skills` in `POST /agents/{id}/executions`). [Start work](start-work.md)
-does not offer a skill choice. Worker profiles do not assign or materialize skills. Skill content is trusted configuration; task input remains untrusted and is
+does not offer a skill choice. Worker setups do not assign or materialize skills. Skill content is trusted configuration; task input remains untrusted and is
 kept separate from instructions.
 
 ## Screens

@@ -26,7 +26,7 @@ function NewOutput() {
     try {
       const created = await createOutput(input);
       await queryClient.invalidateQueries({ queryKey: ["outputs"] });
-      toast.success("Output created");
+      toast.success("Notification created");
       router.push(returnToWork ? "/work" : `/outputs/${created.id}`);
     } catch (error) {
       setServerIssues(validationDetails(error));
@@ -39,13 +39,13 @@ function NewOutput() {
   return (
     <div className="space-y-6">
       <PageHeader
-        back={returnToWork ? { href: "/work", label: "Start work" } : { href: "/outputs", label: "Outputs" }}
-        title="New output"
+        back={returnToWork ? { href: "/work", label: "Start work" } : { href: "/outputs", label: "Notifications" }}
+        title="New notification"
         description="Send results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when a run finishes."
       />
       <OutputForm
         initial={{ agentId: params.get("agent") ?? undefined, teamId: params.get("team") ?? undefined }}
-        submitLabel="Create output"
+        submitLabel="Create notification"
         submitting={submitting}
         onSubmit={handleSubmit}
         cancelHref={returnToWork ? "/work" : "/outputs"}

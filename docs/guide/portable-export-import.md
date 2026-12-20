@@ -16,14 +16,14 @@ import never carries access settings, the importer becomes the owner like for an
 | Skill | `Skill` | `SKILL.md`, or YAML with files | `SKILL.md` carries the instructions; scripts and references need the YAML form |
 | Connection | `Connection` | YAML | Credentials are not included |
 | Model provider | `Provider` | YAML | API key is not included |
-| Worker profile | `WorkerProfile` | YAML | Environment variable *names* only |
+| Worker setup | `WorkerProfile` | YAML | Environment variable *names* only |
 | Agent team | `AgentTeam` | YAML | Agents, profile and connections by name |
 | Trigger | `Trigger` | YAML | API only (no page lists triggers on their own) |
 | Tool policy | `ToolPolicy` | YAML | API only |
 
 In the web app, **Export as YAML** is in the menu of the agent page, the skill page, the
 connection page, the agent team page, the provider card on **Model providers**, and the
-worker profile card on **Workers**. **Import** is in the header of Agents, Skills,
+worker setup card on **Workers**. **Import** is in the header of Agents, Skills,
 Connectors, Model providers, Agent teams and Workers. The import dialog validates the file
 first and shows what would be created or updated, conflicts and missing references before
 anything is written.
@@ -72,14 +72,14 @@ Rules that hold for every kind:
   Free text (agent instructions, skill content, team instructions) is not scanned, so read
   it before sharing.
 - **References use names, never ids.** A skill is its `slug`, an agent its `name`, a
-  connection `<connector>/<name>` (for example `github/team-github`), a worker profile or
+  connection `<connector>/<name>` (for example `github/team-github`), a worker setup or
   provider its `name`. Ids differ between installations. A referenced resource you cannot
   view is written by its id instead of its name (an agent binding, work source or
   repository keeps `connectionId`), so an export never reveals the names of resources
   hidden from you. Importing such a document reports the id as an unresolved reference.
 - **`credentials.required`** tells the recipient that the source resource had a credential
-  (connection, provider, worker profile with env vars or an auth secret, webhook trigger).
-  After import, set it on the resource (Connectors, Model providers, Worker profiles).
+  (connection, provider, worker setup with env vars or an auth secret, webhook trigger).
+  After import, set it on the resource (Connectors, Model providers, Worker setups).
 - Unknown fields are rejected, so typos are reported instead of silently ignored.
 
 ### Skill
@@ -172,7 +172,7 @@ spec:
 credentials: { required: true, note: ... }
 ```
 
-### Worker profile
+### Worker setup
 
 ```yaml
 apiVersion: orbit.io/v1
@@ -200,7 +200,7 @@ spec:
 
 Environment variables are imported **empty**: set their values afterwards. Updating an
 existing profile keeps the values it already has for variables that are still listed, and
-keeps its auth secret. Worker profiles have no skills, provider or model; a `skills`,
+keeps its auth secret. Worker setups have no skills, provider or model; a `skills`,
 `provider` or `model` key in an older export is ignored.
 
 ### Agent team
@@ -281,7 +281,7 @@ spec:
 
 Several documents in one file (separated by `---`), or a JSON array of envelopes, form a
 bundle. Documents are imported in dependency order (providers, skills, connections, agents,
-worker profiles, teams, triggers, tool policies), and a document may reference another one
+worker setups, teams, triggers, tool policies), and a document may reference another one
 in the same bundle that is applied before it.
 
 ## Importing
@@ -306,7 +306,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/yam
   --data-binary @bundle.yaml "$ORBIT/api/v1/import?mode=upsert"
 ```
 
-The identity used for conflicts is: agent, provider, worker profile, team: `metadata.name`;
+The identity used for conflicts is: agent, provider, worker setup, team: `metadata.name`;
 skill: `spec.slug`; connection: connector + name; tool policy: agent + name; trigger:
 agent + kind + config.
 
@@ -367,7 +367,7 @@ because of conflicts or validation, and `import.failed` if applying stopped midw
 
 ## Not covered
 
-- Environment mappings, outputs, access teams, roles and platform settings.
+- Worker variables, notifications, access teams, roles and platform settings.
 - Access settings (visibility, owner team) of exported resources.
 - Credentials of any kind, by design.
 - OpenCode-style agent/skill Markdown is a separate importer

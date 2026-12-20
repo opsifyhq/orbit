@@ -169,21 +169,21 @@ export function EnvironmentFields({
       <div className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p id="wp-reusable-mappings" className="text-sm font-medium">
-            Reusable mappings
+            Variable sets
           </p>
           <Link href="/environments" className="inline-flex min-h-8 items-center text-[13px] text-primary hover:underline">
-            Manage mappings
+            Manage variable sets
           </Link>
         </div>
         {libraryLoading ? (
           <Skeleton className="h-16" />
         ) : !library?.length ? (
           <p className="rounded-lg border border-dashed p-3 text-[13px] text-muted-foreground">
-            No reusable mappings yet. Create them under Environments and attach them to any profile.
+            No variable sets yet. Create them under Worker variables and attach them to any worker setup.
           </p>
         ) : (
           <PickList
-            label="reusable mappings"
+            label="variable sets"
             idPrefix="wp-envmap"
             selected={values.envMappingIds}
             onChange={(envMappingIds) => set({ envMappingIds })}
@@ -192,7 +192,7 @@ export function EnvironmentFields({
               label: mapping.name,
               description: mapping.description || undefined,
             }))}
-            empty="No reusable mappings."
+            empty="No variable sets."
           />
         )}
       </div>

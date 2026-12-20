@@ -100,12 +100,12 @@ export default function EnvironmentsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Environments"
-        description="Sets of environment variables for worker processes. Each value comes from a connection's credential or a stored secret, so nothing is typed in plain text. Build a set once and attach it to any worker profile."
+        title="Worker variables"
+        description="Sets of environment variables for worker processes. Each value comes from a connection's credential or a stored secret, so nothing is typed in plain text. Build a set once and attach it to any worker setup."
         actions={
           <Button asChild>
             <Link href="/environments/new">
-              <Plus /> New environment
+              <Plus /> New variable set
             </Link>
           </Button>
         }
@@ -114,9 +114,9 @@ export default function EnvironmentsPage() {
       {/* With nothing to filter, the empty state stands alone. */}
       {noEnvironments ? null : (
       <ListToolbar>
-        <SearchField value={search} onChange={setSearch} placeholder="Filter by name, variable or connection" label="Filter environments" />
+        <SearchField value={search} onChange={setSearch} placeholder="Filter by name, variable or connection" label="Filter variable sets" />
         <Segmented
-          label="Environment status"
+          label="Variable set status"
           value={filter}
           onChange={setFilter}
           options={(Object.keys(FILTER_LABEL) as Filter[]).map((value) => ({
@@ -148,7 +148,7 @@ export default function EnvironmentsPage() {
 
       <SelectionBar
         count={selected.size}
-        noun="environments"
+        noun="variable sets"
         allShownSelected={visible.length > 0 && visible.every(({ mapping }) => selected.has(mapping.id))}
         onSelectAllShown={(checked) => setSelected((current) => toggleShown(current, visible.map(({ mapping }) => mapping.id), checked))}
         onClear={() => setSelected(new Set())}
@@ -172,17 +172,17 @@ export default function EnvironmentsPage() {
       {mappings.isLoading ? (
         <ListSkeleton />
       ) : mappings.isError ? (
-        <LoadError title="Environments could not be loaded" query={mappings} />
+        <LoadError title="Worker variables could not be loaded" query={mappings} />
       ) : visible.length ? (
         <>
-          <ListCard columns={["Environment", "Status", "Used by", "Updated"]} accessColumn="Team & access">
+          <ListCard columns={["Variable set", "Status", "Used by", "Updated"]} accessColumn="Team & access">
             {visible.map(({ mapping, users, broken, state }) => {
               const count = mapping.mappings.length;
               const usedByText = !usage.known
                 ? "Checking"
                 : users.length
                   ? users.map((user) => user.name).join(", ")
-                  : "No worker profile";
+                  : "No worker setup";
               return (
                 <ListRow
                   key={mapping.id}
@@ -234,24 +234,24 @@ export default function EnvironmentsPage() {
               );
             })}
           </ListCard>
-          <ListCount shown={visible.length} total={counts[filter]} singular="environment" plural="environments" />
+          <ListCount shown={visible.length} total={counts[filter]} singular="variable set" plural="variable sets" />
         </>
       ) : (
         <EmptyState
           icon={<KeyRound />}
           title={
             search
-              ? `No environments match “${search}”`
+              ? `No variable sets match “${search}”`
               : all.length === 0
-                ? "No environments yet"
-                : `No environments that are “${FILTER_LABEL[filter].toLowerCase()}”`
+                ? "No variable sets yet"
+                : `No variable sets that are “${FILTER_LABEL[filter].toLowerCase()}”`
           }
           description={
             search
-              ? "Try a shorter term, or clear the filter to see every environment."
+              ? "Try a shorter term, or clear the filter to see every variable set."
               : all.length === 0
-                ? "An environment is a named set of variables, for example GITLAB_TOKEN taken from your GitLab connection. Create one, then attach it to a worker profile."
-                : "Environments with another status are one tap away in the filter."
+                ? "A variable set groups variables under one name, for example GITLAB_TOKEN taken from your GitLab connection. Create one, then attach it to a worker setup."
+                : "Variable sets with another status are one tap away in the filter."
           }
           action={
             search ? (
@@ -261,12 +261,12 @@ export default function EnvironmentsPage() {
             ) : all.length === 0 ? (
               <Button asChild variant="outline">
                 <Link href="/environments/new">
-                  <Plus /> New environment
+                  <Plus /> New variable set
                 </Link>
               </Button>
             ) : (
               <Button variant="outline" onClick={() => setFilter("all")}>
-                Show all environments
+                Show all variable sets
               </Button>
             )
           }

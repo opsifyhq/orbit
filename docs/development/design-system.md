@@ -191,6 +191,22 @@ autonomy levels from `AUTONOMY_LEVELS` in `@orbit/contracts` via `autonomyName()
 names via `brandName()`; server identifiers via `humanizeIdentifier()` (never print
 `camelCase` or `snake_case` keys). Times are 24-hour (`formatDateTime`).
 
+**Words we use.** The screen word, not the API word ([ADR 0030](../decisions/0030-interface-vocabulary.md),
+`docs/guide/glossary.md`):
+
+| Say | Not |
+|---|---|
+| execution (noun), run (verb, button) | work, job, "in flight" |
+| harness | runtime, engine |
+| worker setup | worker profile, bootstrap spec |
+| worker variables, variable set | environment, environment mapping |
+| notification | output (for a message sent when an execution ends) |
+| audit log | logs (for who changed what) |
+| connector (the kind of service), connection (your account on it) | integration |
+| agent team (agents), access team (people) | team, on its own |
+| Auto-approve writes for this run | any other label for that option |
+| license | licence |
+
 **Feedback.** `toast.success` for a completed action (past tense, no exclamation),
 `toast.error` with the server message for a failed one. Toasts sit bottom-right, above
 the tab bar on phones.

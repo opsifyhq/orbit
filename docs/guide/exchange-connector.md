@@ -98,7 +98,7 @@ folder. A loop can search with `unreadOnly`, process a message, then mark it rea
 it to a processed folder. That last step is what prevents the same message being handled
 repeatedly.
 
-Use the SMTP output for notifications.
+Use an email (SMTP) notification to send mail.
 
 ## Security limits
 

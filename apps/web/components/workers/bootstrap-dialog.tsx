@@ -72,7 +72,7 @@ export function BootstrapDialog({
         {bootstrap.isIdle ? (
           <div className="space-y-3">
             <p className="text-[13px] text-muted-foreground">
-              Generating the output issues a new worker token for this profile and shows it
+              Generating the output issues a new worker token for this setup and shows it
               once: closing this dialog discards it. Workers that are already running keep
               their tokens.
             </p>

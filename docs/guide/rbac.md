@@ -20,9 +20,9 @@ Operators and viewers cannot decide approvals (`approvals:decide`), read the aud
 with `agents:write`. `approvals:decide` together with `agents:write` also approves and
 rejects proposed changes to agents and skills ([change review](change-review.md)).
 
-`settings:write` is not limited to "platform settings". It also gates worker profiles,
-launches and worker tokens, agent team create/update/delete, outputs, tool policies,
-environment mappings, creating, renaming and deleting access teams, changing a resource's
+`settings:write` is not limited to "platform settings". It also gates worker setups,
+launches and worker tokens, agent team create/update/delete, notifications, tool policies,
+worker variables, creating, renaming and deleting access teams, changing a resource's
 visibility (`/sharing`), API tokens (create and revoke), custom roles, the access policy
 and sign-in group mappings under **Access → Policy**, and the settings under **Settings**
 (sign-in, default harness, approvals policy). The
@@ -45,7 +45,7 @@ evaluates them from the stored role; custom roles carry an explicit permission a
 **Access → Roles** lists the built-in roles with what each can do, and the organization's
 custom roles with their permissions grouped by area (agents and runs; models, harnesses and
 connections; administration). Creating and editing custom roles needs the `custom_roles`
-licence feature; without it the page says custom roles are a licensed feature. You cannot
+license feature; without it the page says custom roles are a licensed feature. You cannot
 give a custom role a permission you do not hold.
 
 `GET/POST /api/v1/roles`, `PATCH/DELETE /api/v1/roles/{id}`; mutations require
@@ -81,8 +81,8 @@ license feature. Members are Manager (`lead`), Contributor (`member`) or Read-on
 (`viewer`); the creator becomes Manager. The **Default** team cannot be deleted, and every
 user joins it when created (owners and admins as Manager, others as Contributor). These are distinct from **Agent Teams** (workflows).
 
-Shareable resources (agents, skills, connections, providers, worker profiles, triggers,
-tool policies, agent teams and environment mappings) carry `ownerUserId`, `ownerTeamId`
+Shareable resources (agents, skills, connections, providers, worker setups, triggers,
+tool policies, agent teams and worker variable sets) carry `ownerUserId`, `ownerTeamId`
 and `visibility`:
 
 | Visibility | Visible to |
@@ -95,14 +95,14 @@ The table applies as written only when a resource has no owning team or strict t
 isolation is off. With isolation on (the default), the owning team decides whatever the
 visibility: every member of that team sees the resource, Managers and Contributors can use
 it, and members of other teams do not see it even when it is `org`. New resources belong to
-the **Default** team unless you choose another (environment mappings start with no owning
+the **Default** team unless you choose another (worker variable sets start with no owning
 team), and every user joins Default, so a `private` resource owned by Default is still
 visible to everyone in it. With isolation off, the owning team's Managers also see the
 resource whatever its visibility. See
 [strict team isolation](access-teams.md#strict-team-isolation).
 
 `GET/PATCH /api/v1/sharing/{resource}/{id}` reads and changes sharing; mutations require
-the `resource_permissions` feature and manage access, and are audited. Worker profiles
+the `resource_permissions` feature and manage access, and are audited. Worker setups
 with an owning team only claim executions whose agent is `org`-visible or owned by that
 team.
 

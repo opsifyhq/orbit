@@ -39,7 +39,7 @@ harness**, or run the agent on OpenCode or Pi.
 
 Below the harnesses, **Workers** says how many live workers are reporting in and which
 harnesses they offer (for example "OpenCode on 2, Pi on 1"). **Open Workers** goes to the
-Workers page, where each worker is listed and where you create the worker profiles that
+Workers page, where each worker is listed and where you create the worker setups that
 start workers for a harness ([Workers and profiles](worker-profiles.md)).
 
 ## Which harness a run uses

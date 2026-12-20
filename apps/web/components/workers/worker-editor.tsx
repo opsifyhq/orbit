@@ -101,7 +101,7 @@ export function WorkerEditor({
       : {
           ...DEFAULT_WORKER_FORM,
           // A name derived from the harness, never an OpenCode-specific suggestion.
-          name: newHarness ? `New ${brandName(newHarness)} profile` : DEFAULT_WORKER_FORM.name,
+          name: newHarness ? `New ${brandName(newHarness)} setup` : DEFAULT_WORKER_FORM.name,
           harness: newHarness,
           target: editor.target ?? DEFAULT_WORKER_FORM.target,
         },
@@ -153,9 +153,9 @@ export function WorkerEditor({
   const envMappingsFailed = Boolean(editing) && profileEnvMappings.isError;
   const envMappingsBlocked = envMappingsLoading || envMappingsFailed;
   const envMappingsReason = envMappingsLoading
-    ? "Attached environments are still loading."
+    ? "Attached variable sets are still loading."
     : envMappingsFailed
-      ? `Attached environments could not be loaded: ${errorMessage(profileEnvMappings.error)}. Saving is disabled so they are not detached.`
+      ? `Attached variable sets could not be loaded: ${errorMessage(profileEnvMappings.error)}. Saving is disabled so they are not detached.`
       : null;
 
   const activeProfileLaunches = launches.filter(
@@ -179,7 +179,7 @@ export function WorkerEditor({
   async function askToDiscard() {
     return confirm({
       title: "Leave without saving?",
-      description: "Your changes to this profile have not been saved and will be lost.",
+      description: "Your changes to this setup have not been saved and will be lost.",
       confirmLabel: "Discard changes",
       cancelLabel: "Keep editing",
       destructive: true,
@@ -297,17 +297,17 @@ export function WorkerEditor({
     },
     onSuccess: ({ profile, accessFailed, relaunchError }, applyNow) => {
       if (relaunchError) {
-        toast.error("Profile saved, but the worker was not relaunched", {
-          description: `${relaunchError.replace(/[.\s]+$/, "")}. Launch the profile again once that is fixed.`,
+        toast.error("Setup saved, but the worker was not relaunched", {
+          description: `${relaunchError.replace(/[.\s]+$/, "")}. Launch the setup again once that is fixed.`,
           duration: 12_000,
         });
       } else if (accessFailed) {
-        toast.warning("Profile saved, but access could not be updated");
+        toast.warning("Setup saved, but access could not be updated");
       } else if (applyNow) {
-        toast.success("Profile saved and worker relaunched");
+        toast.success("Setup saved and worker relaunched");
       } else {
         toast.success(
-          editing ? "Profile saved" : "Profile created",
+          editing ? "Setup saved" : "Setup created",
           needsRelaunch ? { description: "Relaunch the worker to apply the new configuration." } : undefined,
         );
       }
@@ -352,7 +352,7 @@ export function WorkerEditor({
   async function requestSave() {
     if (nothingToSave || save.isPending) return;
     if (envMappingsBlocked) {
-      toast.error(envMappingsReason ?? "Attached environments are unavailable.");
+      toast.error(envMappingsReason ?? "Attached variable sets are unavailable.");
       return;
     }
     if (issues.length) {
@@ -383,7 +383,7 @@ export function WorkerEditor({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const saveLabel = editing ? "Save changes" : "Create profile";
+  const saveLabel = editing ? "Save changes" : "Create setup";
   // Nothing to save on an untouched existing profile; a new one can be created as it stands.
   const nothingToSave = Boolean(editing) && !dirty;
   const saveNote =
@@ -429,8 +429,8 @@ export function WorkerEditor({
           <ChevronLeft /> Workers
         </Button>
         <PageHeader
-          title={editing ? `Edit ${editing.name}` : "New worker profile"}
-          description="A worker loads this profile at startup: what it runs, which agents it claims and what it may use."
+          title={editing ? `Edit ${editing.name}` : "New worker setup"}
+          description="A worker loads this setup at startup: what it runs, which agents it claims and what it may use."
           meta={
             editing ? (
               <>
@@ -468,13 +468,13 @@ export function WorkerEditor({
 
         <div className="min-w-0 max-w-3xl space-y-5">
           {envMappingsReason ? (
-            <Callout tone={envMappingsFailed ? "danger" : "neutral"} title="Environments are not ready">
+            <Callout tone={envMappingsFailed ? "danger" : "neutral"} title="Variable sets are not ready">
               {envMappingsReason}
             </Callout>
           ) : null}
           {needsRelaunch ? (
             <Callout tone="warning" title="A running worker will not pick these changes up yet">
-              {runningCount} {runningCount === 1 ? "launch is" : "launches are"} running on this profile.
+              {runningCount} {runningCount === 1 ? "launch is" : "launches are"} running on this setup.
               Saving asks whether to relaunch {runningCount === 1 ? "it" : "them"}.
             </Callout>
           ) : null}
@@ -511,7 +511,7 @@ export function WorkerEditor({
           <SectionCard id="scope" active={active} onGo={goToSection}>
             <FormGroup
               title="Agents"
-              description="Which agents this worker may claim. It can only claim agents that are visible to the organization or owned by this profile's team; who can see the profile does not change that."
+              description="Which agents this worker may claim. It can only claim agents that are visible to the organization or owned by this setup's team; who can see the setup does not change that."
             >
               <AgentScopeFields form={form} agents={agents.data?.items ?? []} />
             </FormGroup>

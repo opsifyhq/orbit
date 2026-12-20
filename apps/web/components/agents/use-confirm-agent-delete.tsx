@@ -38,7 +38,7 @@ export function useConfirmAgentDelete() {
           <span className="block">
             {impact.removes.length
               ? "This removes the agent together with:"
-              : "This removes the agent. It has no history, triggers or outputs."}
+              : "This removes the agent. It has no history, triggers or notifications."}
           </span>
           {impact.removes.length ? (
             <span className="block">

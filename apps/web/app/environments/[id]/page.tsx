@@ -38,7 +38,7 @@ export default function EnvironmentPage() {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const mapping = useEnvMapping(id);
-  useResourceTitle(mapping.data?.name, "Environments");
+  useResourceTitle(mapping.data?.name, "Worker variables");
   const connections = useConnections();
   const usage = useEnvMappingUsage();
   const connectionById = useMemo(
@@ -49,7 +49,7 @@ export default function EnvironmentPage() {
   const remove = useMutation({
     mutationFn: () => deleteEnvMapping(id),
     onSuccess: async () => {
-      toast.success("Environment deleted");
+      toast.success("Variable set deleted");
       await queryClient.invalidateQueries({ queryKey: ["env-mappings"] });
       void queryClient.invalidateQueries({ queryKey: ["worker-profile-env-mappings"] });
       router.push("/environments");
@@ -68,11 +68,11 @@ export default function EnvironmentPage() {
   if (!mapping.data) {
     return (
       <LoadFailure
-        noun="environment"
+        noun="variable set"
         error={mapping.error}
         // The list loaded without it: deleted, or not visible to this caller.
         status={mapping.isSuccess ? 404 : undefined}
-        back={{ href: "/environments", label: "Back to environments" }}
+        back={{ href: "/environments", label: "Back to worker variables" }}
         onRetry={() => void mapping.refetch()}
         retrying={mapping.isFetching}
       />
@@ -90,8 +90,8 @@ export default function EnvironmentPage() {
       title: `Delete ${data.name}?`,
       description: names.length
         ? `${names.join(", ")} ${names.length === 1 ? "uses" : "use"} it and will stop receiving these variables on the next start. This cannot be undone.`
-        : "No worker profile uses it. This cannot be undone.",
-      confirmLabel: "Delete environment",
+        : "No worker setup uses it. This cannot be undone.",
+      confirmLabel: "Delete variable set",
       destructive: true,
     });
     if (ok) remove.mutate();
@@ -100,7 +100,7 @@ export default function EnvironmentPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        back={{ href: "/environments", label: "Environments" }}
+        back={{ href: "/environments", label: "Worker variables" }}
         title={data.name}
         description={data.description || "A set of environment variables for worker processes."}
         meta={
@@ -130,7 +130,7 @@ export default function EnvironmentPage() {
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem destructive onSelect={() => void confirmDelete()}>
-                  <Trash2 /> Delete environment
+                  <Trash2 /> Delete variable set
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -162,7 +162,7 @@ export default function EnvironmentPage() {
               <CardTitle>Variables</CardTitle>
               <p className="text-[13px] text-muted-foreground">
                 Values are read from their source when a worker starts and never shown here. A variable set directly on a
-                worker profile wins over these.
+                worker setup wins over these.
               </p>
             </CardHeader>
             <CardContent>
@@ -188,7 +188,7 @@ export default function EnvironmentPage() {
             <CardHeader>
               <CardTitle>Used by</CardTitle>
               <p className="text-[13px] text-muted-foreground">
-                Worker profiles that load these variables. Attaching opens the profile with this environment ticked.
+                Worker setups that load these variables. Attaching opens the setup with this variable set ticked.
               </p>
             </CardHeader>
             <CardContent className="text-[13px] text-muted-foreground">

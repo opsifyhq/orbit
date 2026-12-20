@@ -166,7 +166,7 @@ export function workerReason(worker: WorkerReadiness, host: string | null | unde
   if (!worker.live) reasons.push("Its heartbeat stopped.");
   if (worker.profileHandsOutToken) {
     reasons.push(
-      `Its profile gives the agent a ${name} token. Turn that off in the profile, or use another worker for this work.`,
+      `Its setup gives the agent a ${name} token. Turn that off in the setup, or use another worker for this work.`,
     );
   } else if (worker.isolation.length) {
     const found = credentialFindings(worker.isolation);

@@ -20,7 +20,7 @@ import {
 
 type Summary = Record<SectionId, { value: string; missing?: boolean }>;
 
-const NAV_LABEL = "Worker profile sections";
+const NAV_LABEL = "Worker setup sections";
 
 function navSections(issues: EditorIssue[], summaries?: Summary): NavSection<SectionId>[] {
   return SECTION_ORDER.map((id) => ({

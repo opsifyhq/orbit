@@ -205,7 +205,7 @@ export function LaunchesSection({
   return (
     <Section
       title="Launch history"
-      description="Launches that have ended. A profile's running launches are on its row above."
+      description="Launches that have ended. A setup's running launches are on its row above."
       actions={
         <>
           {view !== "archived" && archivable.length > 1 ? (

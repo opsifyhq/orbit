@@ -64,7 +64,7 @@ export function ToolRequirementGaps({ form }: { form: WorkerFormApi }) {
       <p>
         {imageKnown
           ? "This worker will not take runs that need them. Add them below, or use an image that has them."
-          : "This profile uses its own image, so ORBIT cannot tell which tools it has until a worker reports them. Runs that need a tool the worker does not report stay queued."}
+          : "This setup uses its own image, so ORBIT cannot tell which tools it has until a worker reports them. Runs that need a tool the worker does not report stay queued."}
       </p>
       <ul className="mt-2 space-y-1">
         {gaps.map((gap) => (

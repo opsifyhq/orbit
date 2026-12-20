@@ -66,16 +66,16 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: "/connections", label: "Connections", icon: Cable, keywords: "connectors integrations github gitlab telegram webhook" },
       { href: "/models", label: "Model providers", icon: Boxes, keywords: "models llm openai gateway" },
-      { href: "/outputs", label: "Outputs", icon: Megaphone, keywords: "notifications slack mattermost telegram webhook" },
+      { href: "/outputs", label: "Notifications", icon: Megaphone, keywords: "outputs notify slack mattermost telegram webhook email" },
     ],
   },
   {
     id: "infrastructure",
     label: "Infrastructure",
     items: [
-      { href: "/workers", label: "Workers", icon: Server, keywords: "profiles launches docker kubernetes" },
+      { href: "/workers", label: "Workers", icon: Server, keywords: "setups profiles launches docker kubernetes" },
       { href: "/harnesses", label: "Harnesses", icon: Cpu, keywords: "adapters opencode pi mock claude" },
-      { href: "/environments", label: "Environments", icon: Terminal, keywords: "env variables environments" },
+      { href: "/environments", label: "Worker variables", icon: Terminal, keywords: "env variables environments" },
     ],
   },
   {
@@ -89,7 +89,7 @@ export const NAV_GROUPS: NavGroup[] = [
         keywords: "people members users invite deactivate access teams roles rbac permissions isolation sharing",
       },
       { href: "/settings", label: "Settings", icon: Settings, keywords: "sign-in oidc sso policies general auto mode self learning license installation" },
-      { href: "/logs", label: "Logs", icon: ScrollText, keywords: "audit log activity history changes events" },
+      { href: "/logs", label: "Audit log", icon: ScrollText, keywords: "logs audit activity history changes events" },
       { href: "/documentation", label: "Documentation", icon: LifeBuoy, keywords: "docs handbook help guide manual" },
     ],
   },
