@@ -522,7 +522,7 @@ async fn translate(
                 found.issues.extend(error.details);
             }
             if let Err(error) =
-                crate::handlers::worker_profiles::resolve_worker_resources(&spec.resources)
+                crate::handlers::worker_profiles::resolve_worker_resources(&spec.resources, &target)
             {
                 found.issues.extend(error.details);
             }

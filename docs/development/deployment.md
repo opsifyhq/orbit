@@ -495,7 +495,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_EXECUTION_IMAGE`, `ORBIT_EXECUTION_IMAGE_<HARNESS>` | unset | Image for the docker driver; the per-harness form (for example `ORBIT_EXECUTION_IMAGE_OPENCODE`) wins |
 | `ORBIT_DOCKER_BIN` | `docker` | Docker CLI used by the docker driver |
 | `ORBIT_DISPATCH_REWRITE_HOSTS` | on | Set `false` to stop rewriting `localhost` to `host.docker.internal` for dispatched containers |
-| `ORBIT_DISPATCH_CPUS`, `ORBIT_DISPATCH_MEMORY` | `2`, `2g` | `--cpus` and `--memory` for dispatched containers (Docker syntax); `0` disables a limit, invalid values keep the default |
+| `ORBIT_DISPATCH_CPUS`, `ORBIT_DISPATCH_MEMORY` | `2`, `2g` | `--cpus` and `--memory` for dispatched containers (Docker syntax); `0` disables a limit, invalid values (and a CPU value below `0.01`, which Docker refuses) keep the default |
 | `ORBIT_DOCKER_USER`, `ORBIT_DOCKER_PIDS_LIMIT`, `ORBIT_DOCKER_HOST_GATEWAY` | `10001:10001`, `4096`, `auto` | Sandbox for dispatched containers, as for launcher Docker launches; capabilities are always dropped and `no-new-privileges` always set (see [kubernetes-launcher.md](kubernetes-launcher.md)) |
 | `ORBIT_MCP_BROKER_BIN` | `/usr/local/bin/orbit-worker` | Tool broker command; see [local.md](local.md) |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Same budget as above |

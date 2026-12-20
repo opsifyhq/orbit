@@ -404,8 +404,11 @@ pub(crate) fn validate_native_tool_permissions(value: &serde_json::Value) -> Res
     Ok(())
 }
 
+/// A profile's resources with defaults, checked for a worker on `target` (a docker
+/// worker's CPU limit must be one Docker accepts).
 pub(crate) fn resolve_worker_resources(
     value: &serde_json::Value,
+    target: &str,
 ) -> Result<serde_json::Value, ApiError> {
     let resources: orbit_domain::WorkerResources =
         if value.is_null() || value.as_object().is_some_and(|object| object.is_empty()) {
@@ -419,7 +422,7 @@ pub(crate) fn resolve_worker_resources(
             })?
         }
         .with_defaults();
-    let issues = resources.validate();
+    let issues = resources.validate_for_target(target);
     if !issues.is_empty() {
         return Err(ApiError::validation(
             issues
@@ -807,7 +810,7 @@ async fn resolve_profile(
     // Empty tag follows the current platform image tag at launch time.
     let image_tag = body.image_tag.trim().to_string();
     let agent_scope = resolve_agent_scope(body.agent_scope.as_deref(), &body.agent_ids)?;
-    let resources = resolve_worker_resources(&body.resources)?;
+    let resources = resolve_worker_resources(&body.resources, &body.target)?;
     Ok(ResolvedProfile {
         harness,
         image,
@@ -1205,21 +1208,26 @@ pub async fn delete_profile(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// A profile's resources with defaults, and the Docker `--cpus` and `--memory` values.
+/// A profile's resources with defaults, the Docker `--cpus` and `--memory` values, and a
+/// note when a limit is left out of the Docker and Compose snippets.
 type DockerLimits = (
     orbit_domain::WorkerResources,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
-/// [`DockerLimits`] for the bootstrap snippets. A stored limit that does not parse is a
-/// validation error naming the field: skipping it would print a command that starts a
-/// worker without that limit. The launcher refuses such a launch too.
-fn docker_limits(resources: &serde_json::Value) -> Result<DockerLimits, ApiError> {
+/// [`DockerLimits`] for the bootstrap snippets of a profile on `target`. A stored limit
+/// that does not parse is a validation error naming the field: skipping it would print a
+/// command that starts a worker without that limit. The launcher refuses such a launch
+/// too. So is a CPU limit below Docker's minimum on a docker profile; another profile
+/// keeps it for Kubernetes, and its Docker and Compose snippets leave it out with a note.
+fn docker_limits(resources: &serde_json::Value, target: &str) -> Result<DockerLimits, ApiError> {
     let resources = serde_json::from_value::<orbit_domain::WorkerResources>(resources.clone())
         .unwrap_or_default()
         .with_defaults();
     let mut issues = Vec::new();
+    let mut note = None;
     let cpu = resources.limits.cpu.as_deref().and_then(|cpu| {
         let millis = orbit_domain::parse_cpu_millis(cpu);
         if millis.is_none() {
@@ -1228,7 +1236,25 @@ fn docker_limits(resources: &serde_json::Value) -> Result<DockerLimits, ApiError
                 "is not a CPU quantity such as 500m or 1; save the profile with a valid value",
             ));
         }
-        millis.map(|millis| format!("{}", millis as f64 / 1000.0))
+        match millis {
+            Some(millis) if millis >= orbit_domain::DOCKER_MIN_CPU_MILLIS => {
+                Some(format!("{}", millis as f64 / 1000.0))
+            }
+            Some(_) if target == "docker" => {
+                issues.push(ValidationIssue::new(
+                    "resources.limits.cpu",
+                    "is below 10m (0.01 CPU), the least Docker accepts; save the profile with a higher limit",
+                ));
+                None
+            }
+            Some(_) => {
+                note = Some(format!(
+                    "The Docker and Compose snippets set no CPU limit: resources.limits.cpu ({cpu}) is below 10m (0.01 CPU), the least Docker accepts."
+                ));
+                None
+            }
+            None => None,
+        }
     });
     let memory = resources.limits.memory.as_deref().and_then(|memory| {
         let bytes = orbit_domain::parse_memory_bytes(memory);
@@ -1241,7 +1267,7 @@ fn docker_limits(resources: &serde_json::Value) -> Result<DockerLimits, ApiError
         bytes.map(|bytes| bytes.to_string())
     });
     if issues.is_empty() {
-        Ok((resources, cpu, memory))
+        Ok((resources, cpu, memory, note))
     } else {
         Err(ApiError::validation(issues))
     }
@@ -1289,7 +1315,8 @@ pub async fn bootstrap(
         ));
     }
     // Before a token is issued: a stored limit Docker cannot read is an error.
-    let (resources, docker_cpu, docker_memory) = docker_limits(&profile.resources)?;
+    let (resources, docker_cpu, docker_memory, limits_note) =
+        docker_limits(&profile.resources, &profile.target)?;
     let issued = issue_profile_token(&state, auth.org_id, &profile, false).await?;
     audit::record(
         &state,
@@ -1441,6 +1468,7 @@ spec:
             dir = orbit_contracts::WORKER_TOOLS_DIR,
         ));
     }
+    notes.extend(limits_note);
     if has_auth {
         notes.push(format!(
             "Profile references auth secret '{}'.",
@@ -1623,8 +1651,11 @@ mod docker_limit_tests {
     #[test]
     fn limits_that_do_not_parse_are_an_error() {
         let limits = |cpu: &str, memory: &str| {
-            docker_limits(&json!({ "limits": { "cpu": cpu, "memory": memory } }))
-                .map(|(_, cpu, memory)| (cpu, memory))
+            docker_limits(
+                &json!({ "limits": { "cpu": cpu, "memory": memory } }),
+                "docker",
+            )
+            .map(|(_, cpu, memory, _)| (cpu, memory))
         };
         assert_eq!(
             limits("500m", "256Mi").unwrap(),
@@ -1639,12 +1670,49 @@ mod docker_limit_tests {
         }
     }
 
+    /// A docker worker's CPU limit becomes `--cpus`, which Docker refuses below 0.01: such
+    /// a stored limit is refused for a docker profile. A Kubernetes profile keeps it in its
+    /// manifest; its Docker and Compose snippets leave the CPU limit out and say why.
+    #[test]
+    fn a_cpu_limit_below_dockers_minimum_is_not_printed() {
+        let tiny = json!({ "limits": { "cpu": "5m", "memory": "256Mi" } });
+        let error = format!("{:?}", docker_limits(&tiny, "docker").unwrap_err());
+        assert!(error.contains("resources.limits.cpu"), "{error}");
+        assert!(error.contains("10m"), "{error}");
+        let (resources, cpu, memory, note) = docker_limits(&tiny, "kubernetes").unwrap();
+        assert_eq!(resources.limits.cpu.as_deref(), Some("5m"));
+        assert_eq!((cpu, memory), (None, Some("268435456".into())));
+        assert!(note.unwrap().contains("10m"));
+        let (_, cpu, _, note) =
+            docker_limits(&json!({ "limits": { "cpu": "10m" } }), "docker").unwrap();
+        assert_eq!((cpu.as_deref(), note), (Some("0.01"), None));
+    }
+
+    /// Saving a profile applies the same minimum, for a docker target only.
+    #[test]
+    fn a_docker_profile_cannot_save_a_cpu_limit_below_dockers_minimum() {
+        let tiny = json!({ "requests": { "cpu": "5m" }, "limits": { "cpu": "5m" } });
+        let error = format!(
+            "{:?}",
+            super::resolve_worker_resources(&tiny, "docker").unwrap_err()
+        );
+        assert!(error.contains("10m"), "{error}");
+        for target in ["kubernetes", "local"] {
+            assert!(super::resolve_worker_resources(&tiny, target).is_ok());
+        }
+        let least = json!({ "requests": { "cpu": "10m" }, "limits": { "cpu": "10m" } });
+        assert!(super::resolve_worker_resources(&least, "docker").is_ok());
+    }
+
     /// The Compose snippet gets the values Docker reads, as the `docker run` command does;
     /// the Kubernetes quantities stay for the Kubernetes snippet.
     #[test]
     fn the_compose_snippet_uses_docker_values() {
-        let (resources, cpu, memory) =
-            docker_limits(&json!({ "limits": { "cpu": "500m", "memory": "256Mi" } })).unwrap();
+        let (resources, cpu, memory, _) = docker_limits(
+            &json!({ "limits": { "cpu": "500m", "memory": "256Mi" } }),
+            "docker",
+        )
+        .unwrap();
         assert_eq!(resources.limits.cpu.as_deref(), Some("500m"));
         assert_eq!(
             compose_limits(cpu.as_deref(), memory.as_deref()),

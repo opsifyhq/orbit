@@ -57,7 +57,10 @@ mapping to a secret or connection for real credentials.
 
 Validated as Kubernetes quantities, request ≤ limit; defaults are applied when omitted.
 The launcher sets container resources on the Deployment/Job and `--cpus/--memory` for the
-Docker driver. **Worker CPU/memory belong here, not in the agent definition.**
+Docker driver. Docker refuses a CPU limit below `10m` (0.01 CPU), so a `docker` profile
+cannot save, import or launch one, and its bootstrap output is refused. Another target keeps
+such a limit in its Kubernetes manifest; its Docker and Compose snippets then set no CPU
+limit and say so in a note. **Worker CPU/memory belong here, not in the agent definition.**
 
 ## Environments
 

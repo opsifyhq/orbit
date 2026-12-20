@@ -243,7 +243,8 @@ fn tools_volume(value: Option<&str>) -> Option<String> {
 
 /// CPU and memory limits for per-execution containers (`ORBIT_DISPATCH_CPUS`,
 /// `ORBIT_DISPATCH_MEMORY`, in `docker run` syntax). `0` disables a limit; an invalid
-/// value keeps the default so a typo never removes it.
+/// value keeps the default so a typo never removes it. A CPU value below `0.01`, which
+/// Docker refuses, is invalid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DispatchLimits {
     cpus: Option<String>,
@@ -251,6 +252,8 @@ struct DispatchLimits {
 }
 
 const DEFAULT_DISPATCH_CPUS: &str = "2";
+/// Docker's smallest `--cpus`, in millicores.
+const MIN_DISPATCH_CPU_MILLIS: f64 = orbit_domain::DOCKER_MIN_CPU_MILLIS as f64;
 const DEFAULT_DISPATCH_MEMORY: &str = "2g";
 
 impl DispatchLimits {
@@ -270,7 +273,7 @@ impl DispatchLimits {
             cpus: read("ORBIT_DISPATCH_CPUS", DEFAULT_DISPATCH_CPUS, |value| {
                 value
                     .parse::<f64>()
-                    .is_ok_and(|cpus| cpus > 0.0 && cpus.is_finite())
+                    .is_ok_and(|cpus| cpus.is_finite() && cpus * 1000.0 >= MIN_DISPATCH_CPU_MILLIS)
             }),
             memory: read("ORBIT_DISPATCH_MEMORY", DEFAULT_DISPATCH_MEMORY, |value| {
                 let digits = value.trim_end_matches(['b', 'k', 'm', 'g']);
@@ -440,13 +443,24 @@ mod docker_env_tests {
             }
         );
         assert_eq!(
+            limits(&[("ORBIT_DISPATCH_CPUS", "0.01")]).cpus.as_deref(),
+            Some("0.01")
+        );
+        assert_eq!(
             limits(&[("ORBIT_DISPATCH_CPUS", "0"), ("ORBIT_DISPATCH_MEMORY", "0")]),
             DispatchLimits {
                 cpus: None,
                 memory: None
             }
         );
-        for (cpus, memory) in [("-1", "1gg"), ("lots", "--privileged"), ("NaN", "g")] {
+        // Docker refuses `--cpus` below 0.01: such a value keeps the default too.
+        for (cpus, memory) in [
+            ("-1", "1gg"),
+            ("lots", "--privileged"),
+            ("NaN", "g"),
+            ("0.005", "1gg"),
+            ("1e-3", "g"),
+        ] {
             assert_eq!(
                 limits(&[
                     ("ORBIT_DISPATCH_CPUS", cpus),

@@ -979,10 +979,11 @@ fn worker_resources(value: &Value) -> orbit_domain::WorkerResources {
         .with_defaults()
 }
 
-/// `--cpus` and `--memory` for the profile's limits. A stored limit that does not parse
-/// fails the launch and names the field: skipping it would start a container without that
-/// limit. Values saved by an older release, or that a stricter quantity grammar no longer
-/// reads, are refused here until the profile is saved again.
+/// `--cpus` and `--memory` for the profile's limits. A stored limit that does not parse,
+/// or a CPU limit below Docker's minimum, fails the launch and names the field: skipping
+/// it would start a container without that limit. Values saved by an older release, or
+/// that a stricter quantity grammar no longer reads, are refused here until the profile
+/// is saved again.
 fn docker_limit_args(resources: &orbit_domain::WorkerResources) -> anyhow::Result<Vec<String>> {
     let mut args = Vec::new();
     if let Some(cpu) = resources.limits.cpu.as_deref() {
@@ -991,6 +992,11 @@ fn docker_limit_args(resources: &orbit_domain::WorkerResources) -> anyhow::Resul
                 "worker profile resources.limits.cpu '{cpu}' is not a CPU quantity such as 500m or 1; save the profile with a valid value"
             )
         })?;
+        if millis < orbit_domain::DOCKER_MIN_CPU_MILLIS {
+            anyhow::bail!(
+                "worker profile resources.limits.cpu '{cpu}' is below 10m (0.01 CPU), the least Docker accepts; save the profile with a higher limit"
+            );
+        }
         args.push("--cpus".into());
         args.push(format!("{}", millis as f64 / 1000.0));
     }
@@ -1861,6 +1867,16 @@ mod credential_tests {
                 .to_string();
             assert!(error.contains(field), "{error}");
         }
+        // Docker refuses `--cpus` below 0.01; the launch fails with the reason instead.
+        let error = docker_limit_args(&resources("5m", "256Mi"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("resources.limits.cpu"), "{error}");
+        assert!(error.contains("10m"), "{error}");
+        assert_eq!(
+            docker_limit_args(&resources("10m", "256Mi")).unwrap(),
+            ["--cpus", "0.01", "--memory", "268435456"]
+        );
         // No stored limits: the defaults apply.
         assert_eq!(
             docker_limit_args(&worker_resources(&Value::Null)).unwrap(),

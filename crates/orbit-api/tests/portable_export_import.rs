@@ -1253,6 +1253,33 @@ async fn update_keeps_existing_env_values_and_validation_errors_are_reported() {
     assert_eq!(item["status"], "invalid", "{}", dry.text);
     assert_eq!(item["issues"][0]["path"], "spec.agents", "{}", dry.text);
 
+    // Docker refuses `--cpus` below 0.01, so a docker profile cannot import such a limit;
+    // Kubernetes takes it. A profile without a target is a docker profile.
+    for (target, invalid) in [("docker", true), ("", true), ("kubernetes", false)] {
+        let target = if target.is_empty() {
+            String::new()
+        } else {
+            format!("  target: {target}\n")
+        };
+        let tiny = format!(
+            "apiVersion: orbit.io/v1\nkind: WorkerProfile\nmetadata:\n  name: tiny\nspec:\n  harnessKind: mock\n{target}  resources:\n    requests:\n      cpu: 5m\n    limits:\n      cpu: 5m\n"
+        );
+        let dry = call(&env, import_request(&org, "?dryRun=true", &tiny, "t.yaml")).await;
+        let item = &dry.json()["items"][0];
+        let refused = item["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["message"].as_str().unwrap().contains("10m"));
+        assert_eq!(refused, invalid, "{target}: {}", dry.text);
+        assert_eq!(
+            item["status"] == "invalid",
+            invalid,
+            "{target}: {}",
+            dry.text
+        );
+    }
+
     let wrong_kind = "apiVersion: orbit.io/v1\nkind: Banana\nmetadata:\n  name: x\n";
     let reply = call(&env, import_request(&org, "", wrong_kind, "x.yaml")).await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
