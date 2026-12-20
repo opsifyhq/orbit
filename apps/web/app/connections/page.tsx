@@ -536,9 +536,13 @@ function UsedBy({ usage, known }: { usage: ConnectionUsers; known: boolean }) {
         <CellLabel>Used by</CellLabel>
         {first.map((user, index) => (
           <Fragment key={`${user.kind}-${user.id}`}>
-            <Link href={user.href} className={IN_ROW_LINK}>
-              {user.name}
-            </Link>
+            {user.href ? (
+              <Link href={user.href} className={IN_ROW_LINK}>
+                {user.name}
+              </Link>
+            ) : (
+              user.name
+            )}
             {index < first.length - 1 ? ", " : null}
           </Fragment>
         ))}

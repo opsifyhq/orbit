@@ -308,9 +308,13 @@ function UsedByCard({ connectionId }: { connectionId: string }) {
             <ul className="space-y-1.5">
               {used.users.map((user) => (
                 <li key={`${user.kind}-${user.id}`} className="flex min-w-0 items-baseline justify-between gap-3">
-                  <Link href={user.href} className="truncate font-medium underline-offset-4 hover:underline">
-                    {user.name}
-                  </Link>
+                  {user.href ? (
+                    <Link href={user.href} className="truncate font-medium underline-offset-4 hover:underline">
+                      {user.name}
+                    </Link>
+                  ) : (
+                    <span className="truncate font-medium">{user.name}</span>
+                  )}
                   <span className="shrink-0 text-xs text-muted-foreground first-letter:uppercase">{kindWord(user.kind)}</span>
                 </li>
               ))}
@@ -325,7 +329,9 @@ function UsedByCard({ connectionId }: { connectionId: string }) {
             </p>
           </>
         ) : (
-          <p className="text-muted-foreground">Not used by any agent, agent team, environment or worker profile.</p>
+          <p className="text-muted-foreground">
+            Not used by any agent, agent team, environment, worker profile or responsibility.
+          </p>
         )}
       </CardContent>
     </Card>

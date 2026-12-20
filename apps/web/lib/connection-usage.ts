@@ -5,36 +5,22 @@ import { api } from "@/lib/api";
 import { queryKeys } from "@/lib/query-keys";
 import { unwrap } from "@/lib/queries";
 import type { components } from "@orbit/api-client";
-import { plural } from "./plural.ts";
+import { connectionUserHref, type ConnectionUsers } from "./connection-usage-meta.ts";
+
+export {
+  connectionUsageSummary,
+  kindWord,
+  type ConnectionUser,
+  type ConnectionUsers,
+} from "./connection-usage-meta.ts";
 
 type Usage = components["schemas"]["ConnectionUsage"];
-type User = components["schemas"]["ConnectionUser"];
-
-export interface ConnectionUser {
-  kind: string;
-  id: string;
-  name: string;
-  href: string;
-}
-
-export interface ConnectionUsers {
-  users: ConnectionUser[];
-  /** Users the viewer may not see: counted, never named. */
-  hidden: number;
-}
 
 const EMPTY: ConnectionUsers = { users: [], hidden: 0 };
 
-function href(user: User): string {
-  if (user.kind === "agent") return `/agents/${user.id}`;
-  if (user.kind === "agent_team") return `/agent-teams/${user.id}`;
-  if (user.kind === "environment") return `/environments/${user.id}`;
-  return "/workers";
-}
-
 /**
- * What uses each connection: agents (current version), agent teams, environment mappings
- * and worker profiles. The same sources the delete check refuses on.
+ * What uses each connection: agents (current version), agent teams, environment mappings,
+ * worker profiles and responsibilities. The same sources the delete check refuses on.
  */
 export function useConnectionUsage() {
   const query = useQuery<Usage[]>({
@@ -47,7 +33,7 @@ export function useConnectionUsage() {
     const map = new Map<string, ConnectionUsers>();
     for (const row of query.data ?? []) {
       map.set(row.connectionId, {
-        users: row.usedBy.map((user) => ({ ...user, href: href(user) })),
+        users: row.usedBy.map((user) => ({ ...user, href: connectionUserHref(user) })),
         hidden: row.hidden,
       });
     }
@@ -64,26 +50,3 @@ export function useConnectionUsage() {
   };
 }
 
-
-const KIND_WORD: Record<string, string> = {
-  agent: "agent",
-  agent_team: "agent team",
-  environment: "environment mapping",
-  worker_profile: "worker profile",
-};
-
-/** "2 agents, 1 environment mapping" (plus "1 you cannot see"), or "Not used". */
-export function connectionUsageSummary({ users, hidden }: ConnectionUsers): string {
-  const parts = Object.entries(KIND_WORD)
-    .map(([kind, word]) => {
-      const count = users.filter((user) => user.kind === kind).length;
-      return count ? plural(count, word) : null;
-    })
-    .filter(Boolean);
-  if (hidden) parts.push(`${hidden} you cannot see`);
-  return parts.length ? parts.join(", ") : "Not used";
-}
-
-export function kindWord(kind: string): string {
-  return KIND_WORD[kind] ?? kind.replace(/_/g, " ");
-}
