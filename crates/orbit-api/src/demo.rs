@@ -128,12 +128,10 @@ pub async fn seed_rows(store: &Store, org_id: Uuid) -> anyhow::Result<bool> {
                 connection_id: Some(connection.id),
                 capabilities: vec!["notes.list".into(), "notes.create".into()],
             }],
-            // Prepare: reads run, a write waits for a person.
-            3,
-            NOTES_AGENT_TIMEOUT_SECONDS,
-            // A run that waits for a person stays active. A second and a third run can
-            // start meanwhile, so trying the demo again is not refused.
-            3,
+            // Prepare: reads run, a write waits for a person. A run that waits stays
+            // active, so three may be active at once: trying the demo again is not
+            // refused while the first run waits.
+            (3, NOTES_AGENT_TIMEOUT_SECONDS, 3),
             json!({ "stepDelayMs": 120, "script": "notes" }),
         ),
         definition(
@@ -143,9 +141,7 @@ pub async fn seed_rows(store: &Store, org_id: Uuid) -> anyhow::Result<bool> {
             "You are a careful research assistant. Summarize sources, separate facts from \
              assumptions, and clearly mark uncertainty.",
             vec![],
-            2,
-            300,
-            1,
+            (2, 300, 1),
             json!({ "stepDelayMs": 120 }),
         ),
     ];
@@ -219,14 +215,15 @@ pub async fn seed_rows(store: &Store, org_id: Uuid) -> anyhow::Result<bool> {
     Ok(true)
 }
 
+/// Autonomy level, time limit in seconds and how many runs may be active at once.
+type Limits = (u8, u64, u8);
+
 fn definition(
     name: &str,
     description: &str,
     system: &str,
     connectors: Vec<ConnectorBinding>,
-    autonomy_level: u8,
-    timeout_seconds: u64,
-    max_concurrent_executions: u8,
+    (autonomy_level, timeout_seconds, max_concurrent_executions): Limits,
     mock_config: serde_json::Value,
 ) -> AgentDefinition {
     AgentDefinition {
