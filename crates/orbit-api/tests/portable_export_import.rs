@@ -1550,3 +1550,53 @@ async fn a_workflow_team_round_trips_with_its_graph() {
         json!([{ "agentId": target_agent, "model": null }])
     );
 }
+
+/// A provider saved with a gateway key header before such names were refused round-trips
+/// through an update import: the document may carry the stored header unchanged. A
+/// changed value is still refused.
+#[tokio::test]
+async fn an_update_import_keeps_a_stored_gateway_header() {
+    let Some(env) = env().await else { return };
+    let org = owner_org(&env, "gateway-header").await;
+    let config = |value: &str| {
+        json!({
+            "baseUrl": "http://localhost:9999/v1",
+            "model": "qwen",
+            "headers": { "Ocp-Apim-Subscription-Key": value }
+        })
+    };
+    env.store
+        .create_provider(
+            org.id,
+            "gateway",
+            "openai_compatible",
+            &config("0123abcd"),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let doc = |value: &str| {
+        format!(
+            "apiVersion: orbit.io/v1\nkind: Provider\nmetadata:\n  name: gateway\nspec:\n  kind: openai_compatible\n  config:\n    baseUrl: http://localhost:9999/v1\n    model: qwen\n    headers:\n      Ocp-Apim-Subscription-Key: {value}\n"
+        )
+    };
+    let reply = call(
+        &env,
+        import_request(&org, "?mode=update", &doc("0123abcd"), "p.yaml"),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let dry = call(
+        &env,
+        import_request(&org, "?mode=update&dryRun=true", &doc("changed"), "p.yaml"),
+    )
+    .await;
+    let item = &dry.json()["items"][0];
+    assert_eq!(item["status"], "invalid", "{}", dry.text);
+    assert_eq!(
+        item["issues"][0]["path"], "spec.config.headers",
+        "{}",
+        dry.text
+    );
+}

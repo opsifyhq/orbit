@@ -31,7 +31,7 @@ use orbit_contracts::portable::{
     ImportItemStatus, ImportMode, ImportReport, PortableDocument, PortableKind, ProviderSpec,
     SkillSpec, ToolPolicySpec, TriggerPortableSpec, UnresolvedReference, WorkerProfileSpec,
 };
-use orbit_contracts::validate_provider_config;
+use orbit_contracts::validate_provider_config_update;
 use orbit_domain::{
     AgentDefinition, ToolPolicyAction, ToolPolicyMatcher, ToolPolicyRule, ValidationIssue,
 };
@@ -466,7 +466,11 @@ async fn translate(
             }
             match parse_provider_kind(&spec.kind) {
                 Ok(provider_kind) => {
-                    let report = validate_provider_config(provider_kind, &config);
+                    // An update may keep a credential-like header stored with the same
+                    // value, as `update_provider` allows.
+                    let stored = stored_provider_config(resolver, &name).await;
+                    let report =
+                        validate_provider_config_update(provider_kind, &config, stored.as_ref());
                     for issue in report.issues {
                         found.issue(format!("spec.config.{}", issue.path), issue.message);
                     }
@@ -901,6 +905,28 @@ async fn translate(
 }
 
 /// `connection: <connector>/<name>` -> `connectionId`.
+/// The stored config of the provider an import of `name` would update, when the caller
+/// can manage it. Otherwise `None`, so a plan never confirms a stored header value that
+/// the caller could not read.
+async fn stored_provider_config(resolver: &Resolver<'_>, name: &str) -> Option<Value> {
+    let store = &resolver.state.store;
+    let id = store
+        .find_resource_id_by_key(resolver.org_id, "providers", name)
+        .await
+        .ok()??;
+    let provider = store.get_provider(resolver.org_id, id).await.ok()?;
+    resolver
+        .access
+        .require_manage(
+            "provider",
+            provider.owner_user_id,
+            provider.owner_team_id,
+            &provider.visibility,
+        )
+        .ok()?;
+    Some(provider.config)
+}
+
 async fn resolve_connection_field(
     resolver: &Resolver<'_>,
     value: &mut Value,
@@ -1173,8 +1199,9 @@ async fn update_checks(
 // ----------------------------------------------------------------------- apply
 
 /// Keep the credentials of the stored config that portable documents leave out by design
-/// (a credential-named key holding text), so an update never wipes them. A number or flag
-/// under such a name is exported like any setting, so the document decides it.
+/// ([`orbit_contracts::portable::stripped_on_export`]), so an update never wipes them. A
+/// flag or a known token parameter under such a name is exported like any setting, so the
+/// document decides it.
 fn preserve_sensitive_keys(existing: &Value, incoming: &mut Value) {
     if let (Some(existing), Some(incoming)) = (existing.as_object(), incoming.as_object_mut()) {
         for (key, value) in existing {
