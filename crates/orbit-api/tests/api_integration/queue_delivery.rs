@@ -4250,6 +4250,54 @@ async fn gitlab_board_selection_is_refused_before_polling() {
     assert_eq!(github.writes(), [60]);
 }
 
+/// A work source whose connection names a credential that is no longer in the secret
+/// store is not polled. Not one request goes out without the credential, where the
+/// code host would answer for an anonymous caller (or with a 401 that hides the
+/// cause), and the team shows why.
+#[tokio::test]
+async fn a_work_source_whose_credential_is_missing_sends_nothing() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    for provider in ["github", "gitlab"] {
+        let host = ClaimFixture::start(provider).await;
+        let connection = host.connection_for(&app, org, Some("token-not-real")).await;
+        sqlx::query(
+            "DELETE FROM secrets WHERE reference = \
+             (SELECT credential_ref FROM connections WHERE id = $1)",
+        )
+        .bind(connection)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        host.issue(1, &["ready"]);
+        let team = host.team(&app, connection, false).await;
+        let stored = store.get_agent_team(org, team).await.unwrap();
+        let error = orbit_api::dispatcher::dispatch_team_now(&app.state, stored)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("credential is missing"),
+            "{provider}: {error}"
+        );
+        assert!(
+            host.state.lock().unwrap().requests.is_empty(),
+            "{provider}: a request went out without the credential"
+        );
+        let note = store
+            .get_agent_team(org, team)
+            .await
+            .unwrap()
+            .last_poll_error
+            .unwrap();
+        assert!(note.contains("credential is missing"), "{provider}: {note}");
+        assert!(queue_keys(&app, team).await.is_empty());
+    }
+}
+
 /// #657: receipts recorded by the broker are compared with GitHub by one read-only
 /// query per check. Every case states the exact number of remote reads, and no case
 /// may send anything but that query and the existing issue label and comment calls.

@@ -8,7 +8,6 @@ use orbit_domain::{
     HarnessKind, Instructions, MemorySpec, ModelManagement, ModelSpec, ResourceLimits,
     TriggerSource, TriggerSpec,
 };
-use orbit_events::EventBus;
 use orbit_harness::HarnessRegistry;
 use orbit_security::AuthMode;
 use orbit_store::Store;
@@ -26,7 +25,6 @@ pub async fn initialize(
     store: &Store,
     registry: &HarnessRegistry,
     config: &ApiConfig,
-    bus: &dyn EventBus,
 ) -> anyhow::Result<Initialized> {
     if config.auto_migrate {
         store.migrate().await.context("database migration")?;
@@ -96,7 +94,6 @@ pub async fn initialize(
         }
     }
 
-    let _ = bus; // reserved for publishing seed events in later phases
     Ok(Initialized {
         default_org_id: organization.id,
         dev_identity,

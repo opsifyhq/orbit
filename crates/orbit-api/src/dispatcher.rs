@@ -95,9 +95,6 @@ async fn team_lock(
     Ok(tx)
 }
 
-/// Poll one team's work source now, whether or not its interval has passed. For
-/// tests and operator tooling: it takes the same lock, waiting while another poll holds
-/// it, and follows the same rules.
 /// Poll one team now with another scan time budget than the default. The budget is the
 /// only thing that differs from [`dispatch_team_now`]; tests use it to reach the cutoff
 /// without waiting for it.
@@ -109,6 +106,9 @@ pub async fn dispatch_team_within(
     poll_team(state, team, true, scan_budget).await
 }
 
+/// Poll one team's work source now, whether or not its interval has passed. For
+/// tests and operator tooling: it takes the same lock, waiting while another poll holds
+/// it, and follows the same rules.
 pub async fn dispatch_team_now(state: &AppState, team: AgentTeam) -> anyhow::Result<()> {
     poll_team(state, team, true, SCAN_TIME_BUDGET).await
 }
@@ -747,7 +747,7 @@ pub fn check_claim(
     issue: &work_sources::ExternalIssue,
     source: &WorkSourceDefinition,
 ) -> ClaimCheck {
-    let has = |label: &String| issue.labels.contains(label);
+    let has = |label: &String| has_label(&issue.labels, label, source.provider == "github");
     if issue.closed {
         return ClaimCheck::Unclear("the issue is closed at the source");
     }
@@ -1181,12 +1181,20 @@ impl WorkSourceConnection {
             .ok_or_else(|| anyhow::anyhow!("work source has no connection"))?;
         let connection =
             crate::work_sources::work_source_connection(state, team, connection_id).await?;
+        // A credential the connection names but the secret store no longer has stops
+        // the poll: sent without it, a request reads as an anonymous caller's.
         let token = match &connection.credential_ref {
-            Some(reference) => state
-                .store
-                .get_secret_value(reference)
-                .await?
-                .map(|secret| secret.expose().to_string()),
+            Some(reference) => Some(
+                state
+                    .store
+                    .get_secret_value(reference)
+                    .await?
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("the work source connection's credential is missing")
+                    })?
+                    .expose()
+                    .to_string(),
+            ),
             None => None,
         };
         let base_url = match source.provider.as_str() {
@@ -1373,6 +1381,40 @@ mod tests {
         let locks: std::collections::HashSet<i64> =
             ids.iter().map(|id| advisory_lock_id(*id)).collect();
         assert_eq!(locks.len(), ids.len());
+    }
+
+    /// GitHub compares label names without regard to case, as the rest of the
+    /// dispatcher does for it: a source label written as `ready` matches the issue's
+    /// `Ready`.
+    #[test]
+    fn github_claim_check_ignores_label_case() {
+        let source = WorkSourceDefinition {
+            provider: "github".into(),
+            labels: vec!["ready".into()],
+            ..WorkSourceDefinition::default()
+        };
+        let issue = |labels: Vec<String>| work_sources::ExternalIssue {
+            key: "acme/app#1".into(),
+            repository: None,
+            repository_id: None,
+            project: None,
+            number: 1,
+            title: String::new(),
+            labels,
+            url: None,
+            closed: false,
+        };
+        assert_eq!(
+            check_claim(&issue(vec!["Ready".into()]), &source),
+            ClaimCheck::Apply
+        );
+        assert_eq!(
+            check_claim(
+                &issue(vec![source.claim_label.to_ascii_uppercase()]),
+                &source
+            ),
+            ClaimCheck::Confirmed
+        );
     }
 
     #[test]

@@ -225,21 +225,46 @@ pub fn validate_work_source(source: &WorkSourceDefinition) -> Vec<ValidationIssu
     issues
 }
 
+/// Whether `name` is a repository name the worker checks out (its
+/// `git::valid_repository_name`): `owner/repo`, or a GitLab project path with
+/// subgroups (`group/subgroup/project`), each segment a plain name. The connector is
+/// not known here, so a GitHub name with more than two segments is refused only at
+/// checkout.
+fn checkout_repository_name(name: &str) -> bool {
+    let segments: Vec<&str> = name.split('/').collect();
+    segments.len() >= 2
+        && !name.starts_with('-')
+        && segments.iter().all(|segment| {
+            !segment.is_empty()
+                && !matches!(*segment, "." | "..")
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+}
+
 pub fn validate_repositories(repositories: &[RepositorySpec]) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for (index, repository) in repositories.iter().enumerate() {
-        let name = repository.repository.trim();
-        if name.is_empty() || name.chars().any(char::is_whitespace) || !name.contains('/') {
+        // The name is stored and sent to the worker as given, so it is checked untrimmed.
+        let name = repository.repository.as_str();
+        if !checkout_repository_name(name) {
             issues.push(ValidationIssue::new(
                 "repositories.repository",
                 format!("repository {} must be owner/repo", index + 1),
             ));
         }
-        if repository
-            .path
-            .split('/')
-            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+        // An empty path means the default directory (see `shared_directories`), as it
+        // does for the worker; a path that is given must pass the worker's checkout rules
+        // (`git::validate_repo_path`), so a team it would refuse is refused when saved.
+        let path = repository.path.as_str();
+        if !path.is_empty()
+            && (path.starts_with('\\')
+                || path.contains(':')
+                || path
+                    .split('/')
+                    .any(|segment| segment.is_empty() || segment == "." || segment == ".."))
         {
             issues.push(ValidationIssue::new(
                 "repositories.path",
@@ -251,6 +276,66 @@ pub fn validate_repositories(repositories: &[RepositorySpec]) -> Vec<ValidationI
                 "repositories.repository",
                 format!("duplicate repository '{name}'"),
             ));
+        }
+    }
+    issues.extend(shared_directories(repositories));
+    issues
+}
+
+/// Every repository of a workspace needs a directory of its own: the worker refuses
+/// two in one directory, or one inside the other, when it checks them out. As there,
+/// a repository without a path uses the last segment of its name, and directories are
+/// compared by path component without case.
+fn shared_directories(repositories: &[RepositorySpec]) -> Vec<ValidationIssue> {
+    if repositories.len() < 2 {
+        // A single repository is checked out at the workspace root.
+        return Vec::new();
+    }
+    let directory = |repository: &RepositorySpec| -> Vec<String> {
+        let path = if repository.path.is_empty() {
+            repository
+                .repository
+                .split('/')
+                .next_back()
+                .unwrap_or_default()
+        } else {
+            repository.path.as_str()
+        };
+        path.split('/')
+            .filter(|part| !part.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    };
+    let directories: Vec<Vec<String>> = repositories.iter().map(directory).collect();
+    let mut issues = Vec::new();
+    for (index, first) in directories.iter().enumerate() {
+        for (other, second) in directories.iter().enumerate().skip(index + 1) {
+            let (a, b) = (
+                &repositories[index].repository,
+                &repositories[other].repository,
+            );
+            // Reported above: a name or path that leaves no directory (such as `acme/`),
+            // or the same repository twice.
+            if first.is_empty() || second.is_empty() || a.trim().eq_ignore_ascii_case(b.trim()) {
+                continue;
+            }
+            if first.starts_with(second) || second.starts_with(first) {
+                let shared = if first.len() <= second.len() {
+                    first
+                } else {
+                    second
+                };
+                issues.push(ValidationIssue::new(
+                    "repositories.path",
+                    format!(
+                        "repositories {} and {} would use the same workspace directory ({}); \
+                         give one of them its own path",
+                        a.trim(),
+                        b.trim(),
+                        shared.join("/")
+                    ),
+                ));
+            }
         }
     }
     issues
@@ -362,6 +447,28 @@ fn labels_to_string(labels: &[String]) -> String {
     labels.join(",")
 }
 
+/// The headers of a request to `provider`. GitHub refuses a request without a
+/// User-Agent, also one without a credential (a public repository).
+fn with_auth(
+    request: reqwest::RequestBuilder,
+    token: Option<&str>,
+    provider: &str,
+) -> reqwest::RequestBuilder {
+    if provider == "gitlab" {
+        return match token {
+            Some(token) => request.header("PRIVATE-TOKEN", token),
+            None => request,
+        };
+    }
+    let request = request
+        .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+    match token {
+        Some(token) => request.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}")),
+        None => request,
+    }
+}
+
 pub(crate) async fn http_json(
     client: &reqwest::Client,
     method: reqwest::Method,
@@ -370,17 +477,7 @@ pub(crate) async fn http_json(
     body: Option<serde_json::Value>,
     provider: &str,
 ) -> anyhow::Result<serde_json::Value> {
-    let mut request = client.request(method, url);
-    if let Some(token) = token {
-        if provider == "gitlab" {
-            request = request.header("PRIVATE-TOKEN", token);
-        } else {
-            request = request
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
-                .header(reqwest::header::ACCEPT, "application/vnd.github+json");
-        }
-    }
+    let mut request = with_auth(client.request(method, url), token, provider);
     if let Some(body) = body {
         request = request.json(&body);
     }
@@ -626,18 +723,7 @@ async fn fetch_page(
     token: Option<&str>,
     provider: &str,
 ) -> Result<Vec<serde_json::Value>, PageError> {
-    let mut request = client.get(url);
-    if let Some(token) = token {
-        request = if provider == "gitlab" {
-            request.header("PRIVATE-TOKEN", token)
-        } else {
-            request
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
-                .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        };
-    }
-    let response = request
+    let response = with_auth(client.get(url), token, provider)
         .send()
         .await
         .map_err(|error| PageError::Failed(format!("connector request failed: {error}")))?;
@@ -1044,13 +1130,7 @@ pub async fn change_github_labels(
     }
     for label in &change.remove {
         let url = format!("{issue}/{}", encode_segment(label));
-        let mut request = client.delete(&url);
-        if let Some(token) = token {
-            request = request
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-                .header(reqwest::header::USER_AGENT, "orbit-agent-platform")
-                .header(reqwest::header::ACCEPT, "application/vnd.github+json");
-        }
+        let request = with_auth(client.delete(&url), token, "github");
         let status = match request.send().await {
             Ok(response) => response.status(),
             Err(error) => anyhow::bail!("connector request failed: {error}"),
@@ -1275,6 +1355,126 @@ mod tests {
         assert!(unsupported_selection(&github).is_none());
     }
 
+    /// The worker refuses two repositories in one workspace directory, or one inside
+    /// the other, at checkout (`git::ensure_separate_directories`). Saving says so first.
+    #[test]
+    fn repositories_need_separate_workspace_directories() {
+        let spec = |repository: &str, path: &str| RepositorySpec {
+            connection_id: None,
+            repository: repository.into(),
+            path: path.into(),
+            primary: false,
+            branch: None,
+        };
+        let refused = |repositories: &[RepositorySpec]| {
+            validate_repositories(repositories)
+                .iter()
+                .any(|issue| issue.message.contains("same workspace directory"))
+        };
+        // The same directory under two names, compared without case.
+        assert!(refused(&[
+            spec("acme/web", "web"),
+            spec("partner/web", "Web")
+        ]));
+        // One checkout inside the other.
+        assert!(refused(&[
+            spec("acme/web", "apps"),
+            spec("acme/api", "apps/api")
+        ]));
+        // A repository without a path uses its last name segment, as the worker does.
+        assert!(refused(&[spec("acme/web", ""), spec("partner/web", "web")]));
+        // Separate directories, including one whose name only starts like another's.
+        assert!(validate_repositories(&[
+            spec("acme/web", "web"),
+            spec("acme/webapp", "webapp"),
+            spec("partner/web", "partner/web"),
+        ])
+        .is_empty());
+    }
+
+    /// The team form sends an empty path for a repository whose path field was left
+    /// blank, and a request may leave it out. Either means the default directory the
+    /// worker uses: the workspace root for a single repository, otherwise the last
+    /// segment of the repository's name.
+    #[test]
+    fn repositories_without_a_path_use_the_default_directory() {
+        let without_path: Vec<RepositorySpec> = serde_json::from_value(serde_json::json!([
+            { "repository": "acme/web", "path": "", "primary": true, "connectionId": null },
+            { "repository": "acme/api" }
+        ]))
+        .unwrap();
+        assert!(validate_repositories(&without_path[..1]).is_empty());
+        assert!(validate_repositories(&without_path).is_empty());
+        // A path that is given must still stay inside the workspace.
+        // These are the paths the worker refuses at checkout (`git::validate_repo_path`).
+        for unsafe_path in [
+            "/abs",
+            "\\share\\lib",
+            "C:/lib",
+            "lib:x",
+            "lib/",
+            "a//b",
+            "./lib",
+            "../escape",
+            "lib/../..",
+        ] {
+            let mut repositories = without_path.clone();
+            repositories[1].path = unsafe_path.into();
+            assert!(
+                validate_repositories(&repositories)
+                    .iter()
+                    .any(|issue| issue.message.contains("unsafe workspace path")),
+                "{unsafe_path} was accepted"
+            );
+        }
+    }
+
+    /// A repository name must be one the worker checks out (`git::valid_repository_name`):
+    /// `owner/repo`, or a GitLab project path with subgroups, each segment a plain name.
+    /// `acme/` used to pass because it contains a slash, and its default directory is
+    /// empty, so the workspace directory check skipped it as well.
+    #[test]
+    fn repository_names_are_what_the_worker_checks_out() {
+        let spec = |repository: &str| RepositorySpec {
+            connection_id: None,
+            repository: repository.into(),
+            path: String::new(),
+            primary: false,
+            branch: None,
+        };
+        let refused = |repository: &str| {
+            validate_repositories(&[spec(repository), spec("partner/web")])
+                .iter()
+                .any(|issue| {
+                    issue.path == "repositories.repository" && issue.message.contains("owner/repo")
+                })
+        };
+        for name in [
+            "acme/",
+            "/app",
+            "acme//app",
+            "acme",
+            "",
+            " acme/app",
+            "acme/app ",
+            "acme/../app",
+            "acme/./app",
+            "-acme/app",
+            "acme/app?x=1",
+            "acme/app name",
+        ] {
+            assert!(refused(name), "{name:?} was accepted");
+        }
+        for name in [
+            "acme/app",
+            "acme/app.v2",
+            "acme/platform/app",
+            "Acme-1/my_app",
+        ] {
+            assert!(!refused(name), "{name:?} was refused");
+        }
+    }
+
     #[test]
     fn repository_paths_cannot_escape() {
         let repositories = vec![RepositorySpec {
@@ -1340,5 +1540,60 @@ mod tests {
     #[test]
     fn encodes_gitlab_segments() {
         assert_eq!(encode_gitlab_segment("group/app"), "group%2Fapp");
+    }
+
+    /// A stand-in for the GitHub API, which refuses a request without a User-Agent.
+    async fn github_requiring_user_agent() -> String {
+        async fn answer(request: axum::extract::Request) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            if !request
+                .headers()
+                .contains_key(reqwest::header::USER_AGENT.as_str())
+            {
+                return (
+                    axum::http::StatusCode::FORBIDDEN,
+                    axum::Json(serde_json::json!({"message": "no User-Agent"})),
+                )
+                    .into_response();
+            }
+            match *request.method() {
+                axum::http::Method::GET => axum::Json(serde_json::json!([])).into_response(),
+                axum::http::Method::DELETE => axum::http::StatusCode::NO_CONTENT.into_response(),
+                _ => axum::Json(serde_json::json!({})).into_response(),
+            }
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            axum::serve(listener, axum::Router::new().fallback(answer))
+                .await
+                .unwrap()
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn github_requests_without_a_token_name_their_client() {
+        let base = github_requiring_user_agent().await;
+        let client = reqwest::Client::new();
+        let source = WorkSourceDefinition {
+            provider: "github".into(),
+            repository: Some("acme/app".into()),
+            labels: vec!["ready".into()],
+            ..WorkSourceDefinition::default()
+        };
+        github_issue_page(&client, &base, None, &source, 1)
+            .await
+            .expect("a public repository is listed without a credential");
+        comment_github(&client, &base, None, "acme/app", 1, "done")
+            .await
+            .expect("the comment request names its client");
+        let change = orbit_contracts::source_claim::LabelChange {
+            add: vec!["orbit:done".into()],
+            remove: vec!["ready".into()],
+        };
+        change_github_labels(&client, &base, None, "acme/app", 1, &change)
+            .await
+            .expect("the label requests name their client");
     }
 }
