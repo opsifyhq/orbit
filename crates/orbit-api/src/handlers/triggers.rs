@@ -233,10 +233,12 @@ pub async fn create_trigger(
 /// A trigger the caller may change. As in the trigger list, the caller must see the
 /// trigger and the agent or team it runs, or the trigger is not found.
 ///
-/// A trigger a user owns fires as that user, so changing it takes manage rights on the
-/// trigger itself. A spec-managed trigger has no owner of its own: the agent's or team's
-/// manager manages it. A trigger's owner who no longer sees what it runs may still stop
-/// it (`stops`: disable or delete), but not turn it on again.
+/// A trigger a user owns fires as that user, so turning it on takes manage rights on the
+/// trigger itself. Stopping it (`stops`: disable or delete) also needs only manage on
+/// the agent or team it runs, whose manager may stop anything that runs it, as creating
+/// a trigger there needed only use. A spec-managed trigger has no owner of its own: the
+/// agent's or team's manager manages it. A trigger's owner who no longer sees what it
+/// runs may still stop it, but not turn it on again.
 async fn require_trigger_manage(
     state: &AppState,
     auth: &AuthContext,
@@ -273,7 +275,7 @@ async fn require_trigger_manage(
         return Err(ApiError::not_found("trigger"));
     }
     let manages_trigger = access.can_manage(trigger.owner_user_id, trigger.owner_team_id);
-    let manages_target = trigger.owner_user_id.is_none()
+    let manages_target = (trigger.owner_user_id.is_none() || stops)
         && target
             .as_ref()
             .is_some_and(|(user, team, _)| access.can_manage(*user, *team));

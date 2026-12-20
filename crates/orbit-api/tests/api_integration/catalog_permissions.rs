@@ -1925,6 +1925,7 @@ async fn oidc_settings_update_preserves_absent_fields() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _serial = OIDC_SETTING.lock().await;
     let path = "/api/v1/settings/oidc";
     let (status, body) = send(
         &app.router,
@@ -2588,6 +2589,7 @@ async fn settings_updates_are_validated_enveloped_and_audited() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _serial = OIDC_SETTING.lock().await;
 
     // Malformed bodies use the envelope for all three handlers.
     for path in [
@@ -4208,6 +4210,7 @@ async fn settings_write_has_a_ceiling_for_toggles_and_access_teams() {
     let Some(app) = licensed_test_app().await else {
         return;
     };
+    let _serial = OIDC_SETTING.lock().await;
     let fx = d2_fixture(&app).await;
     let m = fx.mallory_token.as_str();
 
@@ -8149,6 +8152,224 @@ async fn rotating_a_credential_keeps_the_mappings_that_alias_it() {
     assert_eq!(value(old_provider_ref).await, None);
 }
 
+/// Two rotations of one credential that overlap leave the aliasing mappings on the
+/// secret the provider holds. The first rotation's retirement is held back (a test
+/// transaction locks the mapping) while a second rotation replaces and retires the
+/// first one's secret: the first must then repoint to the provider's current secret,
+/// not to its own, which is gone.
+#[tokio::test]
+async fn overlapping_rotations_leave_mappings_on_the_current_secret() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let suffix = Uuid::now_v7().simple().to_string();
+    let (status, provider) = send(
+        &app.router,
+        post(
+            "/api/v1/providers",
+            json!({
+                "name": format!("racing-rotation-{suffix}"),
+                "kind": "openai_compatible",
+                "config": { "baseUrl": "http://localhost:9999/v1", "model": "qwen" },
+                "credential": "sk-first",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{provider}");
+    let provider_id = Uuid::parse_str(provider["id"].as_str().unwrap()).unwrap();
+    let current_ref = || {
+        let store = app.store.clone();
+        let org_id = app.org_id;
+        async move {
+            store
+                .get_provider(org_id, provider_id)
+                .await
+                .unwrap()
+                .secret_ref
+                .unwrap()
+        }
+    };
+    let first_ref = current_ref().await;
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({
+                "name": format!("racing-alias-{suffix}"),
+                "mappings": [{ "envVar": "API_KEY", "secretRef": first_ref }],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    let mapping_id = Uuid::parse_str(mapping["id"].as_str().unwrap()).unwrap();
+
+    let mut lock = app.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM env_mappings WHERE id = $1 FOR UPDATE")
+        .bind(mapping_id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let rotate = |credential: &'static str| {
+        let router = app.router.clone();
+        tokio::spawn(async move {
+            send(
+                &router,
+                patch_json(
+                    &format!("/api/v1/providers/{provider_id}"),
+                    json!({ "credential": credential }),
+                ),
+            )
+            .await
+        })
+    };
+    let first = rotate("sk-second");
+    // The first rotation has stored its secret; its retirement waits for the lock.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while current_ref().await == first_ref {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "first rotation stalled"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let second = rotate("sk-third");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    lock.rollback().await.unwrap();
+    for rotation in [first, second] {
+        let (status, body) = rotation.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let held = current_ref().await;
+    let mapping = app
+        .store
+        .get_env_mapping(app.org_id, mapping_id)
+        .await
+        .unwrap();
+    assert_eq!(mapping.mappings[0]["secretRef"], held, "{mapping:?}");
+    let value = app
+        .store
+        .get_secret_value_for_org(app.org_id, &held)
+        .await
+        .unwrap()
+        .map(|value| value.expose().to_string());
+    assert_eq!(value.as_deref(), Some("sk-third"));
+    assert!(app
+        .store
+        .get_secret_value_for_org(app.org_id, &first_ref)
+        .await
+        .unwrap()
+        .is_none());
+}
+
+/// Two rotations of one connection's credential that both start from the same stored
+/// credential take turns: each retires the secret it replaced, so the aliasing mapping
+/// ends on the connection's credential and no superseded secret is left behind. The
+/// connection row is held by a test transaction until both rotations are under way.
+#[tokio::test]
+async fn rotations_from_the_same_credential_retire_every_replaced_secret() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let name = format!("racing-bot-{}", Uuid::now_v7().simple());
+    let (status, connection) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            json!({
+                "connectorSlug": "telegram",
+                "name": name,
+                "credential": "123456:first",
+                "scopes": ["messages.list"],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{connection}");
+    let connection_id = Uuid::parse_str(connection["id"].as_str().unwrap()).unwrap();
+    let first_ref = app
+        .store
+        .get_connection(app.org_id, connection_id)
+        .await
+        .unwrap()
+        .credential_ref
+        .unwrap();
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({
+                "name": format!("racing-bot-alias-{}", Uuid::now_v7().simple()),
+                "mappings": [{ "envVar": "BOT_TOKEN", "secretRef": first_ref }],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    let mapping_id = Uuid::parse_str(mapping["id"].as_str().unwrap()).unwrap();
+    let secrets = || {
+        let pool = app.store.pool().clone();
+        let description = format!("connection:{name}");
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT reference FROM secrets WHERE description = $1")
+                .bind(description)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
+
+    let mut hold = app.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM connections WHERE id = $1 FOR UPDATE")
+        .bind(connection_id)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let rotate = |credential: &'static str| {
+        let router = app.router.clone();
+        tokio::spawn(async move {
+            send(
+                &router,
+                patch_json(
+                    &format!("/api/v1/connections/{connection_id}"),
+                    json!({ "credential": credential }),
+                ),
+            )
+            .await
+        })
+    };
+    let rotations = [rotate("123456:second"), rotate("123456:third")];
+    // Both requests are under way once at least one new secret is stored.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while secrets().await.len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "rotations stalled");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    hold.rollback().await.unwrap();
+    for rotation in rotations {
+        let (status, body) = rotation.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let held = app
+        .store
+        .get_connection(app.org_id, connection_id)
+        .await
+        .unwrap()
+        .credential_ref
+        .unwrap();
+    let mapping = app
+        .store
+        .get_env_mapping(app.org_id, mapping_id)
+        .await
+        .unwrap();
+    assert_eq!(mapping.mappings[0]["secretRef"], held, "{mapping:?}");
+    assert_eq!(secrets().await, vec![held]);
+}
+
 /// A probe stores the models it found only on the provider it probed: an edit that lands
 /// while the probe runs keeps its base URL and model, and the old endpoint's catalog is
 /// not written over it.
@@ -8721,6 +8942,126 @@ async fn deletes_name_what_they_removed_in_the_audit() {
             "{action} names {name}"
         );
     }
+}
+
+/// The OIDC settings are one row for the whole platform: tests that write them or read
+/// what nothing stored looks like take turns.
+static OIDC_SETTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// With OIDC configured in the environment and no settings stored, the settings page
+/// shows the environment's values, and a first save of some fields keeps them: it used
+/// to merge onto built-in defaults, storing `autoProvision: true` over
+/// `ORBIT_OIDC_AUTO_PROVISION=false` without counting as a trust change. A delegated
+/// settings writer may make that first save while the environment maps a group to a
+/// role above theirs, and still may not turn auto-provisioning on.
+#[tokio::test]
+async fn oidc_settings_start_from_the_environment() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let _serial = OIDC_SETTING.lock().await;
+    let mut auth = (*app.state.auth).clone();
+    auth.oidc = Some(orbit_security::OidcConfig {
+        issuer: "https://idp.example.test".into(),
+        audience: "orbit-api".into(),
+        jwks_url: "https://idp.example.test/jwks".into(),
+        client_id: "orbit-web".into(),
+        client_secret: Some("not-a-real-secret".into()),
+        redirect_uri: "https://orbit.example.test/auth/callback".into(),
+        scopes: vec!["openid".into(), "email".into()],
+        auto_provision: false,
+        default_role: UserRole::Viewer,
+        role_claim: "groups".into(),
+        email_claim: "email".into(),
+        group_roles: vec![("idp-admins".into(), UserRole::Admin)],
+        team_groups: Vec::new(),
+        auto_create_teams: false,
+        require_mapped_group: false,
+        sync_roles: false,
+        require_verified_email: true,
+        clock_skew_seconds: 60,
+    });
+    app.state.auth = std::sync::Arc::new(auth);
+    app.router = orbit_api::build_router(app.state.clone());
+    let clear = || async {
+        sqlx::query("DELETE FROM platform_settings WHERE key = 'oidc'")
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+    };
+    clear().await;
+    let path = "/api/v1/settings/oidc";
+
+    let (status, body) = send(&app.router, get(path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["issuer"], "https://idp.example.test", "{body}");
+    assert_eq!(body["autoProvision"], false, "{body}");
+    assert_eq!(body["scopes"], "openid email", "{body}");
+    assert_eq!(
+        body["groupRoles"],
+        json!({ "idp-admins": "admin" }),
+        "{body}"
+    );
+    assert!(!body.to_string().contains("not-a-real-secret"), "{body}");
+
+    let writer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("oidc-writer-{}@example.test", Uuid::now_v7()),
+            "Writer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("OIDC writer {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["settings:read".to_string(), "settings:write".to_string()],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, writer.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, writer.id, "oidc-writer").await;
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "PUT",
+            path,
+            &token,
+            json!({ "settings": { "autoProvision": true } }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert!(body.to_string().contains("autoProvision"), "{body}");
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "PUT",
+            path,
+            &token,
+            json!({ "settings": { "scopes": "openid email profile" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["autoProvision"], false, "{body}");
+    assert_eq!(body["issuer"], "https://idp.example.test", "{body}");
+    let stored = app
+        .store
+        .get_platform_setting("oidc")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored["autoProvision"], false, "{stored}");
+    assert_eq!(stored["scopes"], "openid email profile", "{stored}");
+    clear().await;
 }
 
 /// A user with a custom role that can create teams (settings:write) and read agents, but

@@ -3741,6 +3741,325 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
     }
 }
 
+/// The context of a run whose agent binds the given connections (connector slug,
+/// config, token), served to a worker whose profile allows `gh` and `glab`.
+async fn cli_context(app: &TestApp, connections: &[(&str, Value, &str)]) -> (StatusCode, Value) {
+    let user = owner_user(app).await;
+    let mut bindings = Vec::new();
+    for (slug, config, token) in connections {
+        let connector = app
+            .store
+            .get_connector_by_slug(app.org_id, slug)
+            .await
+            .unwrap()
+            .expect("connector");
+        let reference = orbit_security::new_secret_ref("connection");
+        app.store
+            .put_secret(
+                Some(app.org_id),
+                &reference,
+                &orbit_security::SecretValue::new(*token),
+                "test code host connection",
+            )
+            .await
+            .unwrap();
+        let connection = app
+            .store
+            .create_connection(
+                app.org_id,
+                connector.id,
+                &format!("CLI {slug} {}", Uuid::now_v7()),
+                config,
+                &["repo.checkout".to_string()],
+                Some(&reference),
+                Some(user.id),
+            )
+            .await
+            .unwrap();
+        bindings.push(orbit_domain::ConnectorBinding {
+            connector: (*slug).into(),
+            connection_id: Some(connection.id),
+            capabilities: vec!["repo.checkout".into()],
+        });
+    }
+    let mut definition: orbit_domain::AgentDefinition =
+        serde_json::from_value(definition()).unwrap();
+    definition.metadata.name = format!("cli-{}", Uuid::now_v7());
+    definition.spec.connectors = bindings;
+    let (agent, version) = app
+        .store
+        .create_agent(app.org_id, Some(user.id), &definition)
+        .await
+        .unwrap();
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("cli worker {}", Uuid::now_v7()),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "0.1.0",
+            "selected",
+            &[agent.id],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            true,
+            true,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    let worker = format!("cli-worker-{}", Uuid::now_v7());
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            Some(profile.id),
+            &worker,
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let execution = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": "pr" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: Some(user.id),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    app.store
+        .claim_execution(execution.id, &worker)
+        .await
+        .unwrap()
+        .expect("queued");
+    app.store
+        .bind_execution_worker_token(execution.id, token.id)
+        .await
+        .unwrap();
+    send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{}/context", execution.id),
+            &issued.token,
+            None,
+        ),
+    )
+    .await
+}
+
+fn env_value<'a>(body: &'a Value, name: &str) -> Option<&'a str> {
+    body["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["envVar"] == name)
+        .and_then(|item| item["value"].as_str())
+}
+
+/// The CLI token goes only where the CLI is told to send it. A GitLab clone base the
+/// code host rules refuse falls back to the API base for `GITLAB_HOST`; when no base
+/// a connection sets gives a host, the token is not handed out (the CLI would send it
+/// to its default host) and the context says which connection to fix, without the URL.
+#[tokio::test]
+async fn cli_tokens_need_a_host_from_the_connection() {
+    let Some(app) = test_app(false).await else {
+        return;
+    };
+    let (status, body) = cli_context(
+        &app,
+        &[(
+            "gitlab",
+            json!({
+                "cloneBaseUrl": "https://gitlab.example.test/~group",
+                "baseUrl": "https://gitlab.example.test/api/v4",
+            }),
+            "glab-fallback-token",
+        )],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        env_value(&body, "GITLAB_HOST"),
+        Some("https://gitlab.example.test")
+    );
+    assert_eq!(
+        env_value(&body, "GITLAB_TOKEN"),
+        Some("glab-fallback-token")
+    );
+
+    // No base at all is the connector's default host, which is the CLI's too.
+    let (status, body) = cli_context(&app, &[("gitlab", json!({}), "glab-default-token")]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(env_value(&body, "GITLAB_HOST"), None);
+    assert_eq!(env_value(&body, "GITLAB_TOKEN"), Some("glab-default-token"));
+
+    for (slug, config, token) in [
+        (
+            "gitlab",
+            json!({
+                "cloneBaseUrl": "https://gitlab.example.test/~group",
+                "baseUrl": "https://gitlab.example.test/api/v4?private=1",
+            }),
+            "glab-refused-token",
+        ),
+        (
+            "github",
+            json!({ "baseUrl": "https://ghe.example.test/~enterprise/api/v3" }),
+            "gh-refused-token",
+        ),
+    ] {
+        let (status, body) = cli_context(&app, &[(slug, config, token)]).await;
+        assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains("host"), "{message}");
+        assert!(!body.to_string().contains(token), "{body}");
+        assert!(!body.to_string().contains("example.test"), "{body}");
+    }
+}
+
+/// A team step nobody requested, from a team that has no owner (its owner was removed,
+/// or it predates owners), acts for the agent's owner, not with platform authority:
+/// the agent's owner may not hand the step an environment mapping they cannot use.
+#[tokio::test]
+async fn an_ownerless_teams_step_acts_for_the_agents_owner() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let carol = operator(&app, &format!("step-carol-{}@example.test", Uuid::now_v7())).await;
+    let secret_ref = format!("test/step-env-{}", Uuid::now_v7());
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &secret_ref,
+            &orbit_security::SecretValue::new("step-env-value"),
+            "t",
+        )
+        .await
+        .unwrap();
+    let mapping = app
+        .store
+        .create_env_mapping(
+            app.org_id,
+            &format!("step-private-{}", Uuid::now_v7().simple()),
+            "",
+            &json!([{ "envVar": "TOKEN", "secretKey": secret_ref }]),
+        )
+        .await
+        .unwrap();
+    make_private(&app.store, app.org_id, "env_mappings", mapping.id, owner.id).await;
+    let mut definition: orbit_domain::AgentDefinition =
+        serde_json::from_value(definition()).unwrap();
+    definition.metadata.name = format!("step-agent-{}", Uuid::now_v7().simple());
+    let (agent, version) = app
+        .store
+        .create_agent(app.org_id, Some(carol.id), &definition)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE agents SET owner_user_id = $2, visibility = 'org' WHERE id = $1")
+        .bind(agent.id)
+        .bind(carol.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let team_id = make_team(&app, vec![agent.id], json!({})).await;
+    sqlx::query("UPDATE agent_teams SET owner_user_id = NULL, owner_team_id = NULL WHERE id = $1")
+        .bind(team_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let run = app
+        .store
+        .create_team_run(app.org_id, team_id, &json!({}), None)
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    let worker = format!("step-worker-{}", Uuid::now_v7());
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            None,
+            &worker,
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let execution = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": "x", "team": { "envMappingIds": [mapping.id] } }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: None,
+            idempotency_key: None,
+            team_run_id: Some(run.id),
+            team_step_index: Some(0),
+        })
+        .await
+        .unwrap();
+    app.store
+        .claim_execution(execution.id, &worker)
+        .await
+        .unwrap()
+        .expect("queued");
+    app.store
+        .bind_execution_worker_token(execution.id, token.id)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{}/context", execution.id),
+            &issued.token,
+            None,
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert!(body.to_string().contains(&mapping.name), "{body}");
+    assert!(!body.to_string().contains("step-env-value"), "{body}");
+}
+
 /// A run a trigger started acts for the trigger's owner, as the fire-time preflight
 /// (#140) does: the owner's private connection bound to another user's agent is handed
 /// to the run, and the agent owner's own access does not stand in for the owner's.
@@ -5095,6 +5414,47 @@ async fn a_selected_scope_with_no_agents_serves_no_agent() {
     )
     .await;
     assert!(status.is_success(), "{status}: {body}");
+
+    // A row claimed before token binding is held by no known token: any token of the
+    // organization reaches it, so the legacy exemption does not apply to it.
+    let unbound = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": "unbound" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: None,
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    app.store
+        .claim_execution(unbound.id, "another-worker")
+        .await
+        .unwrap()
+        .expect("queued");
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/executions/{}/running", unbound.id),
+            &issued.token,
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
 }
 
 /// Turning a worker profile on or off and issuing, rotating or revoking its tokens are
