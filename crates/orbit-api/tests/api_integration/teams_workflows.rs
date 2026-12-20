@@ -958,7 +958,42 @@ async fn failed_next_step_start_is_retried_then_fails_the_run() {
         .unwrap();
     let run_now = app.store.get_team_run(app.org_id, run_id).await.unwrap();
     assert_eq!(run_now.status, "failed");
-    assert!(run_now.error.unwrap().contains("could not start step 2"));
+    // The run's error is shown to people: it says what failed, without the parser's
+    // account of the stored document.
+    assert_eq!(
+        run_now.error.as_deref(),
+        Some("could not start step 2: stored agent configuration is invalid")
+    );
+}
+
+/// A stored agent spec that no longer reads fails a team run's start with a generic
+/// message; the parser's detail goes to the log, not into the response.
+#[tokio::test]
+async fn a_stored_spec_that_does_not_read_is_a_generic_server_error() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = app.store.list_users(app.org_id).await.unwrap()[0].id;
+    let broken = create_demo_agent(&app.store, app.org_id, owner).await;
+    let team = make_team(&app, vec![broken], json!({})).await;
+    sqlx::query("UPDATE agent_versions SET spec = '{}'::jsonb WHERE agent_id = $1")
+        .bind(broken)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{team}/runs"),
+            json!({ "task": "go" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(
+        body["error"]["message"], "stored agent configuration is invalid",
+        "{body}"
+    );
 }
 
 /// #432: PATCH keeps what it does not name, `null` clears, and a stale

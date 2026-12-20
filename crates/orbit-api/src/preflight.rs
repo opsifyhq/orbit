@@ -503,9 +503,7 @@ pub async fn authorize_team_run(
             &agent.visibility,
         )?;
         let version = state.store.get_current_version(org_id, &agent).await?;
-        let spec: AgentSpec = serde_json::from_value(version.spec).map_err(|error| {
-            ApiError::internal(format!("stored agent spec is invalid: {error}"))
-        })?;
+        let spec = crate::handlers::parse_spec(&version)?;
         require_spec_references_use(state, org_id, access, &spec).await?;
     }
     Ok(())

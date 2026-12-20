@@ -286,10 +286,7 @@ async fn native_subagents(
     for (index, step) in definition.steps.iter().enumerate().skip(1) {
         let agent = state.store.get_agent(org_id, step.agent_id).await?;
         let version = state.store.get_current_version(org_id, &agent).await?;
-        let mut spec: orbit_domain::AgentSpec = serde_json::from_value(version.spec.clone())
-            .map_err(|error| {
-                ApiError::internal(format!("stored agent spec is invalid: {error}"))
-            })?;
+        let mut spec = crate::handlers::parse_spec(&version)?;
         let model_override = definition.model_override(index).cloned();
         if let Some(override_model) = &model_override {
             override_model.apply(&mut spec.model);
@@ -405,10 +402,7 @@ pub(crate) async fn effective_team_autonomy(
             }
             let agent = state.store.get_agent(org_id, step.agent_id).await?;
             let version = state.store.get_current_version(org_id, &agent).await?;
-            let sub: orbit_domain::AgentSpec =
-                serde_json::from_value(version.spec).map_err(|error| {
-                    ApiError::internal(format!("stored agent spec is invalid: {error}"))
-                })?;
+            let sub = crate::handlers::parse_spec(&version)?;
             governed.push((
                 agent.id,
                 Some(agent.name),
@@ -834,8 +828,7 @@ pub(crate) async fn start_step_with(
     } = start;
     let agent = state.store.get_agent(run.org_id, agent_id).await?;
     let version = state.store.get_current_version(run.org_id, &agent).await?;
-    let mut spec: orbit_domain::AgentSpec = serde_json::from_value(version.spec.clone())
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let mut spec = crate::handlers::parse_spec(&version)?;
 
     // Apply the step's (or the team's) model override. Preflight checks the provider of
     // the overridden model, and the override travels with the execution so the worker

@@ -1004,8 +1004,7 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
         return Ok(refuse(state, fence, "the agent is not active").await?);
     }
     let version = state.store.get_current_version(org_id, &agent).await?;
-    let spec: AgentSpec = serde_json::from_value(version.spec.clone())
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let spec = crate::handlers::parse_spec(&version)?;
     // Evidence that cannot come to exist is refused before anything runs.
     if contract.requires(Evaluator::OutputDelivered)
         && !state.store.agent_output_exists(org_id, agent.id).await?

@@ -168,8 +168,7 @@ pub fn agent_version_definition(
             return Ok(definition);
         }
     }
-    let spec = serde_json::from_value(version.spec.clone())
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let spec = crate::handlers::parse_spec(version)?;
     Ok(AgentDefinition {
         api_version: orbit_domain::AGENT_API_VERSION.into(),
         kind: orbit_domain::AGENT_KIND.into(),
