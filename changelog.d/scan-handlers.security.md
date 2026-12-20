@@ -34,7 +34,8 @@
   see that agent or team gets 404 (it was 403), except that a trigger's owner may still
   disable or delete it (not enable it). Whoever manages an agent or team may enable,
   disable or delete its spec-managed triggers, which have no owner of their own; a
-  trigger a user owns fires as that user and needs manage rights on the trigger itself.
+  trigger a user owns fires as that user, so turning it on needs manage rights on the
+  trigger itself, while the agent's or team's manager may still disable or delete it.
 - An Exchange connection's `ewsUrl` and an S3 connection's `endpoint` are checked
   against the outbound network policy when saved, and editing either needs the
   credential again in the same save, like the other connection URLs.
