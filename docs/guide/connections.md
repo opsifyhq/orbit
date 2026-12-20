@@ -124,8 +124,10 @@ can be linked and survives the back button.
 Each row shows the capabilities the connection allows, counted riskiest first (act outside
 ORBIT, change data, read only; a capability the catalogue does not describe is counted as
 "unknown effect"), why the last check failed, and **Used by**: the agents, agent teams,
-environment mappings and worker profiles that use it. These are the same ones that stop it
-being removed. Ones you cannot see are counted, not named.
+environment mappings, worker profiles and responsibilities that use it (a mapping also
+when it names the connection's stored credential). These are the same ones that stop it
+being removed. Ones you cannot see are counted, not named; responsibilities are named
+without a link.
 
 Select rows to change their access in bulk. Only rows in the current view are changed.
 
@@ -154,7 +156,7 @@ Revoke the token separately at the provider, especially if workers already recei
   message as the connection's `lastCheckMessage` (at most 500 characters); a passing test
   clears it. It is never part of an export.
 - `GET /api/v1/connections/usage`: for each connection in use, `usedBy` (`kind` is `agent`,
-  `agent_team`, `environment` or `worker_profile`, with `id` and `name`) and `hidden`, the
-  number of users the caller may not see. Needs `connections:read`.
+  `agent_team`, `environment`, `worker_profile` or `responsibility`, with `id` and `name`)
+  and `hidden`, the number of users the caller may not see. Needs `connections:read`.
 - `agentTools` on each connector is `true` when agents can call it as tools through the
   broker.

@@ -76,8 +76,11 @@ require approval at L3/Auto and are denied for writes at L1/L2. Add an explicit
 
 ## Auto mode (Layer 5 decision model)
 
-Auto mode is optional and configured by an owner (`settings:write`) under **Settings →
-General → Auto mode** (`/settings/auto-mode`, `GET/PUT /api/v1/settings/auto-mode`). It runs a decision model in the control
+Auto mode is optional and configured under **Settings → General → Auto mode**
+(`/settings/auto-mode`, `GET/PUT /api/v1/settings/auto-mode`): reading the settings needs
+`settings:read` and changing them `settings:write`. Turning auto mode on, or changing its
+protocol, provider or model while it is on, lets a model approve tool calls in place of a
+person, so it needs full authority: an Owner, or a custom role with every permission. It runs a decision model in the control
 plane for tool calls that reached the **default-ask band**: the deterministic platform and
 tool-policy evaluation returned `require_approval` with no matching rule. Calls denied by
 autonomy, capability grants or an explicit rule, and calls with an explicit
@@ -94,8 +97,9 @@ event and audit entry, with the model request id when the provider returns one. 
 Settings card also shows recent classifier decisions and has a **Test connection** button
 (`POST /api/v1/settings/auto-mode/test`) that sends a harmless synthetic tool call without
 creating an execution. Recent decisions are available at
-`GET /api/v1/settings/auto-mode/status`; per-run details appear in the execution timeline
-and audit log.
+`GET /api/v1/settings/auto-mode/status`: callers with `audit:read` see all of them, others
+only the decisions on executions whose agent they can view. Per-run details appear in the
+execution timeline and audit log.
 
 ## Enforcement
 

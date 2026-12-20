@@ -105,7 +105,9 @@ Example API body:
 ```
 
 `to`, `cc` and `bcc` accept an array or one address. The SMTP host is checked by the
-outbound policy before connecting. Authentication is required; an anonymous IP relay is
+outbound policy before connecting. The stored username and password are sent only to the
+server they were entered for: an update that changes the host, port or security mode must
+send `smtpCredential` again, or it is refused. Authentication is required; an anonymous IP relay is
 not supported by this first slice.
 
 ## Telegram bot setup
@@ -153,7 +155,8 @@ curl -X POST "$API/api/v1/outputs" \
 - `botToken`: write-only for Telegram; encrypted at rest, never returned, logged or published
   in an event. On `PATCH`, omit it to keep the stored token; changing the kind requires a new
   credential for that kind.
-- `smtpCredential`: write-only JSON `{username,password}` for SMTP; encrypted at rest.
+- `smtpCredential`: write-only JSON `{username,password}` for SMTP; encrypted at rest. On
+  `PATCH`, omit it to keep the stored one, except when the host, port or security changes.
 - `chatId` / `messageThreadId`: numeric Telegram destination. Both are returned by the API;
   only `chatId` is required.
 - `template`: an optional note added under the run summary (plain text, no placeholders)

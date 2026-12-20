@@ -159,4 +159,5 @@ Renaming a provider updates current agent specifications, Agent Team model, step
 workflow node overrides and worker profile provider fields in the same transaction.
 Historical agent versions are left unchanged so their checksums and audit trail stay intact.
 If a provider is removed, delete is refused while any agent, team or worker profile still
-references it, or an environment mapping names its stored credential.
+references it, or an environment mapping or a worker profile's mapping names its stored
+credential.

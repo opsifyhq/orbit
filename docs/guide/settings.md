@@ -24,7 +24,7 @@ Old links still work: `#account` and `#tokens` open `/account`, and `#members` o
 
 | Page | To see it | To change it |
 |---|---|---|
-| Settings → General | `settings:read` | `settings:write` (change review: owners) |
+| Settings → General | `settings:read` | `settings:write` (weakening change review or turning auto mode on: full authority) |
 | Settings → Sign-in | `settings:write` | `settings:write` (an Owner for the fields that decide whom ORBIT trusts) |
 | Settings → License and installation | `settings:read` | not editable here |
 | Logs (`/logs`) | `audit:read` | not editable |
@@ -62,14 +62,18 @@ built-in roles; the group mappings themselves are edited under
   One), provider, model from the provider's catalog (or enter one when the catalog is
   empty), fallback (`ask` or `deny`), timeout, output-token limit and per-execution
   call/token budgets. Use **Test connection** to verify the saved or draft configuration,
-  and review recent classifier decisions on the same page. See [Tool
+  and review recent classifier decisions on the same page. Turning it on, or changing the
+  protocol, provider or model while it is on, needs full authority (an Owner, or a custom
+  role with every permission). See [Tool
   policies](tool-policies.md#auto-mode-layer-5-decision-model).
 - **Self-learning** (`/settings/self-learning`): analyze completed runs and generate
   instruction-only improvement proposals, optionally auto-applied through change review.
   Disabled by default; see [Self-learning](self-learning.md).
 - **Change review**: whether changes to agent configurations and skills must be proposed
   and approved ("Nothing (off)", "Changes made with API tokens", "All changes"), and
-  whether a different person must approve. Everyone can read it; owners change it. See
+  whether a different person must approve. Everyone can read it. `settings:write`
+  reviews more; reviewing fewer changes, or letting authors approve their own, needs full
+  authority (an Owner, or a custom role with every permission). See
   [Versions and change review](change-review.md).
 
 The "require a different approver" approvals policy is not in the web app yet; set it with

@@ -30,7 +30,11 @@ them.
 
 ## Change review
 
-Owners choose a policy in **Settings → General → Change review**:
+Choose a policy in **Settings → General → Change review**. Reviewing more changes needs
+`settings:write`. Reviewing fewer, or turning off **A different person must approve**,
+weakens an approval control and needs full authority: an Owner, or a custom role with
+every permission. While review is on, the policy is changed by a person, never with an
+API token.
 
 | Require review for | Effect |
 |---|---|
