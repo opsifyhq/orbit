@@ -46,6 +46,8 @@ sections:
         title: Words ORBIT uses
       - path: development/local.md
         title: Run ORBIT locally
+      - path: guide/first-hour.md
+        title: Your first hour
       - path: guide/first-real-run.md
         title: From the demo to a real run
 
