@@ -145,7 +145,7 @@ export default function AccessTeamsPage() {
         <EmptyState
           icon={<Users />}
           title="No access teams you can see"
-          description="Access teams you belong to appear here. Ask an organization admin to add you to one."
+          description="Access teams you belong to appear here. Ask a manager of the team, or an Owner or Admin, to add you to one."
           action={
             canCreate ? (
               <Button variant="outline" onClick={() => setOpen(true)} disabled={!access.teamsLicensed}>

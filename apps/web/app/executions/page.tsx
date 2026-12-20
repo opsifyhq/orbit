@@ -7,6 +7,7 @@ import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Activity, CalendarClock, ChevronDown, ChevronRight, Play, Workflow } from "lucide-react";
 
+import { useCan } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { LoadError } from "@/components/ui/load-error";
@@ -85,6 +86,7 @@ function Executions() {
   const archived: ArchiveFilter =
     archiveParam === "archived" || archiveParam === "all" ? archiveParam : "active";
   const agentId = searchParams.get("agent") ?? "";
+  const canStartWork = useCan("executions:create");
   const agents = useAllAgents();
   const agentOptions = useMemo(() => {
     const items = (agents.data?.items ?? [])
@@ -188,11 +190,13 @@ function Executions() {
         title="Executions"
         description="Every time an agent ran: what it was asked, what happened, and what it returned."
         actions={
-          <Button asChild className="lg:hidden">
-            <Link href="/work">
-              <Play /> Start work
-            </Link>
-          </Button>
+          canStartWork.allowed ? (
+            <Button asChild className="lg:hidden">
+              <Link href="/work">
+                <Play /> Start work
+              </Link>
+            </Button>
+          ) : undefined
         }
       />
 
@@ -336,19 +340,23 @@ function Executions() {
               ? agentId
                 ? "Nothing matches this agent and status in the selected view."
                 : "Nothing has this status in the selected view."
-              : "Start work with an agent or add a trigger. Each execution appears here with a live timeline."
+              : canStartWork.allowed || canStartWork.loading
+                ? "Start work with an agent or add a trigger. Each execution appears here with a live timeline."
+                : "Each execution appears here with a live timeline."
           }
           action={
             filtered ? (
               <Button variant="outline" onClick={() => router.replace(pathname, { scroll: false })}>
                 Clear filters
               </Button>
-            ) : (
+            ) : canStartWork.allowed ? (
               <Button asChild>
                 <Link href="/work">
                   <Play /> Start work
                 </Link>
               </Button>
+            ) : canStartWork.loading ? undefined : (
+              <p className="text-[13px] text-muted-foreground">{canStartWork.reason("start work")}</p>
             )
           }
         />

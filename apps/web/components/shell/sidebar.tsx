@@ -6,11 +6,12 @@ import { ChevronDown, Play, Search } from "lucide-react";
 
 import { BrandLockup } from "@/components/shell/brand";
 import { useCommandPalette } from "@/components/shell/command-palette";
-import { NAV_GROUPS, isActivePath,
-  isWorkPath, type NavItem } from "@/components/shell/nav";
+import { START_WORK_PERMISSION, isActivePath, isWorkPath, navGroupsFor, type NavItem } from "@/components/shell/nav";
 import { UserMenu } from "@/components/shell/user-menu";
 import { Kbd } from "@/components/ui/kbd";
 import { StatusGlyph } from "@/components/ui/status";
+import { hasPermission } from "@/lib/access";
+import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 export interface NavSignals {
@@ -99,6 +100,10 @@ const DEFAULT_COLLAPSED: Record<string, boolean> = { infrastructure: true, admin
 
 export function Sidebar({ pathname, signals }: { pathname: string; signals: NavSignals }) {
   const palette = useCommandPalette();
+  // Only what this role can use: no entry leads to a page that refuses it.
+  const permissions = useMe().data?.permissions;
+  const groups = navGroupsFor(permissions);
+  const canStartWork = hasPermission(permissions, START_WORK_PERMISSION);
   // Setup pages are visited rarely: they start folded so the daily ones stand out.
   // The choice is remembered per browser.
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>(DEFAULT_COLLAPSED);
@@ -148,17 +153,19 @@ export function Sidebar({ pathname, signals }: { pathname: string; signals: NavS
           <span className="flex-1 text-left">Search or jump to</span>
           <Kbd className="border-ink-muted/40 text-ink-muted">⌘K</Kbd>
         </button>
-        <Link
-          href="/work"
-          aria-current={isWorkPath(pathname) ? "page" : undefined}
-          className="flex h-9 w-full items-center justify-center gap-2 rounded-md bg-primary text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
-        >
-          <Play className="h-4 w-4" /> Start work
-        </Link>
+        {canStartWork ? (
+          <Link
+            href="/work"
+            aria-current={isWorkPath(pathname) ? "page" : undefined}
+            className="flex h-9 w-full items-center justify-center gap-2 rounded-md bg-primary text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90"
+          >
+            <Play className="h-4 w-4" /> Start work
+          </Link>
+        ) : null}
       </div>
 
       <nav ref={navRef} aria-label="Main" className="nav-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-4">
-        {NAV_GROUPS.map((group) => {
+        {groups.map((group) => {
           const hasActive = group.items.some((item) => isActivePath(pathname, item.href));
           // A group holding the current page is always shown, whatever was collapsed.
           const open = !group.label || hasActive || !collapsed[group.id];

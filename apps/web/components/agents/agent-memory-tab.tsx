@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -61,6 +62,9 @@ const MANUAL_KINDS: MemoryKind[] = ["preference", "fact", "state", "summary", "s
 export function AgentMemoryTab({ agentId }: { agentId: string }) {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  // Reading memory is open to anyone who can see the agent. Changing it needs a role
+  // that can edit agents.
+  const canWrite = useCan("agents:write");
   const queryKey = ["agent-memory", agentId] as const;
   const memory = useQuery({
     queryKey,
@@ -166,6 +170,11 @@ export function AgentMemoryTab({ agentId }: { agentId: string }) {
         </CardContent>
       </Card>
 
+      {!canWrite.allowed ? (
+        canWrite.loading ? null : (
+          <p className="text-[13px] text-muted-foreground">{canWrite.reason("add, edit or clear memory")}</p>
+        )
+      ) : (
       <Card>
         <CardHeader className="flex-row items-center justify-between gap-3">
           <CardTitle as="h2">Add memory</CardTitle>
@@ -232,6 +241,7 @@ export function AgentMemoryTab({ agentId }: { agentId: string }) {
           </Button>
         </CardContent>
       </Card>
+      )}
 
       <Card>
         <CardHeader>
@@ -307,6 +317,7 @@ export function AgentMemoryTab({ agentId }: { agentId: string }) {
                               ? ` · task: ${entry.metadata.task}`
                               : ""}
                           </span>
+                          {canWrite.allowed ? (
                           <span className="ml-auto flex gap-1">
                             <Button
                               type="button"
@@ -342,6 +353,7 @@ export function AgentMemoryTab({ agentId }: { agentId: string }) {
                               <Trash2 />
                             </Button>
                           </span>
+                          ) : null}
                         </div>
                         <p className="max-h-64 overflow-auto whitespace-pre-wrap break-words text-[13px]">
                           {entry.content}

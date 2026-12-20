@@ -3,6 +3,7 @@
 export const dynamic = "force-dynamic";
 export const dynamicParams = true;
 
+import { useCan } from "@/components/role-gate";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -103,6 +104,10 @@ function ExecutionDetail() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  // Cancel, run again, follow up and deciding an approval show only to a role that can.
+  const canCancel = useCan("executions:cancel");
+  const canRun = useCan("executions:create");
+  const canDecide = useCan("approvals:decide");
   const executionQuery = useExecution(executionId);
   const eventsQuery = useExecutionEvents(executionId);
   // The stream continues where the fetched page ends instead of replaying all of it.
@@ -131,7 +136,8 @@ function ExecutionDetail() {
       : (live.execution ?? executionQuery.data);
   // Only a run that is waiting can have a pending approval: nothing to poll otherwise.
   const pendingApprovals = useApprovals("pending", {
-    enabled: execution?.status === "awaiting_approval",
+    // The approval list is for roles that decide; anyone else reads who can, below.
+    enabled: execution?.status === "awaiting_approval" && canDecide.allowed,
     // Asked for by execution: a long org-wide queue cannot hide this run's request.
     executionId,
   });
@@ -333,6 +339,7 @@ function ExecutionDetail() {
         }
         actions={
           active ? (
+            !canCancel.allowed ? null : (
             <Button
               variant="outline"
               className="text-destructive hover:border-destructive/50 hover:bg-destructive/10"
@@ -350,6 +357,7 @@ function ExecutionDetail() {
             >
               <Ban /> Cancel
             </Button>
+            )
           ) : execution.teamRunId ? (
             // A team step ran with its team's connections and environment; on its own it
             // would not be the same run. The team run is what can be repeated.
@@ -358,7 +366,7 @@ function ExecutionDetail() {
                 <Workflow /> Open team run
               </Link>
             </Button>
-          ) : task ? (
+          ) : task && canRun.allowed ? (
             <div className="flex flex-wrap gap-2">
               <RunAgentDialog
                 agentId={execution.agentId}
@@ -381,6 +389,12 @@ function ExecutionDetail() {
         <Callout tone="neutral" title="Simulated, no model was called">
           This ran on the mock harness. It shows that ORBIT works end to end, not what an agent would do;
           choose another harness to get real work.
+        </Callout>
+      ) : null}
+
+      {execution.status === "awaiting_approval" && active && !canDecide.allowed && !canDecide.loading ? (
+        <Callout tone="warning" title="Paused: waiting for approval">
+          Nothing happens until someone approves or rejects the request. {canDecide.reason("decide approvals")}
         </Callout>
       ) : null}
 

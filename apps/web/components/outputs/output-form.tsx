@@ -29,6 +29,7 @@ import {
   kindLabel,
   type OutputKind,
 } from "@/lib/output-meta";
+import { hasPermission } from "@/lib/access";
 import type { OutputInput, OutputView } from "@/lib/outputs";
 import { useAgentTeams, useAllAgents, useMe } from "@/lib/queries";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
@@ -124,8 +125,8 @@ function draftFrom(output?: OutputView, initial?: { agentId?: string; teamId?: s
     smtpSubject: String(output?.config?.subject ?? ""),
     smtpUsername: "",
     smtpPassword: "",
-    // A new output starts on specific agents: every agent is for owners and admins only,
-    // and the broader choice should be a deliberate one.
+    // A new output starts on specific agents: every agent is for an Owner only, and the
+    // broader choice should be a deliberate one.
     scope: teamId ? "team" : agentIds.length || !output ? "agent" : "all",
     agentIds,
     teamId,
@@ -182,7 +183,11 @@ export function OutputForm({
   const agents = useAllAgents();
   const teams = useAgentTeams();
   const me = useMe();
-  const everyAgentAllowed = canSendToEveryAgent(me.data?.user.role);
+  // Sending for every agent needs an Owner or Admin role and, like any change to a
+  // notification, the permission to change installation settings (`outputs.rs`). An Admin
+  // lacks that permission and a custom role is neither role, so in practice only an Owner.
+  const everyAgentAllowed =
+    canSendToEveryAgent(me.data?.user.role) && hasPermission(me.data?.permissions, "settings:write");
   const [draft, setDraft] = useState<Draft>(() => draftFrom(output, initial));
   useUnsavedChanges(draft);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }));
@@ -264,7 +269,7 @@ export function OutputForm({
   }
   if (draft.scope === "team" && !draft.teamId) issues.push({ section: "trigger", message: "Choose the agent team." });
   if (draft.scope === "all" && me.data && !everyAgentAllowed) {
-    issues.push({ section: "trigger", message: "Only an owner or admin can send for every agent. Choose specific agents or a team." });
+    issues.push({ section: "trigger", message: "Only an Owner can send for every agent. Choose specific agents or a team." });
   }
   if (!draft.events.length) issues.push({ section: "trigger", message: "Choose at least one event." });
   for (const issue of serverIssues) issues.push({ section: sectionOfPath(issue.path), message: issue.message });
@@ -783,18 +788,21 @@ export function OutputForm({
               <fieldset className="space-y-2">
                 <legend className="text-[13px] font-medium">Applies to</legend>
                 <div role="radiogroup" aria-label="Applies to" className="choice-grid choice-grid-3">
-                  <ChoiceCard
-                    selected={draft.scope === "all"}
-                    onSelect={() => set("scope", "all")}
-                    disabled={!everyAgentAllowed}
-                    icon={<Globe />}
-                    title="Every agent"
-                    description={
-                      everyAgentAllowed
-                        ? "One message per run of any agent."
-                        : "Only an owner or admin can send for every agent."
-                    }
-                  />
+                  {/* Not offered to a role the platform refuses; a stored choice still shows. */}
+                  {everyAgentAllowed || draft.scope === "all" ? (
+                    <ChoiceCard
+                      selected={draft.scope === "all"}
+                      onSelect={() => set("scope", "all")}
+                      disabled={!everyAgentAllowed}
+                      icon={<Globe />}
+                      title="Every agent"
+                      description={
+                        everyAgentAllowed
+                          ? "One message per run of any agent."
+                          : "Only an Owner can send for every agent."
+                      }
+                    />
+                  ) : null}
                   <ChoiceCard
                     selected={draft.scope === "agent"}
                     onSelect={() => set("scope", "agent")}

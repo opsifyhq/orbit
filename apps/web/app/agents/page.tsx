@@ -8,6 +8,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bot, ChevronDown, FileCode2, FileUp, Plus, RotateCcw, SlidersHorizontal } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BulkActionsBar } from "@/components/bulk-actions-bar";
@@ -70,6 +71,11 @@ function Agents() {
   const params = useMemo(() => readParams(searchParams), [searchParams]);
   const queryClient = useQueryClient();
   const confirmAgentDelete = useConfirmAgentDelete();
+  // Creating, importing, restoring, deleting and the bulk actions are for roles that can
+  // change agents. Changing access in bulk is for roles that can change settings.
+  const canWrite = useCan("agents:write");
+  const canShare = useCan("settings:write");
+  const canSelect = canWrite.allowed || canShare.allowed;
 
   // The search box answers each keystroke; the URL (and the API) follow shortly after.
   const [query, setQuery] = useState(params.q);
@@ -196,14 +202,16 @@ function Agents() {
           </>
         }
         actions={
-          <>
-            <Button asChild className={HEADER_PRIMARY}>
-              <Link href="/agents/new">
-                <Plus /> New agent
-              </Link>
-            </Button>
-            <ImportMenu />
-          </>
+          canWrite.allowed ? (
+            <>
+              <Button asChild className={HEADER_PRIMARY}>
+                <Link href="/agents/new">
+                  <Plus /> New agent
+                </Link>
+              </Button>
+              <ImportMenu />
+            </>
+          ) : undefined
         }
       />
 
@@ -337,23 +345,34 @@ function Agents() {
           <ListCard
             columns={["Agent", "Status", "Last run", "Updated"]}
             accessColumn="Team & access"
-            selectAll={{
-              label: "Select all shown agents",
-              checked: allShownSelected,
-              indeterminate: selectedIds.length > 0 && !allShownSelected,
-              onChange: toggleAllShown,
-            }}
+            selectable={canSelect}
+            selectAll={
+              canSelect
+                ? {
+                    label: "Select all shown agents",
+                    checked: allShownSelected,
+                    indeterminate: selectedIds.length > 0 && !allShownSelected,
+                    onChange: toggleAllShown,
+                  }
+                : undefined
+            }
           >
             {visible.map((agent) => (
               <AgentRow
                 key={agent.id}
                 agent={agent}
                 selected={selected.has(agent.id)}
-                onSelect={(checked) => setSelected((current) => toggleId(current, agent.id, checked))}
-                onRestore={(target) => restore.mutate(target.id)}
-                onDelete={async (target) => {
-                  if (await confirmAgentDelete(target)) hardDelete.mutate(target.id);
-                }}
+                onSelect={
+                  canSelect ? (checked) => setSelected((current) => toggleId(current, agent.id, checked)) : undefined
+                }
+                onRestore={canWrite.allowed ? (target) => restore.mutate(target.id) : undefined}
+                onDelete={
+                  canWrite.allowed
+                    ? async (target) => {
+                        if (await confirmAgentDelete(target)) hardDelete.mutate(target.id);
+                      }
+                    : undefined
+                }
               />
             ))}
           </ListCard>
@@ -366,7 +385,7 @@ function Agents() {
             note={visible.length < total ? `Only the first ${visible.length} are loaded; narrow the filters to see the rest.` : undefined}
           />
           {/* At the end of the list, so it never pushes rows down; it stays in view while you scroll. */}
-          {selectedIds.length ? (
+          {selectedIds.length && canSelect ? (
             <div className="sticky bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-20 lg:bottom-6">
               <BulkActionsBar
                 className="shadow-overlay"
@@ -395,14 +414,18 @@ function Agents() {
           title="No agents yet"
           description="An agent needs instructions and a model to start. It is saved as a draft, so you can test it before activating it."
           action={
-            <div className="flex flex-wrap justify-center gap-2">
-              <Button asChild>
-                <Link href="/agents/new">
-                  <Plus /> New agent
-                </Link>
-              </Button>
-              <ImportMenu />
-            </div>
+            canWrite.allowed ? (
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button asChild>
+                  <Link href="/agents/new">
+                    <Plus /> New agent
+                  </Link>
+                </Button>
+                <ImportMenu />
+              </div>
+            ) : canWrite.loading ? undefined : (
+              <p className="text-[13px] text-muted-foreground">{canWrite.reason("create agents")}</p>
+            )
           }
         />
       ) : (

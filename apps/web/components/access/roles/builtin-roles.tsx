@@ -1,4 +1,3 @@
-import { DocLink } from "@/components/access/policy/doc-link";
 import { Card } from "@/components/ui/card";
 import { Section } from "@/components/ui/section";
 import {
@@ -9,16 +8,6 @@ import {
   orgRoleLabel,
   permissionLabel,
 } from "@/lib/access";
-
-/**
- * `ORG_ROLE_HINTS.operator` says operators decide approvals, which the API does not allow
- * (`approvals:decide` is Admin and Owner only). Next to a permission list that would
- * contradict itself, so this page states the operator role from its permissions.
- */
-const HINTS: Record<string, string> = {
-  ...ORG_ROLE_HINTS,
-  operator: "Builds and runs agents and manages connections and triggers; no approvals or installation settings.",
-};
 
 /** The shorter honest description of a permission set: everything, everything but, or only. */
 function grantSummary(granted: readonly string[]): { lead: string; items: string[] } {
@@ -34,13 +23,8 @@ function grantSummary(granted: readonly string[]): { lead: string; items: string
 export function BuiltinRoles() {
   return (
     <Section
-      title="Built-in roles"
-      description={
-        <>
-          Every person has one organization role. It decides what they may do; their access teams decide
-          which resources they see. <DocLink doc="guide/rbac" />
-        </>
-      }
+      title="Permissions of each built-in role"
+      description="The same four roles, as the permissions a custom role is built from."
     >
       <Card className="overflow-hidden">
         <ul>
@@ -59,7 +43,7 @@ export function BuiltinRoles() {
                   </p>
                 </div>
                 <div className="min-w-0 space-y-1">
-                  <p className="text-sm">{HINTS[role]}</p>
+                  <p className="text-sm">{ORG_ROLE_HINTS[role]}</p>
                   <p className="text-[13px] text-muted-foreground">
                     <span className="font-medium text-foreground/80">{summary.lead}</span>
                     {summary.items.length ? `: ${summary.items.join(", ")}.` : "."}

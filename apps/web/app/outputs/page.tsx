@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Megaphone, Plus } from "lucide-react";
 
+import { useCan } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { LoadError } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -66,6 +67,8 @@ function lastDeliveryText(output: OutputView): string {
 }
 
 export default function OutputsPage() {
+  // Notifications are created by roles that can change settings.
+  const canManage = useCan("settings:write");
   const outputs = useOutputs();
   // Start work links here with returnTo=work after saving its draft: keep the way back.
   // Read after mount, as the agent create page does, so no Suspense boundary is needed.
@@ -133,11 +136,13 @@ export default function OutputsPage() {
         title="Notifications"
         description="Send results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when a run finishes, so people hear about them without watching ORBIT."
         actions={
-          <Button asChild>
-            <Link href={newHref}>
-              <Plus /> New notification
-            </Link>
-          </Button>
+          canManage.allowed ? (
+            <Button asChild>
+              <Link href={newHref}>
+                <Plus /> New notification
+              </Link>
+            </Button>
+          ) : undefined
         }
       />
 
@@ -236,7 +241,9 @@ export default function OutputsPage() {
             search
               ? "Try a shorter term, or clear the filter to see every notification."
               : all.length === 0
-                ? "Add a notification to send results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when an agent or team run succeeds, fails or is cancelled."
+                ? canManage.allowed || canManage.loading
+                  ? "Add a notification to send results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when an agent or team run succeeds, fails or is cancelled."
+                  : "A notification sends results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when an agent or team run succeeds, fails or is cancelled."
                 : "Notifications with another status are one tap away in the filter."
           }
           action={
@@ -245,11 +252,15 @@ export default function OutputsPage() {
                 Clear filter
               </Button>
             ) : all.length === 0 ? (
-              <Button asChild variant="outline">
-                <Link href={newHref}>
-                  <Plus /> New notification
-                </Link>
-              </Button>
+              canManage.allowed ? (
+                <Button asChild variant="outline">
+                  <Link href={newHref}>
+                    <Plus /> New notification
+                  </Link>
+                </Button>
+              ) : canManage.loading ? undefined : (
+                <p className="text-[13px] text-muted-foreground">{canManage.reason("create notifications")}</p>
+              )
             ) : (
               <Button variant="outline" onClick={() => setFilter("all")}>
                 Show all notifications

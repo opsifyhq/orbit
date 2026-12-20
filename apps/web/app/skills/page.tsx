@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Plus, RotateCcw, SlidersHorizontal , Sparkles} from "lucide-react";
 
+import { useCan } from "@/components/role-gate";
 import { BulkActionsBar } from "@/components/bulk-actions-bar";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
@@ -80,6 +81,11 @@ function Skills() {
   const searchParams = useSearchParams();
   const params = useMemo(() => readParams(searchParams), [searchParams]);
   const queryClient = useQueryClient();
+  // Skills are created, imported and deleted by roles that can change agents. Changing
+  // access in bulk is for roles that can change settings.
+  const canWrite = useCan("agents:write");
+  const canShare = useCan("settings:write");
+  const canSelect = canWrite.allowed || canShare.allowed;
 
   const skills = useSkills();
   const usage = useSkillUsage();
@@ -152,19 +158,21 @@ function Skills() {
           </>
         }
         actions={
-          <div className="flex flex-wrap gap-2">
-            <Button asChild variant="outline">
-              <Link href="/composer?resource=skill">
-                <Sparkles /> Guided setup
-              </Link>
-            </Button>
-            <Button asChild className={HEADER_PRIMARY}>
-              <Link href="/skills/new">
-                <Plus /> New skill
-              </Link>
-            </Button>
-            <ImportPortableButton />
-          </div>
+          canWrite.allowed ? (
+            <div className="flex flex-wrap gap-2">
+              <Button asChild variant="outline">
+                <Link href="/composer?resource=skill">
+                  <Sparkles /> Guided setup
+                </Link>
+              </Button>
+              <Button asChild className={HEADER_PRIMARY}>
+                <Link href="/skills/new">
+                  <Plus /> New skill
+                </Link>
+              </Button>
+              <ImportPortableButton />
+            </div>
+          ) : undefined
         }
       />
 
@@ -270,7 +278,7 @@ function Skills() {
         </Callout>
       ) : null}
 
-      {selectedIds.length ? (
+      {selectedIds.length && canSelect ? (
         <BulkActionsBar
           resource="skills"
           selectedIds={selectedIds}
@@ -322,7 +330,7 @@ function Skills() {
         </Callout>
       ) : usageFilterPending ? null : visible.length ? (
         <>
-          <ListCard columns={["Skill", "Status", "Used by", "Updated"]} accessColumn="Team & access">
+          <ListCard columns={["Skill", "Status", "Used by", "Updated"]} accessColumn="Team & access" selectable={canSelect}>
             {visible.map((skill) => {
               const users = usersOf(skill.slug);
               const description = cleanDescription(skill.description);
@@ -332,12 +340,14 @@ function Skills() {
                 <ListRow
                   key={skill.id}
                   checkbox={
-                    <Checkbox
-                      data-target="lg"
-                      aria-label={`Select ${skill.name}`}
-                      checked={selected.has(skill.id)}
-                      onChange={(event) => setSelected((current) => toggleId(current, skill.id, event.target.checked))}
-                    />
+                    canSelect ? (
+                      <Checkbox
+                        data-target="lg"
+                        aria-label={`Select ${skill.name}`}
+                        checked={selected.has(skill.id)}
+                        onChange={(event) => setSelected((current) => toggleId(current, skill.id, event.target.checked))}
+                      />
+                    ) : undefined
                   }
                   name={
                     <>
@@ -391,8 +401,17 @@ function Skills() {
         <EmptyState
           icon={<BookOpen />}
           title="No skills yet"
-          description="Write a SKILL.md or import one, then attach it to agents or teams. ORBIT copies attached skills into each harness's skills folder: .pi/skills for Pi, .opencode/skills for OpenCode."
+          description={
+            canWrite.allowed || canWrite.loading
+              ? "Write a SKILL.md or import one, then attach it to agents or teams. ORBIT copies attached skills into each harness's skills folder: .pi/skills for Pi, .opencode/skills for OpenCode."
+              : "A skill is a SKILL.md attached to agents or teams. ORBIT copies attached skills into each harness's skills folder."
+          }
           action={
+            !canWrite.allowed ? (
+              canWrite.loading ? undefined : (
+                <p className="text-[13px] text-muted-foreground">{canWrite.reason("create skills")}</p>
+              )
+            ) : (
             <div className="flex flex-wrap justify-center gap-2">
               <ImportPortableButton label="Import SKILL.md" />
               <Button asChild variant="outline">
@@ -401,6 +420,7 @@ function Skills() {
                 </Link>
               </Button>
             </div>
+            )
           }
         />
       ) : (

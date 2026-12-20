@@ -23,6 +23,7 @@ import { HEADER_PRIMARY } from "@/components/ui/page-header";
 import { ListCount, ListSkeleton, ListToolbar, SearchField } from "@/components/ui/resource-list";
 import { Segmented } from "@/components/ui/segmented";
 import { useLicense } from "@/lib/queries";
+import { whoCan } from "@/lib/role-can";
 import { cn } from "@/lib/utils";
 
 type StatusFilter = "active" | "deactivated" | "all";
@@ -110,8 +111,8 @@ export default function PeoplePage() {
   if (!permissions.loading && !canView) {
     return (
       <Callout tone="neutral" title="You cannot see people">
-        Seeing who is in this organization needs the View people and access teams permission. Ask
-        an owner or admin.
+        Your role cannot see who is in this organization. Ask {whoCan("members:write")} for a role
+        that can.
       </Callout>
     );
   }
@@ -123,8 +124,7 @@ export default function PeoplePage() {
           <SeatUsage />
           {!canManage && !permissions.loading ? (
             <p className="text-[13px] text-muted-foreground">
-              You can see who is here. Adding people or changing roles needs the &ldquo;Add,
-              deactivate and change people&rdquo; permission, which Owners and Admins have.
+              You can see who is here. To add people or change roles, ask {whoCan("members:write")}.
             </p>
           ) : null}
         </div>

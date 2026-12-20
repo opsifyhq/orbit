@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Download, Ellipsis, Pencil, PlugZap, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { exportResource } from "@/components/export-resource-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -47,6 +48,8 @@ export default function ConnectionPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  // Test, edit and remove are for roles that manage connections.
+  const canWrite = useCan("connections:write");
   const connection = useConnection(connectionId);
   const connectors = useConnectors();
   useResourceTitle(connection.data?.name, "Connections");
@@ -133,14 +136,18 @@ export default function ConnectionPage() {
         }
         actions={
           <>
-            <Button variant="outline" onClick={() => test.mutate()} loading={test.isPending}>
-              <PlugZap /> Test
-            </Button>
-            <Button asChild variant="outline">
-              <Link href={`/connections/${data.id}/edit`}>
-                <Pencil /> Edit
-              </Link>
-            </Button>
+            {canWrite.allowed ? (
+              <>
+                <Button variant="outline" onClick={() => test.mutate()} loading={test.isPending}>
+                  <PlugZap /> Test
+                </Button>
+                <Button asChild variant="outline">
+                  <Link href={`/connections/${data.id}/edit`}>
+                    <Pencil /> Edit
+                  </Link>
+                </Button>
+              </>
+            ) : null}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="icon" aria-label="More actions">
@@ -151,10 +158,14 @@ export default function ConnectionPage() {
                 <DropdownMenuItem onSelect={() => void exportResource("connections", data.id, data.name)}>
                   <Download /> Export as YAML
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem destructive onSelect={() => void confirmRemove()}>
-                  <Trash2 /> Remove connection
-                </DropdownMenuItem>
+                {canWrite.allowed ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem destructive onSelect={() => void confirmRemove()}>
+                      <Trash2 /> Remove connection
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
           </>
@@ -166,9 +177,11 @@ export default function ConnectionPage() {
           tone="danger"
           title={data.status === "revoked" ? "The credential was revoked" : "The credential expired"}
           action={
-            <Button asChild size="sm" variant="outline">
-              <Link href={`/connections/${data.id}/edit#account`}>Replace credential</Link>
-            </Button>
+            canWrite.allowed ? (
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/connections/${data.id}/edit#account`}>Replace credential</Link>
+              </Button>
+            ) : undefined
           }
         >
           Agents cannot use this connection until its credential is replaced.
@@ -180,8 +193,13 @@ export default function ConnectionPage() {
             <span className="mb-1 block font-mono text-xs text-foreground">{data.lastCheckMessage}</span>
           ) : null}
           Agents can still use this connection: the check runs from the ORBIT API, which may not
-          reach what your workers reach. If the URL or credential is wrong, fix it in Edit and run{" "}
-          <span className="font-medium">Test</span> again.
+          reach what your workers reach.
+          {canWrite.allowed ? (
+            <>
+              {" "}
+              If the URL or credential is wrong, fix it in Edit and run <span className="font-medium">Test</span> again.
+            </>
+          ) : null}
         </Callout>
       ) : null}
       {!data.hasCredential ? (
@@ -189,9 +207,11 @@ export default function ConnectionPage() {
           tone="warning"
           title="No credential stored"
           action={
-            <Button asChild size="sm" variant="outline">
-              <Link href={`/connections/${data.id}/edit#account`}>Add one</Link>
-            </Button>
+            canWrite.allowed ? (
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/connections/${data.id}/edit#account`}>Add one</Link>
+              </Button>
+            ) : undefined
           }
         >
           Most services refuse requests without one.
@@ -242,11 +262,16 @@ export default function ConnectionPage() {
               })
             ) : (
               <p className="text-[13px] text-muted-foreground">
-                Nothing allowed yet, so agents cannot use this connection.{" "}
-                <Link href={`/connections/${data.id}/edit#capabilities`} className="font-medium text-primary underline-offset-4 hover:underline">
-                  Choose capabilities
-                </Link>
-                .
+                Nothing allowed yet, so agents cannot use this connection.
+                {canWrite.allowed ? (
+                  <>
+                    {" "}
+                    <Link href={`/connections/${data.id}/edit#capabilities`} className="font-medium text-primary underline-offset-4 hover:underline">
+                      Choose capabilities
+                    </Link>
+                    .
+                  </>
+                ) : null}
               </p>
             )}
             {capabilities.length ? (

@@ -16,6 +16,7 @@ import type { ProviderDraft } from "@/lib/provider-meta";
 import { updateProvider, useProvider } from "@/lib/providers";
 import { queryKeys } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 export default function EditProviderPage() {
   const params = useParams<{ id: string }>();
@@ -88,14 +89,16 @@ function EditProviderEditor({ providerId }: { providerId: string }) {
         title={`Edit ${data.name}`}
         description="Changes apply to every agent and worker setup that uses this provider from their next run."
       />
-      <ProviderForm
-        provider={data}
-        submitLabel="Save changes"
-        submitting={submitting}
-        onSubmit={handleSubmit}
-        cancelHref={`/models/${providerId}`}
-        serverIssues={serverIssues}
-      />
+      <RoleGate permission="providers:write" action="edit model providers">
+        <ProviderForm
+          provider={data}
+          submitLabel="Save changes"
+          submitting={submitting}
+          onSubmit={handleSubmit}
+          cancelHref={`/models/${providerId}`}
+          serverIssues={serverIssues}
+        />
+      </RoleGate>
     </div>
   );
 }

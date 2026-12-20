@@ -6,6 +6,7 @@ import Link from "next/link";
 import { Check, Maximize2, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Disclosure } from "@/components/ui/disclosure";
 import {
@@ -1782,6 +1783,8 @@ export function AgentForm({
  */
 function ScheduleHarnessNote({ legacyHarness }: { legacyHarness: string | null }) {
   const { defaultHarness, known } = useDefaultHarness();
+  // Only a role that can change settings can set the default: others read who to ask.
+  const canChangeSettings = useCan("settings:write");
   if (!known) return null;
   const harness = legacyHarness ?? defaultHarness;
   if (harness)
@@ -1794,7 +1797,8 @@ function ScheduleHarnessNote({ legacyHarness }: { legacyHarness: string | null }
     );
   return (
     <Callout tone="warning" title="These schedules will not run yet">
-      No installation default harness is set, so a schedule saved here has no harness to run on. Set one in Settings,
+      No installation default harness is set, so a schedule saved here has no harness to run on.{" "}
+      {canChangeSettings.allowed || canChangeSettings.loading ? "Set one in Settings," : "Ask an Owner to set one in Settings,"}{" "}
       or add the schedule from Start work, where you choose its harness.
     </Callout>
   );

@@ -2,6 +2,7 @@
 
 export const dynamic = "force-dynamic";
 
+import { useCan } from "@/components/role-gate";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -76,6 +77,10 @@ export default function AgentDetailPage() {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   const confirmAgentDelete = useConfirmAgentDelete();
+  // What this role may do to the agent. Buttons for the rest are not shown (#950 U7).
+  const canWrite = useCan("agents:write");
+  const canRun = useCan("executions:create");
+  const canCancel = useCan("executions:cancel");
   const agent = useAgent(agentId);
   const skillList = useSkills();
   const outputs = useOutputs();
@@ -213,6 +218,8 @@ export default function AgentDetailPage() {
   }
 
   const data = agent.data;
+  // Restarting stops the runtime and starts it again, so it needs both.
+  const canRestart = canRun.allowed && canCancel.allowed;
   const parsedSpec = agentSpecSchema.safeParse(data.spec);
   if (!parsedSpec.success) {
     return (
@@ -224,9 +231,11 @@ export default function AgentDetailPage() {
             .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
             .join("; ")}
           action={
-            <Button asChild>
-              <Link href={`/agents/${data.id}/edit`}>Open in Agent Studio</Link>
-            </Button>
+            canWrite.allowed ? (
+              <Button asChild>
+                <Link href={`/agents/${data.id}/edit`}>Open in Agent Studio</Link>
+              </Button>
+            ) : undefined
           }
         />
       </div>
@@ -283,7 +292,7 @@ export default function AgentDetailPage() {
         }
         actions={
           <>
-            {!archived && !blocked ? (
+            {!archived && !blocked && canRun.allowed ? (
               <RunAgentDialog
                 agentId={data.id}
                 agentName={data.name}
@@ -291,19 +300,19 @@ export default function AgentDetailPage() {
                 agentHarness={spec.harness?.type}
               />
             ) : null}
-            {data.status === "active" && !runtime.isError && runtime.data ? (
+            {data.status === "active" && !runtime.isError && runtime.data && canCancel.allowed ? (
               <Button variant="outline" loading={stopRuntime.isPending} onClick={() => stopRuntime.mutate()}>
                 Stop 24/7
               </Button>
             ) : null}
-            {!archived ? (
+            {!archived && canWrite.allowed ? (
               <Button asChild variant="outline">
                 <Link href={`/agents/${data.id}/edit`}>
                   <Pencil /> Edit
                 </Link>
               </Button>
             ) : null}
-            {data.status === "active" ? (
+            {!canWrite.allowed ? null : data.status === "active" ? (
               <Button variant="outline" onClick={() => lifecycle.mutate("pause")} loading={lifecycle.isPending}>
                 <Pause /> Pause
               </Button>
@@ -323,7 +332,7 @@ export default function AgentDetailPage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {data.status === "active" && !runtime.isError && !runtime.data ? (
+                {data.status === "active" && !runtime.isError && !runtime.data && canRun.allowed ? (
                   <DropdownMenuItem disabled={blocked || startRuntime.isPending} onSelect={() => void keepRunning()}>
                     <InfinityIcon /> Keep running (24/7)
                   </DropdownMenuItem>
@@ -331,8 +340,8 @@ export default function AgentDetailPage() {
                 <DropdownMenuItem onSelect={() => void exportResource("agents", data.id, data.name)}>
                   <Download /> Export as YAML
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                {archived ? (
+                {canWrite.allowed ? <DropdownMenuSeparator /> : null}
+                {!canWrite.allowed ? null : archived ? (
                   <DropdownMenuItem destructive onSelect={() => void deleteAgent()}>
                     <Trash2 /> Delete permanently
                   </DropdownMenuItem>
@@ -365,18 +374,20 @@ export default function AgentDetailPage() {
           tone="info"
           title="This agent is a draft"
           action={
-            <Button size="sm" onClick={() => lifecycle.mutate("activate")} loading={lifecycle.isPending}>
-              <Zap /> Activate
-            </Button>
+            canWrite.allowed ? (
+              <Button size="sm" onClick={() => lifecycle.mutate("activate")} loading={lifecycle.isPending}>
+                <Zap /> Activate
+              </Button>
+            ) : undefined
           }
         >
-          You can run it by hand to test it. Its triggers only fire once it is active.
+          {canRun.allowed ? "You can run it by hand to test it. " : ""}Its triggers only fire once it is active.
         </Callout>
       ) : null}
 
       {archived ? (
         <Callout tone="neutral" title="This agent is archived">
-          It cannot run or be edited until you restore it. Its execution history is still available, and its
+          It cannot run or be edited until {canWrite.allowed || canWrite.loading ? "you restore it" : "it is restored"}. Its execution history is still available, and its
           definition can be exported and used to create a new agent.
         </Callout>
       ) : null}
@@ -391,14 +402,14 @@ export default function AgentDetailPage() {
           tone={runtimeTone(runtimePhase(runtime.data))}
           title={`24/7 runtime · ${titleCase(runtimePhase(runtime.data))}`}
           action={
-            runtime.data.lastExecutionId || canRestartRuntime(runtime.data) ? (
+            runtime.data.lastExecutionId || (canRestart && canRestartRuntime(runtime.data)) ? (
               <>
                 {runtime.data.lastExecutionId ? (
                   <Button asChild size="sm" variant="outline">
                     <Link href={`/executions/${runtime.data.lastExecutionId}`}>Open last run</Link>
                   </Button>
                 ) : null}
-                {canRestartRuntime(runtime.data) ? (
+                {canRestart && canRestartRuntime(runtime.data) ? (
                   <Button
                     size="sm"
                     variant="outline"
@@ -481,15 +492,21 @@ export default function AgentDetailPage() {
                 <CardContent>
                   {data.triggers.length === 0 ? (
                     <p className="text-sm text-muted-foreground">
-                      This agent only runs when someone starts it. Add a schedule in{" "}
-                      {archived ? (
-                        "Agent Studio"
-                      ) : (
-                        <Link href={`/agents/${data.id}/edit`} className="font-medium text-primary underline-offset-4 hover:underline">
-                          Agent Studio
-                        </Link>
-                      )}
-                      .
+                      This agent only runs when someone starts it.
+                      {canWrite.allowed ? (
+                        <>
+                          {" "}
+                          Add a schedule in{" "}
+                          {archived ? (
+                            "Agent Studio"
+                          ) : (
+                            <Link href={`/agents/${data.id}/edit`} className="font-medium text-primary underline-offset-4 hover:underline">
+                              Agent Studio
+                            </Link>
+                          )}
+                          .
+                        </>
+                      ) : null}
                     </p>
                   ) : (
                     <ul className="divide-y">
@@ -660,9 +677,15 @@ export default function AgentDetailPage() {
             <EmptyState
               icon={<Play />}
               title="This agent has not run yet"
-              description="Run it with a task to see the timeline, output and usage here."
+              description={
+                canRun.allowed || canRun.loading
+                  ? "Run it with a task to see the timeline, output and usage here."
+                  : "Its timeline, output and usage appear here after a run."
+              }
               action={
-                archived ? undefined : (
+                archived || canRun.loading ? undefined : !canRun.allowed ? (
+                  <p className="text-[13px] text-muted-foreground">{canRun.reason("run agents")}</p>
+                ) : (
                   <RunAgentDialog
                 agentId={data.id}
                 agentName={data.name}
@@ -682,7 +705,7 @@ export default function AgentDetailPage() {
             currentVersion={data.currentVersion}
             versions={versions.data ?? []}
             loading={versions.isLoading}
-            canRestore={!archived}
+            canRestore={!archived && canWrite.allowed}
           />
         </TabsContent>
 

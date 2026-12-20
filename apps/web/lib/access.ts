@@ -46,8 +46,8 @@ export function orgRoleLabel(role: string): string {
 
 export const ORG_ROLE_HINTS: Record<string, string> = {
   owner: "Everything, including people, roles and installation-wide settings.",
-  admin: "Sees and manages every resource and access team; adds and deactivates people; cannot change installation settings or make Owners.",
-  operator: "Builds and runs agents and manages connections and triggers; cannot decide approvals or change settings.",
+  admin: "Manages agents, connections, model providers and people and decides approvals; cannot manage workers, notifications, agent teams or settings, or make Owners.",
+  operator: "Builds and runs agents and manages connections and triggers; cannot decide approvals or manage workers, notifications, agent teams or settings.",
   viewer: "Sees agents, runs and results; changes nothing.",
 };
 
@@ -102,7 +102,7 @@ export const PERMISSION_LABELS: Record<string, string> = {
   "settings:write": "Change installation settings",
   "members:read": "View people and access teams",
   "members:write": "Add, deactivate and change people",
-  "audit:read": "View audit log",
+  "audit:read": "View the audit log",
 };
 
 export function permissionLabel(permission: string): string {
@@ -218,4 +218,41 @@ export function hasPermission(held: readonly string[] | undefined, permission: s
  */
 export function hasFullAuthority(held: readonly string[] | undefined): boolean {
   return ALL_PERMISSIONS.every((permission) => hasPermission(held, permission));
+}
+
+/**
+ * "Can this role…?" in plain words: an everyday action and the permission the API checks
+ * for it. The Roles tab and `docs/guide/rbac.md` show this table; the answers come from
+ * `BUILTIN_ROLE_PERMISSIONS`, so they cannot drift from the roles.
+ */
+export const ROLE_ABILITIES = [
+  { action: "Create and edit agents", permission: "agents:write" },
+  { action: "Run agents", permission: "executions:create" },
+  { action: "Approve actions", permission: "approvals:decide" },
+  { action: "Add people", permission: "members:write" },
+  { action: "Add connections", permission: "connections:write" },
+  { action: "Add model providers", permission: "providers:write" },
+  { action: "Build agent teams", permission: "settings:write" },
+  { action: "Manage workers", permission: "settings:write" },
+  { action: "Set up notifications", permission: "settings:write" },
+  { action: "Change settings", permission: "settings:write" },
+  { action: "Read the audit log", permission: "audit:read" },
+] as const;
+
+export type BuiltinOrgRole = (typeof BUILTIN_ORG_ROLES)[number];
+
+/** Whether a built-in role holds `permission`. */
+export function builtinRoleCan(role: BuiltinOrgRole, permission: string): boolean {
+  return hasPermission(BUILTIN_ROLE_PERMISSIONS[role], permission);
+}
+
+/** `ROLE_ABILITIES` with a yes or no per built-in role, in `BUILTIN_ORG_ROLES` order. */
+export function roleAbilityTable(): { action: string; permission: string; can: Record<BuiltinOrgRole, boolean> }[] {
+  return ROLE_ABILITIES.map(({ action, permission }) => ({
+    action,
+    permission,
+    can: Object.fromEntries(
+      BUILTIN_ORG_ROLES.map((role) => [role, builtinRoleCan(role, permission)]),
+    ) as Record<BuiltinOrgRole, boolean>,
+  }));
 }

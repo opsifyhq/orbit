@@ -7,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Ellipsis, ListTodo, Play, Plus } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { DeliveryBadge } from "@/components/teams/delivery-result";
 import { QueueRecovery } from "@/components/teams/queue-recovery";
 import { Badge } from "@/components/ui/badge";
@@ -61,6 +62,10 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
   const router = useRouter();
   const queryClient = useQueryClient();
   const queue = useTeamQueue(team.id);
+  // Everyone who can see the team reads its queue. Adding, running, retrying and
+  // cancelling items need a role that can start executions.
+  const canRun = useCan("executions:create");
+  const canCancel = useCan("executions:cancel").allowed;
   const [text, setText] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -149,9 +154,11 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
           <CardTitle as="h2">
             In the queue <span className="tabular ml-1 text-sm font-normal text-muted-foreground">{items.length}</span>
           </CardTitle>
-          <Button size="sm" onClick={() => void runPending()} loading={busy === "pending"} disabled={!pending.length || Boolean(busy)}>
-            <Play /> Run {pending.length} pending
-          </Button>
+          {canRun.allowed ? (
+            <Button size="sm" onClick={() => void runPending()} loading={busy === "pending"} disabled={!pending.length || Boolean(busy)}>
+              <Play /> Run {pending.length} pending
+            </Button>
+          ) : null}
         </CardHeader>
         {queue.isLoading ? (
           <CardContent>
@@ -230,12 +237,12 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       <Link href={`/agent-teams/runs/${item.teamRunId}`}>Open run</Link>
                     </Button>
                   ) : null}
-                  {needsDecision(item) ? (
+                  {needsDecision(item) && canRun.allowed ? (
                     <Button size="sm" variant="outline" onClick={() => setRecovering(item)}>
                       {holdButton(item)}
                     </Button>
                   ) : null}
-                  {item.status === "pending" && !claimUnconfirmed(item) && !needsDecision(item) ? (
+                  {canRun.allowed && item.status === "pending" && !claimUnconfirmed(item) && !needsDecision(item) ? (
                     <Button
                       size="sm"
                       variant="outline"
@@ -246,7 +253,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       <Play /> Run
                     </Button>
                   ) : null}
-                  {!needsDecision(item) && (item.status === "failed" || item.status === "cancelled" || item.status === "running" || claimUnconfirmed(item)) ? (
+                  {canRun.allowed && !needsDecision(item) && (item.status === "failed" || item.status === "cancelled" || item.status === "running" || claimUnconfirmed(item)) ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button size="icon-sm" variant="ghost" aria-label={`More actions for ${item.externalKey}`}>
@@ -289,7 +296,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                             </DropdownMenuItem>
                           </>
                         ) : null}
-                        {item.status === "running" || claimUnconfirmed(item) ? (
+                        {canCancel && (item.status === "running" || claimUnconfirmed(item)) ? (
                           <DropdownMenuItem
                             destructive
                             disabled={Boolean(busy)}
@@ -312,6 +319,13 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
         <CardHeader>
           <CardTitle as="h2">Add work</CardTitle>
         </CardHeader>
+        {!canRun.allowed ? (
+          <CardContent>
+            {canRun.loading ? null : (
+              <p className="text-[13px] text-muted-foreground">{canRun.reason("add work to a team's queue")}</p>
+            )}
+          </CardContent>
+        ) : (
         <CardContent className="space-y-3">
           <Field label="Items" htmlFor="queue-items" hint="One item per line. The key names the work, such as an issue; add | and a repository to run it there. A key already queued is skipped.">
             <Textarea
@@ -334,6 +348,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
             <Plus /> Add to queue
           </Button>
         </CardContent>
+        )}
       </Card>
       <QueueRecovery teamId={team.id} item={recovering} onClose={() => setRecovering(null)} onChanged={() => void refresh()} />
     </div>

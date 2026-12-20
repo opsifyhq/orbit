@@ -24,10 +24,11 @@ import {
 import { DialogOverlay, DialogPortal, useRestoreFocus } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { AgentStatusBadge } from "@/components/ui/status-badge";
-import { NAV_GROUPS } from "@/components/shell/nav";
+import { START_WORK_PERMISSION, navGroupsFor } from "@/components/shell/nav";
+import { hasPermission } from "@/lib/access";
 import { api } from "@/lib/api";
 import { listOutputs } from "@/lib/outputs";
-import { useAllAgents, unwrap } from "@/lib/queries";
+import { useAllAgents, useMe, unwrap } from "@/lib/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { listAgentTeams } from "@/lib/teams";
 import { confirmNavigation } from "@/lib/navigation-guard";
@@ -77,6 +78,8 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
   const listRef = React.useRef<HTMLDivElement>(null);
   const { setMode } = useTheme();
   const focus = useRestoreFocus();
+  // Commands and pages this role can use; the rest are not offered.
+  const permissions = useMe().data?.permissions;
   const agents = useAllAgents({ status: "current", enabled: open });
   // The other things people jump to. Same keys as the list pages, so an open palette reuses
   // their cache; fetched only while the palette is open, and a list the user may not read
@@ -130,10 +133,14 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
       });
     };
     const actions: Command[] = [
-      { id: "act-work", group: "Actions", label: "Start work", keywords: "run execute task new", icon: Play, run: go("/work") },
-      { id: "act-agent", group: "Actions", label: "New agent", keywords: "create add", icon: Plus, run: go("/agents/new") },
+      ...(hasPermission(permissions, START_WORK_PERMISSION)
+        ? [{ id: "act-work", group: "Actions", label: "Start work", keywords: "run execute task new", icon: Play, run: go("/work") }]
+        : []),
+      ...(hasPermission(permissions, "agents:write")
+        ? [{ id: "act-agent", group: "Actions", label: "New agent", keywords: "create add", icon: Plus, run: go("/agents/new") }]
+        : []),
     ];
-    const pages: Command[] = NAV_GROUPS.flatMap((group) =>
+    const pages: Command[] = navGroupsFor(permissions).flatMap((group) =>
       group.items.map((item) => ({
         id: `nav-${item.href}`,
         group: "Go to",
@@ -214,6 +221,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
     connections.data,
     providers.data,
     outputs.data,
+    permissions,
     router,
     setMode,
   ]);

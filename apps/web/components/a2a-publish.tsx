@@ -5,6 +5,7 @@ import { Copy, Network } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -24,6 +25,8 @@ export function A2aPublish({
   enabled: boolean;
 }) {
   const queryClient = useQueryClient();
+  // Publishing an agent changes the agent; publishing a team is an installation setting.
+  const canPublish = useCan(kind === "agent" ? "agents:write" : "settings:write");
   const [enabled, setEnabled] = useState(initialEnabled);
   const [cardUrl, setCardUrl] = useState("");
   useEffect(() => setEnabled(initialEnabled), [initialEnabled]);
@@ -78,15 +81,21 @@ export function A2aPublish({
             )}
           </div>
         ) : null}
-        <Button
-          type="button"
-          size="sm"
-          variant={enabled ? "outline" : "default"}
-          loading={publish.isPending}
-          onClick={() => publish.mutate(!enabled)}
-        >
-          <Network /> {enabled ? "Unpublish A2A" : "Publish as A2A"}
-        </Button>
+        {canPublish.allowed ? (
+          <Button
+            type="button"
+            size="sm"
+            variant={enabled ? "outline" : "default"}
+            loading={publish.isPending}
+            onClick={() => publish.mutate(!enabled)}
+          >
+            <Network /> {enabled ? "Unpublish A2A" : "Publish as A2A"}
+          </Button>
+        ) : canPublish.loading ? null : (
+          <p className="text-[13px] text-muted-foreground">
+            {canPublish.reason(kind === "agent" ? "publish agents over A2A" : "publish agent teams over A2A")}
+          </p>
+        )}
       </CardContent>
     </Card>
   );

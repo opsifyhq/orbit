@@ -16,6 +16,7 @@ import { AgentStatusBadge } from "@/components/ui/status-badge";
 import { StatStrip } from "@/components/dashboard/stat-strip";
 import { UsageChart } from "@/components/dashboard/usage-chart";
 import { ExecutionRow } from "@/components/executions/execution-row";
+import { useCan } from "@/components/role-gate";
 import { useAgents, useDashboard, useDefaultHarness } from "@/lib/queries";
 import { plural, relativeTime } from "@/lib/utils";
 
@@ -24,6 +25,11 @@ export default function OverviewPage() {
   // Archived agents are not "your agents": ask for the current ones, not six of anything.
   const agents = useAgents({ limit: 6, status: "current" });
   const harnessDefault = useDefaultHarness();
+  // What this role can start from here. The rest is not offered (#950 U7).
+  const canCreateAgent = useCan("agents:write");
+  const canStartWork = useCan("executions:create");
+  const canDecide = useCan("approvals:decide");
+  const canChangeSettings = useCan("settings:write");
   const summary = dashboard.data?.summary;
   const usage =
     ((dashboard.data?.usage ?? {}) as { days?: Array<{ day: string; executions: number }> }).days ??
@@ -38,17 +44,21 @@ export default function OverviewPage() {
         description="What your agents are doing, and what needs you."
         actions={
           <>
-            <Button asChild variant="outline">
-              <Link href="/agents/new">
-                <Plus /> New agent
-              </Link>
-            </Button>
+            {canCreateAgent.allowed ? (
+              <Button asChild variant="outline">
+                <Link href="/agents/new">
+                  <Plus /> New agent
+                </Link>
+              </Button>
+            ) : null}
             {/* The sidebar carries Start work on desktop; phones need it here. */}
-            <Button asChild className="lg:hidden">
-              <Link href="/work">
-                <Play /> Start work
-              </Link>
-            </Button>
+            {canStartWork.allowed ? (
+              <Button asChild className="lg:hidden">
+                <Link href="/work">
+                  <Play /> Start work
+                </Link>
+              </Button>
+            ) : null}
           </>
         }
       />
@@ -60,16 +70,23 @@ export default function OverviewPage() {
       {summary && summary.pendingApprovals > 0 ? (
         <Callout
           tone="warning"
-          title={`${plural(summary.pendingApprovals, "action")} waiting for your approval`}
+          title={
+            canDecide.allowed
+              ? `${plural(summary.pendingApprovals, "action")} waiting for your approval`
+              : `${plural(summary.pendingApprovals, "action")} waiting for approval`
+          }
           action={
-            <Button asChild size="sm">
-              <Link href="/approvals">
-                Review <ArrowRight />
-              </Link>
-            </Button>
+            canDecide.allowed ? (
+              <Button asChild size="sm">
+                <Link href="/approvals">
+                  Review <ArrowRight />
+                </Link>
+              </Button>
+            ) : undefined
           }
         >
           The executions that asked are paused until someone decides.
+          {canDecide.allowed || canDecide.loading ? null : ` ${canDecide.reason("decide approvals")}`}
         </Callout>
       ) : null}
 
@@ -144,17 +161,22 @@ export default function OverviewPage() {
           tone="info"
           title="No default harness is set"
           action={
-            <Button asChild size="sm" variant="outline">
-              <Link href="/settings#general">Choose a default</Link>
-            </Button>
+            canChangeSettings.allowed ? (
+              <Button asChild size="sm" variant="outline">
+                <Link href="/settings#general">Choose a default</Link>
+              </Button>
+            ) : undefined
           }
         >
-          Agents do not carry a harness of their own, so every run asks for one. Set an organization
-          default once and runs can start without choosing.
+          {canChangeSettings.allowed || canChangeSettings.loading
+            ? "Agents do not carry a harness of their own, so every run asks for one. Set an organization default once and runs can start without choosing."
+            : "Agents do not carry a harness of their own, so every run asks for one. Ask an Owner to set an organization default in Settings."}
         </Callout>
       ) : null}
 
-      {firstRun ? <GettingStarted /> : null}
+      {firstRun ? (
+        <GettingStarted canCreateAgent={canCreateAgent.allowed} canStartWork={canStartWork.allowed} />
+      ) : null}
 
       <div className="grid gap-7 lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-8">
         <Section
@@ -184,13 +206,21 @@ export default function OverviewPage() {
               <EmptyState
                 icon={<Timer />}
                 title="No executions yet"
-                description="Start work with an agent, or add a schedule trigger, and its executions appear here."
+                description={
+                  canStartWork.allowed || canStartWork.loading
+                    ? "Start work with an agent, or add a schedule trigger, and its executions appear here."
+                    : "Executions appear here when an agent runs."
+                }
                 action={
-                  <Button asChild size="sm">
-                    <Link href="/work">
-                      <Play /> Start work
-                    </Link>
-                  </Button>
+                  canStartWork.allowed ? (
+                    <Button asChild size="sm">
+                      <Link href="/work">
+                        <Play /> Start work
+                      </Link>
+                    </Button>
+                  ) : canStartWork.loading ? undefined : (
+                    <p className="text-[13px] text-muted-foreground">{canStartWork.reason("start work")}</p>
+                  )
                 }
                 className="border-0"
               />
@@ -248,7 +278,8 @@ export default function OverviewPage() {
 }
 
 /** First-run path. Numbered because the order matters: nothing runs without an agent. */
-function GettingStarted() {
+function GettingStarted({ canCreateAgent, canStartWork }: { canCreateAgent: boolean; canStartWork: boolean }) {
+  // A step this role cannot take keeps its explanation and loses its button.
   const steps = [
     {
       icon: Bot,
@@ -256,6 +287,7 @@ function GettingStarted() {
       body: "Give it instructions, a harness and an autonomy level. It starts as a draft you can test.",
       href: "/agents/new",
       cta: "New agent",
+      allowed: canCreateAgent,
     },
     {
       icon: Boxes,
@@ -263,6 +295,7 @@ function GettingStarted() {
       body: "Add a model provider and any connectors. Credentials are encrypted and never shown again.",
       href: "/models",
       cta: "Model providers",
+      allowed: true,
     },
     {
       icon: Play,
@@ -270,6 +303,7 @@ function GettingStarted() {
       body: "Hand the agent a task and watch the execution stream in live.",
       href: "/work",
       cta: "Start work",
+      allowed: canStartWork,
     },
   ];
   return (
@@ -284,11 +318,13 @@ function GettingStarted() {
               </p>
               <p className="text-[13px] text-muted-foreground">{step.body}</p>
             </div>
-            <Button asChild variant="outline" size="sm" className="mt-auto self-start">
-              <Link href={step.href}>
-                {step.cta} <ArrowRight />
-              </Link>
-            </Button>
+            {step.allowed ? (
+              <Button asChild variant="outline" size="sm" className="mt-auto self-start">
+                <Link href={step.href}>
+                  {step.cta} <ArrowRight />
+                </Link>
+              </Button>
+            ) : null}
           </li>
         ))}
       </ol>

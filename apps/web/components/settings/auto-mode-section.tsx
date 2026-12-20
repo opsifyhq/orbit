@@ -306,7 +306,7 @@ function AutoModeEditor({
           </div>
         ) : (
           <p className="text-[13px] text-muted-foreground">
-            Your role can view these settings but not change or test them.
+            Your role can view these settings but not change or test them. Ask an Owner.
           </p>
         )}
       </Card>

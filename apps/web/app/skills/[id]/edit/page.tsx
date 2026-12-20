@@ -18,6 +18,7 @@ import { changeKeys, isReviewRequired, proposeSkillChange, useChangeReview } fro
 import { queryKeys, useSkill } from "@/lib/queries";
 import { updateSkill, validationDetails } from "@/lib/skills";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 export default function EditSkillPage() {
   const params = useParams<{ id: string }>();
@@ -156,15 +157,17 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
           overwritten. Copy anything you want to keep, then reload.
         </Callout>
       ) : null}
-      <SkillForm
-        skill={skill.data}
-        submitLabel={reviewed ? "Submit for review" : "Save changes"}
-        submitting={submitting}
-        onSubmit={handleSubmit}
-        cancelHref={`/skills/${skillId}`}
-        serverIssues={serverIssues}
-        onPropose={!offerProposal ? undefined : async (input, commitAccess) => setProposal({ input, commitAccess })}
-      />
+      <RoleGate permission="agents:write" action="edit skills">
+        <SkillForm
+          skill={skill.data}
+          submitLabel={reviewed ? "Submit for review" : "Save changes"}
+          submitting={submitting}
+          onSubmit={handleSubmit}
+          cancelHref={`/skills/${skillId}`}
+          serverIssues={serverIssues}
+          onPropose={!offerProposal ? undefined : async (input, commitAccess) => setProposal({ input, commitAccess })}
+        />
+      </RoleGate>
       <ProposeDialog
         open={proposal !== null}
         description={

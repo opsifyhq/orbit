@@ -68,7 +68,9 @@ function LaunchRow({
   onDelete: () => void;
 }) {
   const active = isActive(item);
-  const canRestore = Boolean(item.archivedAt) && hasPermission(permissions, "settings:write");
+  // Stop, bootstrap, launch again, archive, restore and delete need settings:write.
+  const canManage = hasPermission(permissions, "settings:write");
+  const canRestore = Boolean(item.archivedAt) && canManage;
   const end = launchEndActions(item, permissions);
   const relaunchRequired = item.relaunchRequired;
   // Launches of one profile share its name; the start time tells them apart.
@@ -103,7 +105,7 @@ function LaunchRow({
           {item.error ? <LaunchError error={item.error} /> : null}
         </div>
         <div className="grid grid-cols-2 gap-2 md:flex md:shrink-0 md:items-center">
-          {active ? (
+          {!canManage ? null : active ? (
             <Button size="sm" variant="outline" loading={stopping} onClick={onStop} aria-label={`Stop ${which}`}>
               <Square /> Stop
             </Button>

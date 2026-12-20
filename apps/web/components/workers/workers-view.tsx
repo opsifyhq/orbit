@@ -1,5 +1,6 @@
 "use client";
 
+import { hasPermission } from "@/lib/access";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { Plus } from "lucide-react";
@@ -32,6 +33,9 @@ export function WorkersView() {
   // Every launch, ended ones included: a failure has to be seen from the Active view too.
   const launches = useWorkerLaunches(true);
   const me = useMe();
+  // Everyone who can see harnesses reads this page. Creating, editing, launching and
+  // stopping need a role that can change settings.
+  const canManage = hasPermission(me.data?.permissions, "settings:write");
   const liveWorkers = useWorkers();
   const meta = useMeta();
   const platformVersion = meta.data?.version;
@@ -119,7 +123,9 @@ export function WorkersView() {
     </>
   );
 
-  if (editor) {
+  // A link that opens the editor (from Start work or Worker variables) does nothing for a
+  // role that cannot save a worker setup.
+  if (editor && canManage) {
     return (
       <>
         <WorkerEditor
@@ -141,12 +147,14 @@ export function WorkersView() {
         description="Workers run agent executions. Each one starts from a setup: launch it here, or bootstrap it yourself with Docker, Compose or Kubernetes."
         meta={summary.length ? summary : undefined}
         actions={
-          <div className="flex flex-wrap gap-2">
-            <ImportPortableButton />
-            <Button onClick={() => openEditor({ profile: null })}>
-              <Plus /> New worker setup
-            </Button>
-          </div>
+          canManage ? (
+            <div className="flex flex-wrap gap-2">
+              <ImportPortableButton />
+              <Button onClick={() => openEditor({ profile: null })}>
+                <Plus /> New worker setup
+              </Button>
+            </div>
+          ) : undefined
         }
       />
 

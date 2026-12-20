@@ -171,6 +171,8 @@ export default function TeamRunPage() {
     if (confirmed) decide.mutate({ stepId });
   }
 
+  // Choosing a step's outcome or running it again starts work, like a new run.
+  const canRun = hasPermission(me.data?.permissions, "executions:create");
   return (
     <div className="space-y-6">
       <PageHeader
@@ -353,7 +355,7 @@ export default function TeamRunPage() {
                       </div>
                       <div className="ml-9 flex flex-wrap items-center gap-2 sm:ml-auto">
                         <ExecutionStatusBadge status={step.status} />
-                        {choices.length ? (
+                        {choices.length && canRun ? (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
                               <Button size="sm" disabled={decide.isPending}>
@@ -372,7 +374,7 @@ export default function TeamRunPage() {
                             </DropdownMenuContent>
                           </DropdownMenu>
                         ) : null}
-                        {waits ? (
+                        {waits && canRun ? (
                           <Button
                             size="sm"
                             variant="outline"

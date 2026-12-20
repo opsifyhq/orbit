@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { GuidedComposer } from "@/components/composer/guided-composer";
+import { RoleGate } from "@/components/role-gate";
 import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 
@@ -20,9 +21,11 @@ export default function ComposerPage() {
         title="Guided setup"
         description="Answer a few plain questions and get a reviewed draft for an Agent, Skill or Agent team. AI is optional; nothing is saved or activated automatically."
       />
-      <Card className="p-3 sm:p-5">
-        <GuidedComposer key={resource} initialResource={resource} />
-      </Card>
+      <RoleGate permission="agents:write" action="use guided setup">
+        <Card className="p-3 sm:p-5">
+          <GuidedComposer key={resource} initialResource={resource} />
+        </Card>
+      </RoleGate>
     </div>
   );
 }

@@ -6,7 +6,50 @@ under **Access**: [People](people.md) assigns a role to each person, and **Roles
 their own team roles (Manager, Contributor, Read-only), described in
 [access teams](access-teams.md#team-roles).
 
+## What each role can do
+
+Every person has one role: Owner, Admin, Operator or Viewer. **Access → Roles** shows this
+same table.
+
+| Can they… | Owner | Admin | Operator | Viewer |
+|---|---|---|---|---|
+| Create and edit agents | Yes | Yes | Yes | No |
+| Run agents | Yes | Yes | Yes | No |
+| Approve actions | Yes | Yes | No | No |
+| Add people | Yes | Yes | No | No |
+| Add connections | Yes | Yes | Yes | No |
+| Add model providers | Yes | Yes | No | No |
+| Build agent teams | Yes | No | No | No |
+| Manage workers | Yes | No | No | No |
+| Set up notifications | Yes | No | No | No |
+| Change settings | Yes | No | No | No |
+| Read the audit log | Yes | Yes | No | No |
+
+Only an Owner can build agent teams, manage workers, set up notifications and change
+settings. An Admin cannot. This is by design. Anyone who can run agents can also run an
+agent team that already exists.
+
+An Admin can add people and change their roles, but only an Owner can make someone an
+Owner.
+
+## Which role should I give?
+
+- **Someone who approves what agents ask to do: Admin.** Operator is not enough: an
+  Operator builds and runs agents but cannot approve their actions. An Admin can also add
+  people, add model providers and read the audit log.
+- **Someone who builds and runs agents: Operator.** They create and edit agents, run them
+  and add connections. They need an Owner to set up a worker for the agents to run on, to
+  set up notifications and to build or change an agent team. They need an Admin or Owner
+  to approve actions and to add a model provider.
+- **Someone who only reads results: Viewer.** They see agents, executions and results and
+  change nothing.
+
+Give Owner to the few people who look after the installation. Only an Owner can manage
+workers, notifications, agent teams and settings.
+
 ## Built-in roles
+
+The same roles as permission codes, for custom roles and the API.
 
 | Role | Permissions |
 |---|---|

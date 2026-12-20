@@ -300,8 +300,8 @@ export function TeamResources({
         </dl>
         <p className="text-[13px] text-muted-foreground">
           Within the owning access team, each member&apos;s team role decides whether they can view,
-          run or manage a resource (see Members). Organization owners and admins can view and manage
-          everything. Strict team isolation, set under{" "}
+          run or manage a resource (see Members). Organization owners and admins see every resource; what
+          they can change follows their organization role. Strict team isolation, set under{" "}
           <Link href={ACCESS_ROUTES.policy} className="font-medium text-foreground underline underline-offset-2">
             Access → Policy
           </Link>

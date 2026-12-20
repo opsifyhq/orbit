@@ -11,6 +11,7 @@ import { Bot, CalendarClock, Play, Plus, Server, Sparkles, Workflow } from "luci
 import { toast } from "sonner";
 import { changeKeys, isReviewRequired, proposeAgentChange } from "@/lib/changes";
 
+import { RoleGate, useCan } from "@/components/role-gate";
 import { ScheduleEditor, type ScheduleValue } from "@/components/schedule-editor";
 import { GuidedComposer } from "@/components/composer/guided-composer";
 import { Badge } from "@/components/ui/badge";
@@ -108,8 +109,29 @@ function FormSection({
  * The section rail doubles as the summary, problems show per section, and the start
  * button stays in view.
  */
+const WORK_DESCRIPTION =
+  "Who does it, what they do, when it starts, where it runs and what happens after. Run it once now, or put it on a schedule.";
+
+/** A role that cannot start an execution reads why, and never fills in the form (#950 U7). */
 export default function WorkPage() {
+  const can = useCan("executions:create");
+  if (can.allowed) return <WorkComposer />;
+  return (
+    <div className="space-y-6">
+      <PageHeader title="Start work" description={WORK_DESCRIPTION} />
+      <RoleGate permission="executions:create" action="start work">
+        {null}
+      </RoleGate>
+    </div>
+  );
+}
+
+function WorkComposer() {
   const router = useRouter();
+  // Start work reaches into agents, schedules and worker setups. Each part shows only
+  // to a role that can use it.
+  const canWriteAgents = useCan("agents:write");
+  const canChangeSettings = useCan("settings:write");
   const [when, setWhen] = useState<When>("manual");
   const [schedule, setSchedule] = useState<ScheduleValue>(() => ({ cron: "0 9 * * 1-5", timezone: undefined }));
   const [where, setWhere] = useState<"auto" | "local" | "docker" | "kubernetes">("auto");
@@ -315,6 +337,15 @@ export default function WorkPage() {
             p.enabled &&
             (p.agentScope !== "selected" || p.agentIds.includes(who)),
         )?.id;
+        // Creating and launching a worker setup is for roles that can change settings.
+        // Anyone else leaves the work queued and reads who can start a worker.
+        if (!canChangeSettings.allowed) {
+          toast.warning(
+            `No ${brandName(effectiveHarness)} worker is online. The work is queued until one connects. Ask an Owner to launch a worker.`,
+          );
+          router.push(`/executions/${result.id}`);
+          return;
+        }
         if (!profileId) {
           try {
             const created = unwrap(
@@ -381,6 +412,7 @@ export default function WorkPage() {
   }
 
   const { defaultHarness, known: defaultHarnessKnown } = useDefaultHarness();
+  const canCreateWho = whoType === "agent" ? canWriteAgents.allowed : canChangeSettings.allowed;
   const selectedAgent = agents.data?.items.find((a) => a.id === who);
   const selectedTeam = teams.data?.find((t) => t.id === who);
   const visibleOutputs = (outputs.data ?? []).filter((output) => {
@@ -425,7 +457,9 @@ export default function WorkPage() {
   if (scheduled && selectedAgent && defaultHarnessKnown && !scheduleHarness)
     issues.push({
       section: "when",
-      message: "Set a default harness in Settings first: a schedule runs on the agent's harness or the default.",
+      message: canChangeSettings.allowed
+        ? "Set a default harness in Settings first: a schedule runs on the agent's harness or the default."
+        : "This agent has no harness and no default is set. A schedule runs on the agent's harness or the default. Ask an Owner to set a default harness in Settings.",
     });
   if (!scheduled && needsHarness)
     issues.push({ section: "where", message: `Choose a harness: ${selectedAgent?.name} has none and no default is set.` });
@@ -518,7 +552,7 @@ export default function WorkPage() {
             <Button asChild variant="outline"><Link href="/work/gitlab">Read a GitLab issue</Link></Button>
           </>
         }
-        description="Who does it, what they do, when it starts, where it runs and what happens after. Run it once now, or put it on a schedule."
+        description={WORK_DESCRIPTION}
       />
 
       {/* Phones and tablets: the sections as a scrollable row of steps. */}
@@ -559,22 +593,32 @@ export default function WorkPage() {
               ]}
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-[13px] text-muted-foreground">
-                {whoType === "agent" ? "Choose an existing agent, or create one here." : "Choose an existing team, or create one here."}
+              <p className="min-w-0 text-[13px] text-muted-foreground">
+                {canCreateWho
+                  ? whoType === "agent"
+                    ? "Choose an existing agent, or create one here."
+                    : "Choose an existing team, or create one here."
+                  : whoType === "agent"
+                    ? `Choose an existing agent. ${canWriteAgents.reason("create agents")}`
+                    : `Choose an existing team. ${canChangeSettings.reason("create agent teams")}`}
               </p>
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" size="sm" variant="outline" onClick={() => setGuidedOpen(true)}>
-                  <Sparkles /> Guided setup
-                </Button>
-                <Button asChild size="sm" variant="outline">
-                  <Link
-                    href={`${whoType === "agent" ? "/agents/new" : "/agent-teams/new"}?returnTo=work`}
-                    onClick={saveWorkDraft}
-                  >
-                    <Plus /> {whoType === "agent" ? "New agent" : "New team"}
-                  </Link>
-                </Button>
-              </div>
+              {canCreateWho ? (
+                <div className="flex flex-wrap gap-2">
+                  {canWriteAgents.allowed ? (
+                    <Button type="button" size="sm" variant="outline" onClick={() => setGuidedOpen(true)}>
+                      <Sparkles /> Guided setup
+                    </Button>
+                  ) : null}
+                  <Button asChild size="sm" variant="outline">
+                    <Link
+                      href={`${whoType === "agent" ? "/agents/new" : "/agent-teams/new"}?returnTo=work`}
+                      onClick={saveWorkDraft}
+                    >
+                      <Plus /> {whoType === "agent" ? "New agent" : "New team"}
+                    </Link>
+                  </Button>
+                </div>
+              ) : null}
             </div>
             {whoType === "agent" ? (
               agents.isLoading ? (
@@ -599,11 +643,16 @@ export default function WorkPage() {
                 </div>
               ) : (
                 <p className="text-sm text-muted-foreground">
-                  There are no agents to run yet.{" "}
-                  <Link href="/agents/new?returnTo=work" onClick={saveWorkDraft} className="font-medium text-primary underline-offset-4 hover:underline">
-                    Create an agent
-                  </Link>
-                  .
+                  There are no agents to run yet.
+                  {canWriteAgents.allowed ? (
+                    <>
+                      {" "}
+                      <Link href="/agents/new?returnTo=work" onClick={saveWorkDraft} className="font-medium text-primary underline-offset-4 hover:underline">
+                        Create an agent
+                      </Link>
+                      .
+                    </>
+                  ) : null}
                 </p>
               )
             ) : teams.isLoading ? (
@@ -627,11 +676,16 @@ export default function WorkPage() {
               </div>
             ) : (
               <p className="text-sm text-muted-foreground">
-                There are no agent teams yet.{" "}
-                <Link href="/agent-teams/new?returnTo=work" onClick={saveWorkDraft} className="font-medium text-primary underline-offset-4 hover:underline">
-                  Create a team
-                </Link>
-                .
+                There are no agent teams yet.
+                {canChangeSettings.allowed ? (
+                  <>
+                    {" "}
+                    <Link href="/agent-teams/new?returnTo=work" onClick={saveWorkDraft} className="font-medium text-primary underline-offset-4 hover:underline">
+                      Create a team
+                    </Link>
+                    .
+                  </>
+                ) : null}
               </p>
             )}
           </FormSection>
@@ -685,16 +739,23 @@ export default function WorkPage() {
                 onSelect={() => setWhen("schedule")}
                 // This step saves a schedule as an agent trigger. A team's schedules are its own
                 // triggers, edited in Team Studio, so the note below links there instead.
-                disabled={whoType === "team"}
+                // A schedule is saved on the agent, so it needs a role that can edit agents.
+                disabled={whoType === "team" || !canWriteAgents.allowed}
                 title="On a schedule"
-                description={whoType === "team" ? "Team schedules are set in Team Studio" : "Repeats, for example every weekday morning"}
+                description={
+                  whoType === "team"
+                    ? "Team schedules are set in Team Studio"
+                    : canWriteAgents.allowed
+                      ? "Repeats, for example every weekday morning"
+                      : canWriteAgents.reason("add a schedule to an agent")
+                }
                 icon={<CalendarClock />}
               />
             </div>
             {whoType === "team" ? (
               <p className="text-[13px] text-muted-foreground">
                 To run a team on a schedule, add one under Triggers in{" "}
-                {who ? (
+                {who && canChangeSettings.allowed ? (
                   <Link href={`/agent-teams/${who}/edit#triggers`} onClick={saveWorkDraft} className="font-medium text-primary underline-offset-4 hover:underline">
                     the team&apos;s Team Studio
                   </Link>
@@ -812,13 +873,16 @@ export default function WorkPage() {
                       tone="warning"
                       title={`No worker setup for ${brandName(harness)}`}
                       action={
-                        <Button asChild size="sm" variant="outline">
-                          <Link href={`/workers?create=1&harness=${harness}&placement=${where}`}>Create setup</Link>
-                        </Button>
+                        canChangeSettings.allowed ? (
+                          <Button asChild size="sm" variant="outline">
+                            <Link href={`/workers?create=1&harness=${harness}&placement=${where}`}>Create setup</Link>
+                          </Button>
+                        ) : undefined
                       }
                     >
-                      A worker setup sets the image, credentials and resources for this harness. One is
-                      created for you when you start the work, or you can set it up yourself first.
+                      {canChangeSettings.allowed
+                        ? "A worker setup sets the image, credentials and resources for this harness. One is created for you when you start the work, or you can set it up yourself first."
+                        : "A worker setup sets the image, credentials and resources for this harness. The work stays queued until a worker connects. Ask an Owner to create a worker setup."}
                     </Callout>
                   )
                 ) : null}
@@ -838,7 +902,7 @@ export default function WorkPage() {
               <div className="flex items-center justify-between gap-2">
                 <p className="text-sm font-medium">Notifications</p>
                 <div className="flex items-center gap-3 text-[13px] font-medium">
-                  {who ? (
+                  {who && canChangeSettings.allowed ? (
                     <Link
                       href={`/outputs/new?${whoType === "agent" ? "agent" : "team"}=${who}`}
                       // Keep the draft: coming back to Start work restores it.
@@ -849,7 +913,7 @@ export default function WorkPage() {
                     </Link>
                   ) : null}
                   <Link href="/outputs" onClick={saveWorkDraft} className="text-muted-foreground underline-offset-4 hover:underline">
-                    Manage
+                    {canChangeSettings.allowed ? "Manage" : "View all"}
                   </Link>
                 </div>
               </div>
@@ -869,7 +933,11 @@ export default function WorkPage() {
               ) : (
                 <p className="mt-1.5 text-[13px] text-muted-foreground">
                   {who
-                    ? `Nothing is notified when this ${whoType === "agent" ? "agent" : "team"} finishes. Add a Slack, Mattermost, Telegram or webhook notification to change that.`
+                    ? `Nothing is notified when this ${whoType === "agent" ? "agent" : "team"} finishes. ${
+                        canChangeSettings.allowed
+                          ? "Add a Slack, Mattermost, Telegram or webhook notification to change that."
+                          : "Ask an Owner to add a notification."
+                      }`
                     : "Choose who does the work to see where results are sent."}
                 </p>
               )}

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { KeyRound, Plus } from "lucide-react";
 
+import { useCan } from "@/components/role-gate";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { Button } from "@/components/ui/button";
 import { LoadError } from "@/components/ui/load-error";
@@ -44,6 +45,8 @@ const FILTER_LABEL: Record<Filter, string> = {
 };
 
 export default function EnvironmentsPage() {
+  // Worker variables are created and shared by roles that can change settings.
+  const canManage = useCan("settings:write");
   const mappings = useEnvMappings();
   const connections = useConnections();
   const usage = useEnvMappingUsage();
@@ -103,11 +106,13 @@ export default function EnvironmentsPage() {
         title="Worker variables"
         description="Sets of environment variables for worker processes. Each value comes from a connection's credential or a stored secret, so nothing is typed in plain text. Build a set once and attach it to any worker setup."
         actions={
-          <Button asChild>
-            <Link href="/environments/new">
-              <Plus /> New variable set
-            </Link>
-          </Button>
+          canManage.allowed ? (
+            <Button asChild>
+              <Link href="/environments/new">
+                <Plus /> New variable set
+              </Link>
+            </Button>
+          ) : undefined
         }
       />
 
@@ -175,7 +180,7 @@ export default function EnvironmentsPage() {
         <LoadError title="Worker variables could not be loaded" query={mappings} />
       ) : visible.length ? (
         <>
-          <ListCard columns={["Variable set", "Status", "Used by", "Updated"]} accessColumn="Team & access">
+          <ListCard columns={["Variable set", "Status", "Used by", "Updated"]} accessColumn="Team & access" selectable={canManage.allowed}>
             {visible.map(({ mapping, users, broken, state }) => {
               const count = mapping.mappings.length;
               const usedByText = !usage.known
@@ -187,11 +192,13 @@ export default function EnvironmentsPage() {
                 <ListRow
                   key={mapping.id}
                   checkbox={
-                    <Checkbox
-                      aria-label={`Select ${mapping.name}`}
-                      checked={selected.has(mapping.id)}
-                      onChange={(event) => setSelected((current) => toggleId(current, mapping.id, event.target.checked))}
-                    />
+                    canManage.allowed ? (
+                      <Checkbox
+                        aria-label={`Select ${mapping.name}`}
+                        checked={selected.has(mapping.id)}
+                        onChange={(event) => setSelected((current) => toggleId(current, mapping.id, event.target.checked))}
+                      />
+                    ) : undefined
                   }
                   name={
                     <>
@@ -250,7 +257,9 @@ export default function EnvironmentsPage() {
             search
               ? "Try a shorter term, or clear the filter to see every variable set."
               : all.length === 0
-                ? "A variable set groups variables under one name, for example GITLAB_TOKEN taken from your GitLab connection. Create one, then attach it to a worker setup."
+                ? canManage.allowed || canManage.loading
+                  ? "A variable set groups variables under one name, for example GITLAB_TOKEN taken from your GitLab connection. Create one, then attach it to a worker setup."
+                  : "A variable set groups variables under one name, for example GITLAB_TOKEN taken from a GitLab connection, for a worker setup to use."
                 : "Variable sets with another status are one tap away in the filter."
           }
           action={
@@ -259,11 +268,15 @@ export default function EnvironmentsPage() {
                 Clear filter
               </Button>
             ) : all.length === 0 ? (
-              <Button asChild variant="outline">
-                <Link href="/environments/new">
-                  <Plus /> New variable set
-                </Link>
-              </Button>
+              canManage.allowed ? (
+                <Button asChild variant="outline">
+                  <Link href="/environments/new">
+                    <Plus /> New variable set
+                  </Link>
+                </Button>
+              ) : canManage.loading ? undefined : (
+                <p className="text-[13px] text-muted-foreground">{canManage.reason("create worker variables")}</p>
+              )
             ) : (
               <Button variant="outline" onClick={() => setFilter("all")}>
                 Show all variable sets

@@ -2,6 +2,7 @@
 
 import { API_BASE_URL, getAccessToken, setAccessToken } from "./api.ts";
 import { ApiError, networkError } from "./api-error.ts";
+import { permissionMessage } from "./permission-message.ts";
 
 export { ApiError };
 import { currentLocationPath, loginPathFor } from "./safe-redirect.ts";
@@ -35,7 +36,8 @@ export function isPermanentClientError(error: unknown): boolean {
 /**
  * Build an `ApiError` for a non-OK response from whatever the body looks like: the ORBIT
  * envelope (`{error:{code,message}}`), a probe result (`{error:"..."}` / `{message}`),
- * plain text, or an HTML page from a proxy in front of the API.
+ * plain text, or an HTML page from a proxy in front of the API. A "missing permission
+ * <code>" refusal becomes a sentence here, the one place every API error passes through.
  */
 export function apiErrorFromBody(status: number, body: unknown, statusText = ""): ApiError {
   const fallback = `HTTP ${status}${statusText ? ` ${statusText}` : ""}`;
@@ -51,7 +53,7 @@ export function apiErrorFromBody(status: number, body: unknown, statusText = "")
       };
       return new ApiError(
         status,
-        typeof envelope.message === "string" && envelope.message ? envelope.message : fallback,
+        typeof envelope.message === "string" && envelope.message ? permissionMessage(envelope.message) : fallback,
         {
           code: typeof envelope.code === "string" ? envelope.code : undefined,
           details: Array.isArray(envelope.details) ? envelope.details : undefined,
@@ -59,15 +61,15 @@ export function apiErrorFromBody(status: number, body: unknown, statusText = "")
         },
       );
     }
-    if (typeof inner === "string" && inner) return new ApiError(status, inner);
+    if (typeof inner === "string" && inner) return new ApiError(status, permissionMessage(inner));
     if (typeof record.message === "string" && record.message) {
-      return new ApiError(status, record.message);
+      return new ApiError(status, permissionMessage(record.message));
     }
   }
   if (typeof body === "string") {
     const text = body.trim();
     // Proxies answer with HTML error pages; that is not something to show a person.
-    if (text && !text.startsWith("<") && text.length <= 300) return new ApiError(status, text);
+    if (text && !text.startsWith("<") && text.length <= 300) return new ApiError(status, permissionMessage(text));
   }
   return new ApiError(status, fallback);
 }

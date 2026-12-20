@@ -16,6 +16,7 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
 import { hasPermission } from "@/lib/access";
+import { cannotSentence, whoCan } from "@/lib/role-can";
 
 /**
  * Read one GitLab issue through a connection, as the GitHub guide does for GitHub:
@@ -83,17 +84,37 @@ export default function GitlabGuide() {
     (!execution.data ||
       ["queued", "dispatched", "running", "awaiting_approval"].includes(execution.data.status)) &&
     !execution.isError;
-  const problem =
+  const mayConnect = hasPermission(me.data?.permissions, "connections:write");
+  const mayManageWorkers = hasPermission(me.data?.permissions, "settings:write");
+  const role = me.data?.user.role;
+  // Each step names who can do it. Someone who can is sent to the page, not to a colleague.
+  const problem: { text: string; link?: { href: string; label: string } } | null =
     connections.isError || workers.isError || agents.isError
-      ? "Ask an administrator for access to agents, connections and workers."
+      ? {
+          text: `Agents, connections or workers could not be loaded. If your role cannot see them, ask ${whoCan("members:write")} for a role that can.`,
+        }
       : !mayRun
-        ? "Ask an administrator for permission to start executions."
+        ? { text: cannotSentence(role, "executions:create", "start executions") }
         : !options.length
-          ? "Ask an administrator to share a GitLab connection with read access to issues."
+          ? mayConnect
+            ? {
+                text: "No GitLab connection is available to you. Add one that can read issues.",
+                link: { href: "/connections/new", label: "Add a connection" },
+              }
+            : {
+                text: `No GitLab connection is shared with you. Ask ${whoCan("connections:write")} to add one that can read issues, or to share theirs with you.`,
+              }
           : !online
-            ? "Ask an administrator to start a mock worker. This page checks again automatically."
+            ? mayManageWorkers
+              ? {
+                  text: "No worker with the mock harness is running. Start one. This page checks again automatically.",
+                  link: { href: "/workers", label: "Workers" },
+                }
+              : {
+                  text: `No worker with the mock harness is running. Ask ${whoCan("settings:write")} to start one. This page checks again automatically.`,
+                }
             : !reader && !mayCreate
-              ? "Ask an administrator to create the issue reader for this connection."
+              ? { text: cannotSentence(role, "agents:write", "create the issue reader for this connection") }
               : null;
 
   async function read() {
@@ -125,7 +146,9 @@ export default function GitlabGuide() {
       );
       if (access?.readIssue !== "allow" || access.push !== "deny" || access.createPr !== "deny") {
         setError(
-          "Ask an administrator to check the reader’s access. This task requires issues.get without approval and denies pushes and merge requests.",
+          mayManageWorkers
+            ? "This reader is not set up for a read-only check. Reading issues must be allowed without approval, and pushes and merge requests must be off. Check the connection, the reader agent and your tool policies."
+            : `This reader is not set up for a read-only check. Reading issues must be allowed without approval, and pushes and merge requests must be off. Ask ${whoCan("settings:write")} to check the connection, the reader agent and the tool policies.`,
         );
         return;
       }
@@ -230,14 +253,15 @@ export default function GitlabGuide() {
         </p>
         {ready && !connections.isPending && !agents.isPending && !workers.isPending && problem && (
           <Callout tone="warning" title="Setup needed">
-            {problem}{" "}
-            <Link className="underline" href="/connections">
-              Connections
-            </Link>{" "}
-            ·{" "}
-            <Link className="underline" href="/workers">
-              Workers
-            </Link>
+            {problem.text}
+            {problem.link ? (
+              <>
+                {" "}
+                <Link className="underline" href={problem.link.href}>
+                  {problem.link.label}
+                </Link>
+              </>
+            ) : null}
           </Callout>
         )}
         {error && (
