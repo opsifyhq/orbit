@@ -53,24 +53,6 @@ fn field<'a>(yaml: &'a serde_yaml::Value, key: &str) -> Option<&'a str> {
     yaml.get(key).and_then(|value| value.as_str())
 }
 
-/// A YAML escape such as `"\0"` decodes to NUL only when the frontmatter is parsed, after
-/// the JSON extractor's check (#438). PostgreSQL text cannot store one, so a stored field
-/// with it is refused here instead of failing the insert with a storage error.
-fn refuse_nul(fields: &[(&str, &str)]) -> Result<(), ApiError> {
-    let issues: Vec<ValidationIssue> = fields
-        .iter()
-        .filter(|(_, value)| value.contains('\0'))
-        .map(|(path, _)| {
-            ValidationIssue::new(*path, "text must not contain NUL characters (\\u0000)")
-        })
-        .collect();
-    if issues.is_empty() {
-        Ok(())
-    } else {
-        Err(ApiError::validation(issues))
-    }
-}
-
 fn slugify(value: &str) -> String {
     value
         .to_lowercase()
@@ -91,6 +73,24 @@ fn name_from_filename(filename: &str) -> Option<String> {
         None
     } else {
         Some(stem.replace(['-', '_'], " "))
+    }
+}
+
+/// A YAML escape such as `"\0"` decodes to NUL only when the frontmatter is parsed, after
+/// the JSON extractor's check (#438). PostgreSQL text cannot store one, so a stored field
+/// with it is refused here instead of failing the insert with a storage error.
+fn refuse_nul(fields: &[(&str, &str)]) -> Result<(), ApiError> {
+    let issues: Vec<ValidationIssue> = fields
+        .iter()
+        .filter(|(_, value)| value.contains('\0'))
+        .map(|(path, _)| {
+            ValidationIssue::new(*path, "text must not contain NUL characters (\\u0000)")
+        })
+        .collect();
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::validation(issues))
     }
 }
 
