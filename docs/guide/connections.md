@@ -17,13 +17,14 @@ prompt. Open **Connections** in the Connect group of the sidebar (`/connections`
 | Exchange on-premises | EWS tools through the broker: search, read and download attachments from an allowed mailbox, mark read and move, and send, reply and forward; see [Exchange connector](exchange-connector.md) |
 | S3 / object storage | Amazon S3 or RustFS; object list/get/put/delete/copy through the broker, with bucket/prefix/size allowlists (`allowedBuckets: ["*"]` permits every bucket the credential can reach) |
 | X | `posts.search` hydrates recent posts as untrusted context before a run; `posts.create` publishes posts and replies through the tool broker with a user-context token. See [X connector](x-connector.md) |
-| Mock | A stand-in for development and tests that talks to nothing |
+| Mock | The demo's local target: a short list of notes the worker keeps in memory (`notes.list`, `notes.create`). It talks to nothing and needs no credential. A created note is gone when the worker restarts. See [Try it with the demo](approvals.md#try-it-with-the-demo) |
 | Telegram | Listed with `messages.list` and `messages.send`, but the worker has no implementation for it yet, so an agent cannot use it |
 | Generic webhook | Listed with `request.send`, but the worker has no implementation for it yet. A connection can be created and tested, not used by an agent |
 
 Telegram, the generic webhook and the mock connector are not offered with the others. On
 the Connections page they sit under **Not for agents yet**; in Connection Studio a link
-under the services shows them. You can still create a connection for Telegram or the
+under the services shows them. The mock connector is listed there because it is for the
+demo and for tests only, although the demo agent does use it. You can still create a connection for Telegram or the
 generic webhook and pass its credential to a run
 through a [worker variable set](worker-profiles.md#worker-variables).
 

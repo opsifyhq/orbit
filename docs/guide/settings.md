@@ -90,6 +90,25 @@ curl -X PUT "$API/api/v1/settings/work" \
   -d '{"runStoredReports": true}'
 ```
 
+## Demo data
+
+A fresh installation can be seeded with demo data (`ORBIT_SEED_DEMO`, on in the local
+quick start): the agents "Demo: Notes Keeper" and "Demo: Research Assistant" and the
+connection "Demo notes". **Settings → General → Demo data** lists what is still there and
+has one button, **Remove demo data**. It needs `settings:write`.
+
+The button removes exactly the seeded agents, with their runs, approvals and triggers,
+and the seeded connection. Nothing you made is removed, also not an agent you gave a
+similar name. Two things can stop it:
+
+- A demo run is still active, for example because it waits for an approval. Decide or
+  cancel it first. Nothing is removed until then.
+- An agent of yours uses the "Demo notes" connection. The demo agents are removed and the
+  connection stays. Use the button again when nothing uses the connection.
+
+Removed demo data does not come back when the API restarts. The section disappears when
+no demo data is left. Over the API: `GET` and `DELETE /api/v1/settings/demo`.
+
 ## License and installation
 
 - **Licence**: tier, customer, expiry and grace period, licensed features, usage against

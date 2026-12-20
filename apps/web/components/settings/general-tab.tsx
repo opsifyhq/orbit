@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { ArrowRight } from "lucide-react";
 
 import { ChangeReviewSettings } from "@/components/changes/change-review-settings";
+import { DemoDataSection } from "@/components/settings/demo-data-section";
 import { LearnMore } from "@/components/settings/shared";
 import { Card } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
@@ -22,6 +23,7 @@ export function GeneralTab() {
       <DefaultHarnessSection />
       <DecisionPolicyPages />
       <ChangeReviewSettings />
+      <DemoDataSection />
     </div>
   );
 }

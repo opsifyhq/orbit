@@ -557,7 +557,13 @@ executions still `dispatched` to that worker, marked `retryable: true`, audits
   `effect`)
 - `autonomy`: 1–4 with platform-enforced semantics
 - `resources`: timeout, memory, CPU, max output tokens, max concurrent executions
-- `harness_config`: adapter-owned JSON. On agent create/update the API calls
+- `harness_config`: adapter-owned JSON. The worker adds the tool bridge to it as
+  `orbitMcp`: the command of the MCP bridge (`orbit-worker mcp-broker`) and its
+  environment, `ORBIT_BROKER_URL` and `ORBIT_BROKER_TOKEN`, the loopback address and the
+  execution-scoped token of the run's tool broker. A harness with an MCP client starts
+  the command. An in-process adapter reads the two values with
+  `orbit_contracts::ToolBridge::from_harness_config` and calls the broker's HTTP directly
+  (`GET /tools`, `POST /tools/call`, bearer token). On agent create/update the API calls
   `validate_config` on the adapter for each configured `spec.harnessConfig.<kind>` (and
   for the deprecated `spec.harness.config` of older versions), and refuses the settings
   only the platform may set (`binary`, `extraArgs`, `orbitMcp`, `serverUrl`;
@@ -630,7 +636,17 @@ contract tests and a real-harness test), `scaffolded` (contract implemented, not
 certified against the real harness) and `planned` (descriptor only). No adapter is
 currently `scaffolded`.
 
-- `mock` — `available`; used for local development and contract tests.
+- `mock` — `available`; used for local development, the demo and contract tests. It
+  calls no model. With `"script": "notes"` in its config it calls tools: it reads the
+  tool bridge from `harness_config.orbitMcp.environment` (`orbit_contracts::ToolBridge`)
+  and speaks the broker's loopback HTTP itself, because it runs in the worker process and
+  has no MCP client. The script asks `GET /tools`, calls `mock_notes_list`, proposes one
+  note from what it read and calls `mock_notes_create` once. It reports what the broker
+  answered: written, rejected, expired or refused. It never decides and never retries a
+  refused write. Without a bridge the scripted run fails and says so. Tested in
+  `crates/orbit-harness/tests/mock_script.rs` (against a stand-in broker) and
+  `services/worker/src/demo_e2e.rs` (the seeded demo against the real control plane,
+  broker and approval).
 - `opencode` — **available**, tested against OpenCode **v2.3.0**:
   - `opencode run --standalone --format json` in a per-execution workspace; with the
     tool bridge, OpenCode is started once before it (`opencode debug agents
@@ -878,7 +894,8 @@ What is enforced for native tools today:
 
 - The worker starts the broker for every execution of a harness with native tools
   (OpenCode, Pi, Claude Code), whether or not the agent has connector tools or there are
-  tool policy rules; only the mock harness runs without one. The OpenCode adapter writes a plugin
+  tool policy rules. The mock harness has no native tools: it gets a broker only when the
+  agent is bound to a `mock` connection, for its scripted demo. The OpenCode adapter writes a plugin
   (`.opencode/plugins/orbit-policy.ts`) and the Pi adapter an extension
   (`.pi/extensions/orbit-policy.ts`). Both call `POST /policy` before **every** tool call,
   including tools they do not know by name, and block the call on any deny, error or

@@ -9,6 +9,42 @@ agent's prompt.
 Proposed changes to agents and skills are reviewed separately, under **Changes** (see
 [Versions and change review](change-review.md)).
 
+## Try it with the demo
+
+A fresh installation with demo data has an agent called **Demo: Notes Keeper**. It needs
+no model key and no account. It runs on the mock harness, which follows a fixed script
+instead of calling a model.
+
+1. Start a run of **Demo: Notes Keeper** with any task. The local quick start
+   (`./scripts/start-local.py`) starts one for you.
+2. The agent reads three demo notes. Reading is allowed, so it runs at once.
+3. The agent asks to add one note, "Summary of 3 notes". That is a write, and the agent's
+   autonomy level is 3 (Prepare), so the platform holds the call and the run waits.
+4. Open **Approvals**. The request shows the call (`notes.create`), the connection
+   ("Demo notes") and the full text of the note.
+5. Choose **Approve**: the note is created and the run ends with "The platform allowed
+   the write and the note was created." Choose **Reject**: nothing is written and the
+   run ends with "A person rejected it, so nothing was written."
+
+The request stays open for 15 minutes. The agent's time limit is 30 minutes, and the
+clock is paused while you decide.
+
+What is real and what is not: the approval is real. The worker's tool broker checks the
+connection's allowed capabilities and the agent's autonomy level, asks the platform for
+the approval and waits for your decision, exactly as it does for GitHub or GitLab. Only
+the two ends are stand-ins. The agent's steps are scripted, and the notes are a list the
+worker keeps in memory. A note you approved is there for the next run, and it is gone
+when the worker restarts. With workers that are started for one run, every run starts
+with the three notes.
+
+To see the other outcomes, edit the agent. At autonomy level 2 the write is refused
+without a request. At level 4 it runs without one. Without `notes.create` in the allowed
+capabilities the agent only reads.
+
+The demo agents and the "Demo notes" connection are marked: their names start with
+"Demo". Remove them all at once under **Settings → General → Demo data** (see
+[Settings](settings.md#demo-data)).
+
 ## When an approval is created
 
 A call needs approval when the platform decision for it is "require approval". That

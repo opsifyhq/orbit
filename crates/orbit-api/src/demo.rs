@@ -131,6 +131,9 @@ pub async fn seed_rows(store: &Store, org_id: Uuid) -> anyhow::Result<bool> {
             // Prepare: reads run, a write waits for a person.
             3,
             NOTES_AGENT_TIMEOUT_SECONDS,
+            // A run that waits for a person stays active. A second and a third run can
+            // start meanwhile, so trying the demo again is not refused.
+            3,
             json!({ "stepDelayMs": 120, "script": "notes" }),
         ),
         definition(
@@ -142,6 +145,7 @@ pub async fn seed_rows(store: &Store, org_id: Uuid) -> anyhow::Result<bool> {
             vec![],
             2,
             300,
+            1,
             json!({ "stepDelayMs": 120 }),
         ),
     ];
@@ -222,6 +226,7 @@ fn definition(
     connectors: Vec<ConnectorBinding>,
     autonomy_level: u8,
     timeout_seconds: u64,
+    max_concurrent_executions: u8,
     mock_config: serde_json::Value,
 ) -> AgentDefinition {
     AgentDefinition {
@@ -263,7 +268,7 @@ fn definition(
             },
             resources: ResourceLimits {
                 timeout_seconds,
-                max_concurrent_executions: 1,
+                max_concurrent_executions,
                 ..Default::default()
             },
             memory: MemorySpec::default(),
