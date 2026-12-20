@@ -1,10 +1,15 @@
 use super::*;
 
+/// Auto mode is one organization-wide setting: tests that write it or read its status
+/// take turns, or one test's settings decide another test's calls.
+static AUTO_MODE_SETTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test]
 async fn auto_mode_settings_and_worker_decision_endpoint() {
     let Some(app) = test_app_allowing_loopback().await else {
         return;
     };
+    let _serial = AUTO_MODE_SETTING.lock().await;
     let mock = axum::Router::new().route(
         "/v1/chat/completions",
         axum::routing::post(|| async {
@@ -159,6 +164,7 @@ async fn auto_mode_status_shows_only_decisions_on_visible_executions() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _serial = AUTO_MODE_SETTING.lock().await;
     let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
     let viewer = app
         .store
@@ -220,6 +226,7 @@ async fn weakening_approval_controls_needs_every_permission() {
     let Some(app) = test_app_allowing_loopback().await else {
         return;
     };
+    let _serial = AUTO_MODE_SETTING.lock().await;
     remove_auto_mode_settings(&app).await;
     let writer = app
         .store
@@ -331,6 +338,7 @@ async fn auto_mode_settings_need_use_of_the_provider_they_name() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _serial = AUTO_MODE_SETTING.lock().await;
     let writer = app
         .store
         .ensure_user(
@@ -403,6 +411,7 @@ async fn settings_errors_do_not_echo_the_refused_value() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _serial = AUTO_MODE_SETTING.lock().await;
     for path in [
         "/api/v1/settings/auto-mode",
         "/api/v1/settings/self-learning",
