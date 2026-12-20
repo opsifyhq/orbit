@@ -660,6 +660,18 @@ async fn patch_is_partial_on_formerly_replacing_resources() {
     .await;
     assert_eq!(body["name"], renamed);
     assert_eq!(body["harnessKind"], "mock", "stored fields must survive");
+    // A patch without `target` is checked against the stored one: Docker refuses a CPU
+    // limit below 0.01, so a docker profile cannot be patched to one.
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/worker-profiles/{profile_id}"),
+            json!({ "resources": { "requests": { "cpu": "5m" }, "limits": { "cpu": "5m" } } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(body.to_string().contains("10m"), "{body}");
 
     let output_id = create(
         &app,
