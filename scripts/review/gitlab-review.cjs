@@ -367,7 +367,14 @@ async function main() {
       page.setDefaultTimeout(9000);
       const button = (name) => page.getByRole("button", { name, exact: true });
       const read = page.getByRole("checkbox", { name: /I read the whole change/ });
-      const note = page.getByLabel("Note");
+      // A decision is asked once (#950): the card's button opens a question that takes
+      // the note, and its button of the same name decides.
+      const decide = async (target, name, text) => {
+        await target.getByRole("button", { name, exact: true }).click();
+        const dialog = target.getByRole("dialog");
+        if (text) await dialog.getByRole("textbox").fill(text);
+        await dialog.getByRole("button", { name, exact: true }).click();
+      };
       const shot = async (name) => {
         if (process.env.SHOTS) await page.screenshot({ path: process.env.SHOTS + "/" + width + "-" + name + ".png", fullPage: true });
       };
@@ -391,7 +398,7 @@ async function main() {
       const confirm = async () => {
         assert.ok(await button("Approve").isDisabled());
         await read.check();
-        await button("Approve").click();
+        await decide(page, "Approve");
       };
       const history = async (pattern) => {
         await page.goto(web + "/approvals");
@@ -464,8 +471,7 @@ async function main() {
         await page.getByText("Binary content cannot be shown here.").first().waitFor();
         assert.equal(await read.count(), 0);
         await page.getByLabel("Confirm the commit SHA you inspected").waitFor();
-        await note.fill("binary not reviewed");
-        await button("Reject").click();
+        await decide(page, "Reject", "binary not reviewed");
         await ended(run);
         assert.deepEqual([head(branch), receives(), merges.length], [null, pushes, opened]);
         await history(/“binary not reviewed”/);
@@ -524,9 +530,8 @@ async function main() {
         await shown("Open merge request: Fix the intro");
         await second.goto(web + "/approvals");
         await second.getByRole("checkbox", { name: /I read the whole change/ }).check();
-        await note.fill("not this one");
-        await Promise.all([page.waitForResponse((r) => r.url().endsWith("/reject")), button("Reject").click()]);
-        await second.getByRole("button", { name: "Approve", exact: true }).click();
+        await Promise.all([page.waitForResponse((r) => r.url().endsWith("/reject")), decide(page, "Reject", "not this one")]);
+        await decide(second, "Approve");
         await second.getByText(/approval was already rejected by /).first().waitFor();
         await second.close();
         await ended(run);
