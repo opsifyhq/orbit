@@ -572,7 +572,10 @@ const VISIBLE_RESOURCE_PREDICATE: &str = r#"
               THEN COALESCE(a.owner_team_id, s.owner_team_id) = ANY($4)
               ELSE COALESCE(a.visibility, s.visibility) = 'org'
                    OR (COALESCE(a.visibility, s.visibility) = 'team'
-                       AND COALESCE(a.owner_team_id, s.owner_team_id) = ANY($4)) END)
+                       AND COALESCE(a.owner_team_id, s.owner_team_id) = ANY($4))
+                   OR EXISTS (SELECT 1 FROM team_members lm
+                              WHERE lm.team_id = COALESCE(a.owner_team_id, s.owner_team_id)
+                                AND lm.user_id = $3 AND lm.role = 'lead') END)
 "#;
 
 async fn insert_skill_version(

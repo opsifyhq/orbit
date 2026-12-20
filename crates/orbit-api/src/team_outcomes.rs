@@ -594,12 +594,21 @@ pub(crate) async fn connector_for_team(
 ) -> anyhow::Result<WorkSourceConnector> {
     let connection =
         crate::work_sources::work_source_connection(state, team, connection_id).await?;
+    // A credential the connection names but the secret store no longer has stops every
+    // host call made through this connector: sent without it, a request reads as an
+    // anonymous caller's (the dispatcher's poll follows the same rule).
     let token = match &connection.credential_ref {
-        Some(reference) => state
-            .store
-            .get_secret_value(reference)
-            .await?
-            .map(|secret| secret.expose().to_string()),
+        Some(reference) => Some(
+            state
+                .store
+                .get_secret_value(reference)
+                .await?
+                .ok_or_else(|| {
+                    anyhow::anyhow!("the work source connection's credential is missing")
+                })?
+                .expose()
+                .to_string(),
+        ),
         None => None,
     };
     let base_url = api_base(&source.provider, &connection.config)?;
