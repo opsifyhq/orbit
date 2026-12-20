@@ -17,8 +17,3 @@
   linked to the Workers page.
 - The audit log labels provider and connection tests ("Model provider tested",
   "Connection checked"), and the connection form shows a missing name under its field.
-- A model provider saved with a gateway key header before such names were refused can
-  be saved again with the header unchanged, and `Idempotency-Key` and cache key headers
-  are accepted. The refusal of a credential header no longer points to a credential
-  option that does not exist: the provider's credential is sent only as
-  `Authorization: Bearer`.
