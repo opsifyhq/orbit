@@ -8,15 +8,15 @@ import { cn } from "@/lib/utils";
 export type TeamMode = "pipeline" | "native" | "workflow";
 
 export const MODE_LABEL: Record<TeamMode, string> = {
-  native: "Native subagents",
-  pipeline: "Pipeline",
-  workflow: "Workflow",
+  native: "One lead with helpers",
+  pipeline: "One after another",
+  workflow: "Steps you draw",
 };
 
 export const MODE_HINT: Record<TeamMode, string> = {
-  native: "One OpenCode execution. The primary agent runs once and the others are its subagents.",
-  pipeline: "One execution per agent. Each agent takes over in turn and receives the previous output.",
-  workflow: "Steps joined by lines. Branch on a result, run steps side by side and loop until the work is right.",
+  native: "The first agent does the work and hands parts of it to the others, in one execution. OpenCode only (native subagents).",
+  pipeline: "Each agent takes its turn and gets the result of the one before. Each turn is its own execution (pipeline).",
+  workflow: "Steps joined by lines. Choose what happens after a result, run steps side by side and repeat until the work is right (workflow).",
 };
 
 export function teamMode(team: AgentTeam): TeamMode {

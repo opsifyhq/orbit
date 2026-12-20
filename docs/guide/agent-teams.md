@@ -2,11 +2,14 @@
 
 An Agent Team coordinates several agents for one outcome. Teams have three modes:
 
-| Mode | How it runs |
-|---|---|
-| `pipeline` (default) | Every agent is a separate ORBIT execution, chained in order |
-| `native` | The primary agent runs once and the remaining agents become harness-native subagents |
-| `workflow` | Steps joined by lines: branch on a result, run steps side by side, loop until the work is right. See [Workflows](#workflows) |
+| On screen | Mode in the API | How it runs |
+|---|---|---|
+| **One after another** (default) | `pipeline` | Every agent is a separate ORBIT execution, chained in order |
+| **One lead with helpers** | `native` | The first agent runs once and the others become its helpers (harness-native subagents). OpenCode only |
+| **Steps you draw** | `workflow` | Steps joined by lines: branch on a result, run steps side by side, loop until the work is right. See [Workflows](#workflows) |
+
+Team Studio asks **Does this team work on code?** before it asks for a repository. Answer
+No for a team that does general work.
 
 ## Definition
 
