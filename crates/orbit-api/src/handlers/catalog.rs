@@ -324,6 +324,7 @@ pub async fn update_provider(
         }
     }
 
+    let mut rotation = None;
     let secret_ref = if let Some(credential) = &body.credential {
         if credential.trim().is_empty() {
             return Err(ApiError::validation(vec![
@@ -332,6 +333,13 @@ pub async fn update_provider(
         }
         // A new reference, swapped in by the update below: overwriting the stored secret
         // in place rotated the key even when the update was then refused.
+        let turn = rotation_turn(&state, provider_id).await?;
+        let replaced = state
+            .store
+            .get_provider(auth.org_id, provider_id)
+            .await?
+            .secret_ref;
+        rotation = Some((turn, replaced));
         let reference = new_secret_ref("provider");
         state
             .store
@@ -375,8 +383,9 @@ pub async fn update_provider(
             return Err(error.into());
         }
     };
-    if let (Some(_), Some(old)) = (&secret_ref, &existing.secret_ref) {
-        retire_secret(&state, auth.org_id, Rotated::Provider(provider_id), old).await;
+    if let Some((turn, Some(old))) = rotation {
+        retire_secret(&state, auth.org_id, Rotated::Provider(provider_id), &old).await;
+        drop(turn);
     }
     audit::record(
         &state,
@@ -1040,12 +1049,20 @@ pub async fn update_connection(
         return Err(ApiError::validation(vec![issue]));
     }
     let mut secret_ref: Option<String> = None;
+    let mut rotation = None;
     if let Some(credential) = &body.credential {
         if credential.trim().is_empty() {
             return Err(ApiError::validation(vec![
                 orbit_domain::ValidationIssue::new("credential", "credential must not be empty"),
             ]));
         }
+        let turn = rotation_turn(&state, connection_id).await?;
+        let replaced = state
+            .store
+            .get_connection(auth.org_id, connection_id)
+            .await?
+            .credential_ref;
+        rotation = Some((turn, replaced));
         let reference = new_secret_ref("connection");
         state
             .store
@@ -1085,8 +1102,15 @@ pub async fn update_connection(
             return Err(error.into());
         }
     };
-    if let (Some(_), Some(old)) = (&secret_ref, &existing.credential_ref) {
-        retire_secret(&state, auth.org_id, Rotated::Connection(connection_id), old).await;
+    if let Some((turn, Some(old))) = rotation {
+        retire_secret(
+            &state,
+            auth.org_id,
+            Rotated::Connection(connection_id),
+            &old,
+        )
+        .await;
+        drop(turn);
     }
     let row = state
         .store
@@ -1104,6 +1128,30 @@ pub async fn update_connection(
     Ok(Json(ConnectionView::from(row)))
 }
 
+/// A turn at rotating the credential of the provider or connection `id`. Rotations of
+/// one credential take turns, from reading the secret they replace until it is retired,
+/// so each retires exactly the secret its update replaced; two that read the same one
+/// left the other's secret behind, or its aliases on it. The turn is a transaction-scoped
+/// advisory lock, released when the returned transaction is dropped. Edits that keep the
+/// credential do not take a turn: they leave the reference as it is.
+async fn rotation_turn(
+    state: &AppState,
+    id: Uuid,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, ApiError> {
+    let mut turn = state
+        .store
+        .pool()
+        .begin()
+        .await
+        .map_err(orbit_store::StoreError::from)?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('credential:' || $1::text, 0))")
+        .bind(id)
+        .execute(&mut *turn)
+        .await
+        .map_err(orbit_store::StoreError::from)?;
+    Ok(turn)
+}
+
 /// The provider or connection whose credential was rotated.
 #[derive(Clone, Copy)]
 enum Rotated {
@@ -1115,10 +1163,10 @@ enum Rotated {
 /// mappings and worker profile mappings may alias it through `secretRef` or `secretKey`;
 /// they are pointed at the secret the provider or connection holds now, in the same
 /// transaction that deletes `old`, so a mapping never names a secret that is gone. The
-/// row is locked and read in that transaction, not taken from the request: a rotation
-/// that overlapped this one may already have replaced (and retired) this request's
-/// secret. If that fails, or the row is gone, the old secret is kept: an aliasing
-/// mapping then still resolves (to the old value) instead of failing its runs.
+/// caller holds its [`rotation_turn`], and `old` is what the row held when it took the
+/// turn; the row is still locked and read here. If that fails, or the row is gone, the
+/// old secret is kept: an aliasing mapping then still resolves (to the old value)
+/// instead of failing its runs.
 async fn retire_secret(state: &AppState, org_id: Uuid, rotated: Rotated, old: &str) {
     if let Err(error) = repoint_aliases_and_delete(state.store.pool(), org_id, rotated, old).await {
         tracing::warn!(%error, %org_id, "could not retire a rotated secret; it is kept");

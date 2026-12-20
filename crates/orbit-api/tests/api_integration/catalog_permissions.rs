@@ -7742,6 +7742,112 @@ async fn overlapping_rotations_leave_mappings_on_the_current_secret() {
         .is_none());
 }
 
+/// Two rotations of one connection's credential that both start from the same stored
+/// credential take turns: each retires the secret it replaced, so the aliasing mapping
+/// ends on the connection's credential and no superseded secret is left behind. The
+/// connection row is held by a test transaction until both rotations are under way.
+#[tokio::test]
+async fn rotations_from_the_same_credential_retire_every_replaced_secret() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let name = format!("racing-bot-{}", Uuid::now_v7().simple());
+    let (status, connection) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            json!({
+                "connectorSlug": "telegram",
+                "name": name,
+                "credential": "123456:first",
+                "scopes": ["messages.list"],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{connection}");
+    let connection_id = Uuid::parse_str(connection["id"].as_str().unwrap()).unwrap();
+    let first_ref = app
+        .store
+        .get_connection(app.org_id, connection_id)
+        .await
+        .unwrap()
+        .credential_ref
+        .unwrap();
+    let (status, mapping) = send(
+        &app.router,
+        post(
+            "/api/v1/env-mappings",
+            json!({
+                "name": format!("racing-bot-alias-{}", Uuid::now_v7().simple()),
+                "mappings": [{ "envVar": "BOT_TOKEN", "secretRef": first_ref }],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{mapping}");
+    let mapping_id = Uuid::parse_str(mapping["id"].as_str().unwrap()).unwrap();
+    let secrets = || {
+        let pool = app.store.pool().clone();
+        let description = format!("connection:{name}");
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT reference FROM secrets WHERE description = $1")
+                .bind(description)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
+
+    let mut hold = app.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM connections WHERE id = $1 FOR UPDATE")
+        .bind(connection_id)
+        .execute(&mut *hold)
+        .await
+        .unwrap();
+    let rotate = |credential: &'static str| {
+        let router = app.router.clone();
+        tokio::spawn(async move {
+            send(
+                &router,
+                patch_json(
+                    &format!("/api/v1/connections/{connection_id}"),
+                    json!({ "credential": credential }),
+                ),
+            )
+            .await
+        })
+    };
+    let rotations = [rotate("123456:second"), rotate("123456:third")];
+    // Both requests are under way once at least one new secret is stored.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while secrets().await.len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "rotations stalled");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    hold.rollback().await.unwrap();
+    for rotation in rotations {
+        let (status, body) = rotation.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    let held = app
+        .store
+        .get_connection(app.org_id, connection_id)
+        .await
+        .unwrap()
+        .credential_ref
+        .unwrap();
+    let mapping = app
+        .store
+        .get_env_mapping(app.org_id, mapping_id)
+        .await
+        .unwrap();
+    assert_eq!(mapping.mappings[0]["secretRef"], held, "{mapping:?}");
+    assert_eq!(secrets().await, vec![held]);
+}
+
 /// A probe stores the models it found only on the provider it probed: an edit that lands
 /// while the probe runs keeps its base URL and model, and the old endpoint's catalog is
 /// not written over it.
