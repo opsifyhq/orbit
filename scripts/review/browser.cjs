@@ -104,6 +104,10 @@ function tracked(req, res, body) {
     });
   return true;
 }
+// A pull request's page is on the instance the connection points at, as on a real
+// host: a link to any other host is not shown in the completion comment.
+const pullUrl = (number) =>
+  "http://127.0.0.1:" + github.address().port + "/sample/docs/pull/" + number;
 const github = createServer(async (req, res) => {
   if (req.url.startsWith("/sample/docs.git/")) return remote.handle(req, res);
   let body = "";
@@ -185,7 +189,7 @@ const github = createServer(async (req, res) => {
     return json(res, 201, {
       number: pull.number,
       id: pull.id,
-      html_url: "https://github.com/sample/docs/pull/" + pull.number,
+      html_url: pullUrl(pull.number),
       head: { ref: pull.head, sha: pull.sha, repo: { full_name: "sample/docs" } },
       base: { ref: "main", sha: revision("main"), repo: { full_name: "sample/docs" } },
     });
@@ -196,7 +200,7 @@ const github = createServer(async (req, res) => {
       number: 1,
       // GitHub's database id. The worker needs it to confirm the creation (#657).
       id: 2900000001,
-      html_url: "https://github.com/sample/docs/pull/1",
+      html_url: pullUrl(1),
       head: { ref: proposed.head, sha: remote.head(proposed.head) ?? revision("review"), repo: { full_name: "sample/docs" } },
       base: { ref: proposed.base, sha: remote.head(proposed.base) ?? revision("main"), repo: { full_name: "sample/docs" } },
     }),
@@ -445,18 +449,21 @@ async function main() {
               "POST",
               issue + "/comments",
               {
-                body: "ORBIT agent team completed this issue.\n\nLinked changes:\n- https://github.com/sample/docs/pull/1\n",
+                body: "ORBIT agent team completed this issue.\n\nLinked changes:\n- " + pullUrl(1) + "\n",
               },
             ],
           ]
         : [];
       // Labels change by name (#700): one request adds the outcome label, one takes
-      // the claim label off. The list as a whole is never written.
-      expected.push(
-        ["POST", issue + "/labels", { labels: [success ? "agent-done" : "agent-failed"] }],
-        ["DELETE", issue + "/labels/agent-in-progress", null],
+      // the claim label off. The list as a whole is never written. A completed issue
+      // loses the claim label first and gets the done label last, after the comment:
+      // the done label marks the whole outcome as written.
+      const add = ["POST", issue + "/labels", { labels: [success ? "agent-done" : "agent-failed"] }];
+      const remove = ["DELETE", issue + "/labels/agent-in-progress", null];
+      assert.deepEqual(
+        outcomes.splice(0),
+        success ? [remove, ...expected, add] : [add, remove],
       );
-      assert.deepEqual(outcomes.splice(0), expected);
       if (refused) {
         assert.match(
           sql("select error " + row),
