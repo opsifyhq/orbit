@@ -75,3 +75,8 @@
 - Testing a stored provider or connection, which sends its stored credential upstream,
   writes a `provider.tested` or `connection.tested` audit record (name, outcome; no
   credential or upstream text).
+- A worker profile's `glab` and `gh` tokens go only where the CLI is told to send them:
+  a GitLab clone base the code host rules refuse falls back to the API base for
+  `GITLAB_HOST`, and when no base a GitLab or GitHub connection sets gives a host, the
+  run's context is refused with a message naming the connection instead of handing out
+  a token the CLI would send to gitlab.com or github.com.

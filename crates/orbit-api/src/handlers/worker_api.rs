@@ -416,6 +416,38 @@ fn gh_host(base: &str) -> Option<String> {
     rest.split('/').next().map(str::to_owned)
 }
 
+/// The CLI host for a code host connection: from the first of `fields` that is set and
+/// that `derive` accepts, so a clone base the rules refuse falls back to the API base.
+/// `Ok(None)` when no field is set: the connector's default host is the CLI's default
+/// too. An error, naming the connection but not the URL (which may hold credentials),
+/// when every field that is set is refused: without a host the CLI sends the token to
+/// its default host, so the token is not handed out.
+fn cli_host(
+    connection: &Connection,
+    fields: &[&str],
+    derive: fn(&str) -> Option<String>,
+    token: &str,
+) -> Result<Option<String>, ApiError> {
+    let set: Vec<&str> = fields
+        .iter()
+        .filter_map(|field| connection.config.get(*field)?.as_str())
+        .filter(|value| !value.trim().is_empty())
+        .collect();
+    if set.is_empty() {
+        return Ok(None);
+    }
+    match set.into_iter().find_map(derive) {
+        Some(host) => Ok(Some(host)),
+        None => Err(ApiError::conflict(format!(
+            "connection '{}' has no {} the code host rules accept (an http(s) URL without \
+             credentials, query or fragment), so the run gets no CLI host and its {token} \
+             is withheld; fix the connection or turn the CLI off in the worker profile",
+            connection.name,
+            fields.join(" or "),
+        ))),
+    }
+}
+
 /// A profile scoped to selected agents with none on its list serves no agent. The claim
 /// filter reads an empty list as "any agent", so such a profile claims nothing at all.
 /// Saving one is refused; this covers rows stored before that.
@@ -1329,18 +1361,17 @@ async fn resolve_team_env(
             };
             let token = secret.expose().to_string();
             if profile.allow_glab && row.connector_slug == "gitlab" {
+                let host = cli_host(
+                    &row.connection,
+                    &["cloneBaseUrl", "baseUrl"],
+                    gitlab_host,
+                    "GITLAB_TOKEN",
+                )?;
                 resolved.push(ResolvedEnv {
                     env_var: "GITLAB_TOKEN".into(),
                     value: token.clone(),
                 });
-                if let Some(root) = row
-                    .connection
-                    .config
-                    .get("cloneBaseUrl")
-                    .or_else(|| row.connection.config.get("baseUrl"))
-                    .and_then(|value| value.as_str())
-                    .and_then(gitlab_host)
-                {
+                if let Some(root) = host {
                     resolved.push(ResolvedEnv {
                         env_var: "GITLAB_HOST".into(),
                         value: root,
@@ -1348,17 +1379,12 @@ async fn resolve_team_env(
                 }
             }
             if profile.allow_gh && row.connector_slug == "github" {
+                let host = cli_host(&row.connection, &["baseUrl"], gh_host, "GH_TOKEN")?;
                 resolved.push(ResolvedEnv {
                     env_var: "GH_TOKEN".into(),
                     value: token,
                 });
-                if let Some(host) = row
-                    .connection
-                    .config
-                    .get("baseUrl")
-                    .and_then(|value| value.as_str())
-                    .and_then(gh_host)
-                {
+                if let Some(host) = host {
                     resolved.push(ResolvedEnv {
                         env_var: "GH_HOST".into(),
                         value: host,

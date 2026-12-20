@@ -3741,6 +3741,209 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
     }
 }
 
+/// The context of a run whose agent binds the given connections (connector slug,
+/// config, token), served to a worker whose profile allows `gh` and `glab`.
+async fn cli_context(app: &TestApp, connections: &[(&str, Value, &str)]) -> (StatusCode, Value) {
+    let user = owner_user(app).await;
+    let mut bindings = Vec::new();
+    for (slug, config, token) in connections {
+        let connector = app
+            .store
+            .get_connector_by_slug(app.org_id, slug)
+            .await
+            .unwrap()
+            .expect("connector");
+        let reference = orbit_security::new_secret_ref("connection");
+        app.store
+            .put_secret(
+                Some(app.org_id),
+                &reference,
+                &orbit_security::SecretValue::new(*token),
+                "test code host connection",
+            )
+            .await
+            .unwrap();
+        let connection = app
+            .store
+            .create_connection(
+                app.org_id,
+                connector.id,
+                &format!("CLI {slug} {}", Uuid::now_v7()),
+                config,
+                &["repo.checkout".to_string()],
+                Some(&reference),
+                Some(user.id),
+            )
+            .await
+            .unwrap();
+        bindings.push(orbit_domain::ConnectorBinding {
+            connector: (*slug).into(),
+            connection_id: Some(connection.id),
+            capabilities: vec!["repo.checkout".into()],
+        });
+    }
+    let mut definition: orbit_domain::AgentDefinition =
+        serde_json::from_value(definition()).unwrap();
+    definition.metadata.name = format!("cli-{}", Uuid::now_v7());
+    definition.spec.connectors = bindings;
+    let (agent, version) = app
+        .store
+        .create_agent(app.org_id, Some(user.id), &definition)
+        .await
+        .unwrap();
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("cli worker {}", Uuid::now_v7()),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "0.1.0",
+            "selected",
+            &[agent.id],
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            true,
+            true,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    let worker = format!("cli-worker-{}", Uuid::now_v7());
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            Some(profile.id),
+            &worker,
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let execution = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": "pr" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: Some(user.id),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    app.store
+        .claim_execution(execution.id, &worker)
+        .await
+        .unwrap()
+        .expect("queued");
+    app.store
+        .bind_execution_worker_token(execution.id, token.id)
+        .await
+        .unwrap();
+    send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{}/context", execution.id),
+            &issued.token,
+            None,
+        ),
+    )
+    .await
+}
+
+fn env_value<'a>(body: &'a Value, name: &str) -> Option<&'a str> {
+    body["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["envVar"] == name)
+        .and_then(|item| item["value"].as_str())
+}
+
+/// The CLI token goes only where the CLI is told to send it. A GitLab clone base the
+/// code host rules refuse falls back to the API base for `GITLAB_HOST`; when no base
+/// a connection sets gives a host, the token is not handed out (the CLI would send it
+/// to its default host) and the context says which connection to fix, without the URL.
+#[tokio::test]
+async fn cli_tokens_need_a_host_from_the_connection() {
+    let Some(app) = test_app(false).await else {
+        return;
+    };
+    let (status, body) = cli_context(
+        &app,
+        &[(
+            "gitlab",
+            json!({
+                "cloneBaseUrl": "https://gitlab.example.test/~group",
+                "baseUrl": "https://gitlab.example.test/api/v4",
+            }),
+            "glab-fallback-token",
+        )],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        env_value(&body, "GITLAB_HOST"),
+        Some("https://gitlab.example.test")
+    );
+    assert_eq!(
+        env_value(&body, "GITLAB_TOKEN"),
+        Some("glab-fallback-token")
+    );
+
+    // No base at all is the connector's default host, which is the CLI's too.
+    let (status, body) = cli_context(&app, &[("gitlab", json!({}), "glab-default-token")]).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(env_value(&body, "GITLAB_HOST"), None);
+    assert_eq!(env_value(&body, "GITLAB_TOKEN"), Some("glab-default-token"));
+
+    for (slug, config, token) in [
+        (
+            "gitlab",
+            json!({
+                "cloneBaseUrl": "https://gitlab.example.test/~group",
+                "baseUrl": "https://gitlab.example.test/api/v4?private=1",
+            }),
+            "glab-refused-token",
+        ),
+        (
+            "github",
+            json!({ "baseUrl": "https://ghe.example.test/~enterprise/api/v3" }),
+            "gh-refused-token",
+        ),
+    ] {
+        let (status, body) = cli_context(&app, &[(slug, config, token)]).await;
+        assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(message.contains("host"), "{message}");
+        assert!(!body.to_string().contains(token), "{body}");
+        assert!(!body.to_string().contains("example.test"), "{body}");
+    }
+}
+
 /// A run a trigger started acts for the trigger's owner, as the fire-time preflight
 /// (#140) does: the owner's private connection bound to another user's agent is handed
 /// to the run, and the agent owner's own access does not stand in for the owner's.
