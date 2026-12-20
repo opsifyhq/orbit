@@ -488,7 +488,12 @@ export function ConnectionForm({
 
           <FormSection id="account" active={active} go={go} description={`The ${connector?.name ?? "service"} account ORBIT uses, and how to reach it.`}>
             {sectionIssues("account")}
-            <Field label="Name" htmlFor="connection-name" hint="Shown when choosing a connection for an agent or team.">
+            <Field
+              label="Name"
+              htmlFor="connection-name"
+              error={showIssues && !name.trim() ? "Enter a name." : undefined}
+              hint="Shown when choosing a connection for an agent or team."
+            >
               <Input id="connection-name" value={name} placeholder={`Team ${connector?.name ?? "GitHub"}`} onChange={(event) => setName(event.target.value)} />
             </Field>
             {usesUrl ? (
