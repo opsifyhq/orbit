@@ -186,10 +186,27 @@ async fn resolve_oidc(state: &AppState, token: Option<&str>) -> Result<AuthConte
                     to = %new_role.as_str(),
                     "syncing OIDC role from group mapping"
                 );
-                state
+                match state
                     .store
                     .set_user_role(user.org_id, user.id, new_role)
-                    .await?
+                    .await
+                {
+                    Ok(updated) => updated,
+                    // The store refuses to take the owner role from the last active
+                    // owner (its only conflict here). The login goes on with the role
+                    // kept, so the organization is not left without an owner and the
+                    // owner is not locked out; the next login tries again.
+                    Err(orbit_store::StoreError::Conflict(reason)) => {
+                        tracing::warn!(
+                            user_id = %user.id,
+                            to = %new_role.as_str(),
+                            %reason,
+                            "kept the OIDC user's owner role: the organization needs an active owner"
+                        );
+                        user
+                    }
+                    Err(err) => return Err(err.into()),
+                }
             } else {
                 user
             }

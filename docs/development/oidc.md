@@ -118,7 +118,9 @@ auth:
   has groups **and** at least one matches `groupRoles`; the role then becomes the highest
   mapped one. A token without the claim, or whose groups match no mapping, leaves the
   stored role (including manually assigned and custom roles) unchanged. A matching mapping
-  does override manual role changes in ORBIT.
+  does override manual role changes in ORBIT. The one exception is the last active Owner:
+  sync never takes that role away. The login goes on as Owner and the API logs a warning
+  until another Owner is active.
 - Only groups listed in `groupRoles` grant anything. `defaultRole` is used only when a new
   user is auto-provisioned without a matching group; it is never applied by sync.
 

@@ -291,21 +291,16 @@ impl Store {
         .await?)
     }
 
+    /// Give a user a built-in role. Taking the owner role from the last active owner is
+    /// refused with a `Conflict`, as for a custom role (`set_user_role_name`).
     pub async fn set_user_role(
         &self,
         org_id: Uuid,
         user_id: Uuid,
         role: UserRole,
     ) -> StoreResult<User> {
-        sqlx::query_as::<_, User>(
-            "UPDATE users SET role = $3, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING *",
-        )
-        .bind(org_id)
-        .bind(user_id)
-        .bind(role.as_str())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| StoreError::NotFound("user".into()))
+        self.set_user_role_name(org_id, user_id, role.as_str())
+            .await
     }
 
     /// Activate or deactivate a user (`active` / `disabled`). A disabled user is refused at

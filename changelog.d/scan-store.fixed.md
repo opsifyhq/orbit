@@ -40,3 +40,5 @@
   again.
 - Team leads with team isolation off find their team's private resources in lists,
   as they already could open them by id ([ADR 0011](docs/decisions/0011-multi-team-access-model.md)).
+- OIDC role sync no longer takes the Owner role from the organization's last active
+  owner. That login keeps the Owner role and the API logs a warning.

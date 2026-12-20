@@ -7104,6 +7104,11 @@ async fn the_last_active_owner_is_kept() {
         last(store.set_user_status(org, owner, "disabled").await),
         "the organization needs at least one active owner"
     );
+    // The built-in role setter (OIDC role sync) is guarded the same way.
+    assert_eq!(
+        last(store.set_user_role(org, owner, UserRole::Viewer).await),
+        "the organization needs at least one active owner"
+    );
     let kept = store.get_user(org, owner).await.unwrap();
     assert_eq!(
         (kept.role.as_str(), kept.status.as_str()),

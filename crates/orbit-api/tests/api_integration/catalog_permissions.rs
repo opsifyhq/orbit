@@ -1321,6 +1321,65 @@ async fn disabled_users_tokens_are_rejected() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
+/// OIDC role sync goes through the store's owner guard. A login whose groups map to a
+/// lower role keeps the last active owner's role and still signs in; once another
+/// owner is active, the next login takes the mapped role.
+#[tokio::test]
+async fn oidc_role_sync_keeps_the_last_active_owner() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    use_oidc(&mut app, |oidc| {
+        oidc.group_roles = vec![("orbit-viewers".into(), UserRole::Viewer)];
+        oidc.sync_roles = true;
+    })
+    .await;
+    let subject = format!("owner-{}", Uuid::now_v7().simple());
+    let owner = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("{subject}@test.local"),
+            "OIDC Owner",
+            UserRole::Owner,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE users SET oidc_issuer = $2, oidc_subject = $3 WHERE id = $1")
+        .bind(owner.id)
+        .bind(OIDC_ISSUER)
+        .bind(&subject)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    // The suite's own owner steps down, so the OIDC user is the only active owner.
+    let fixture_owner = app
+        .store
+        .get_user_by_email(app.org_id, "api@test.local")
+        .await
+        .unwrap()
+        .unwrap();
+    app.store
+        .set_user_role(app.org_id, fixture_owner.id, UserRole::Admin)
+        .await
+        .unwrap();
+
+    let token = oidc_token(&subject, &["orbit-viewers"]);
+    let (status, me) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let kept = app.store.get_user(app.org_id, owner.id).await.unwrap();
+    assert_eq!(kept.role, "owner");
+
+    app.store
+        .set_user_role(app.org_id, fixture_owner.id, UserRole::Owner)
+        .await
+        .unwrap();
+    let (status, me) = send(&app.router, auth_get("/api/v1/me", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let synced = app.store.get_user(app.org_id, owner.id).await.unwrap();
+    assert_eq!(synced.role, "viewer");
+}
+
 #[tokio::test]
 async fn token_permissions_follow_the_owners_current_role() {
     let Some(app) = test_app(true).await else {
