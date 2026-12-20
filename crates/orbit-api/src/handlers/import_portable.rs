@@ -1671,16 +1671,18 @@ mod tests {
     use super::preserve_sensitive_keys;
     use serde_json::json;
 
-    /// An export leaves out a credential-named key only when it holds text, so only such a
-    /// key is kept from the stored config when the document has none. A number or flag
-    /// under such a name is in the document: when the document leaves it out, it goes.
+    /// Only what an export leaves out under a credential-like name (text, or a number
+    /// that is not a known model parameter) is kept from the stored config when the
+    /// document has none. A flag or a known parameter is in the document: when the
+    /// document leaves it out, it goes.
     #[test]
     fn only_keys_an_export_leaves_out_are_kept_from_the_stored_config() {
         let stored = json!({
             "apiToken": "stored-secret",
             "credentials": { "user": "svc", "password": "stored" },
-            "tokenRefreshSeconds": 300,
+            "secretPin": 123456,
             "sendAuthorization": true,
+            "stop_token_ids": [2],
             "region": "eu",
         });
         let mut incoming = json!({ "region": "us" });
@@ -1690,14 +1692,15 @@ mod tests {
             json!({
                 "apiToken": "stored-secret",
                 "credentials": { "user": "svc", "password": "stored" },
+                "secretPin": 123456,
                 "region": "us",
             })
         );
         // A value the document carries wins, whatever its name.
-        let mut incoming = json!({ "tokenRefreshSeconds": 600, "sendAuthorization": false });
+        let mut incoming = json!({ "sendAuthorization": false, "stop_token_ids": [7] });
         preserve_sensitive_keys(&stored, &mut incoming);
-        assert_eq!(incoming["tokenRefreshSeconds"], 600);
         assert_eq!(incoming["sendAuthorization"], false);
+        assert_eq!(incoming["stop_token_ids"], json!([7]));
         assert_eq!(incoming["apiToken"], "stored-secret");
     }
 }

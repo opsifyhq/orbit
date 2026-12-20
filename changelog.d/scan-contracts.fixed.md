@@ -31,6 +31,9 @@
 - Writing a responsibility version refuses a cadence with a seconds or year field, as
   triggers and teams do; versions already stored with one keep running, at most once a
   minute.
-- Exports and import reports keep numbers and flags whose names look like credentials,
-  such as a provider's `skip_special_tokens: false` or `stop_token_ids` request
-  parameters; only such keys that hold text are removed.
+- Exports and import reports keep flags whose names look like credentials, such as a
+  provider's `skip_special_tokens: false`, and the token ids of known request parameters
+  such as `stop_token_ids`; other values under such names, numbers included
+  (`"password": 12345678`), are removed, and provider validation refuses them in a
+  config. Importing an update keeps the stored value of each key an export removes, and
+  only of those.

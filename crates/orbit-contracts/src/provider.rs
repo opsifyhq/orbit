@@ -220,10 +220,10 @@ fn credential_header(name: &str) -> bool {
         || normalized.contains("authkey")
 }
 
-/// The path of the first request parameter that holds a credential: a key the export
-/// redaction rule names whose value contains text, or text that looks like a key under
-/// any name, at any depth. Numbers and flags under such a name (`skip_special_tokens`,
-/// `stop_token_ids`) are model parameters, not credentials.
+/// The path of the first request parameter that holds a credential: a key whose value an
+/// export would drop ([`crate::portable::stripped_on_export`]), or text that looks like a
+/// key under any name, at any depth. Flags and known token parameters under such a name
+/// (`skip_special_tokens`, `stop_token_ids`) are model parameters, not credentials.
 fn credential_param(value: &serde_json::Value) -> Option<String> {
     fn find(value: &serde_json::Value, path: &str) -> Option<String> {
         match value {
@@ -233,7 +233,7 @@ fn credential_param(value: &serde_json::Value) -> Option<String> {
                 } else {
                     format!("{path}.{key}")
                 };
-                if crate::portable::sensitive_key(key) && crate::portable::holds_text(value) {
+                if crate::portable::stripped_on_export(key, value) {
                     Some(path)
                 } else {
                     find(value, &path)
@@ -573,8 +573,8 @@ mod tests {
     }
 
     /// Request parameters are stored in the config and returned by the API, like
-    /// headers: a credential-named parameter that holds text is refused, at any depth.
-    /// Token budgets, counts and flags are model parameters and stay allowed.
+    /// headers: what an export would drop as a credential is refused, at any depth. Token
+    /// budgets, counts, flags and known token parameters stay allowed.
     #[test]
     fn refuses_credentials_in_request_params() {
         for params in [
@@ -583,6 +583,9 @@ mod tests {
             serde_json::json!({ "auth": [{ "password": "hunter2" }] }),
             serde_json::json!({ "apiKey": { "value": "abc123" } }),
             serde_json::json!({ "metadata": { "note": "sk-live-value" } }),
+            // A number can be a credential too; an export would drop it.
+            serde_json::json!({ "password": 12345678 }),
+            serde_json::json!({ "extra_body": { "apiKey": 1234567890 } }),
         ] {
             let config = serde_json::json!({
                 "baseUrl": "https://gateway.example.com/v1",
@@ -609,6 +612,7 @@ mod tests {
                 "thinking": { "type": "enabled", "budget_tokens": 1024 },
                 "skip_special_tokens": false,
                 "stop_token_ids": [128001, 128009],
+                "eos_token_id": 2,
                 "stop": ["</answer>"]
             }
         });

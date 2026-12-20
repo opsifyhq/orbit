@@ -520,8 +520,28 @@ const TOKEN_BUDGET_KEYS: [&str; 20] = [
     "estimatedtokenssaved",
 ];
 
+/// Whole keys (normalised like [`SENSITIVE_KEYS`]) of model request parameters whose names
+/// look like credentials but whose numbers are token ids or counts: their numbers and lists
+/// of numbers survive an export. Text under them is still removed.
+const TOKEN_PARAMETER_KEYS: [&str; 10] = [
+    "stoptokenids",
+    "allowedtokenids",
+    "eostokenid",
+    "bostokenid",
+    "padtokenid",
+    "decoderstarttokenid",
+    "truncateprompttokens",
+    "skipspecialtokens",
+    "addspecialtokens",
+    "spacesbetweenspecialtokens",
+];
+
+fn normalized_key(key: &str) -> String {
+    key.to_ascii_lowercase().replace(['-', '_'], "")
+}
+
 pub fn sensitive_key(key: &str) -> bool {
-    let key = key.to_ascii_lowercase().replace(['-', '_'], "");
+    let key = normalized_key(key);
     if TOKEN_BUDGET_KEYS.contains(&key.as_str()) {
         return false;
     }
@@ -572,13 +592,23 @@ pub(crate) fn holds_text(value: &Value) -> bool {
     }
 }
 
-/// Whether an export leaves out `key` with this `value`: a sensitive name that holds text.
-/// An import keeps exactly these from the stored config when a document has none.
+/// Whether an export leaves out `key` with this `value`: a sensitive name, unless the value
+/// is a flag or the numbers of a known model parameter ([`TOKEN_PARAMETER_KEYS`]). A number
+/// can be a credential (`"password": 12345678`), so other values go. An import keeps
+/// exactly these from the stored config when a document has none, and provider
+/// validation refuses them in a config.
 pub fn stripped_on_export(key: &str, value: &Value) -> bool {
-    sensitive_key(key) && holds_text(value)
+    if !sensitive_key(key) {
+        return false;
+    }
+    match value {
+        Value::Bool(_) => false,
+        _ if holds_text(value) => true,
+        _ => !TOKEN_PARAMETER_KEYS.contains(&normalized_key(key).as_str()),
+    }
 }
 
-/// Remove sensitive keys that hold text and secret-looking values from `value`,
+/// Remove what [`stripped_on_export`] names and secret-looking values from `value`,
 /// recording the JSON path of everything removed in `removed`.
 pub fn strip_secrets(value: &mut Value, path: &str, removed: &mut Vec<String>) {
     match value {
@@ -873,34 +903,40 @@ mod tests {
         assert!(removed.contains(&"list[0].value".to_string()));
     }
 
-    /// A credential is text: numbers and flags under a credential-like name are model
-    /// parameters and survive an export, as provider validation accepts them.
+    /// Under a credential-like name only flags, and the numbers of known model parameters
+    /// (`stop_token_ids`), survive an export: a number can be a credential too
+    /// (`"password": 12345678`). Text is removed under every such name.
     #[test]
-    fn credential_named_numbers_and_flags_are_kept() {
+    fn only_flags_and_known_parameters_are_kept_under_credential_names() {
         let mut value = serde_json::json!({
             "requestParams": {
                 "skip_special_tokens": false,
                 "stop_token_ids": [128001, 128009],
+                "eos_token_id": 2,
                 "tokenTtl": 3600,
+                "password": 12345678,
+                "apiKey": 1234567890,
+                "secretPin": [1, 2, 3, 4],
+                "credentials": { "enabled": true },
+                "sendAuthorization": true,
                 "api_key": "abc",
                 "auth": { "token": "x" },
-                "apiKey": { "value": "abc" },
                 "note": "sk-live-value"
             }
         });
         let mut removed = Vec::new();
         strip_secrets(&mut value, "", &mut removed);
-        let params = &value["requestParams"];
-        assert_eq!(params["skip_special_tokens"], false);
         assert_eq!(
-            params["stop_token_ids"],
-            serde_json::json!([128001, 128009])
+            value["requestParams"],
+            serde_json::json!({
+                "skip_special_tokens": false,
+                "stop_token_ids": [128001, 128009],
+                "eos_token_id": 2,
+                "sendAuthorization": true,
+                "auth": {},
+                "note": "[redacted]"
+            })
         );
-        assert_eq!(params["tokenTtl"], 3600);
-        assert!(params.get("api_key").is_none());
-        assert!(params["auth"].get("token").is_none());
-        assert!(params.get("apiKey").is_none());
-        assert_eq!(params["note"], "[redacted]");
         removed.sort();
         assert_eq!(
             removed,
@@ -908,9 +944,23 @@ mod tests {
                 "requestParams.apiKey",
                 "requestParams.api_key",
                 "requestParams.auth.token",
-                "requestParams.note"
+                "requestParams.credentials",
+                "requestParams.note",
+                "requestParams.password",
+                "requestParams.secretPin",
+                "requestParams.tokenTtl",
             ]
         );
+        // Text under a known parameter's name is still removed.
+        assert!(stripped_on_export(
+            "stop_token_ids",
+            &serde_json::json!("abc")
+        ));
+        assert!(!stripped_on_export(
+            "stop_token_ids",
+            &serde_json::json!([1])
+        ));
+        assert!(!stripped_on_export("region", &serde_json::json!(1)));
     }
 
     #[test]
