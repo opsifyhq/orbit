@@ -254,3 +254,70 @@ fn unreadable_hook_input_blocks_the_tool() {
         assert!(output.stdout.is_empty(), "{input:?}: {output:?}");
     }
 }
+
+/// A stand-in HTTP proxy: reports each connection and refuses it.
+fn proxy() -> (String, mpsc::Receiver<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let _ = sender.send(());
+            let _ = stream.write_all(
+                b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+        }
+    });
+    (url, receiver)
+}
+
+/// The broker is on loopback. A proxy configured for the harness's own traffic must
+/// never see the policy request, which carries the execution's broker token and the
+/// tool arguments.
+#[test]
+fn the_policy_request_never_goes_through_a_proxy() {
+    let (url, seen) = broker(200, r#"{"decision":"allow","reason":"allowed by rule"}"#);
+    let (proxy, proxied) = proxy();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_orbit-worker"));
+    command
+        .arg("claude-hook")
+        .env("ORBIT_BROKER_URL", &url)
+        .env("ORBIT_BROKER_TOKEN", TOKEN)
+        .env_remove("NO_PROXY")
+        .env_remove("no_proxy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        command.env(name, &proxy);
+    }
+    let mut child = command.spawn().expect("run orbit-worker claude-hook");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(BASH.as_bytes())
+        .expect("write hook input");
+    let output = child.wait_with_output().expect("hook output");
+    assert!(
+        proxied.try_recv().is_err(),
+        "the proxy saw the policy request"
+    );
+    assert_eq!(
+        decision(&output),
+        Some(("allow".into(), "allowed by rule".into())),
+        "{output:?}"
+    );
+    assert_eq!(
+        seen.recv().unwrap().authorization.as_deref(),
+        Some("Bearer hook-test-token")
+    );
+}

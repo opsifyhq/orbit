@@ -58,34 +58,33 @@ pub(super) async fn intent(
             .map_err(anyhow::Error::msg)?;
         intent.repository = format!("{owner}/{name}");
         intent.branch = args["head"].as_str().unwrap_or_default().to_owned();
-        intent.base = Some(args["base"].as_str().unwrap_or("main").to_owned());
+        intent.base = args["base"].as_str().map(str::to_owned);
     } else {
+        let ConnectorClient::Github(config) = &binding.client else {
+            anyhow::bail!("wrong binding")
+        };
         let requested = args.get("repository").and_then(Value::as_str);
         let (workspace, connection_id, repository) = state
             .repo_target(requested, binding.connection.id)
             .map_err(anyhow::Error::msg)?;
-        let repository = match repository
+        // The push uses the credential and allowlist of the connection it goes
+        // through, so that must be the binding the policy evaluated.
+        anyhow::ensure!(
+            connection_id == binding.connection.id,
+            "the repository is checked out through another connection"
+        );
+        let repository = repository
             .or_else(|| crate::git::input_string(&state.execution.input, "repository"))
-        {
-            Some(repository) => repository,
-            None => {
-                let config = if connection_id == binding.connection.id {
-                    binding.connection.config.clone()
-                } else {
-                    state
-                        .client
-                        .connection(state.execution.id, connection_id)
-                        .await?
-                        .connection
-                        .config
-                };
-                config["defaultRepository"]
-                    .as_str()
-                    .ok_or_else(|| anyhow::anyhow!("no repository is configured"))?
-                    .to_owned()
-            }
-        };
-        intent.connection_id = connection_id;
+            .or_else(|| config.default_repository.clone())
+            .ok_or_else(|| anyhow::anyhow!("no repository is configured"))?;
+        let (owner, name) = config
+            .repo(&normalize_github_args(&json!({ "repository": repository })))
+            .map_err(anyhow::Error::msg)?;
+        // `repo` falls back to the default repository for a name it cannot split.
+        anyhow::ensure!(
+            format!("{owner}/{name}").eq_ignore_ascii_case(&repository),
+            "conflicting repository"
+        );
         intent.repository = repository;
         intent.branch = args["branch"].as_str().unwrap_or_default().to_owned();
         intent.sha = Some(crate::git::head_sha(&workspace, &state.cancel).await?);

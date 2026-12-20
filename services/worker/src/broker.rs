@@ -121,14 +121,6 @@ impl BrokerState {
         &self.bindings[tool.binding]
     }
 
-    /// The connection a tool (by MCP name or capability) acts through, for audit rows.
-    fn connection_for(&self, name: &str) -> Option<&Connection> {
-        self.tools
-            .iter()
-            .find(|tool| tool.name == name || tool.capability == name)
-            .map(|tool| &self.binding(tool).connection)
-    }
-
     /// The workspace directory, connection and repository a repo tool acts on. The
     /// repository is `None` for a single-repository workspace without a team manifest;
     /// `git::push` then uses the execution input or the connection default, as the clone
@@ -169,6 +161,104 @@ impl BrokerState {
             spec.connection_id.unwrap_or(default_connection),
             Some(spec.repository.clone()),
         ))
+    }
+
+    /// The branch the checkout at `root` is based on when a call names none: the branch
+    /// it was cloned from, else the remote's default branch as the clone recorded it,
+    /// else `main`. As [`crate::git::checkout_workspace`] clones: a team repository from
+    /// its own branch only, and the run's branch only when the run has no repository
+    /// list. A team repository without a branch is a clone of the default branch, which
+    /// has no other remote branch to compare with or target.
+    async fn checkout_base(
+        &self,
+        root: &std::path::Path,
+        spec: Option<&crate::git::RepoSpec>,
+    ) -> String {
+        let cloned = if self.repo_specs.is_empty() {
+            crate::git::input_string(&self.execution.input, "branch")
+        } else {
+            spec.and_then(|spec| spec.branch.clone())
+        };
+        match cloned.filter(|branch| !branch.is_empty()) {
+            Some(branch) => branch,
+            None => crate::git::review::default_base(root, &self.cancel).await,
+        }
+    }
+
+    /// The branch a pull or merge request into `repository` targets when the call names
+    /// none: the base of the run's checkout of that repository through `binding`, else
+    /// `main`.
+    async fn default_target(&self, binding: &Binding, repository: &str) -> String {
+        let connection = binding.connection.id;
+        let named = |name: &str| {
+            name.trim()
+                .trim_matches('/')
+                .eq_ignore_ascii_case(repository.trim().trim_matches('/'))
+        };
+        let checkout = if self.repo_specs.is_empty() {
+            // The workspace is the repository of the run, as the repo tools take it.
+            let default = match &binding.client {
+                ConnectorClient::Github(config) => config.default_repository.clone(),
+                ConnectorClient::Gitlab(config) => config.default_project.clone(),
+                _ => None,
+            };
+            crate::git::input_string(&self.execution.input, "repository")
+                .or(default)
+                .filter(|name| named(name))
+                .map(|_| (self.workspace.clone(), None))
+        } else {
+            let single = self.repo_specs.len() == 1;
+            self.repo_specs
+                .iter()
+                .find(|spec| {
+                    named(&spec.repository)
+                        && spec.connection_id.unwrap_or(connection) == connection
+                })
+                .map(|spec| {
+                    (
+                        crate::git::repo_directory(&self.workspace, spec, single),
+                        Some(spec),
+                    )
+                })
+        };
+        match checkout {
+            Some((root, spec)) => self.checkout_base(&root, spec).await,
+            None => "main".into(),
+        }
+    }
+
+    /// The arguments of a pull or merge request that names no base, with the base
+    /// written in: [`Self::default_target`] of the repository it names, found without
+    /// contacting the code host. Policy, the reviewer, the proposal, the receipt and the
+    /// code host then all see the same branch, and nothing after this guesses one. A
+    /// call whose repository cannot be named is left as it is; it is refused later.
+    async fn with_default_target(&self, tool: &ToolSpec, arguments: &Value) -> Value {
+        let binding = self.binding(tool);
+        let absent = |key: &str| arguments.get(key).is_none_or(Value::is_null);
+        let (key, repository) = match (&binding.client, tool.capability.as_str()) {
+            (ConnectorClient::Github(config), "pulls.create") if absent("base") => (
+                "base",
+                config
+                    .repo(&normalize_github_args(arguments))
+                    .ok()
+                    .map(|(owner, name)| format!("{owner}/{name}")),
+            ),
+            (ConnectorClient::Gitlab(config), "merge_requests.create")
+                if absent("targetBranch") && absent("target_branch") =>
+            {
+                (
+                    "targetBranch",
+                    gitlab_proposal::named_project(self, binding, config, arguments),
+                )
+            }
+            _ => return arguments.clone(),
+        };
+        let mut arguments = arguments.clone();
+        if let (Some(repository), Some(fields)) = (repository, arguments.as_object_mut()) {
+            let base = self.default_target(binding, &repository).await;
+            fields.insert(key.into(), json!(base));
+        }
+        arguments
     }
 }
 
@@ -215,7 +305,7 @@ impl BrokerHandle {
                     "effect":native_tool_effect("bash").as_str(),"reason":outcome.reason,"rule":outcome.rule_name}),
                     &call.arguments,
                 );
-                request_approval_action(state, "bash", action, &call.arguments)
+                request_approval_action(state, "bash", None, action, &call.arguments)
                     .await
                     .is_ok()
             }
@@ -323,7 +413,7 @@ fn github_tool_specs(
                         "owner": { "type": "string" }, "repo": { "type": "string" },
                         "title": { "type": "string", "minLength": 1, "maxLength": 256 },
                         "head": { "type": "string", "description": "Source branch" },
-                        "base": { "type": "string", "default": "main" },
+                        "base": { "type": "string", "description": "Target branch; when omitted, the branch the run's checkout of this repository is based on, else main" },
                         "body": { "type": "string" },
                         "draft": { "type": "boolean" }
                     },
@@ -400,7 +490,7 @@ fn kubernetes_tool_specs(
                 .get(capability)
                 .copied()
                 .unwrap_or(CapabilityEffect::Read);
-            let input_schema = match capability.as_str() {
+            let mut input_schema = match capability.as_str() {
                 "namespaces.list" => json!({ "type": "object", "properties": {} }),
                 "workloads.inventory" | "deployments.inventory" => json!({"type":"object","properties":{"namespace":{"type":"string"},"artifactName":{"type":"string"},"compareWith":{"type":"string","format":"uuid"}},"additionalProperties":false}),
                 "pods.list" => json!({
@@ -485,6 +575,25 @@ fn kubernetes_tool_specs(
                 }),
                 _ => json!({ "type": "object" }),
             };
+            // The connector pages every list: at most 500 items per call, and the token
+            // for the next page in `metadata.continue`.
+            if capability.ends_with(".list") {
+                if let Some(properties) = input_schema
+                    .get_mut("properties")
+                    .and_then(Value::as_object_mut)
+                {
+                    properties.insert(
+                        "limit".into(),
+                        json!({ "type": "integer", "minimum": 1, "maximum": 500,
+                            "description": "Page size: the most items to return (default 500)." }),
+                    );
+                    properties.insert(
+                        "continue".into(),
+                        json!({ "type": "string",
+                            "description": "The continue token returned by the previous page (metadata.continue), to read the next page." }),
+                    );
+                }
+            }
             let description = match capability.as_str() {
                 "pods.revision_signals" => "Check pod UID, revision and container identity around a signal-only log read.",
                 "pods.log_signals" => "Read container signal categories and coverage without raw log text.",
@@ -745,7 +854,7 @@ fn gitlab_tool_specs(
                         "project": { "type": "string" },
                         "title": { "type": "string" },
                         "sourceBranch": { "type": "string" },
-                        "targetBranch": { "type": "string" },
+                        "targetBranch": { "type": "string", "description": "When omitted, the branch the run's checkout of this project is based on, else main" },
                         "description": { "type": "string" },
                         "draft": { "type": "boolean" }
                     },
@@ -1144,7 +1253,7 @@ struct BrokerToolCall {
 async fn call_tool(
     State(state): State<Arc<BrokerState>>,
     headers: HeaderMap,
-    Json(call): Json<BrokerToolCall>,
+    Json(mut call): Json<BrokerToolCall>,
 ) -> impl IntoResponse {
     if !authorized(&headers, &state.token) {
         return (
@@ -1168,7 +1277,7 @@ async fn call_tool(
         return read_artifact(&state, &call.arguments).await;
     }
     let Some(tool) = state.tools.iter().find(|tool| tool.name == call.name) else {
-        record_denied(&state, &call.name, "unknown or not allowed tool").await;
+        record_denied(&state, &call.name, None, "unknown or not allowed tool").await;
         return (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": format!("tool '{}' is not allowed", call.name) })),
@@ -1176,6 +1285,7 @@ async fn call_tool(
             .into_response();
     };
 
+    call.arguments = state.with_default_target(tool, &call.arguments).await;
     let connection = &state.binding(tool).connection;
     let grants: Vec<GrantedCapability> = state
         .tools
@@ -1217,7 +1327,7 @@ async fn call_tool(
         match decision {
             DecisionOutcome::Allow => policy.decision = PolicyDecision::Allow,
             DecisionOutcome::Deny => {
-                record_denied(&state, &tool.capability, &reason).await;
+                record_denied(&state, &tool.capability, Some(connection.id), &reason).await;
                 return (
                     StatusCode::FORBIDDEN,
                     Json(json!({ "error": format!("auto mode denied capability '{}': {reason}", tool.capability) })),
@@ -1234,6 +1344,7 @@ async fn call_tool(
         record_denied(
             &state,
             &tool.capability,
+            Some(connection.id),
             policy
                 .reason
                 .as_deref()
@@ -1245,6 +1356,16 @@ async fn call_tool(
             Json(json!({ "error": format!("capability '{}' is not allowed by policy", tool.capability) })),
         )
             .into_response();
+    }
+    // A push uses the credential and allowlist of the connection the repository was
+    // checked out through. Policy evaluated this binding, so it must be that one.
+    if tool.capability == "repo.push" {
+        let requested = call.arguments.get("repository").and_then(Value::as_str);
+        if let Ok((_, id, _)) = state.repo_target(requested, connection.id) {
+            if id != connection.id {
+                return tool_error(&state, tool, &call.arguments, FOREIGN_CHECKOUT).await;
+            }
+        }
     }
     let mut reviewed = None;
     if decision == PolicyDecision::RequireApproval {
@@ -1427,6 +1548,9 @@ async fn call_tool(
                     return tool_error(&state, tool, &call.arguments, &error).await;
                 }
             };
+        if tool.capability == "repo.push" && connection_id != connection.id {
+            return tool_error(&state, tool, &call.arguments, FOREIGN_CHECKOUT).await;
+        }
         let outcome = if tool.capability == "repo.commit" {
             let message = call
                 .arguments
@@ -1496,7 +1620,8 @@ async fn call_tool(
             }
             ConnectorClient::Gitlab(config) => match (&bound, reviewed) {
                 // Reviewed or not, a merge request is opened by project id for exactly
-                // the two commits that were recorded, and read back.
+                // the two commits that were recorded, and read back. Every GitLab merge
+                // request has a recorded target: without one it stopped above.
                 (Some(target), _) => match target.merge() {
                     Some(merge) => {
                         gitlab::exact_merge_request(&state.http, config, &call.arguments, &merge)
@@ -1504,10 +1629,6 @@ async fn call_tool(
                     }
                     None => Err("wrong write target".into()),
                 },
-                (None, Some(orbit_contracts::proposal::Proposal::V2(p))) => {
-                    let merge = gitlab::MergeTarget::reviewed(p);
-                    gitlab::exact_merge_request(&state.http, config, &call.arguments, &merge).await
-                }
                 (None, Some(_)) => Err("wrong proposal".into()),
                 (None, None) => {
                     gitlab::invoke(&state.http, config, &tool.capability, &call.arguments).await
@@ -1654,6 +1775,7 @@ async fn call_tool(
             record_audit(
                 &state,
                 "tool.call.executed",
+                Some(connection.id),
                 json!({
                     "capability": tool.capability,
                     "decision": decision.as_str(),
@@ -1694,18 +1816,6 @@ struct PolicyCheck {
     origin: Option<String>,
 }
 
-/// Effect of a native harness tool, derived from its name. The caller's declaration is
-/// never used. Unknown tools are treated as `write` (fail closed).
-///
-/// | effect | tools |
-/// |---|---|
-/// | read | `read`, `grep`, `glob`, `list`, `ls`, `find`, `toolsearch`, `listagents`, `taskstop` |
-/// | external_side_effect | `bash`, `shell`, `webfetch`, `websearch`, `monitor` |
-/// | write | `edit`, `write`, `patch`, `multiedit`, `apply_patch`, and anything unknown |
-///
-/// `task`/`subagent`/`agent` only dispatch an internal subagent; the subagent's own tool
-/// calls are checked by the same policy hook. Treating the dispatch as an external side
-/// effect blocked native Agent Teams at Observe/Recommend before any work could start.
 /// Harnesses that run tools of their own, which must go through `/policy`.
 fn has_native_tools(harness_kind: &str) -> bool {
     !matches!(harness_kind, "mock")
@@ -1768,6 +1878,18 @@ fn named_like_broker_tool(tools: &[ToolSpec], name: &str) -> bool {
     tools.iter().any(|tool| tool.name == bare)
 }
 
+/// Effect of a native harness tool, derived from its name. The caller's declaration is
+/// never used. Unknown tools are treated as `write` (fail closed).
+///
+/// | effect | tools |
+/// |---|---|
+/// | read | `read`, `grep`, `glob`, `list`, `ls`, `find`, `toolsearch`, `listagents`, `taskstop` |
+/// | external_side_effect | `bash`, `shell`, `webfetch`, `websearch`, `monitor` |
+/// | write | `edit`, `write`, `patch`, `multiedit`, `apply_patch`, and anything unknown |
+///
+/// `task`/`subagent`/`agent` only dispatch an internal subagent; the subagent's own tool
+/// calls are checked by the same policy hook. Treating the dispatch as an external side
+/// effect blocked native Agent Teams at Observe/Recommend before any work could start.
 fn native_tool_effect(tool: &str) -> CapabilityEffect {
     known_native_tool_effect(tool).unwrap_or(CapabilityEffect::Write)
 }
@@ -1934,7 +2056,7 @@ async fn policy_check(
     }
     let args_hash = arguments_hash(&request.tool, &request.arguments);
     if let Err(reason) = verify_presented_hash(request.arguments_hash.as_deref(), &args_hash) {
-        record_denied(&state, &request.tool, reason).await;
+        record_denied(&state, &request.tool, None, reason).await;
         return (
             StatusCode::FORBIDDEN,
             Json(json!({
@@ -2032,8 +2154,8 @@ async fn policy_check(
                 outcome.rule_name = Some("auto_mode".into());
                 outcome.reason = Some(reason);
             }
+            // Recorded once, with the final decision below.
             DecisionOutcome::Deny => {
-                record_denied(&state, &call.tool, &reason).await;
                 outcome.decision = PolicyDecision::Deny;
                 outcome.reason = Some(reason);
             }
@@ -2057,6 +2179,7 @@ async fn policy_check(
             record_denied(
                 &state,
                 &call.tool,
+                None,
                 outcome
                     .reason
                     .as_deref()
@@ -2080,7 +2203,7 @@ async fn policy_check(
                 "source": "tool_policy",
             });
             let action = with_approval_arguments(action, &call.arguments);
-            match request_approval_action(&state, &call.tool, action, &call.arguments).await {
+            match request_approval_action(&state, &call.tool, None, action, &call.arguments).await {
                 Ok(_) => respond(StatusCode::OK, &outcome),
                 Err(error) => (
                     StatusCode::FORBIDDEN,
@@ -2160,6 +2283,7 @@ async fn artifact_refused(
     record_audit(
         state,
         "tool.call.failed",
+        None,
         json!({ "tool": tool, "error": recorded }),
     )
     .await;
@@ -2338,6 +2462,7 @@ async fn store_artifact(state: &BrokerState, arguments: &Value) -> axum::respons
                 record_audit(
                     state,
                     "tool.call.executed",
+                    None,
                     json!({ "tool": STORE_TOOL, "artifact": reference }),
                 )
                 .await;
@@ -2419,6 +2544,7 @@ async fn read_artifact(state: &BrokerState, arguments: &Value) -> axum::response
             record_audit(
                 state,
                 "tool.call.executed",
+                None,
                 json!({ "tool": READ_TOOL, "artifact": reference }),
             )
             .await;
@@ -2478,6 +2604,7 @@ async fn report_refused(
     record_audit(
         state,
         "tool.call.failed",
+        None,
         json!({ "tool": tool, "error": truncate(&message, 500) }),
     )
     .await;
@@ -2581,6 +2708,7 @@ async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::respons
                 record_audit(
                     state,
                     "tool.call.executed",
+                    None,
                     with_data(json!({ "tool": REPORT_TOOL, "outcome": recorded.outcome })),
                 )
                 .await;
@@ -2617,6 +2745,11 @@ async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::respons
     .await
 }
 
+/// The broker serves one binding per connector type, so the connection the repository
+/// belongs to may have no push tool in this run: the message promises none.
+const FOREIGN_CHECKOUT: &str =
+    "This repository belongs to another connection. This binding may not push it.";
+
 async fn tool_error(
     state: &BrokerState,
     tool: &ToolSpec,
@@ -2638,6 +2771,7 @@ async fn tool_error(
     record_audit(
         state,
         "tool.call.failed",
+        Some(state.binding(tool).connection.id),
         json!({ "capability": tool.capability, "error": truncate(message, 500) }),
     )
     .await;
@@ -2699,12 +2833,20 @@ async fn request_approval(
         action["proposal"] = p.to_value();
         action["proposalDigest"] = json!(p.digest());
     }
-    request_approval_action(state, &tool.capability, action, arguments).await
+    request_approval_action(
+        state,
+        &tool.capability,
+        Some(binding.connection.id),
+        action,
+        arguments,
+    )
+    .await
 }
 
 async fn request_approval_action(
     state: &BrokerState,
     capability: &str,
+    connection: Option<Uuid>,
     action: Value,
     arguments: &Value,
 ) -> anyhow::Result<Approval> {
@@ -2778,6 +2920,7 @@ async fn request_approval_action(
     record_audit(
         state,
         "tool.call.approval_requested",
+        connection,
         json!({ "capability": capability, "approvalId": approval.id }),
     )
     .await;
@@ -2826,6 +2969,7 @@ async fn request_approval_action(
     record_audit(
         state,
         "tool.call.approved",
+        connection,
         json!({ "capability": capability, "approvalId": decided.id }),
     )
     .await;
@@ -2877,7 +3021,12 @@ fn action_fingerprint(capability: &str, arguments: &Value) -> String {
     format!("{capability}\u{1f}{}", canonical(arguments))
 }
 
-async fn record_denied(state: &BrokerState, capability: &str, reason: &str) {
+async fn record_denied(
+    state: &BrokerState,
+    capability: &str,
+    connection: Option<Uuid>,
+    reason: &str,
+) {
     record_event(
         state,
         "tool_call",
@@ -2889,6 +3038,7 @@ async fn record_denied(state: &BrokerState, capability: &str, reason: &str) {
     record_audit(
         state,
         "tool.call.denied",
+        connection,
         json!({ "capability": capability, "reason": reason }),
     )
     .await;
@@ -2915,13 +3065,14 @@ async fn record_event(
         .await;
 }
 
-async fn record_audit(state: &BrokerState, action: &str, metadata: Value) {
-    // The connection of the tool the row is about (by capability or tool name).
-    let connection_id = metadata
-        .get("capability")
-        .and_then(Value::as_str)
-        .and_then(|name| state.connection_for(name))
-        .map(|connection| connection.id);
+/// `connection` is the connection of the binding whose tool the row is about; `None`
+/// for native and platform tools. Two bindings can serve a capability of one name.
+async fn record_audit(
+    state: &BrokerState,
+    action: &str,
+    connection_id: Option<Uuid>,
+    metadata: Value,
+) {
     if let Err(error) = state
         .client
         .audit(state.execution.id, action, connection_id, metadata)
@@ -2986,9 +3137,6 @@ fn truncate(value: &str, limit: usize) -> String {
     }
 }
 
-/// Shortened arguments for events and audit payloads. A value over the limit becomes a
-/// string that says it was cut and how large the original was, so a reader never takes a
-/// shortened value for the whole one.
 /// Tool results go into the execution event log, which is readable beyond the agent.
 /// Secret payloads are returned to the harness but never copied into that log.
 fn event_result(capability: &str, result: &Value) -> Value {
@@ -3000,6 +3148,9 @@ fn event_result(capability: &str, result: &Value) -> Value {
     truncate_json(result, 8000)
 }
 
+/// Shortened arguments for events and audit payloads. A value over the limit becomes a
+/// string that says it was cut and how large the original was, so a reader never takes a
+/// shortened value for the whole one.
 fn truncate_json(value: &Value, limit: usize) -> Value {
     match serde_json::to_string(value) {
         Ok(serialized) if serialized.len() <= limit => value.clone(),
@@ -3177,6 +3328,48 @@ mod tests {
         assert_eq!(tools[0].name, "github_issues_list");
         assert_eq!(tools[1].name, "github_issues_comment");
         assert_eq!(tools[1].effect, CapabilityEffect::Write);
+    }
+
+    /// The Kubernetes connector pages its lists (500 items unless `limit` asks for
+    /// fewer); the list tools say so, so an agent can ask for the next page.
+    #[test]
+    fn kubernetes_list_tools_take_a_page_size_and_a_continue_token() {
+        let lists = [
+            "namespaces.list",
+            "pods.list",
+            "deployments.list",
+            "statefulsets.list",
+            "configmaps.list",
+            "roles.list",
+            "rolebindings.list",
+            "secrets.list",
+            "events.list",
+        ];
+        let capabilities: Vec<String> = lists
+            .iter()
+            .chain(&["pods.get"])
+            .map(|c| c.to_string())
+            .collect();
+        let tools = kubernetes_tool_specs(&capabilities, &Default::default());
+        for tool in &tools {
+            let properties = &tool.input_schema["properties"];
+            if tool.capability.ends_with(".list") {
+                assert_eq!(
+                    (
+                        &properties["limit"]["type"],
+                        &properties["limit"]["minimum"],
+                        &properties["limit"]["maximum"]
+                    ),
+                    (&json!("integer"), &json!(1), &json!(500)),
+                    "{}",
+                    tool.name
+                );
+                assert_eq!(properties["continue"]["type"], "string", "{}", tool.name);
+            } else {
+                assert!(properties.get("limit").is_none() && properties.get("continue").is_none());
+            }
+        }
+        assert_eq!(tools.len(), lists.len() + 1);
     }
 
     #[test]
@@ -3949,6 +4142,10 @@ mod tests {
     #[derive(Default)]
     struct MockControlPlane {
         connection: Value,
+        /// Other connections by id. Any id not listed is answered with `connection`.
+        connections: std::sync::Mutex<std::collections::HashMap<Uuid, Value>>,
+        /// The connection ids the broker leased, in order.
+        leased: std::sync::Mutex<Vec<Uuid>>,
         events: std::sync::Mutex<Vec<Value>>,
         audits: std::sync::Mutex<Vec<Value>>,
         /// Bodies of the approvals the broker asked for.
@@ -3969,6 +4166,17 @@ mod tests {
         quick: std::sync::atomic::AtomicBool,
         /// Runs once while an approval is pending, before the decision is given.
         while_pending: std::sync::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        /// The auto-mode classifier's answer. `None`: unavailable, which asks a person.
+        decision: std::sync::Mutex<Option<Value>>,
+    }
+
+    async fn control_plane_decision(
+        State(api): State<Arc<MockControlPlane>>,
+    ) -> axum::response::Response {
+        match api.decision.lock().unwrap().clone() {
+            Some(answer) => Json(answer).into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        }
     }
 
     fn approval_json(id: Uuid, execution_id: Value, action: Value, status: &str) -> Value {
@@ -4065,8 +4273,13 @@ mod tests {
         StatusCode::NO_CONTENT
     }
 
-    async fn control_plane_connection(State(api): State<Arc<MockControlPlane>>) -> Json<Value> {
-        Json(api.connection.clone())
+    async fn control_plane_connection(
+        State(api): State<Arc<MockControlPlane>>,
+        axum::extract::Path(id): axum::extract::Path<Uuid>,
+    ) -> Json<Value> {
+        api.leased.lock().unwrap().push(id);
+        let other = api.connections.lock().unwrap().get(&id).cloned();
+        Json(other.unwrap_or_else(|| api.connection.clone()))
     }
 
     async fn control_plane_event(
@@ -4137,6 +4350,10 @@ mod tests {
             .route(
                 "/api/v1/worker/executions/{id}/review-evidence",
                 post(control_plane_review_evidence),
+            )
+            .route(
+                "/api/v1/worker/executions/{id}/decision",
+                post(control_plane_decision),
             )
             .with_state(api.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -4448,6 +4665,59 @@ mod tests {
         );
     }
 
+    /// A native call the auto-mode classifier denies is recorded as denied once: one
+    /// event and one audit row, not one from the classifier branch and one more from
+    /// the final decision.
+    #[tokio::test]
+    async fn an_auto_mode_denial_is_recorded_once() {
+        let (client, api) = spawn_control_plane(json!({})).await;
+        *api.decision.lock().unwrap() =
+            Some(json!({ "decision": "deny", "reason": "destructive command" }));
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "autonomy": { "level": 3, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let mut execution = broker_execution();
+        execution.harness_kind = "opencode".into();
+        let handle = start_with_http(
+            client,
+            &spec,
+            &execution,
+            workspace.path(),
+            &[],
+            BrokerRuntime {
+                http: reqwest::Client::new(),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("policy endpoint");
+        assert_eq!(
+            policy_status(&handle, "bash", json!({ "command": "rm -rf x" })).await,
+            403
+        );
+        let denied_events = api
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event["data"]["decision"] == "deny")
+            .count();
+        let denied_audits = api
+            .audits
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|row| row["action"] == "tool.call.denied")
+            .count();
+        assert_eq!((denied_events, denied_audits), (1, 1));
+    }
+
     /// #303: ORBIT's own MCP tools pass the native policy hook under their MCP names; the
     /// broker checks them itself when they are called.
     #[tokio::test]
@@ -4631,6 +4901,95 @@ mod tests {
         );
     }
 
+    /// GitHub and GitLab both serve `issues.list`. An audit row names the connection
+    /// of the tool that ran, not the first binding with a capability of that name, for
+    /// a call that succeeds (`tool.call.executed`) and one that fails
+    /// (`tool.call.failed`).
+    #[tokio::test]
+    async fn audit_rows_name_the_connection_of_the_tool_that_ran() {
+        // One stand-in for both hosts: the issues of `acme/app` are listed, anything
+        // else is not found.
+        let app = Router::new().fallback(|uri: axum::http::Uri| async move {
+            let path = uri.path();
+            if path == "/repos/acme/app/issues" || path == "/api/v4/projects/acme%2Fapp/issues" {
+                Json(json!([])).into_response()
+            } else {
+                StatusCode::NOT_FOUND.into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let capabilities = json!([{ "id": "issues.list", "effect": "read" }]);
+        let (github_id, github) =
+            connection_record("github", json!({ "baseUrl": url }), capabilities.clone());
+        let (gitlab_id, gitlab) = connection_record(
+            "gitlab",
+            json!({ "baseUrl": format!("{url}/api/v4") }),
+            capabilities,
+        );
+        let (client, api) = spawn_control_plane(github).await;
+        api.connections.lock().unwrap().insert(gitlab_id, gitlab);
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [
+                { "connector": "github", "connectionId": github_id, "capabilities": ["issues.list"] },
+                { "connector": "gitlab", "connectionId": gitlab_id, "capabilities": ["issues.list"] }
+            ],
+            "autonomy": { "level": 4, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let handle = start_with_http(
+            client,
+            &spec,
+            &broker_execution(),
+            workspace.path(),
+            &[],
+            BrokerRuntime {
+                http: orbit_security::guarded_client_with_policy(
+                    Duration::from_secs(5),
+                    orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+                ),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("broker");
+        for (tool, id) in [
+            ("gitlab_issues_list", gitlab_id),
+            ("github_issues_list", github_id),
+        ] {
+            for (repository, action) in [
+                ("acme/app", "tool.call.executed"),
+                ("acme/gone", "tool.call.failed"),
+            ] {
+                let answer = broker_call(
+                    &handle,
+                    tool,
+                    json!({ "repository": repository, "project": repository }),
+                )
+                .await;
+                assert_eq!(
+                    answer["isError"],
+                    action == "tool.call.failed",
+                    "{tool} {repository}: {answer}"
+                );
+                let audits = std::mem::take(&mut *api.audits.lock().unwrap());
+                assert!(
+                    audits.iter().any(|row| row["action"] == action),
+                    "{tool} {repository}: no {action} row in {audits:?}"
+                );
+                for row in audits {
+                    assert_eq!(row["connectionId"], json!(id), "{tool}: {row}");
+                }
+            }
+        }
+    }
+
     async fn broker_call(handle: &BrokerHandle, name: &str, arguments: Value) -> Value {
         let response = reqwest::Client::new()
             .post(format!("{}/tools/call", handle.url))
@@ -4772,6 +5131,9 @@ mod tests {
         /// `head.repo.full_name` GitHub reports for the created pull request.
         head_repository: std::sync::Mutex<String>,
         git_requests: std::sync::atomic::AtomicUsize,
+        /// Branches the REST API reports, by name: their commit. A request for another
+        /// is counted and refused, as any other request the stand-in does not serve.
+        branches: std::sync::Mutex<std::collections::HashMap<String, String>>,
     }
 
     const PR_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -4779,6 +5141,22 @@ mod tests {
 
     async fn start_github_broker(
         workspace: &std::path::Path,
+    ) -> (
+        BrokerHandle,
+        Arc<MockControlPlane>,
+        Arc<MockGithub>,
+        ExecutionRecord,
+    ) {
+        start_github_broker_with(workspace, json!({}), Vec::new(), 4).await
+    }
+
+    /// [`start_github_broker`] for a run with this input, whose control plane also
+    /// serves `others` (connections the agent is not bound to).
+    async fn start_github_broker_with(
+        workspace: &std::path::Path,
+        input: Value,
+        others: Vec<(Uuid, Value)>,
+        level: u8,
     ) -> (
         BrokerHandle,
         Arc<MockControlPlane>,
@@ -4798,6 +5176,25 @@ mod tests {
                             "html_url": "https://github.com/acme/app/pull/7",
                             "head": {"ref": body["head"], "sha": PR_HEAD, "repo": {"full_name": head}},
                             "base": {"ref": body["base"], "sha": PR_BASE, "repo": {"full_name": "acme/app"}}}))
+                    },
+                ),
+            )
+            .route(
+                "/repos/acme/app/branches/{name}",
+                get(
+                    |State(api): State<Arc<MockGithub>>,
+                     axum::extract::Path(name): axum::extract::Path<String>| async move {
+                        let sha = api.branches.lock().unwrap().get(&name).cloned();
+                        match sha {
+                            Some(sha) => Json(json!({"name": name, "commit": {"sha": sha,
+                                "commit": {"tree": {"sha": "c".repeat(40)}}}}))
+                            .into_response(),
+                            None => {
+                                api.git_requests
+                                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                StatusCode::FORBIDDEN.into_response()
+                            }
+                        }
                     },
                 ),
             )
@@ -4821,6 +5218,7 @@ mod tests {
             { "id": "repo.push", "effect": "external_side_effect" }
         ]);
         let (client, control_plane) = spawn_control_plane(connection).await;
+        control_plane.connections.lock().unwrap().extend(others);
         let spec: AgentSpec = serde_json::from_value(json!({
             "instructions": { "system": "test" },
             "connectors": [{
@@ -4828,10 +5226,11 @@ mod tests {
                 "connectionId": connection_id,
                 "capabilities": ["pulls.create", "repo.push"]
             }],
-            "autonomy": { "level": 4, "approvalMode": "auto" }
+            "autonomy": { "level": level, "approvalMode": "auto" }
         }))
         .unwrap();
-        let execution = broker_execution();
+        let mut execution = broker_execution();
+        execution.input = input;
         let handle = start_with_http(
             client,
             &spec,
@@ -5000,6 +5399,383 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst),
             0
         );
+    }
+
+    /// A push is made through the binding whose policy allowed it. A team repository
+    /// checked out through another connection (a GitLab project, or another GitHub
+    /// connection) is not pushed with that connection's credential under the GitHub
+    /// binding's autonomy: nothing is recorded, leased or sent.
+    #[tokio::test]
+    async fn a_push_goes_only_through_the_binding_the_policy_evaluated() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(workspace.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+        };
+        git(&["init", "-q"]);
+        std::fs::write(workspace.path().join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-qm", "a"]);
+        // The host of the other connection: counts every request and refuses it.
+        let reached = Arc::new(AtomicUsize::new(0));
+        let counter = reached.clone();
+        let app = Router::new().fallback(move || {
+            counter.fetch_add(1, SeqCst);
+            async { StatusCode::FORBIDDEN }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let other_host = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for (slug, repository, config) in [
+            (
+                "gitlab",
+                "acme/platform/app",
+                json!({"baseUrl": format!("{other_host}/api/v4"), "cloneBaseUrl": other_host,
+                    "allowedProjects": ["acme/platform/app"]}),
+            ),
+            (
+                "github",
+                "acme/other",
+                json!({"baseUrl": other_host, "cloneBaseUrl": other_host,
+                    "allowedRepositories": ["acme/other"]}),
+            ),
+        ] {
+            let (other_id, mut other) = connection_record(
+                slug,
+                config,
+                json!([{ "id": "repo.push", "effect": "external_side_effect" }]),
+            );
+            other["credential"]["value"] = json!("other-connection-credential");
+            let input = json!({"payload": {"repositories": [
+                {"connectionId": other_id, "repository": repository}
+            ]}});
+            let (handle, api, github, _) =
+                start_github_broker_with(workspace.path(), input, vec![(other_id, other)], 4).await;
+            let pushed = broker_call(
+                &handle,
+                "github_repo_push",
+                json!({"branch": "orbit/issue-12"}),
+            )
+            .await;
+            assert_eq!(pushed["isError"], true, "{slug}: {pushed}");
+            // The other connection has no tool in this run: the refusal names none.
+            assert_eq!(result_payload(&pushed)["error"], FOREIGN_CHECKOUT);
+            assert!(!FOREIGN_CHECKOUT.contains("tool"));
+            assert_eq!(
+                reached.load(SeqCst),
+                0,
+                "{slug}: the other host was contacted"
+            );
+            assert_eq!(
+                github.git_requests.load(SeqCst),
+                0,
+                "{slug}: the bound host was contacted"
+            );
+            assert!(
+                api.receipts.lock().unwrap().is_empty(),
+                "{slug}: a write was recorded"
+            );
+            assert!(
+                !api.leased.lock().unwrap().contains(&other_id),
+                "{slug}: the other connection was leased"
+            );
+        }
+    }
+
+    /// Make `trunk` the remote's default branch of a checkout, as `clone --depth 1` of
+    /// such a repository leaves it: `origin/trunk` and `origin/HEAD`, no `origin/main`.
+    fn default_branch_trunk(checkout: &std::path::Path, base: &str) {
+        for args in [
+            vec!["update-ref", "refs/remotes/origin/trunk", base],
+            vec!["update-ref", "-d", "refs/remotes/origin/main"],
+            vec![
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/trunk",
+            ],
+        ] {
+            let output = std::process::Command::new("git")
+                .current_dir(checkout)
+                .args(&args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "git {args:?}");
+        }
+    }
+
+    /// A reviewed GitHub push without a configured branch is compared with the remote's
+    /// default branch, not with a `main` the checkout does not have.
+    #[tokio::test]
+    async fn a_reviewed_github_push_compares_with_the_remotes_default_branch() {
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(workspace.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "trunk"]);
+        std::fs::write(workspace.path().join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-qm", "a"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        default_branch_trunk(workspace.path(), &base);
+        git(&["checkout", "-qb", "orbit/issue-12"]);
+        std::fs::write(workspace.path().join("a"), "b").unwrap();
+        git(&["commit", "-qam", "b"]);
+        let (handle, api, _, _) =
+            start_github_broker_with(workspace.path(), json!({}), Vec::new(), 3).await;
+        api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+        // The stand-in refuses the push itself; the review is what is checked here.
+        broker_call(
+            &handle,
+            "github_repo_push",
+            json!({"branch": "orbit/issue-12"}),
+        )
+        .await;
+        let approvals = api.approvals.lock().unwrap();
+        assert_eq!(approvals.len(), 1, "no review was asked for");
+        let proposal = &approvals[0]["action"]["proposal"];
+        assert_eq!(
+            (&proposal["base"], &proposal["baseSha"]),
+            (&json!("trunk"), &json!(base))
+        );
+    }
+
+    /// The same for a reviewed GitLab push.
+    #[tokio::test]
+    async fn a_reviewed_gitlab_push_compares_with_the_remotes_default_branch() {
+        let (handle, api, gitlab, root) = start_gitlab_broker(None).await;
+        let base = gitlab.head("main").unwrap();
+        default_branch_trunk(&root.path().join("checkout"), &base);
+        let pushed = broker_call(&handle, "gitlab_repo_push", json!({"branch": "orbit/12"})).await;
+        assert_eq!(pushed["isError"], false, "{pushed}");
+        let approvals = api.approvals.lock().unwrap();
+        assert_eq!(approvals.len(), 1);
+        let change = &approvals[0]["action"]["proposal"]["change"];
+        assert_eq!(
+            (&change["base"], &change["baseSha"]),
+            (&json!("trunk"), &json!(base))
+        );
+    }
+
+    /// A pull request that names no base, reviewed (level 3) or not (level 4), is
+    /// reviewed, recorded and opened against the remote's default branch, not against a
+    /// `main` the repository does not have.
+    #[tokio::test]
+    async fn a_pull_request_without_a_base_targets_the_remotes_default_branch() {
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(workspace.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "trunk"]);
+        std::fs::write(workspace.path().join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-qm", "a"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        default_branch_trunk(workspace.path(), &base);
+        // The workspace is the run's repository, named by the input or by the
+        // connection's default repository.
+        for (input, level) in [
+            (json!({"repository": "acme/app"}), 3),
+            (json!({"repository": "acme/app"}), 4),
+            (json!({}), 3),
+            (json!({}), 4),
+        ] {
+            let (handle, api, github, _) =
+                start_github_broker_with(workspace.path(), input, Vec::new(), level).await;
+            api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+            github.branches.lock().unwrap().extend([
+                ("trunk".to_owned(), PR_BASE.to_owned()),
+                ("orbit/issue-12".to_owned(), PR_HEAD.to_owned()),
+            ]);
+            let created = broker_call(
+                &handle,
+                "github_pulls_create",
+                json!({"title": "Fix", "head": "orbit/issue-12"}),
+            )
+            .await;
+            assert_eq!(created["isError"], false, "level {level}: {created}");
+            assert_eq!(
+                github.pulls.lock().unwrap()[0]["base"],
+                "trunk",
+                "level {level}"
+            );
+            let receipts = api.receipts.lock().unwrap();
+            assert_eq!(receipts[0]["base"], "trunk", "level {level}");
+            assert_eq!(receipts[1]["pull"]["base"], "trunk", "level {level}");
+            let approvals = api.approvals.lock().unwrap();
+            assert_eq!(approvals.len(), usize::from(level == 3), "level {level}");
+            // The reviewer is shown the base in the arguments, as the proposal names it.
+            if let Some(approval) = approvals.first() {
+                assert_eq!(approval["action"]["proposal"]["base"], "trunk");
+                assert_eq!(approval["action"]["arguments"]["base"], "trunk");
+            }
+        }
+    }
+
+    /// A team repository without a branch of its own is cloned from the remote's default
+    /// branch, whatever branch the run names. A pull request without a base and a
+    /// reviewed push are based on what the clone used, not on the run's branch, which
+    /// the shallow clone does not have.
+    #[tokio::test]
+    async fn a_team_repository_without_a_branch_is_based_on_what_its_clone_used() {
+        let workspace = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(workspace.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{args:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "trunk"]);
+        std::fs::write(workspace.path().join("a"), "a").unwrap();
+        git(&["add", "a"]);
+        git(&["commit", "-qm", "a"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        default_branch_trunk(workspace.path(), &base);
+        git(&["checkout", "-qb", "orbit/issue-12"]);
+        std::fs::write(workspace.path().join("a"), "b").unwrap();
+        git(&["commit", "-qam", "b"]);
+        // A team with `branch: develop` and one repository without a branch.
+        let team = json!({"payload": {"branch": "develop",
+            "repositories": [{"repository": "acme/app"}]}});
+        for level in [3, 4] {
+            let (handle, api, github, _) =
+                start_github_broker_with(workspace.path(), team.clone(), Vec::new(), level).await;
+            api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+            github.branches.lock().unwrap().extend([
+                ("trunk".to_owned(), PR_BASE.to_owned()),
+                ("orbit/issue-12".to_owned(), PR_HEAD.to_owned()),
+            ]);
+            let created = broker_call(
+                &handle,
+                "github_pulls_create",
+                json!({"title": "Fix", "head": "orbit/issue-12"}),
+            )
+            .await;
+            assert_eq!(created["isError"], false, "level {level}: {created}");
+            assert_eq!(
+                github.pulls.lock().unwrap()[0]["base"],
+                "trunk",
+                "level {level}"
+            );
+            if level == 3 {
+                // The stand-in refuses the push itself; the review is what is checked.
+                broker_call(
+                    &handle,
+                    "github_repo_push",
+                    json!({"branch": "orbit/issue-12"}),
+                )
+                .await;
+                let approvals = api.approvals.lock().unwrap();
+                let push = approvals
+                    .iter()
+                    .find(|a| a["action"]["capability"] == "repo.push")
+                    .expect("the push was not reviewed");
+                assert_eq!(
+                    (
+                        &push["action"]["proposal"]["base"],
+                        &push["action"]["proposal"]["baseSha"]
+                    ),
+                    (&json!("trunk"), &json!(base))
+                );
+            }
+        }
+        // A repository with a branch of its own is cloned from it, and based on it.
+        let own = json!({"payload": {"branch": "develop",
+            "repositories": [{"repository": "acme/app", "branch": "release"}]}});
+        let (handle, api, github, _) =
+            start_github_broker_with(workspace.path(), own, Vec::new(), 4).await;
+        api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+        github.branches.lock().unwrap().extend([
+            ("release".to_owned(), PR_BASE.to_owned()),
+            ("orbit/issue-12".to_owned(), PR_HEAD.to_owned()),
+        ]);
+        let created = broker_call(
+            &handle,
+            "github_pulls_create",
+            json!({"title": "Fix", "head": "orbit/issue-12"}),
+        )
+        .await;
+        assert_eq!(created["isError"], false, "{created}");
+        assert_eq!(github.pulls.lock().unwrap()[0]["base"], "release");
+    }
+
+    /// The same for a GitLab merge request that names no target branch, for the run's
+    /// checkout or naming its project.
+    #[tokio::test]
+    async fn a_merge_request_without_a_target_targets_the_remotes_default_branch() {
+        for (level, named) in [(3, false), (4, false), (3, true), (4, true)] {
+            let (handle, api, gitlab, root) = start_gitlab_broker_at(None, level).await;
+            let checkout = root.path().join("checkout");
+            let base = gitlab.head("main").unwrap();
+            // The project's default branch is `trunk`, and the source branch is there.
+            for (dir, args) in [
+                (
+                    gitlab.bare(),
+                    vec!["update-ref", "refs/heads/trunk", base.as_str()],
+                ),
+                (
+                    checkout.clone(),
+                    vec!["push", "-q", gitlab.bare().to_str().unwrap(), "orbit/12"],
+                ),
+            ] {
+                let output = std::process::Command::new("git")
+                    .current_dir(dir)
+                    .args(&args)
+                    .output()
+                    .unwrap();
+                assert!(output.status.success(), "git {args:?}");
+            }
+            default_branch_trunk(&checkout, &base);
+            let mut merge = json!({"sourceBranch": "orbit/12", "title": "Fix the intro"});
+            if named {
+                merge["project"] = json!(GITLAB_PROJECT);
+            }
+            let created = broker_call(&handle, "gitlab_merge_requests_create", merge).await;
+            assert_eq!(created["isError"], false, "level {level}: {created}");
+            assert_eq!(
+                gitlab.merge_requests.lock().unwrap()[0]["target_branch"],
+                "trunk",
+                "level {level}, project named: {named}"
+            );
+            assert_eq!(
+                api.receipts.lock().unwrap()[0]["base"],
+                "trunk",
+                "level {level}, project named: {named}"
+            );
+            let approvals = api.approvals.lock().unwrap();
+            assert_eq!(approvals.len(), usize::from(level == 3), "level {level}");
+            if let Some(approval) = approvals.first() {
+                assert_eq!(approval["action"]["proposal"]["change"]["base"], "trunk");
+                assert_eq!(approval["action"]["arguments"]["targetBranch"], "trunk");
+            }
+        }
     }
 
     /// A GitLab stand-in that counts what reaches it (#697): one project in a

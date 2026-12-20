@@ -5,12 +5,24 @@
 
 use serde_json::{json, Value};
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GitHubClientConfig {
     pub base_url: String,
     pub token: Option<String>,
     pub allowed_repositories: Vec<String>,
     pub default_repository: Option<String>,
+}
+
+/// Names the credential it holds, never its value (AGENTS.md rule 4).
+impl std::fmt::Debug for GitHubClientConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitHubClientConfig")
+            .field("base_url", &self.base_url)
+            .field("token", &self.token.as_ref().map(|_| "[redacted]"))
+            .field("allowed_repositories", &self.allowed_repositories)
+            .field("default_repository", &self.default_repository)
+            .finish()
+    }
 }
 
 impl GitHubClientConfig {
@@ -170,7 +182,7 @@ pub(crate) async fn branch(
         .send()
         .await?
         .error_for_status()?;
-    let data: Value = response.json().await?;
+    let data: Value = crate::body::json(response).await?;
     let sha = data["commit"]["sha"].as_str().unwrap_or_default();
     let tree = data
         .pointer("/commit/commit/tree/sha")
@@ -194,7 +206,7 @@ pub(crate) async fn reviewed_pull(
     if format!("{owner}/{repo}") != p.repository
         || p.operation != "pulls.create"
         || args["head"] != p.branch
-        || args["base"].as_str().unwrap_or("main") != p.base
+        || args["base"] != p.base
         || branch(client, config, &p.repository, &p.base)
             .await
             .map_err(|_| stale)?
@@ -208,12 +220,18 @@ pub(crate) async fn reviewed_pull(
         return Err(stale.into());
     }
     let result = invoke(client, config, "pulls.create", args).await?;
+    // GitHub answers in the repository's own casing; names are case-insensitive.
+    let same_repository = |key: &str| {
+        result[key]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&p.repository))
+    };
     if result["headSha"] != p.head
         || result["baseSha"] != p.base_sha
         || result["head"] != p.branch
         || result["base"] != p.base
-        || result["headRepository"] != p.repository
-        || result["baseRepository"] != p.repository
+        || !same_repository("headRepository")
+        || !same_repository("baseRepository")
     {
         return Err("unconfirmed GitHub PR identity".into());
     }
@@ -309,7 +327,11 @@ pub async fn invoke(
                 .get("head")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "pull request head branch is required".to_string())?;
-            let base = args.get("base").and_then(Value::as_str).unwrap_or("main");
+            // The broker fills in a base the call left out; no default is guessed here.
+            let base = args
+                .get("base")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "pull request base branch is required".to_string())?;
             let mut payload = json!({ "title": title, "head": head, "base": base });
             for key in ["body", "draft"] {
                 if let Some(value) = args.get(key) {
@@ -328,10 +350,13 @@ pub async fn invoke(
         .await
         .map_err(|e| format!("GitHub request failed: {e}"))?;
     let status = response.status();
-    let body: Value = response
-        .json()
-        .await
-        .unwrap_or_else(|_| json!({ "message": "empty GitHub response" }));
+    let body: Value = match crate::body::json(response).await {
+        Ok(body) => body,
+        Err(error @ crate::body::BodyError::TooLarge) => {
+            return Err(format!("GitHub returned {status}, but {error}"))
+        }
+        Err(_) => json!({ "message": "empty GitHub response" }),
+    };
 
     if !status.is_success() {
         let message = body
@@ -475,6 +500,23 @@ fn summarize_issue(issue: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `Debug` names the credential, never its value (AGENTS.md rule 4).
+    #[test]
+    fn debug_output_omits_the_token() {
+        let config = GitHubClientConfig::from_connection(
+            &json!({"defaultRepository": "acme/app"}),
+            Some("ghp-secret-value".into()),
+        );
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("ghp-secret-value"), "{printed}");
+        assert!(printed.contains("[redacted]") && printed.contains("acme/app"));
+        let printed = format!(
+            "{:?}",
+            GitHubClientConfig::from_connection(&json!({}), None)
+        );
+        assert!(printed.contains("token: None"), "{printed}");
+    }
 
     #[test]
     fn repo_allowlist_and_validation() {
@@ -754,5 +796,49 @@ mod review_tests {
         // A server-side race must never be reported as a verified write.
         assert!(reviewed_pull(&http, &config, &args, &p).await.is_err());
         assert_eq!(posts.load(Ordering::SeqCst), 2);
+    }
+
+    /// GitHub names a repository in its own casing. A connection or argument that spells
+    /// it otherwise is the same repository, not an unconfirmed pull request.
+    #[tokio::test]
+    async fn reviewed_pull_accepts_githubs_casing_of_the_repository() {
+        let server=axum::Router::new()
+            .route("/repos/acme/app/branches/{name}",axum::routing::get(|axum::extract::Path(name):axum::extract::Path<String>|async move{
+                let sha=if name=="main"{"a"}else{"b"};
+                axum::Json(json!({"name":name,"commit":{"sha":sha.repeat(40),"commit":{"tree":{"sha":"c".repeat(40)}}}}))
+            }))
+            .route("/repos/acme/app/pulls",axum::routing::post(||async{
+                axum::Json(json!({"number":12,"html_url":"https://github.com/Acme/App/pull/12",
+                "head":{"ref":"orbit/12","sha":"b".repeat(40),"repo":{"full_name":"Acme/App"}},
+                "base":{"ref":"main","sha":"a".repeat(40),"repo":{"full_name":"Acme/App"}}}))
+            }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let config = GitHubClientConfig::from_connection(
+            &json!({"baseUrl":format!("http://{base}")}),
+            Some("fixture".to_string()),
+        );
+        let args =
+            json!({"owner":"acme","repo":"app","head":"orbit/12","base":"main","title":"fixture"});
+        let p = orbit_contracts::proposal::GitProposal {
+            version: 1,
+            operation: "pulls.create".into(),
+            connection_id: uuid::Uuid::now_v7(),
+            repository: "acme/app".into(),
+            branch: "orbit/12".into(),
+            base: "main".into(),
+            base_sha: "a".repeat(40),
+            head: "b".repeat(40),
+            tree: "c".repeat(40),
+            paths: vec![],
+            arguments_hash: orbit_domain::canonical_checksum(&args),
+            policy_hash: "d".repeat(64),
+            dispatched_at: chrono::Utc::now(),
+        };
+        let pr = reviewed_pull(&reqwest::Client::new(), &config, &args, &p)
+            .await
+            .unwrap();
+        assert_eq!(pr["number"], 12);
     }
 }

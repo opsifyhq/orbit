@@ -311,12 +311,25 @@ where
     let (guard, cancel) = track(&state, execution_id);
     let task_state = state.clone();
     let run = supervise(&state, execution_id, guard, async move {
-        let context = task_state
+        let context = match task_state
             .retry
             .run("fetch execution context", || {
                 task_state.client.context(execution_id)
             })
-            .await?;
+            .await
+        {
+            Ok(context) => context,
+            // The run has ended or was asked to stop before this worker started it.
+            Err(refused) if crate::retry::status_of(&refused) == Some(409) => {
+                tracing::info!(%execution_id, error = %refused, "execution context refused; not starting the run");
+                let error = HarnessError::new(
+                    HarnessErrorKind::ExecutionFailed,
+                    format!("the execution context was refused: {refused:#}"),
+                );
+                return end_refused_run(&task_state, execution_id, error).await;
+            }
+            Err(other) => return Err(other),
+        };
         if cancel.is_cancelled() {
             return report_unfinished(&task_state, execution_id, SHUTDOWN_CODE, SHUTDOWN_MESSAGE)
                 .await;
@@ -339,7 +352,7 @@ where
     }
 }
 
-/// Execute one claimed execution and persist its lifecycle.
+/// The `provider/model` name a harness is given for a resolved model, if it has one.
 fn worker_model_selector(model: &crate::client::WorkerModel) -> Option<String> {
     use orbit_contracts::ModelSelection;
     match &model.selection {
@@ -358,6 +371,7 @@ fn worker_model_selector(model: &crate::client::WorkerModel) -> Option<String> {
     }
 }
 
+/// Execute one claimed execution and persist its lifecycle.
 pub async fn run_execution(
     state: WorkerState,
     context: crate::client::WorkerExecutionContext,
@@ -1575,6 +1589,96 @@ pub(crate) async fn fail_execution(
     Ok(())
 }
 
+/// Fail a run whose per-execution container exited unsuccessfully, unless the run has
+/// already ended (the container reported it). A context refused with 409 is the
+/// control plane saying the run has ended or was asked to stop: [`end_refused_run`].
+pub(crate) async fn fail_unless_ended(
+    state: &WorkerState,
+    execution: &ExecutionRecord,
+    error: HarnessError,
+) -> anyhow::Result<()> {
+    let current = match state.client.context(execution.id).await {
+        Ok(current) => current,
+        Err(refused) if crate::retry::status_of(&refused) == Some(409) => {
+            return end_refused_run(state, execution.id, error).await;
+        }
+        Err(other) => return Err(other),
+    };
+    if !matches!(
+        ExecutionStatus::parse(&current.execution.status),
+        Some(status) if status.is_terminal()
+    ) {
+        fail_execution(state, execution, error).await?;
+    }
+    Ok(())
+}
+
+/// End a run whose context the control plane refused with 409 (it has ended or was
+/// asked to stop) without recording a failure that did not happen. A run asked to stop
+/// ends `cancelled` without an error event, and one that has ended is left as it is.
+/// Any other run (the 409 had another reason) fails with `error`, recorded as an event
+/// only when this call ended it.
+async fn end_refused_run(
+    state: &WorkerState,
+    execution_id: Uuid,
+    error: HarnessError,
+) -> anyhow::Result<()> {
+    let cancel_requested = state
+        .retry
+        .run("check cancellation", || {
+            state.client.cancel_requested(execution_id)
+        })
+        .await?;
+    if cancel_requested {
+        complete_with_retry(
+            state,
+            execution_id,
+            &crate::client::CompleteRequest {
+                status: ExecutionStatus::Cancelled.as_str(),
+                output: None,
+                error: None,
+                usage: None,
+                session_ref: None,
+            },
+        )
+        .await?;
+        return Ok(());
+    }
+    let outcome = outcome_from_error(error);
+    let updated = complete_with_retry(
+        state,
+        execution_id,
+        &crate::client::CompleteRequest {
+            status: outcome.status.as_str(),
+            output: None,
+            error: outcome
+                .error
+                .as_ref()
+                .and_then(|error| serde_json::to_value(error).ok()),
+            usage: None,
+            session_ref: None,
+        },
+    )
+    .await?;
+    if updated {
+        let message = outcome
+            .error
+            .as_ref()
+            .map(|error| error.message.clone())
+            .unwrap_or_else(|| "execution failed".into());
+        let event = crate::client::EventRequest {
+            kind: ExecutionEventKind::Error.as_str(),
+            level: LogLevel::Error.as_str(),
+            message: &message,
+            data: serde_json::json!({ "error": outcome.error }),
+        };
+        if let Err(error) = post_event(state, execution_id, &event).await {
+            tracing::warn!(%execution_id, %error, "failed to persist failure event");
+        }
+    }
+    Ok(())
+}
+
 async fn append_event(
     state: &WorkerState,
     execution: &ExecutionRecord,
@@ -1599,8 +1703,6 @@ async fn append_event(
     }
 }
 
-/// Persist a harness event using the same mapping as the adapter event stream. This is
-/// also the single path for prompt-provenance events built by the contracts helper.
 /// Remove platform-only settings (`orbit_contracts::PLATFORM_ONLY_HARNESS_SETTINGS`) from
 /// spec-supplied harness config; returns their names.
 fn strip_platform_only_settings(config: &mut serde_json::Value) -> Vec<&'static str> {
@@ -1614,6 +1716,8 @@ fn strip_platform_only_settings(config: &mut serde_json::Value) -> Vec<&'static 
         .collect()
 }
 
+/// Persist a harness event using the same mapping as the adapter event stream. This is
+/// also the single path for prompt-provenance events built by the contracts helper.
 async fn append_harness_event(
     state: &WorkerState,
     execution: &ExecutionRecord,
@@ -1722,6 +1826,10 @@ mod tests {
         complete_calls: Arc<AtomicUsize>,
         completes: Arc<Mutex<Vec<serde_json::Value>>>,
         events: Arc<Mutex<Vec<serde_json::Value>>>,
+        /// The run has already ended: `/complete` changes nothing.
+        ended: bool,
+        /// What `/cancel` answers.
+        cancel_requested: bool,
     }
 
     async fn complete(
@@ -1737,7 +1845,14 @@ mod tests {
             );
         }
         api.completes.lock().unwrap().push(body);
-        (StatusCode::OK, Json(serde_json::json!({ "updated": true })))
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "updated": !api.ended })),
+        )
+    }
+
+    async fn cancel(State(api): State<FakeApi>, Path(_id): Path<Uuid>) -> Json<serde_json::Value> {
+        Json(serde_json::json!({ "cancelRequested": api.cancel_requested }))
     }
 
     async fn event(
@@ -1761,6 +1876,16 @@ mod tests {
             .route("/api/v1/worker/executions/{id}/complete", post(complete))
             .route("/api/v1/worker/executions/{id}/events", post(event))
             .route("/api/v1/worker/executions/{id}/running", post(conflict))
+            // The control plane refuses the context of a run that has ended or was asked
+            // to stop.
+            .route(
+                "/api/v1/worker/executions/{id}/context",
+                axum::routing::get(conflict),
+            )
+            .route(
+                "/api/v1/worker/executions/{id}/cancel",
+                axum::routing::get(cancel),
+            )
             .with_state(api);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1910,6 +2035,137 @@ mod tests {
         assert_eq!(completes[0]["status"], "failed");
         assert_eq!(completes[0]["error"]["code"], "worker_shutdown");
         drop(guard);
+    }
+
+    /// A single-execution worker whose run was cancelled before it started gets a 409
+    /// for the context. The run ends `cancelled`, without a runner failure event.
+    #[tokio::test]
+    async fn a_run_cancelled_before_its_context_ends_cancelled_without_an_error() {
+        let api = FakeApi {
+            cancel_requested: true,
+            ..Default::default()
+        };
+        let state = serve(api.clone()).await;
+        let id = Uuid::now_v7();
+        run_single_until(state, id, std::future::pending(), Duration::from_secs(1))
+            .await
+            .expect("a refused context is not a runner failure");
+        let completes = api.completes.lock().unwrap();
+        assert_eq!(completes.len(), 1, "{completes:?}");
+        assert_eq!(completes[0]["status"], "cancelled");
+        assert!(api.events.lock().unwrap().is_empty());
+    }
+
+    /// The same 409 for a run that has already ended changes nothing and records
+    /// nothing.
+    #[tokio::test]
+    async fn a_run_that_ended_before_its_context_is_left_as_it_is() {
+        let api = FakeApi {
+            ended: true,
+            ..Default::default()
+        };
+        let state = serve(api.clone()).await;
+        run_single_until(
+            state,
+            Uuid::now_v7(),
+            std::future::pending(),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("a refused context is not a runner failure");
+        assert!(api.events.lock().unwrap().is_empty());
+    }
+
+    /// The docker driver asks for the context after a container exits unsuccessfully.
+    /// A 409 means the run has ended or was asked to stop: a run asked to stop ends
+    /// `cancelled` and one that ended is left as it is, both without an error event.
+    #[tokio::test]
+    async fn a_failed_container_of_a_stopped_or_ended_run_records_no_failure() {
+        for (cancel_requested, ended) in [(true, false), (false, true)] {
+            let api = FakeApi {
+                cancel_requested,
+                ended,
+                ..Default::default()
+            };
+            let state = serve(api.clone()).await;
+            let execution = refused_execution();
+            fail_unless_ended(
+                &state,
+                &execution,
+                HarnessError::new(HarnessErrorKind::ExecutionFailed, "container exited"),
+            )
+            .await
+            .expect("a refused context is not a runner failure");
+            assert!(
+                api.events.lock().unwrap().is_empty(),
+                "cancel requested: {cancel_requested}"
+            );
+            if cancel_requested {
+                let completes = api.completes.lock().unwrap();
+                assert_eq!(completes.len(), 1);
+                assert_eq!(completes[0]["status"], "cancelled");
+            }
+        }
+    }
+
+    /// A 409 for another reason (the run neither ended nor was asked to stop, such as
+    /// a disabled provider) fails the run once, with the refusal and one error event.
+    #[tokio::test]
+    async fn a_context_refused_for_another_reason_fails_the_run_once() {
+        let api = FakeApi::default();
+        let state = serve(api.clone()).await;
+        run_single_until(
+            state,
+            Uuid::now_v7(),
+            std::future::pending(),
+            Duration::from_secs(1),
+        )
+        .await
+        .expect("the refusal is reported, not returned");
+        let completes = api.completes.lock().unwrap();
+        assert_eq!(completes.len(), 1, "{completes:?}");
+        assert_eq!(completes[0]["status"], "failed");
+        assert!(completes[0]["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("already ended"));
+        let events = api.events.lock().unwrap();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0]["kind"], "error");
+    }
+
+    fn refused_execution() -> ExecutionRecord {
+        let now = chrono::Utc::now();
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::now_v7(),
+            "orgId": Uuid::now_v7(),
+            "agentId": Uuid::now_v7(),
+            "agentVersionId": Uuid::now_v7(),
+            "agentName": "dispatched",
+            "harnessKind": "mock",
+            "triggerId": null,
+            "triggerSource": "manual",
+            "placement": "local",
+            "status": "running",
+            "sessionRef": null,
+            "input": { "task": "hello", "payload": {} },
+            "skills": [],
+            "output": null,
+            "error": null,
+            "usage": {},
+            "timeoutSeconds": 10,
+            "idempotencyKey": null,
+            "requestedBy": null,
+            "workerId": "test-worker",
+            "teamRunId": null,
+            "teamStepIndex": null,
+            "createdAt": now,
+            "startedAt": now,
+            "finishedAt": null,
+            "updatedAt": now,
+            "archivedAt": null
+        }))
+        .unwrap()
     }
 
     #[tokio::test]

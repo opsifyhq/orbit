@@ -3,7 +3,8 @@
 //! MVP scope: read-only X/Twitter recent-search hydration. Before an execution starts,
 //! configured X connector bindings fetch recent posts and add them to the harness input
 //! as explicitly **untrusted** external context. The harness (OpenCode) then summarises
-//! or analyses the posts. Writes/posting and general capability invocation are Phase 2.
+//! or analyses the posts. Writes, posting and other capabilities are tools the agent
+//! calls through the tool broker (`broker.rs`).
 
 use serde_json::{json, Value};
 
@@ -263,7 +264,16 @@ pub async fn hydrate(
             })?;
 
         let status = response.status();
-        let body: Value = response.json().await.unwrap_or_else(|_| json!({}));
+        let body: Value = match crate::body::json(response).await {
+            Ok(body) => body,
+            Err(error @ crate::body::BodyError::TooLarge) => {
+                return Err(HarnessError::new(
+                    HarnessErrorKind::Unavailable,
+                    format!("X API returned {status}, but {error}"),
+                ))
+            }
+            Err(_) => json!({}),
+        };
         if !status.is_success() {
             let detail = body
                 .get("detail")

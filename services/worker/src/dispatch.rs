@@ -2,7 +2,8 @@
 //!
 //! Instead of running the harness inside the long-lived worker process, the parent
 //! claims the execution and starts a short-lived container running `orbit-worker` in
-//! single-execution mode. The child connects to PostgreSQL/NATS, runs exactly one
+//! single-execution mode. Like any worker, the child talks only to the control plane's
+//! worker API (no database, NATS or master key, ADR 0008): it runs exactly one
 //! execution (including its own tool broker/MCP bridge), writes events and exits.
 //!
 //! Docker socket access is root-equivalent. This driver is for single-user/homelab
@@ -37,7 +38,7 @@ fn rewrite_host(url: &str) -> String {
     }
     url.replace("//localhost:", "//host.docker.internal:")
         .replace("//127.0.0.1:", "//host.docker.internal:")
-        // postgres URLs put credentials before the host: user:pass@localhost:5432
+        // A URL with credentials puts them before the host: user:pass@localhost:8080
         .replace("@localhost:", "@host.docker.internal:")
         .replace("@127.0.0.1:", "@host.docker.internal:")
 }
@@ -220,18 +221,12 @@ pub async fn run(
     if !status.success() {
         let message = format!("per-execution container exited with {status}");
         tracing::warn!(execution_id = %execution.id, %message, "container execution failed");
-        let current = state.client.context(execution.id).await?;
-        if !matches!(
-            orbit_domain::ExecutionStatus::parse(&current.execution.status),
-            Some(status) if status.is_terminal()
-        ) {
-            crate::runner::fail_execution(
-                state,
-                execution,
-                HarnessError::new(HarnessErrorKind::ExecutionFailed, message),
-            )
-            .await?;
-        }
+        crate::runner::fail_unless_ended(
+            state,
+            execution,
+            HarnessError::new(HarnessErrorKind::ExecutionFailed, message),
+        )
+        .await?;
     } else {
         tracing::info!(execution_id = %execution.id, "per-execution container finished");
     }
@@ -314,7 +309,6 @@ fn dispatch_base_args(
     args
 }
 
-/// Variables whose values must not appear in the docker CLI's argv (visible in `ps`).
 /// Grace on top of timeout and approval budget for container start-up and teardown.
 const BACKSTOP_GRACE_SECONDS: u64 = 180;
 
@@ -330,6 +324,7 @@ fn dispatch_backstop(timeout_seconds: u64, approval_budget_seconds: u64) -> Dura
     )
 }
 
+/// Variables whose values must not appear in the docker CLI's argv (visible in `ps`).
 const SECRET_ENV: &[&str] = &["ORBIT_WORKER_TOKEN"];
 
 /// Split container env into `docker run` arguments and the secret values that must be
