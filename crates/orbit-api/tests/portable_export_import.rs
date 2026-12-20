@@ -628,28 +628,37 @@ async fn skill_markdown_export_and_import() {
 const SKILL_DOC: &str = "apiVersion: orbit.io/v1\nkind: Skill\nmetadata:\n  name: Triage\n  description: v1\nspec:\n  slug: triage\n  content: |\n    Triage issues.\n";
 
 /// PostgreSQL text cannot store a NUL character, so an upload with one is refused up
-/// front, by the dry run as well, instead of failing with a storage error mid-apply.
+/// front, by the dry run as well, instead of failing with a storage error mid-apply. A
+/// Markdown body is not parsed, so a literal NUL there reaches the upload check, as does
+/// a YAML escape; YAML itself refuses a literal NUL as a control character.
 #[tokio::test]
 async fn an_upload_with_a_nul_character_is_refused_before_anything_is_written() {
     let Some(env) = env().await else { return };
     let org = owner_org(&env, "nul").await;
-    let literal = SKILL_DOC.replace("Triage issues.", "Triage\0 issues.");
+    let markdown = "---\nname: Triage\ndescription: v1\n---\nTriage\0 issues.\n".to_string();
     // A YAML escape decodes to the same character.
     let escaped = SKILL_DOC.replace(
         "  content: |\n    Triage issues.\n",
         "  content: \"Triage\\0 issues.\"\n",
     );
     assert_ne!(escaped, SKILL_DOC);
-    for (label, content) in [("literal", literal), ("escaped", escaped)] {
+    let literal_yaml = SKILL_DOC.replace("Triage issues.", "Triage\0 issues.");
+    for (label, content, filename, path) in [
+        ("literal in Markdown", markdown, "SKILL.md", "content"),
+        ("escaped in YAML", escaped, "t.yaml", "content"),
+        ("literal in YAML", literal_yaml, "t.yaml", "documents[0]"),
+    ] {
         for query in ["?dryRun=true", ""] {
-            let reply = call(&env, import_request(&org, query, &content, "t.yaml")).await;
+            let reply = call(&env, import_request(&org, query, &content, filename)).await;
             assert_eq!(
                 reply.status,
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "{label} {query}: {}",
                 reply.text
             );
-            assert_eq!(reply.json()["error"]["code"], "validation_error", "{label}");
+            let body = reply.json();
+            assert_eq!(body["error"]["code"], "validation_error", "{label}");
+            assert_eq!(body["error"]["details"][0]["path"], path, "{label}: {body}");
         }
     }
     assert!(env

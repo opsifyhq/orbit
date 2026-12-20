@@ -246,6 +246,51 @@ async fn execution_creation_is_idempotent_and_streams_events() {
     assert!(text.contains("event: done"), "{text}");
 }
 
+/// A YAML escape in Markdown frontmatter decodes to NUL after the JSON extractor's check
+/// (#438). PostgreSQL text cannot store one, so the import refuses it with 422 instead of
+/// a storage error.
+#[tokio::test]
+async fn markdown_imports_refuse_nul_from_frontmatter_escapes() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    for (kind, frontmatter, field) in [
+        ("agent", "name: \"Bad\\0 Agent\"", "name"),
+        (
+            "agent",
+            "name: Agent\ndescription: \"bad\\0\"",
+            "description",
+        ),
+        ("agent", "name: Agent\nmodel: \"p/m\\0\"", "model"),
+        ("skill", "name: \"Bad\\0 Skill\"", "name"),
+        (
+            "skill",
+            "name: Skill\ndescription: \"bad\\0\"",
+            "description",
+        ),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/import/opencode",
+                json!({
+                    "kind": kind,
+                    "filename": "nul.md",
+                    "content": format!("---\n{frontmatter}\n---\nDo the work.\n"),
+                }),
+            ),
+        )
+        .await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        );
+        assert_eq!(body["error"]["details"][0]["path"], field, "{kind}: {body}");
+    }
+}
+
 /// #438: NUL characters, unknown worker-token harnesses and triggers on archived agents
 /// are refused with 4xx instead of a 500 or a resource that can never work.
 #[tokio::test]

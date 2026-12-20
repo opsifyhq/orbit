@@ -55,3 +55,5 @@
   `harnessOverride` in the run payload: an unknown one is refused before the run is
   stored, and a usable one is no longer refused because the team's own harness is
   disabled.
+- The OpenCode Markdown import refuses a NUL character decoded from a frontmatter
+  escape in the name, description or model with 422 instead of a storage error.
