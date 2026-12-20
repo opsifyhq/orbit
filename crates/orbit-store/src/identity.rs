@@ -291,6 +291,20 @@ impl Store {
         .await?)
     }
 
+    /// How many active owners the organization has besides `user_id`. Read without a
+    /// lock: a caller that would only be refused by the owner guard can skip the change,
+    /// and a change that goes ahead is still checked under the lock.
+    pub async fn count_other_active_owners(&self, org_id: Uuid, user_id: Uuid) -> StoreResult<i64> {
+        Ok(sqlx::query_scalar(
+            "SELECT count(*) FROM users \
+             WHERE org_id = $1 AND role = 'owner' AND status = 'active' AND id <> $2",
+        )
+        .bind(org_id)
+        .bind(user_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Give a user a built-in role. Taking the owner role from the last active owner is
     /// refused with a `Conflict`, as for a custom role (`set_user_role_name`).
     pub async fn set_user_role(

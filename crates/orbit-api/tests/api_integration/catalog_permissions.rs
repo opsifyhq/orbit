@@ -1321,15 +1321,11 @@ async fn disabled_users_tokens_are_rejected() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
-/// OIDC role sync goes through the store's owner guard. A login whose groups map to a
-/// lower role keeps the last active owner's role and still signs in; once another
-/// owner is active, the next login takes the mapped role.
-#[tokio::test]
-async fn oidc_role_sync_keeps_the_last_active_owner() {
-    let Some(mut app) = test_app(true).await else {
-        return;
-    };
-    use_oidc(&mut app, |oidc| {
+/// An app signing in through a local OIDC provider whose `orbit-viewers` group maps to
+/// Viewer with role sync on, and an OIDC user who is its only active owner: the user,
+/// the suite's own owner (now an admin) and a token whose groups map to Viewer.
+async fn sole_oidc_owner(app: &mut TestApp) -> (orbit_store::User, orbit_store::User, String) {
+    use_oidc(app, |oidc| {
         oidc.group_roles = vec![("orbit-viewers".into(), UserRole::Viewer)];
         oidc.sync_roles = true;
     })
@@ -1363,8 +1359,19 @@ async fn oidc_role_sync_keeps_the_last_active_owner() {
         .set_user_role(app.org_id, fixture_owner.id, UserRole::Admin)
         .await
         .unwrap();
-
     let token = oidc_token(&subject, &["orbit-viewers"]);
+    (owner, fixture_owner, token)
+}
+
+/// OIDC role sync goes through the store's owner guard. A login whose groups map to a
+/// lower role keeps the last active owner's role and still signs in; once another
+/// owner is active, the next login takes the mapped role.
+#[tokio::test]
+async fn oidc_role_sync_keeps_the_last_active_owner() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let (owner, fixture_owner, token) = sole_oidc_owner(&mut app).await;
     let (status, me) = send(&app.router, auth_get("/api/v1/me", &token)).await;
     assert_eq!(status, StatusCode::OK, "{me}");
     let kept = app.store.get_user(app.org_id, owner.id).await.unwrap();
@@ -1378,6 +1385,33 @@ async fn oidc_role_sync_keeps_the_last_active_owner() {
     assert_eq!(status, StatusCode::OK, "{me}");
     let synced = app.store.get_user(app.org_id, owner.id).await.unwrap();
     assert_eq!(synced.role, "viewer");
+}
+
+/// Every request of an OIDC user runs the role sync. For the last active owner it is
+/// settled with a plain read: the request does not wait for the owner rows' locks,
+/// which a concurrent owner change holds here.
+#[tokio::test]
+async fn oidc_requests_of_the_last_owner_take_no_owner_lock() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let (owner, _, token) = sole_oidc_owner(&mut app).await;
+    let mut held = app.store.pool().begin().await.unwrap();
+    sqlx::query("SELECT id FROM users WHERE id = $1 FOR UPDATE")
+        .bind(owner.id)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        send(&app.router, auth_get("/api/v1/me", &token)),
+    )
+    .await;
+    held.rollback().await.unwrap();
+    let (status, me) = answered.expect("the request waited for the owner row lock");
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let kept = app.store.get_user(app.org_id, owner.id).await.unwrap();
+    assert_eq!(kept.role, "owner");
 }
 
 #[tokio::test]
