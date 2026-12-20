@@ -83,3 +83,8 @@
   `GITLAB_HOST`, and when no base a GitLab or GitHub connection sets gives a host, the
   run's context is refused with a message naming the connection instead of handing out
   a token the CLI would send to gitlab.com or github.com.
+- A first save of the OIDC settings merges onto the `ORBIT_OIDC_*` configuration, not
+  the built-in defaults: saving only some fields no longer turns
+  `ORBIT_OIDC_AUTO_PROVISION=false` (or another environment value) back to its default
+  at the next start, and changing a trust field from its environment value needs every
+  permission.
