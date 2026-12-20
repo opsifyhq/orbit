@@ -6120,6 +6120,32 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
         .await
         .unwrap();
     }
+    // A pending change proposal on the agent and one on the skill: the proposal list
+    // and the pending count follow the resource's visibility.
+    let proposed = json!({});
+    let mut proposals = Vec::new();
+    for (resource_type, id) in [("agent", agent), ("skill", skill)] {
+        let proposal = app
+            .store
+            .create_change_proposal(&orbit_store::changes::NewChangeProposal {
+                org_id: app.org_id,
+                resource_type,
+                resource_id: id,
+                base_version: 1,
+                proposed: &proposed,
+                reason: "",
+                kind: "edit",
+                restore_from: None,
+                author_type: "user",
+                author_user_id: Some(owner.id),
+                author_email: None,
+                author_token_id: None,
+                client: None,
+            })
+            .await
+            .unwrap();
+        proposals.push(proposal.id);
+    }
 
     for isolation in [false, true] {
         for (user, role) in [
@@ -6199,6 +6225,28 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
                     "{table} for {role:?}, isolation {isolation}"
                 );
             }
+            let expected = role == Some("lead") || (isolation && role.is_some());
+            let (listed, _, _) = store
+                .list_change_proposals(org, &Default::default(), None, 500, Some(&access))
+                .await
+                .unwrap();
+            let listed: Vec<Uuid> = listed.into_iter().map(|row| row.id).collect();
+            for proposal in &proposals {
+                assert_eq!(
+                    listed.contains(proposal),
+                    expected,
+                    "proposal for {role:?}, isolation {isolation}"
+                );
+            }
+            let pending = store
+                .count_pending_change_proposals(org, Some(&access))
+                .await
+                .unwrap();
+            assert_eq!(
+                pending,
+                if expected { 2 } else { 0 },
+                "pending for {role:?}, isolation {isolation}"
+            );
         }
     }
 }
