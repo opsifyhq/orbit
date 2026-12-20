@@ -7519,7 +7519,8 @@ export interface components {
             harness?: string | null;
             /**
              * Format: int32
-             * @description Delay between monitor runs. Default 60 seconds, minimum 5.
+             * @description Delay between monitor runs in seconds: 5 to 86400, default 60. A value outside
+             *     that range is refused (422).
              */
             intervalSeconds?: number | null;
             task?: string | null;

@@ -26416,8 +26416,9 @@
               "null"
             ],
             "format": "int32",
-            "description": "Delay between monitor runs. Default 60 seconds, minimum 5.",
-            "minimum": 0
+            "description": "Delay between monitor runs in seconds: 5 to 86400, default 60. A value outside\nthat range is refused (422).",
+            "maximum": 86400,
+            "minimum": 5
           },
           "task": {
             "type": [

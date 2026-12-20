@@ -5814,6 +5814,27 @@ async fn an_agents_runtime_is_readable_by_whoever_sees_the_agent() {
     let owner = owner_user(&app).await;
     let agent_id = create_demo_agent(&app.store, app.org_id, owner.id).await;
     let path = format!("/api/v1/agents/{agent_id}/runtime");
+    // An interval outside 5 to 86400 seconds is refused, not silently clamped (#443).
+    for interval in [0, 4, 86_401] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &path,
+                json!({ "harness": "mock", "intervalSeconds": interval }),
+            ),
+        )
+        .await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        );
+        assert_eq!(
+            body["error"]["details"][0]["path"], "intervalSeconds",
+            "{body}"
+        );
+    }
     let (status, started) = send(&app.router, post(&path, json!({ "harness": "mock" }))).await;
     assert_eq!(status, StatusCode::CREATED, "{started}");
     let viewer = app

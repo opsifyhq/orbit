@@ -21,8 +21,10 @@ pub struct StartRuntimeRequest {
     pub harness: Option<String>,
     #[serde(default)]
     pub task: Option<String>,
-    /// Delay between monitor runs. Default 60 seconds, minimum 5.
+    /// Delay between monitor runs in seconds: 5 to 86400, default 60. A value outside
+    /// that range is refused (422).
     #[serde(default)]
+    #[schema(minimum = 5, maximum = 86400)]
     pub interval_seconds: Option<u32>,
 }
 
@@ -123,7 +125,15 @@ pub async fn start(
         .map(str::to_string)
         .or_else(|| spec.run_defaults.task.clone())
         .unwrap_or_else(|| "Continue with your configured task.".into());
-    let interval_seconds = body.interval_seconds.unwrap_or(60).clamp(5, 86_400);
+    let interval_seconds = body.interval_seconds.unwrap_or(60);
+    if !(5..=86_400).contains(&interval_seconds) {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new(
+                "intervalSeconds",
+                "must be between 5 and 86400 seconds",
+            ),
+        ]));
+    }
     let runtime = state
         .store
         .create_agent_runtime(

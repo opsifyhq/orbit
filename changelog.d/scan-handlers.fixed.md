@@ -76,3 +76,5 @@
   response; the error envelope stays its body.
 - Reading an agent's continuous runtime needs sight of the agent, like its executions,
   instead of manage access; starting, stopping and restarting it still need manage.
+- Starting a continuous runtime with `intervalSeconds` outside 5 to 86400 answers 422
+  instead of silently clamping the value.
