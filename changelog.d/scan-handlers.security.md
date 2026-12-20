@@ -32,6 +32,9 @@
   serves every agent: saving or importing one is refused, and a profile stored that way
   claims nothing new (runs its token claimed before the upgrade still report and
   finish; a run claimed before claims were bound to a token does not).
+  **Upgrade:** give such a profile the agents it should serve, or set it to all agents;
+  a run claimed before token binding by such a profile is refused and then ended by the
+  reaper.
 - Changing or deleting a trigger follows the agent or team it runs: someone who cannot
   see that agent or team gets 404 (it was 403), except that a trigger's owner may still
   disable or delete it (not enable it). Whoever manages an agent or team may enable,
@@ -83,8 +86,15 @@
   `GITLAB_HOST`, and when no base a GitLab or GitHub connection sets gives a host, the
   run's context is refused with a message naming the connection instead of handing out
   a token the CLI would send to gitlab.com or github.com.
+  **Upgrade:** a GitLab or GitHub connection whose base URLs are all refused (for
+  example a host with an underscore, credentials in the URL, a query or a fragment)
+  now stops runs of profiles that allow the CLI with 409; give the connection a base
+  URL the code host rules accept, or turn the CLI off in the worker profile.
 - A first save of the OIDC settings merges onto the `ORBIT_OIDC_*` configuration, not
   the built-in defaults: saving only some fields no longer turns
   `ORBIT_OIDC_AUTO_PROVISION=false` (or another environment value) back to its default
   at the next start, and changing a trust field from its environment value needs every
   permission.
+  **Upgrade:** the first save stores every `ORBIT_OIDC_*` value in effect, group and team
+  mappings included; after it, later changes to those environment variables no longer
+  apply to the stored fields, so change them under **Settings → Sign-in** instead.
