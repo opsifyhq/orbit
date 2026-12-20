@@ -672,8 +672,7 @@ pub async fn rerun_execution(
         .store
         .get_agent_version_by_id(auth.org_id, original.agent_version_id)
         .await?;
-    let spec: orbit_domain::AgentSpec = serde_json::from_value(version.spec)
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let spec = super::parse_spec(&version)?;
     let harness_kind = original
         .harness_kind
         .parse::<orbit_domain::HarnessKind>()

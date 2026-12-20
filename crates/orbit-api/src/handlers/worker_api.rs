@@ -727,8 +727,7 @@ async fn build_context(
         .store
         .get_agent_version_by_id(org_id, execution.agent_version_id)
         .await?;
-    let mut spec: AgentSpec = serde_json::from_value(version.spec)
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let mut spec: AgentSpec = super::parse_spec(&version)?;
     // A queued execution may have been accepted by an earlier release.
     crate::preflight::require_supported_limits(&spec)?;
     merge_team_connections(state, org_id, execution, &mut spec).await;
@@ -2313,8 +2312,7 @@ pub async fn connection(
         .store
         .get_agent_version_by_id(auth.org_id, execution.agent_version_id)
         .await?;
-    let mut spec: AgentSpec = serde_json::from_value(version.spec)
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let mut spec: AgentSpec = super::parse_spec(&version)?;
     // A run from a work contract is handed credentials only for the connections its
     // contract names (#739), like the bindings in its context.
     crate::work_runs::narrow_to_contract(&state, &execution, &mut spec).await?;

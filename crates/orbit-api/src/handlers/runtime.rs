@@ -49,8 +49,7 @@ async fn managed_agent(
         &agent.visibility,
     )?;
     let version = state.store.get_current_version(auth.org_id, &agent).await?;
-    let spec: orbit_domain::AgentSpec = serde_json::from_value(version.spec.clone())
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let spec = super::parse_spec(&version)?;
     Ok((agent, spec, version))
 }
 

@@ -689,37 +689,23 @@ pub async fn auth_secrets(
     }))
 }
 
-#[utoipa::path(post, path = "/api/v1/worker-profiles", tag = "workers", request_body = CreateWorkerProfileRequest, responses((status = 201, body = WorkerProfile)))]
-pub async fn create_profile(
-    State(state): State<AppState>,
-    Extension(auth): Extension<AuthContext>,
-    crate::extract::ApiJson(body): crate::extract::ApiJson<CreateWorkerProfileRequest>,
-) -> Result<(StatusCode, Json<WorkerProfile>), ApiError> {
-    auth.require(Permission::SettingsWrite)?;
-    validate_native_tool_permissions(&body.native_tool_permissions)?;
-    validate_auth_secret_name(body.auth_secret_name.as_deref())?;
-    validate_inline_env_mappings(&body.env_mappings)?;
-    let tools = validate_profile_tools(&body.tools)?;
-    let env = merge_profile_env(None, &body.env)?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
-    require_tool_grant(&access, &[], &tools)?;
-    require_auth_secret_binding(
-        &state,
-        &auth,
-        &access,
-        None,
-        None,
-        body.auth_secret_name.as_deref(),
-    )
-    .await?;
-    crate::handlers::env_mappings::validate_profile_mapping_ids(
-        &state,
-        &auth,
-        &body.env_mapping_ids,
-    )
-    .await?;
-    // Worker seats are consumed by running launches, not by enabled profile definitions;
-    // launch_profile_internal enforces the limit when a worker is actually started.
+/// What creating and updating a profile store from a request after the same checks:
+/// target, execution driver, name, agents the caller can see, and the resolved image,
+/// agent scope and resources.
+struct ResolvedProfile {
+    harness: HarnessKind,
+    image: String,
+    image_tag: String,
+    agent_scope: String,
+    resources: serde_json::Value,
+}
+
+async fn resolve_profile(
+    state: &AppState,
+    auth: &AuthContext,
+    access: &crate::access::AccessScope,
+    body: &CreateWorkerProfileRequest,
+) -> Result<ResolvedProfile, ApiError> {
     let harness = HarnessKind::from_str_compat(&body.harness_kind)?;
     if !matches!(body.target.as_str(), "local" | "docker" | "kubernetes") {
         return Err(ApiError::validation(vec![ValidationIssue::new(
@@ -765,6 +751,53 @@ pub async fn create_profile(
     let image_tag = body.image_tag.trim().to_string();
     let agent_scope = resolve_agent_scope(body.agent_scope.as_deref(), &body.agent_ids)?;
     let resources = resolve_worker_resources(&body.resources)?;
+    Ok(ResolvedProfile {
+        harness,
+        image,
+        image_tag,
+        agent_scope,
+        resources,
+    })
+}
+
+#[utoipa::path(post, path = "/api/v1/worker-profiles", tag = "workers", request_body = CreateWorkerProfileRequest, responses((status = 201, body = WorkerProfile)))]
+pub async fn create_profile(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<CreateWorkerProfileRequest>,
+) -> Result<(StatusCode, Json<WorkerProfile>), ApiError> {
+    auth.require(Permission::SettingsWrite)?;
+    validate_native_tool_permissions(&body.native_tool_permissions)?;
+    validate_auth_secret_name(body.auth_secret_name.as_deref())?;
+    validate_inline_env_mappings(&body.env_mappings)?;
+    let tools = validate_profile_tools(&body.tools)?;
+    let env = merge_profile_env(None, &body.env)?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    require_tool_grant(&access, &[], &tools)?;
+    require_auth_secret_binding(
+        &state,
+        &auth,
+        &access,
+        None,
+        None,
+        body.auth_secret_name.as_deref(),
+    )
+    .await?;
+    crate::handlers::env_mappings::validate_profile_mapping_ids(
+        &state,
+        &auth,
+        &body.env_mapping_ids,
+    )
+    .await?;
+    // Worker seats are consumed by running launches, not by enabled profile definitions;
+    // launch_profile_internal enforces the limit when a worker is actually started.
+    let ResolvedProfile {
+        harness,
+        image,
+        image_tag,
+        agent_scope,
+        resources,
+    } = resolve_profile(&state, &auth, &access, &body).await?;
     let profile = state
         .store
         .create_worker_profile(
@@ -913,51 +946,13 @@ pub async fn update_profile(
     .await?;
     // Worker seats are consumed by running launches, not by enabled profile definitions;
     // launch_profile_internal enforces the limit when a worker is actually started.
-    let harness = HarnessKind::from_str_compat(&body.harness_kind)?;
-    if !matches!(body.target.as_str(), "local" | "docker" | "kubernetes") {
-        return Err(ApiError::validation(vec![ValidationIssue::new(
-            "target",
-            "must be local, docker or kubernetes",
-        )]));
-    }
-    if !matches!(body.execution_driver.as_str(), "process" | "docker") {
-        return Err(ApiError::validation(vec![ValidationIssue::new(
-            "executionDriver",
-            "must be process or docker",
-        )]));
-    }
-    let mut issues = Vec::new();
-    if body.name.trim().is_empty() {
-        issues.push(ValidationIssue::new("name", "name is required"));
-    }
-    issues.extend(orbit_domain::name_length_issue("name", &body.name));
-    for agent_id in &body.agent_ids {
-        match state.store.get_agent(auth.org_id, *agent_id).await {
-            Ok(agent)
-                if access.can_view(agent.owner_user_id, agent.owner_team_id, &agent.visibility) => {
-            }
-            Ok(_) => issues.push(ValidationIssue::new(
-                "agentIds",
-                format!("agent '{agent_id}' is not visible to you"),
-            )),
-            Err(_) => issues.push(ValidationIssue::new(
-                "agentIds",
-                format!("unknown agent '{agent_id}'"),
-            )),
-        }
-    }
-    if !issues.is_empty() {
-        return Err(ApiError::validation(issues));
-    }
-    let image = if body.image.trim().is_empty() {
-        crate::images::default_image(harness)
-    } else {
-        body.image.trim().to_string()
-    };
-    // Empty tag follows the current platform image tag at launch time.
-    let image_tag = body.image_tag.trim().to_string();
-    let agent_scope = resolve_agent_scope(body.agent_scope.as_deref(), &body.agent_ids)?;
-    let resources = resolve_worker_resources(&body.resources)?;
+    let ResolvedProfile {
+        harness,
+        image,
+        image_tag,
+        agent_scope,
+        resources,
+    } = resolve_profile(&state, &auth, &access, &body).await?;
     let profile = state
         .store
         .update_worker_profile(
