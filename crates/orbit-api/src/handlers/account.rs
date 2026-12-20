@@ -421,10 +421,10 @@ pub async fn create_api_token(
             ]));
         }
     }
-    // `*` means "everything my role grants" and is bounded at authentication time, so it
-    // is always allowed; explicit scopes must be held by the caller right now.
+    // `*` means "everything my role grants" and is bounded at authentication time.
+    // Explicit scopes must be held by the caller right now.
     let held = auth.permissions();
-    let denied: Vec<orbit_domain::ValidationIssue> = scopes
+    let mut denied: Vec<orbit_domain::ValidationIssue> = scopes
         .iter()
         .filter(|scope| scope.as_str() != "*" && !orbit_security::scope_granted(&held, scope))
         .map(|scope| {
@@ -434,6 +434,19 @@ pub async fn create_api_token(
             )
         })
         .collect();
+    // A signed-in caller holds its whole role, so `*` gives the new token no more than the
+    // caller has. An API token may hold less than its owner's role: it may ask for `*`
+    // only when it holds all of that role.
+    if auth.method == orbit_security::AuthMethod::ApiToken && scopes.iter().any(|s| s == "*") {
+        let user = state.store.get_user(auth.org_id, auth.user_id).await?;
+        let role = role_permission_set(&state, auth.org_id, &user.role).await?;
+        if !orbit_security::ungranted_permissions(&held, &role).is_empty() {
+            denied.push(orbit_domain::ValidationIssue::new(
+                "scopes",
+                "scope '*' exceeds your current permissions",
+            ));
+        }
+    }
     if !denied.is_empty() {
         return Err(ApiError::validation(denied));
     }

@@ -296,6 +296,8 @@ pub async fn cancel(
     Path((team_id, item_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Json<TeamQueueItem>, ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
+    // Cancelling stops the item's run, as POST /team-runs/{id}/cancel does.
+    auth.require(Permission::ExecutionsCancel)?;
     let item = fetch_item(&state, &auth, team_id, item_id).await?;
     let run_id = item.team_run_id;
     // A running item has claimed its source issue. Stop its run first, then close the

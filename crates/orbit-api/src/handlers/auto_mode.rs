@@ -102,6 +102,10 @@ async fn merged_settings(
         .get_platform_setting(AUTO_MODE_SETTING_KEY)
         .await?
         .unwrap_or_else(|| serde_json::json!({}));
+    let stored_provider = stored
+        .get("providerId")
+        .and_then(Value::as_str)
+        .and_then(|id| id.parse::<Uuid>().ok());
     let mut merged = match stored {
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
@@ -116,7 +120,12 @@ async fn merged_settings(
     }
     let mut settings: AutoModeSettings =
         serde_json::from_value(Value::Object(merged)).map_err(|error| {
-            ApiError::validation(vec![ValidationIssue::new("settings", error.to_string())])
+            // serde quotes the offending value; a credential pasted into the wrong field
+            // must not come back in the error.
+            ApiError::validation(vec![ValidationIssue::new(
+                "settings",
+                crate::extract::redact_values(&error.to_string()),
+            )])
         })?;
     settings.model = settings
         .model
@@ -132,16 +141,7 @@ async fn merged_settings(
         ));
     }
     if let Some(provider_id) = settings.provider_id {
-        let provider = state
-            .store
-            .get_provider(auth.org_id, provider_id)
-            .await
-            .map_err(|_| {
-                ApiError::validation(vec![ValidationIssue::new(
-                    "providerId",
-                    "provider not found",
-                )])
-            })?;
+        let provider = super::settings_provider(state, auth, provider_id, stored_provider).await?;
         if ProviderKind::parse(&provider.kind) != Some(ProviderKind::OpenAiCompatible) {
             return Err(ApiError::validation(vec![ValidationIssue::new(
                 "providerId",
@@ -186,9 +186,19 @@ pub async fn update_auto_mode(
     crate::extract::ApiJson(body): crate::extract::ApiJson<UpdateAutoModeRequest>,
 ) -> Result<Json<AutoModeSettings>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
-    let before =
-        serde_json::to_value(load_auto_mode_settings(&state.store).await?).unwrap_or_default();
+    let stored = load_auto_mode_settings(&state.store).await?;
+    let before = serde_json::to_value(&stored).unwrap_or_default();
     let settings = merged_settings(&state, &auth, Some(&body.settings)).await?;
+    // Auto mode lets a model approve tool calls in place of a person: turning it on, or
+    // changing which model decides while it is on, weakens approvals (#324).
+    if settings.enabled
+        && (!stored.enabled
+            || settings.provider_id != stored.provider_id
+            || settings.model != stored.model
+            || settings.protocol != stored.protocol)
+    {
+        super::settings::require_full_authority(&auth, "auto mode")?;
+    }
     let value = serde_json::to_value(&settings).map_err(|error| {
         ApiError::internal(format!("failed to serialize auto mode settings: {error}"))
     })?;
@@ -212,6 +222,30 @@ pub async fn update_auto_mode(
     Ok(Json(settings))
 }
 
+/// Whether a caller without audit access may see a decision on `execution_id`: only
+/// when the execution's agent is visible to them.
+async fn decision_visible(
+    state: &AppState,
+    auth: &AuthContext,
+    access: &crate::access::AccessScope,
+    execution_id: Option<Uuid>,
+) -> Result<bool, ApiError> {
+    let Some(execution_id) = execution_id else {
+        return Ok(false);
+    };
+    let execution = match state.store.get_execution(auth.org_id, execution_id).await {
+        Ok(execution) => execution,
+        Err(orbit_store::StoreError::NotFound(_)) => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    let agent = match state.store.get_agent(auth.org_id, execution.agent_id).await {
+        Ok(agent) => agent,
+        Err(orbit_store::StoreError::NotFound(_)) => return Ok(false),
+        Err(err) => return Err(err.into()),
+    };
+    Ok(access.can_view(agent.owner_user_id, agent.owner_team_id, &agent.visibility))
+}
+
 #[utoipa::path(get, path = "/api/v1/settings/auto-mode/status", tag = "settings", responses((status = 200, body = AutoModeStatusResponse)))]
 pub async fn get_auto_mode_status(
     State(state): State<AppState>,
@@ -223,6 +257,21 @@ pub async fn get_auto_mode_status(
         .store
         .list_audit_logs(auth.org_id, 10, None, Some("auto_mode.decision"))
         .await?;
+    // Decisions name an execution and carry the reviewer's reasons. Callers who may
+    // read the audit log see them all; everyone else only those on executions they
+    // may view.
+    let rows = if auth.require(Permission::AuditRead).is_ok() {
+        rows
+    } else {
+        let access = crate::access::AccessScope::load(&state, &auth).await?;
+        let mut visible = Vec::with_capacity(rows.len());
+        for row in rows {
+            if decision_visible(&state, &auth, &access, row.target_id).await? {
+                visible.push(row);
+            }
+        }
+        visible
+    };
     let recent = rows
         .into_iter()
         .map(|row| {
@@ -286,13 +335,32 @@ pub async fn test_auto_mode(
         .store
         .get_provider(auth.org_id, provider_id)
         .await
-        .map_err(|_| {
-            ApiError::validation(vec![ValidationIssue::new(
-                "providerId",
-                "provider not found",
-            )])
+        .map_err(|error| match error {
+            orbit_store::StoreError::NotFound(_) => {
+                ApiError::validation(vec![ValidationIssue::new(
+                    "providerId",
+                    "provider not found",
+                )])
+            }
+            error => error.into(),
         })?;
-    let response = if !provider.enabled {
+    let credential = match &provider.secret_ref {
+        Some(reference) => state
+            .store
+            .get_secret_value(reference)
+            .await?
+            .map(|value| Some(value.expose().to_string())),
+        None => Some(None),
+    };
+    // A credential whose secret is gone is reported, not left out of the request.
+    let unusable = if !provider.enabled {
+        Some("provider is disabled")
+    } else if credential.is_none() {
+        Some("provider credential is missing from the secret store")
+    } else {
+        None
+    };
+    let response = if let Some(error) = unusable {
         AutoModeTestResponse {
             ok: false,
             decision: None,
@@ -305,17 +373,10 @@ pub async fn test_auto_mode(
             latency_ms: 0,
             tokens: 0,
             fallback: Some(settings.fallback),
-            error: Some("provider is disabled".into()),
+            error: Some(error.into()),
         }
     } else {
-        let credential = match &provider.secret_ref {
-            Some(reference) => state
-                .store
-                .get_secret_value(reference)
-                .await?
-                .map(|value| value.expose().to_string()),
-            None => None,
-        };
+        let credential = credential.flatten();
         let base_url = provider
             .config
             .get("baseUrl")

@@ -270,7 +270,8 @@ fn validated(
 /// An output forwards each run's task and result to an external URL, so attaching one
 /// to an agent or agent team requires manage access to it (the same bar as attaching a
 /// trigger). An output with neither target applies to every execution in the
-/// organisation and may only be created or changed by an owner/admin.
+/// organisation and may only be created or changed by an Owner (the owner or admin role
+/// on top of `settings:write`, which the built-in Admin lacks).
 async fn require_target_manage(
     state: &AppState,
     auth: &AuthContext,
@@ -298,7 +299,7 @@ async fn require_target_manage(
     }
     if agent_ids.is_empty() && team_id.is_none() && !access.is_privileged() {
         return Err(ApiError::forbidden(
-            "only an owner or admin can manage an organisation-wide output",
+            "only an Owner can manage an organisation-wide output",
         ));
     }
     Ok(())
@@ -530,6 +531,22 @@ fn stored_output_request(output: &Output) -> serde_json::Value {
     })
 }
 
+/// Where an SMTP output's stored credential is sent: host (case-insensitive), port and
+/// transport security. `None` when the config does not parse.
+fn smtp_endpoint(
+    config: &serde_json::Value,
+) -> Option<(String, u16, crate::smtp_output::Security)> {
+    crate::smtp_output::Settings::parse(config)
+        .ok()
+        .map(|settings| {
+            (
+                settings.host.to_ascii_lowercase(),
+                settings.port,
+                settings.security,
+            )
+        })
+}
+
 #[utoipa::path(patch, path = "/api/v1/outputs/{output_id}", tag = "outputs", request_body = OutputRequest, responses((status = 200, body = OutputView)))]
 pub async fn update(
     State(state): State<AppState>,
@@ -547,7 +564,7 @@ pub async fn update(
     let mut merged = merge_patch(
         stored_output_request(&existing),
         patch,
-        &["webhookUrl", "botToken", "s3Credential"],
+        &["webhookUrl", "botToken", "s3Credential", "smtpCredential"],
     )?;
     if let Some(object) = merged.as_object_mut() {
         if patch_sets_agent_ids {
@@ -583,6 +600,17 @@ pub async fn update(
         crate::smtp_output::validate_config(&config).map_err(|message| {
             ApiError::validation(vec![ValidationIssue::new("config", message)])
         })?;
+        // The stored username and password go to the configured server with SMTP AUTH:
+        // another host, port or transport security needs them again (like #321).
+        if existing.kind == kind.as_str()
+            && credential(&body, kind).is_none()
+            && smtp_endpoint(&existing.config) != smtp_endpoint(&config)
+        {
+            return Err(ApiError::validation(vec![ValidationIssue::new(
+                "smtpCredential",
+                "smtpCredential is required when the host, port or security changes",
+            )]));
+        }
     }
     let secret_ref = if let Some(value) = credential(&body, kind) {
         guard_credential(kind, value, &state.outbound).await?;

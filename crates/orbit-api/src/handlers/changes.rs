@@ -127,15 +127,8 @@ async fn visible_proposal(
     id: Uuid,
 ) -> Result<(ChangeProposal, String, i32), ApiError> {
     let proposal = state.store.get_change_proposal(auth.org_id, id).await?;
-    let (name, current) = proposal_resource(state, auth, &proposal, false)
-        .await
-        .map_err(|error| {
-            if error.status == StatusCode::FORBIDDEN {
-                ApiError::not_found("change proposal")
-            } else {
-                error
-            }
-        })?;
+    // A view check answers 404 for a resource the caller cannot see, never 403.
+    let (name, current) = proposal_resource(state, auth, &proposal, false).await?;
     Ok((proposal, name, current))
 }
 
@@ -617,7 +610,11 @@ pub async fn list_change_proposals(
         }
         None => None,
     };
-    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    // Out of range is a 400, not a silent clamp (#443).
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(ApiError::bad_request("limit must be 1 to 100"));
+    }
     let access = AccessScope::load(&state, &auth).await?;
     let (items, next_cursor, total) = state
         .store
@@ -971,6 +968,18 @@ fn default_true() -> bool {
     true
 }
 
+/// Whether a change-review update weakens the policy: a mode that reviews fewer
+/// changes (`all` > `api_tokens` > `off`), or dropping the different-reviewer rule.
+fn relaxes_review(before: &ChangeReviewPolicy, update: &UpdateChangeReviewRequest) -> bool {
+    let reach = |mode: &str| match mode {
+        "all" => 2,
+        "api_tokens" => 1,
+        _ => 0,
+    };
+    reach(&update.mode) < reach(&before.mode)
+        || (before.require_different_reviewer && !update.require_different_reviewer)
+}
+
 fn settings_view(policy: ChangeReviewPolicy, auth: &AuthContext) -> ChangeReviewSettings {
     ChangeReviewSettings {
         review_required_for_me: review_required_for(&policy, auth),
@@ -1024,6 +1033,11 @@ pub async fn update_change_review(
             "while change review is on, the policy is changed by a person, not with an API token",
         ));
     }
+    // Reviewing fewer changes, or letting a proposer approve their own, weakens an
+    // approval control: that needs every permission, not just settings:write (#324).
+    if relaxes_review(&before, &body) {
+        super::settings::require_full_authority(&auth, "change review")?;
+    }
     let policy = state
         .store
         .set_change_review_policy(
@@ -1047,4 +1061,42 @@ pub async fn update_change_review(
     )
     .await;
     Ok(Json(settings_view(policy, &auth)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn policy(mode: &str, require_different_reviewer: bool) -> ChangeReviewPolicy {
+        ChangeReviewPolicy {
+            mode: mode.into(),
+            require_different_reviewer,
+            updated_by: None,
+            updated_at: None,
+        }
+    }
+
+    fn update(mode: &str, require_different_reviewer: bool) -> UpdateChangeReviewRequest {
+        UpdateChangeReviewRequest {
+            mode: mode.into(),
+            require_different_reviewer,
+        }
+    }
+
+    #[test]
+    fn reviewing_fewer_changes_or_dropping_the_reviewer_rule_relaxes_the_policy() {
+        for (before, after) in [("all", "api_tokens"), ("all", "off"), ("api_tokens", "off")] {
+            assert!(relaxes_review(
+                &policy(before, false),
+                &update(after, false)
+            ));
+            assert!(!relaxes_review(
+                &policy(after, false),
+                &update(before, false)
+            ));
+        }
+        assert!(relaxes_review(&policy("all", true), &update("all", false)));
+        assert!(!relaxes_review(&policy("all", false), &update("all", true)));
+        assert!(!relaxes_review(&policy("off", true), &update("off", true)));
+    }
 }

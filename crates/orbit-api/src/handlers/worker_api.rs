@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use orbit_contracts::{
     subjects, DecisionFallback, DecisionOutcome, ModelEndpoint, ModelProtocol, ModelSelection,
-    OrbitEvent, ProviderCompat, ProviderKind, SecretLease,
+    OrbitEvent, ProviderCompat, ProviderKind,
 };
 use orbit_domain::{
     AgentSpec, CapabilityEffect, ExecutionEventKind, ExecutionStatus, GrantedCapability, LogLevel,
@@ -59,18 +59,6 @@ pub struct WorkerModel {
     pub credential: Option<WorkerSecret>,
 }
 
-impl WorkerModel {
-    pub fn into_resolved(self) -> orbit_contracts::ResolvedModel {
-        orbit_contracts::ResolvedModel {
-            selection: self.selection,
-            endpoint: self.endpoint,
-            credential: self
-                .credential
-                .map(|secret| SecretLease::new(secret.secret_ref, secret.value)),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerSubagentModel {
@@ -102,7 +90,10 @@ pub struct WorkerExecutionContext {
     /// Effective tool policy rules (org defaults + agent rules), enforced by the worker
     /// broker and exposed to native harness hooks.
     pub tool_policies: Vec<ToolPolicyRule>,
-    /// Environment values from team-level environment mappings.
+    /// Environment values for the harness: the team's environment mappings and, when the
+    /// worker profile allows the `gh` or `glab` CLI, `GH_TOKEN` and `GH_HOST` or
+    /// `GITLAB_TOKEN` and `GITLAB_HOST` from the GitHub and GitLab connections of the
+    /// team and the agent (`resolve_team_env`).
     #[serde(default)]
     pub env: Vec<ResolvedEnv>,
     /// Set for an attempt held to a completion policy (#703): the code host it is
@@ -258,6 +249,11 @@ pub(crate) async fn credited_declaration(
     profile: Option<&WorkerProfile>,
     declared: Option<&orbit_domain::guarantees::WorkerGuarantees>,
 ) -> Result<Option<orbit_domain::guarantees::WorkerGuarantees>, ApiError> {
+    // A worker that declared nothing is credited with nothing: no need to read the
+    // profile's mappings and connections on every claim.
+    if declared.is_none() {
+        return Ok(None);
+    }
     let hands_out = profile_hands_out(state, profile).await?;
     Ok(crate::broker_only::credited(declared, |host| {
         hands_out.contains(&host)
@@ -396,6 +392,35 @@ fn intersect_harnesses(token: &WorkerAuth, requested: &[String]) -> Vec<String> 
         requested.retain(|harness| token.harnesses.contains(harness));
     }
     requested
+}
+
+/// The `glab` CLI host (`GITLAB_HOST`) for a GitLab connection's clone or API base, by
+/// the shared code host rules (`CodeHost::from_api_base`): `/api/v4` and the scheme's
+/// default port are dropped, the host is lower-cased, and a relative URL prefix is kept.
+/// A base those rules refuse sets no host.
+fn gitlab_host(base: &str) -> Option<String> {
+    orbit_domain::work::CodeHost::from_api_base(orbit_domain::work::CodeHostKind::Gitlab, base)
+        .ok()
+        .map(|host| host.origin)
+}
+
+/// The `gh` CLI host for a GitHub connection's API base, by the shared code host rules
+/// (`CodeHost::from_api_base`): `https://api.github.com` is github.com, a GitHub
+/// Enterprise Server's `/api/v3` is dropped, and so is the scheme's default port. Only
+/// the host (and a non-default port) is kept; a base the rules refuse sets no host.
+fn gh_host(base: &str) -> Option<String> {
+    let host =
+        orbit_domain::work::CodeHost::from_api_base(orbit_domain::work::CodeHostKind::Github, base)
+            .ok()?;
+    let (_, rest) = host.origin.split_once("://")?;
+    rest.split('/').next().map(str::to_owned)
+}
+
+/// A profile scoped to selected agents with none on its list serves no agent. The claim
+/// filter reads an empty list as "any agent", so such a profile claims nothing at all.
+/// Saving one is refused; this covers rows stored before that.
+fn profile_serves_no_agent(profile: &WorkerProfile) -> bool {
+    profile.agent_scope == "selected" && profile.agent_ids.is_empty()
 }
 
 /// Agent IDs a worker profile may claim. `all` stays dynamic (empty filter), so agents
@@ -562,7 +587,7 @@ pub async fn claim(
         Some(profile) => vec![profile.harness_kind.clone()],
         None => intersect_harnesses(&auth, &body.harnesses),
     };
-    if harnesses.is_empty() {
+    if harnesses.is_empty() || profile.as_ref().is_some_and(profile_serves_no_agent) {
         return Ok(Json(ClaimResponse { execution: None }));
     }
     let agent_ids = profile
@@ -650,6 +675,7 @@ pub async fn context(
     headers: axum::http::HeaderMap,
 ) -> Result<Json<WorkerExecutionContext>, ApiError> {
     let mut execution = ensure_execution(&state, &auth, execution_id).await?;
+    refuse_ended_run(&state, &execution).await?;
     let profile = active_profile(&state, &auth).await?;
     // Whoever fetches the context of a run under a policy declares, each time (#703).
     // A worker started for this one execution never sent a claim, so the claim's
@@ -701,8 +727,7 @@ async fn build_context(
         .store
         .get_agent_version_by_id(org_id, execution.agent_version_id)
         .await?;
-    let mut spec: AgentSpec = serde_json::from_value(version.spec)
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let mut spec: AgentSpec = super::parse_spec(&version)?;
     // A queued execution may have been accepted by an earlier release.
     crate::preflight::require_supported_limits(&spec)?;
     merge_team_connections(state, org_id, execution, &mut spec).await;
@@ -737,25 +762,9 @@ async fn build_context(
         }
     }
     // Defence in depth (#193): the credential is only handed out when the execution's
-    // principal can use the provider. The principal is the requester; background runs
-    // (triggers, system) have none, so the agent's owner stands in, the same
-    // stored-identity approach as the #140 preflight. Legacy unowned agents keep
-    // platform authority. Re-evaluated on every context build, so lost access fails
-    // the run closed instead of leaking the credential.
-    let principal_id = match execution.requested_by {
-        Some(user_id) => Some(user_id),
-        None => {
-            state
-                .store
-                .get_agent(org_id, execution.agent_id)
-                .await?
-                .owner_user_id
-        }
-    };
-    let access = match principal_id {
-        Some(user_id) => Some(AccessScope::load_for_user(state, org_id, user_id).await?),
-        None => None,
-    };
+    // principal can use the provider. Re-evaluated on every context build, so lost
+    // access fails the run closed instead of leaking the credential.
+    let access = run_principal_access(state, org_id, execution).await?;
     // A team step runs the model its team configured, not only the agent's own (#305).
     // Applied before resolution, so the provider access check covers the model used.
     if let Some(override_model) = execution.input.get("team").and_then(model_override_in) {
@@ -895,6 +904,101 @@ async fn build_context(
         .map_err(|_| ApiError::internal("could not fingerprint dispatch"))?;
     state.store.record_dispatch(execution, &snapshot).await?;
     Ok(context)
+}
+
+/// The access of the identity a run acts for, chosen as the #140 preflight that let the
+/// run start chose it, so a run is not refused later what its start was allowed:
+///
+/// - the requester, when the run has one (manual runs, reruns, runtime ticks, team runs
+///   and work somebody asked for, whose contract owner is that requester);
+/// - otherwise the owner of the work contract the run carries (responsibility work and
+///   its team steps);
+/// - otherwise, for a team step, the team's owner;
+/// - otherwise, for a triggered run, the trigger's owner, then the agent's owner;
+/// - otherwise the agent's owner.
+///
+/// Legacy unowned resources keep platform authority (`None`).
+async fn run_principal_access(
+    state: &AppState,
+    org_id: Uuid,
+    execution: &ExecutionRecord,
+) -> Result<Option<AccessScope>, ApiError> {
+    let principal_id = match execution.requested_by {
+        Some(user_id) => Some(user_id),
+        None => background_principal(state, org_id, execution).await?,
+    };
+    match principal_id {
+        Some(user_id) => Ok(Some(
+            AccessScope::load_for_user(state, org_id, user_id).await?,
+        )),
+        None => Ok(None),
+    }
+}
+
+/// The owner a run without a requester acts for; see [`run_principal_access`].
+async fn background_principal(
+    state: &AppState,
+    org_id: Uuid,
+    execution: &ExecutionRecord,
+) -> Result<Option<Uuid>, ApiError> {
+    use orbit_contracts::work_contract::{admit, Support, NOT_RUN, RUN_INPUT_KEY};
+    if let Some(value) = execution.input.get(RUN_INPUT_KEY) {
+        let contract = admit(value, &Support::of_this_build())
+            .map_err(|refusal| ApiError::conflict(format!("{NOT_RUN}: {refusal}")))?;
+        return Ok(Some(contract.authority.owner));
+    }
+    if let Some(run_id) = execution.team_run_id {
+        let run = state.store.get_team_run(org_id, run_id).await?;
+        let team = state.store.get_agent_team(org_id, run.team_id).await?;
+        return Ok(team.owner_user_id);
+    }
+    if let Some(trigger_id) = execution.trigger_id {
+        match state.store.get_trigger(org_id, trigger_id).await {
+            Ok(trigger) if trigger.owner_user_id.is_some() => return Ok(trigger.owner_user_id),
+            Ok(_) | Err(orbit_store::StoreError::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(state
+        .store
+        .get_agent(org_id, execution.agent_id)
+        .await?
+        .owner_user_id)
+}
+
+/// A run that has ended, or was asked to stop, is handed no more credentials.
+async fn refuse_ended_run(state: &AppState, execution: &ExecutionRecord) -> Result<(), ApiError> {
+    let ended =
+        ExecutionStatus::parse(&execution.status).is_some_and(|status| status.is_terminal());
+    if ended || state.store.is_cancel_requested(execution.id).await? {
+        return Err(ApiError::conflict(
+            "the execution has ended or was asked to stop; it gets no more credentials",
+        ));
+    }
+    Ok(())
+}
+
+/// The run's principal must still be able to use a connection whose credential it gets
+/// (#322): access removed since the run started fails it closed.
+fn require_principal_can_use_connection(
+    access: Option<&AccessScope>,
+    connection: &orbit_store::Connection,
+) -> Result<(), ApiError> {
+    match access {
+        Some(access)
+            if !access.can_use(
+                connection.owner_user_id,
+                connection.owner_team_id,
+                &connection.visibility,
+            ) =>
+        {
+            Err(ApiError::forbidden(format!(
+                "the run's principal cannot use connection '{}'",
+                connection.name
+            )))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The frozen policy of the run an execution belongs to (#703).
@@ -1198,16 +1302,29 @@ async fn resolve_team_env(
             )
             .collect();
         for connection_id in connection_ids {
-            let Ok(row) = store
+            // A connection or secret that is gone gives no variable; any other failure
+            // fails the request (storage errors stay transient), never a shorter list
+            // that starts the run without its token (#436).
+            let row = match store
                 .get_connection_with_connector(org_id, connection_id)
                 .await
-            else {
-                continue;
+            {
+                Ok(row) => row,
+                Err(StoreError::NotFound(_)) => continue,
+                Err(error) => return Err(error.into()),
             };
+            // Only a connection that yields a CLI token under this profile is checked and
+            // read: any other binding gets its credential through the broker's lease.
+            let hands_out = (profile.allow_gh && row.connector_slug == "github")
+                || (profile.allow_glab && row.connector_slug == "gitlab");
+            if !hands_out {
+                continue;
+            }
             let Some(reference) = row.connection.credential_ref.as_deref() else {
                 continue;
             };
-            let Ok(Some(secret)) = store.get_secret_value_for_org(org_id, reference).await else {
+            require_principal_can_use_connection(access, &row.connection)?;
+            let Some(secret) = store.get_secret_value_for_org(org_id, reference).await? else {
                 continue;
             };
             let token = secret.expose().to_string();
@@ -1222,13 +1339,11 @@ async fn resolve_team_env(
                     .get("cloneBaseUrl")
                     .or_else(|| row.connection.config.get("baseUrl"))
                     .and_then(|value| value.as_str())
+                    .and_then(gitlab_host)
                 {
                     resolved.push(ResolvedEnv {
                         env_var: "GITLAB_HOST".into(),
-                        value: root
-                            .trim_end_matches("/api/v4")
-                            .trim_end_matches('/')
-                            .to_string(),
+                        value: root,
                     });
                 }
             }
@@ -1242,15 +1357,11 @@ async fn resolve_team_env(
                     .config
                     .get("baseUrl")
                     .and_then(|value| value.as_str())
+                    .and_then(gh_host)
                 {
                     resolved.push(ResolvedEnv {
                         env_var: "GH_HOST".into(),
-                        value: host
-                            .trim_start_matches("https://")
-                            .trim_start_matches("http://")
-                            .trim_end_matches("/api/v3")
-                            .trim_end_matches('/')
-                            .to_string(),
+                        value: host,
                     });
                 }
             }
@@ -2201,8 +2312,7 @@ pub async fn connection(
         .store
         .get_agent_version_by_id(auth.org_id, execution.agent_version_id)
         .await?;
-    let mut spec: AgentSpec = serde_json::from_value(version.spec)
-        .map_err(|error| ApiError::internal(format!("stored agent spec is invalid: {error}")))?;
+    let mut spec: AgentSpec = super::parse_spec(&version)?;
     // A run from a work contract is handed credentials only for the connections its
     // contract names (#739), like the bindings in its context.
     crate::work_runs::narrow_to_contract(&state, &execution, &mut spec).await?;
@@ -2220,22 +2330,32 @@ pub async fn connection(
         .store
         .get_connection_with_connector(auth.org_id, connection_id)
         .await?;
+    refuse_ended_run(&state, &execution).await?;
+    let access = run_principal_access(&state, auth.org_id, &execution).await?;
+    require_principal_can_use_connection(access.as_ref(), &connection.connection)?;
     let connector = state
         .store
         .get_connector_by_slug(auth.org_id, &connection.connector_slug)
         .await?
         .ok_or_else(|| ApiError::not_found("connector"))?;
+    // A reference whose secret is gone is refused like a provider's (below): the broker
+    // must not call the connector without its credential.
     let credential = match &connection.connection.credential_ref {
-        Some(reference) => {
-            state
+        Some(reference) => Some(WorkerSecret {
+            secret_ref: reference.clone(),
+            value: state
                 .store
                 .get_secret_value(reference)
                 .await?
-                .map(|value| WorkerSecret {
-                    secret_ref: reference.clone(),
-                    value: value.expose().to_string(),
-                })
-        }
+                .ok_or_else(|| {
+                    ApiError::conflict(format!(
+                        "credential for connection '{}' is missing from the secret store",
+                        connection.connection.name
+                    ))
+                })?
+                .expose()
+                .to_string(),
+        }),
         None => None,
     };
     Ok(Json(WorkerConnection {
@@ -2473,11 +2593,31 @@ pub async fn decision(
         ));
     }
     let credential = match &provider.secret_ref {
-        Some(reference) => state
-            .store
-            .get_secret_value(reference)
-            .await?
-            .map(|value| value.expose().to_string()),
+        Some(reference) => match state.store.get_secret_value(reference).await? {
+            Some(value) => Some(value.expose().to_string()),
+            // The reviewer is not asked without its credential: the call takes the
+            // fail-closed fallback, like a disabled provider.
+            None => {
+                return Ok(Json(
+                    record_decision_response(
+                        &state,
+                        &auth,
+                        &execution,
+                        fallback_outcome,
+                        "fallback",
+                        "auto mode provider credential is missing from the secret store".into(),
+                        None,
+                        Some(model),
+                        None,
+                        0,
+                        0,
+                        Some(provider_id),
+                        protocol,
+                    )
+                    .await?,
+                ));
+            }
+        },
         None => None,
     };
     let base_url = provider
@@ -2582,20 +2722,35 @@ async fn ensure_execution(
         None if execution.worker_id.is_none() => return Err(ApiError::not_found("execution")),
         None => {}
     }
-    ensure_agent_in_profile(state, auth, execution.agent_id).await?;
+    ensure_agent_in_profile(state, auth, execution.agent_id, Claim::Held).await?;
     Ok(execution)
 }
 
-/// A profile-bound worker only works for the agents its profile covers.
+/// Whether a profile check is for work the worker already holds or for taking new work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Claim {
+    /// An execution already claimed by (and bound to) this worker.
+    Held,
+    /// New work, such as an instance lease.
+    New,
+}
+
+/// A profile-bound worker only works for the agents its profile covers. A legacy
+/// profile scoped to selected agents with none on its list serves no agent for new work
+/// (`profile_serves_no_agent`), but keeps reporting on executions it claimed before the
+/// upgrade, when an empty list still meant every agent: otherwise the reaper would end
+/// them.
 async fn ensure_agent_in_profile(
     state: &AppState,
     auth: &WorkerAuth,
     agent_id: Uuid,
+    claim: Claim,
 ) -> Result<(), ApiError> {
     if let Some(profile) = active_profile(state, auth).await? {
+        let held_by_legacy_profile = claim == Claim::Held && profile_serves_no_agent(&profile);
         if profile.agent_scope == "selected"
-            && !profile.agent_ids.is_empty()
             && !profile.agent_ids.contains(&agent_id)
+            && !held_by_legacy_profile
         {
             return Err(ApiError::forbidden(
                 "execution agent is outside this worker profile",
@@ -2662,7 +2817,7 @@ async fn worker_runtime(
         .get_agent_runtime_by_id(auth.org_id, runtime_id)
         .await?
         .ok_or_else(|| ApiError::not_found("agent runtime"))?;
-    ensure_agent_in_profile(state, auth, runtime.agent_id).await?;
+    ensure_agent_in_profile(state, auth, runtime.agent_id, Claim::New).await?;
     Ok(runtime)
 }
 
@@ -2833,10 +2988,11 @@ async fn resolve_model(
             };
             if let Some(provider) = record {
                 require_principal_can_use(access, &provider)?;
+                // A disabled provider hands out no credential, whatever its kind.
+                if !provider.enabled {
+                    return Err(ApiError::conflict(format!("provider '{name}' is disabled")));
+                }
                 if provider.kind == ProviderKind::HarnessManaged.as_str() {
-                    if !provider.enabled {
-                        return Err(ApiError::conflict(format!("provider '{name}' is disabled")));
-                    }
                     // The harness knows its own provider id, not ORBIT's name for it.
                     let config_text = |key: &str| {
                         provider
@@ -3006,7 +3162,13 @@ fn require_loaded_policies(
 ) -> Result<Vec<ToolPolicyRule>, ApiError> {
     loaded.map_err(|error| {
         tracing::error!(%error, %execution_id, "failed to load tool policies; refusing to build context");
-        ApiError::internal("failed to load tool policies; run not started")
+        // Built from the store error so a storage blip stays transient: the claim then
+        // hands the run back to the queue instead of failing it for good (#436).
+        let mut refused = ApiError::from(error);
+        refused.status = StatusCode::INTERNAL_SERVER_ERROR;
+        refused.code = "internal";
+        refused.message = "failed to load tool policies; run not started".into();
+        refused
     })
 }
 
@@ -3312,15 +3474,9 @@ pub async fn resolve_env(
 ) -> Result<Json<Vec<ResolvedEnv>>, ApiError> {
     // A failed lookup is an error, never a shorter list (#436): the worker retries a
     // storage error and fails the run on a mapping that cannot be resolved, instead of
-    // starting it without the variable.
-    let profile = match auth.profile_id {
-        Some(id) => match state.store.get_worker_profile(auth.org_id, id).await {
-            Ok(profile) => Some(profile),
-            Err(StoreError::NotFound(_)) => None,
-            Err(error) => return Err(error.into()),
-        },
-        None => None,
-    };
+    // starting it without the variable. A disabled or deleted profile gets nothing, as
+    // on every other worker route.
+    let profile = active_profile(&state, &auth).await?;
     let mappings = match &profile {
         Some(profile) => profile_env_mappings(&state, profile).await?,
         None => Vec::new(),
@@ -3520,6 +3676,75 @@ mod fail_closed_tests {
         )
         .unwrap_err();
         assert_eq!(error.status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!error.is_transient());
+        assert!(!error.message.contains("boom"), "{}", error.message);
         assert!(require_loaded_policies(Uuid::nil(), Ok(Vec::new())).is_ok());
+    }
+
+    /// `gh` wants the instance's host name: github.com for the public API, the server
+    /// for GitHub Enterprise, without the scheme's default port.
+    #[test]
+    fn gh_host_follows_the_code_host_rules() {
+        assert_eq!(
+            gh_host("https://api.github.com").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            gh_host("https://api.github.com/").as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            gh_host("https://ghe.example.test/api/v3").as_deref(),
+            Some("ghe.example.test")
+        );
+        assert_eq!(
+            gh_host("https://GHE.example.test:443/api/v3/").as_deref(),
+            Some("ghe.example.test")
+        );
+        assert_eq!(
+            gh_host("https://ghe.example.test:8443/api/v3").as_deref(),
+            Some("ghe.example.test:8443")
+        );
+        assert_eq!(gh_host("ftp://ghe.example.test"), None);
+    }
+
+    /// `glab` wants the instance's base URL: scheme, host, a port only when it is not the
+    /// scheme's default, and the path prefix of a GitLab served under a relative URL.
+    #[test]
+    fn gitlab_host_follows_the_code_host_rules() {
+        assert_eq!(
+            gitlab_host("https://gitlab.example.test/api/v4").as_deref(),
+            Some("https://gitlab.example.test")
+        );
+        assert_eq!(
+            gitlab_host("https://GitLab.example.test:443/api/v4/").as_deref(),
+            Some("https://gitlab.example.test")
+        );
+        assert_eq!(
+            gitlab_host("http://gitlab.example.test:8080/api/v4").as_deref(),
+            Some("http://gitlab.example.test:8080")
+        );
+        assert_eq!(
+            gitlab_host("https://example.test/gitlab/api/v4").as_deref(),
+            Some("https://example.test/gitlab")
+        );
+        assert_eq!(
+            gitlab_host("https://gitlab.example.test").as_deref(),
+            Some("https://gitlab.example.test")
+        );
+        assert_eq!(gitlab_host("ftp://gitlab.example.test"), None);
+    }
+
+    /// A storage blip stays transient, so the claim hands the run back to the queue
+    /// instead of failing it for good (#436).
+    #[test]
+    fn a_transient_policy_load_failure_stays_transient() {
+        let error = require_loaded_policies(
+            Uuid::nil(),
+            Err(orbit_store::StoreError::Database(sqlx::Error::PoolTimedOut)),
+        )
+        .unwrap_err();
+        assert_eq!(error.status, axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(error.is_transient());
     }
 }

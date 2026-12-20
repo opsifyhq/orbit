@@ -627,6 +627,48 @@ async fn skill_markdown_export_and_import() {
 
 const SKILL_DOC: &str = "apiVersion: orbit.io/v1\nkind: Skill\nmetadata:\n  name: Triage\n  description: v1\nspec:\n  slug: triage\n  content: |\n    Triage issues.\n";
 
+/// PostgreSQL text cannot store a NUL character, so an upload with one is refused up
+/// front, by the dry run as well, instead of failing with a storage error mid-apply. A
+/// Markdown body is not parsed, so a literal NUL there reaches the upload check, as does
+/// a YAML escape; YAML itself refuses a literal NUL as a control character.
+#[tokio::test]
+async fn an_upload_with_a_nul_character_is_refused_before_anything_is_written() {
+    let Some(env) = env().await else { return };
+    let org = owner_org(&env, "nul").await;
+    let markdown = "---\nname: Triage\ndescription: v1\n---\nTriage\0 issues.\n".to_string();
+    // A YAML escape decodes to the same character.
+    let escaped = SKILL_DOC.replace(
+        "  content: |\n    Triage issues.\n",
+        "  content: \"Triage\\0 issues.\"\n",
+    );
+    assert_ne!(escaped, SKILL_DOC);
+    let literal_yaml = SKILL_DOC.replace("Triage issues.", "Triage\0 issues.");
+    for (label, content, filename, path) in [
+        ("literal in Markdown", markdown, "SKILL.md", "content"),
+        ("escaped in YAML", escaped, "t.yaml", "content"),
+        ("literal in YAML", literal_yaml, "t.yaml", "documents[0]"),
+    ] {
+        for query in ["?dryRun=true", ""] {
+            let reply = call(&env, import_request(&org, query, &content, filename)).await;
+            assert_eq!(
+                reply.status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{label} {query}: {}",
+                reply.text
+            );
+            let body = reply.json();
+            assert_eq!(body["error"]["code"], "validation_error", "{label}");
+            assert_eq!(body["error"]["details"][0]["path"], path, "{label}: {body}");
+        }
+    }
+    assert!(env
+        .store
+        .get_skill_by_slug(org.id, "triage")
+        .await
+        .unwrap()
+        .is_none());
+}
+
 #[tokio::test]
 async fn conflicts_are_409_without_mode_and_update_requires_opt_in() {
     let Some(env) = env().await else { return };
@@ -794,6 +836,51 @@ async fn unresolved_references_are_reported_and_nothing_is_written() {
         .await
         .unwrap()
         .is_none());
+}
+
+/// A team's skills are references like an agent's: a dry run reports one that neither
+/// the installation nor the bundle provides, and an unknown team harness, instead of
+/// the apply failing on them.
+#[tokio::test]
+async fn a_teams_missing_skill_and_unknown_harness_are_reported_by_a_dry_run() {
+    let Some(env) = env().await else { return };
+    let org = owner_org(&env, "team-skill").await;
+    let team = "apiVersion: orbit.io/v1\nkind: AgentTeam\nmetadata:\n  name: Skilled team\nspec:\n  mode: pipeline\n  instructions: go\n  skills: [ghost-team-skill]\n  steps:\n    - agent: Missing agent\n";
+    let dry = call(&env, import_request(&org, "?dryRun=true", team, "t.yaml")).await;
+    assert_eq!(dry.status, StatusCode::OK, "{}", dry.text);
+    let report = dry.json();
+    let refs: Vec<(String, String)> = report["items"][0]["unresolvedReferences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["kind"].as_str().unwrap().to_string(),
+                r["reference"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert!(
+        refs.contains(&("skill".to_string(), "ghost-team-skill".to_string())),
+        "{refs:?}"
+    );
+
+    // An unknown team harness is reported by the dry run too.
+    let odd = team.replace(
+        "  mode: pipeline",
+        "  mode: pipeline\n  harness: no-such-harness",
+    );
+    let dry = call(&env, import_request(&org, "?dryRun=true", &odd, "t.yaml")).await;
+    assert_eq!(dry.status, StatusCode::OK, "{}", dry.text);
+    let issues = dry.json()["items"][0]["issues"].clone();
+    assert!(
+        issues
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["path"] == "spec.harness"),
+        "{issues}"
+    );
 }
 
 #[tokio::test]
@@ -1158,6 +1245,13 @@ async fn update_keeps_existing_env_values_and_validation_errors_are_reported() {
     let item = &dry.json()["items"][0];
     assert_eq!(item["status"], "invalid");
     assert!(item["issues"].as_array().unwrap().len() >= 2);
+
+    // A selected scope with no agent on it would serve no agent.
+    let nobody = "apiVersion: orbit.io/v1\nkind: WorkerProfile\nmetadata:\n  name: nobody\nspec:\n  harnessKind: mock\n  agentScope: selected\n";
+    let dry = call(&env, import_request(&org, "?dryRun=true", nobody, "n.yaml")).await;
+    let item = &dry.json()["items"][0];
+    assert_eq!(item["status"], "invalid", "{}", dry.text);
+    assert_eq!(item["issues"][0]["path"], "spec.agents", "{}", dry.text);
 
     let wrong_kind = "apiVersion: orbit.io/v1\nkind: Banana\nmetadata:\n  name: x\n";
     let reply = call(&env, import_request(&org, "", wrong_kind, "x.yaml")).await;

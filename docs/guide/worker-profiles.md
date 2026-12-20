@@ -12,8 +12,8 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 | `image` / `imageTag` | Execution-plane image. Empty tag defaults to `ORBIT_IMAGE_TAG`, which the chart sets to the release version (never `latest` in a release install) |
 | `target` / `executionDriver` | `local`, `docker`, `kubernetes` (default `docker`); `process` or `docker` (default `process`). Kubernetes worker pods have no Docker socket, so the editor offers only `process` there |
 | `agentScope` | `all` (dynamic: new agents included) or `selected` |
-| `agentIds` | Allowlist when scope is `selected` |
-| `authSecretName` | Existing Secret with harness auth (OpenCode/Pi). Must be allowed by the installer (`launcher.authSecrets`, default `orbit-opencode-auth*,orbit-pi-auth*`). Binding a new Secret takes an Owner or Admin; other profile editors can keep, clear or reuse a Secret already bound to a profile they manage. See [Kubernetes launcher](../development/kubernetes-launcher.md) |
+| `agentIds` | Allowlist when scope is `selected`. `selected` needs at least one agent: saving or importing it with none is a 422. A profile stored that way by an older release serves no agent and claims nothing until you choose agents or switch to `all` |
+| `authSecretName` | Existing Secret with harness auth (OpenCode/Pi). Must be allowed by the installer (`launcher.authSecrets`, default `orbit-opencode-auth*,orbit-pi-auth*`). Binding a new Secret needs `settings:write` and the owner or admin role, so in practice an Owner (the built-in Admin lacks `settings:write`); other profile editors can keep, clear or reuse a Secret already bound to a profile they manage. See [Kubernetes launcher](../development/kubernetes-launcher.md) |
 | `env` | Static env. Values are write-only: responses list names as `{ "NAME": { "hasValue": true } }` and never return a value |
 | `envMappings` | Connection/secret → env mappings (inline). References only (`envVar` plus `connectionId`, `secretKey` or `secretRef`); other keys are rejected |
 | `envMappingIds` | Reusable environment mappings shared across profiles |

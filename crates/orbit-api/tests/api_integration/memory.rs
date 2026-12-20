@@ -64,6 +64,14 @@ async fn agent_memory_can_be_curated_edited_deleted_and_cleared() {
     let (status, page) = send(&app.router, get(&format!("{base}?kind=fact&q=USD"))).await;
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    let (status, body) = send(&app.router, get(&format!("{base}?limit=0"))).await;
+    assert_envelope(status, &body, StatusCode::BAD_REQUEST, "bad_request");
+    let (status, body) = send(&app.router, get("/api/v1/change-proposals?limit=101")).await;
+    assert_envelope(status, &body, StatusCode::BAD_REQUEST, "bad_request");
+    // An empty filter (a cleared select in a form) is no filter.
+    let (status, page) = send(&app.router, get(&format!("{base}?kind="))).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
 
     let (status, _) = send(
         &app.router,
@@ -111,4 +119,29 @@ async fn agent_memory_can_be_curated_edited_deleted_and_cleared() {
     assert_eq!(cleared["deleted"], 2);
     let (_, page) = send(&app.router, get(&base)).await;
     assert_eq!(page["items"], json!([]));
+}
+
+/// The agent's execution list checks its status filter like the org-wide list: an
+/// unknown status is a 400, not an empty page, and a list of statuses may have spaces.
+#[tokio::test]
+async fn agent_execution_list_validates_its_status_filter() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    seed_execution(&app.store, app.org_id, app.agent_id).await;
+    let base = format!("/api/v1/agents/{}/executions", app.agent_id);
+    let (status, body) = send(&app.router, get(&format!("{base}?status=bogus"))).await;
+    assert_envelope(status, &body, StatusCode::BAD_REQUEST, "bad_request");
+    let (status, all) = send(&app.router, get(&base)).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    let total = all["items"].as_array().unwrap().len();
+    assert!(total > 0, "{all}");
+    let first = all["items"][0]["status"].as_str().unwrap().to_string();
+    let (status, page) = send(
+        &app.router,
+        get(&format!("{base}?status=timed_out,%20{first}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    assert!(!page["items"].as_array().unwrap().is_empty(), "{page}");
 }

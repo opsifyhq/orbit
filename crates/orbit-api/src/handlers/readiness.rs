@@ -685,10 +685,16 @@ async fn probe(
             .bearer_auth(token)
             .header(reqwest::header::ACCEPT, "application/vnd.github+json"),
         CodeHostKind::Gitlab if group => client
-            .get(format!("{base}/groups/{}", encode(target)))
+            .get(format!(
+                "{base}/groups/{}",
+                crate::work_sources::encode_segment(target)
+            ))
             .header("PRIVATE-TOKEN", token),
         CodeHostKind::Gitlab => client
-            .get(format!("{base}/projects/{}", encode(target)))
+            .get(format!(
+                "{base}/projects/{}",
+                crate::work_sources::encode_segment(target)
+            ))
             .header("PRIVATE-TOKEN", token),
     }
     .header(reqwest::header::USER_AGENT, "orbit-agent-platform");
@@ -838,18 +844,6 @@ async fn probe(
             )
         }
     }
-}
-
-fn encode(value: &str) -> String {
-    let mut out = String::new();
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 #[cfg(test)]

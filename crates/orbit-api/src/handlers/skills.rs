@@ -140,6 +140,10 @@ pub async fn update_skill(
         existing.owner_team_id,
         &existing.visibility,
     )?;
+    // The name rule of create: one left blank or over the limit used to be stored.
+    if let Some(issue) = body.name.as_deref().and_then(skill_name_issue) {
+        return Err(ApiError::validation(vec![issue]));
+    }
     if let Some(content) = &body.content {
         if content.trim().is_empty() {
             return Err(ApiError::validation(vec![ValidationIssue::new(
@@ -229,7 +233,7 @@ pub async fn delete_skill(
         "skill.deleted",
         Some("skill"),
         Some(skill_id),
-        serde_json::json!({}),
+        serde_json::json!({ "name": existing.name, "slug": existing.slug }),
     )
     .await;
     Ok(StatusCode::NO_CONTENT)
@@ -246,6 +250,21 @@ pub(crate) fn validate_required_tools(tools: &[String]) -> Result<(), ApiError> 
     } else {
         Err(ApiError::validation(issues))
     }
+}
+
+/// A skill name is 1 to [`orbit_domain::MAX_NAME_CHARS`] characters, ignoring
+/// surrounding whitespace.
+fn skill_name_issue(name: &str) -> Option<ValidationIssue> {
+    let name = name.trim();
+    (name.is_empty() || name.chars().count() > orbit_domain::MAX_NAME_CHARS).then(|| {
+        ValidationIssue::new(
+            "name",
+            format!(
+                "name must be 1..={} characters",
+                orbit_domain::MAX_NAME_CHARS
+            ),
+        )
+    })
 }
 
 pub(crate) fn validate_skill(
@@ -267,15 +286,7 @@ pub(crate) fn validate_skill(
             "lowercase letters, digits, - or _",
         ));
     }
-    if name.trim().is_empty() || name.trim().chars().count() > orbit_domain::MAX_NAME_CHARS {
-        issues.push(ValidationIssue::new(
-            "name",
-            format!(
-                "name must be 1..={} characters",
-                orbit_domain::MAX_NAME_CHARS
-            ),
-        ));
-    }
+    issues.extend(skill_name_issue(name));
     if content.trim().is_empty() {
         issues.push(ValidationIssue::new(
             "content",

@@ -285,6 +285,44 @@ async fn concurrent_queue_start_creates_exactly_one_run() {
     assert!(stored.team_run_id.is_some());
 }
 
+/// Cancelling a queue item stops its run, so it needs executions:cancel like
+/// POST /team-runs/{id}/cancel; a token that may only start runs cannot stop one.
+#[tokio::test]
+async fn cancelling_a_queue_item_needs_the_cancel_permission() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (item, run) = start_queue_run(&app, team, "gh#cancel-permission").await;
+    let owner = owner_user(&app).await;
+    let starter = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "starter",
+        &["executions:create", "harnesses:read"],
+    )
+    .await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agent-teams/{team}/queue/{item}/cancel"),
+            &starter,
+            json!({}),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert_ne!(
+        app.store
+            .get_team_run(app.org_id, run)
+            .await
+            .unwrap()
+            .status,
+        "cancelled"
+    );
+}
+
 /// #299: cancelling a queue item must stop its step execution, not only the run row,
 /// and the item cannot start a second run while that execution is still stopping.
 #[tokio::test]

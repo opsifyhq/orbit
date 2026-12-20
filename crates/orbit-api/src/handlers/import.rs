@@ -66,6 +66,24 @@ fn name_from_filename(filename: &str) -> Option<String> {
     }
 }
 
+/// A YAML escape such as `"\0"` decodes to NUL only when the frontmatter is parsed, after
+/// the JSON extractor's check (#438). PostgreSQL text cannot store one, so a stored field
+/// with it is refused here instead of failing the insert with a storage error.
+fn refuse_nul(fields: &[(&str, &str)]) -> Result<(), ApiError> {
+    let issues: Vec<ValidationIssue> = fields
+        .iter()
+        .filter(|(_, value)| value.contains('\0'))
+        .map(|(path, _)| {
+            ValidationIssue::new(*path, "text must not contain NUL characters (\\u0000)")
+        })
+        .collect();
+    if issues.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::validation(issues))
+    }
+}
+
 #[utoipa::path(post, path = "/api/v1/import/opencode", tag = "import", request_body = ImportRequest, responses((status = 201, body = ImportResponse)))]
 pub async fn import_markdown(
     State(state): State<AppState>,
@@ -94,6 +112,11 @@ pub async fn import_markdown(
                 })?;
             let description = field(&frontmatter, "description").unwrap_or("");
             let model = field(&frontmatter, "model").unwrap_or("").trim();
+            refuse_nul(&[
+                ("name", &name),
+                ("description", description),
+                ("model", model),
+            ])?;
             let model = if model.is_empty() {
                 serde_json::json!({ "management": "harness", "params": {} })
             } else if let Some((provider, id)) = model.split_once('/') {
@@ -193,6 +216,7 @@ pub async fn import_markdown(
                 )]));
             };
             let description = field(&frontmatter, "description").unwrap_or("");
+            refuse_nul(&[("name", &name), ("description", description)])?;
             let skill = state
                 .store
                 .create_skill(

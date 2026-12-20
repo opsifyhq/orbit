@@ -250,6 +250,44 @@ impl Store {
         Ok(provider)
     }
 
+    /// Store a probed model catalog in `config.settings.models`, and nothing else, but
+    /// only while the provider still has the config (apart from that catalog) and the
+    /// credential that were probed. Returns whether it was stored: an edit that landed
+    /// while the probe ran keeps its values, and the old endpoint's models are dropped.
+    pub async fn set_probed_provider_models(
+        &self,
+        org_id: Uuid,
+        provider_id: Uuid,
+        probed_config: &Value,
+        probed_secret_ref: Option<&str>,
+        models: &Value,
+    ) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE providers
+            SET config = jsonb_set(
+                    CASE WHEN jsonb_typeof(config) = 'object' THEN config ELSE '{}'::jsonb END,
+                    '{settings}',
+                    CASE WHEN jsonb_typeof(config->'settings') = 'object'
+                         THEN config->'settings' ELSE '{}'::jsonb END
+                        || jsonb_build_object('models', $5::jsonb)
+                ),
+                updated_at = now()
+            WHERE org_id = $1 AND id = $2
+              AND config #- '{settings,models}' = $3::jsonb #- '{settings,models}'
+              AND secret_ref IS NOT DISTINCT FROM $4
+            "#,
+        )
+        .bind(org_id)
+        .bind(provider_id)
+        .bind(probed_config)
+        .bind(probed_secret_ref)
+        .bind(models)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Remember the outcome of a connection test. Does not touch `updated_at`: testing a
     /// provider does not change it.
     pub async fn record_provider_test(

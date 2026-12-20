@@ -98,9 +98,10 @@ requests go through the outbound network policy
 ([Providers](providers.md#outbound-network-policy)).
 
 Testing needs the `connections:write` permission and use of the connection, because it
-sends the stored credential. When you edit a connection's `baseUrl`, `cloneBaseUrl`, `url`
-or Kubernetes `apiServer`, enter the credential again in the same save: ORBIT does not
-send a stored credential to a new endpoint.
+sends the stored credential. When you edit a connection's `baseUrl`, `cloneBaseUrl`, `url`,
+Kubernetes `apiServer`, Exchange `ewsUrl` or S3 `endpoint`, enter the credential again in
+the same save: ORBIT does not send a stored credential to a new endpoint. The same fields
+are checked against the outbound network policy when the connection is saved.
 
 ## X search vs posting auth
 

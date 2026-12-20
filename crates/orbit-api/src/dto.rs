@@ -182,6 +182,17 @@ pub struct EventListQuery {
     pub q: Option<String>,
 }
 
+/// Query of the execution event stream. It sends every event kind; the list filters
+/// (`kind`, `tool`, `q`, `limit`) do not apply to it.
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct EventStreamQuery {
+    /// Replay events after this sequence number. A `Last-Event-ID` header is used when
+    /// it is absent; without either the stream starts at the first event.
+    pub after_seq: Option<i64>,
+}
+
 #[derive(Debug, Clone, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 pub struct AuditListQuery {
@@ -381,6 +392,8 @@ pub struct CreateExecutionRequest {
     pub name: Option<String>,
     #[serde(default)]
     pub payload: serde_json::Value,
+    /// Client-generated key for this execution, at most 200 bytes (a longer key is a
+    /// 422). The `Idempotency-Key` header takes precedence.
     #[serde(default)]
     pub idempotency_key: Option<String>,
     /// Skills to materialize for this execution, in addition to the agent spec.
@@ -722,8 +735,10 @@ pub struct CreateTriggerRequest {
     pub enabled: Option<bool>,
 }
 
+/// Only `enabled` can be changed; a trigger's kind and config are fixed. Other fields are
+/// refused instead of being ignored with a 200.
 #[derive(Debug, Clone, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateTriggerRequest {
     #[serde(default)]
     pub enabled: Option<bool>,

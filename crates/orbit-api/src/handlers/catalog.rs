@@ -331,10 +331,9 @@ pub async fn update_provider(
                 orbit_domain::ValidationIssue::new("credential", "credential must not be empty"),
             ]));
         }
-        let reference = existing
-            .secret_ref
-            .clone()
-            .unwrap_or_else(|| new_secret_ref("provider"));
+        // A new reference, swapped in by the update below: overwriting the stored secret
+        // in place rotated the key even when the update was then refused.
+        let reference = new_secret_ref("provider");
         state
             .store
             .put_secret(
@@ -349,17 +348,37 @@ pub async fn update_provider(
         None
     };
 
-    let provider = state
+    let name = body.name.as_deref().map(str::trim);
+    let updated = state
         .store
         .update_provider(
             auth.org_id,
             provider_id,
-            body.name.as_deref().map(str::trim),
+            name,
             config.as_ref(),
             secret_ref.as_deref(),
             body.enabled,
         )
-        .await?;
+        .await;
+    let provider = match updated {
+        Ok(provider) => provider,
+        Err(error) => {
+            // The old credential stays in use; the new one is not left behind.
+            if let Some(reference) = &secret_ref {
+                let _ = state.store.delete_secret(reference).await;
+            }
+            if error.is_unique_violation() {
+                return Err(ApiError::conflict(format!(
+                    "provider '{}' already exists",
+                    name.unwrap_or(&existing.name)
+                )));
+            }
+            return Err(error.into());
+        }
+    };
+    if let (Some(reference), Some(old)) = (&secret_ref, &existing.secret_ref) {
+        retire_secret(&state, auth.org_id, old, reference).await;
+    }
     audit::record(
         &state,
         &auth,
@@ -435,14 +454,12 @@ pub async fn probe_provider(
             "harness-managed providers are authenticated and probed by their harness",
         ));
     }
-    let credential = match &provider.secret_ref {
-        Some(reference) => state
-            .store
-            .get_secret_value(reference)
-            .await?
-            .map(|value| value.expose().to_string()),
-        None => None,
-    };
+    let credential = super::stored_credential(
+        &state,
+        provider.secret_ref.as_deref(),
+        &format!("provider '{}'", provider.name),
+    )
+    .await?;
     let result = probe_endpoint(
         kind,
         &provider.config,
@@ -451,6 +468,22 @@ pub async fn probe_provider(
     )
     .await;
     state.metrics.provider_probe(kind.as_str(), result.ok);
+    // The stored credential went upstream: say who sent it where. The outcome is kept
+    // to a flag and a count; the error text is the upstream's and stays out.
+    audit::record(
+        &state,
+        &auth,
+        "provider.tested",
+        Some("provider"),
+        Some(provider_id),
+        serde_json::json!({
+            "name": provider.name,
+            "kind": provider.kind,
+            "ok": result.ok,
+            "models": result.models.len(),
+        }),
+    )
+    .await;
     if let Err(error) = state
         .store
         .record_provider_test(
@@ -467,25 +500,27 @@ pub async fn probe_provider(
     }
 
     // Persist discovered models so agent/worker selectors can use them without a manual
-    // catalog edit. Keep any existing settings/catalog merge semantics.
+    // catalog edit. Only `settings.models` is written, and only while the provider still
+    // has the endpoint and credential that were probed: an edit saved during the probe
+    // keeps its values.
     if options.save_models.unwrap_or(true) && result.ok && !result.models.is_empty() {
-        let mut config = provider.config.clone();
-        if !config.is_object() {
-            config = serde_json::json!({});
-        }
-        if !config
-            .get("settings")
-            .is_some_and(|value| value.is_object())
-        {
-            config["settings"] = serde_json::json!({});
-        }
-        config["settings"]["models"] = serde_json::json!(result.models);
-        if let Err(error) = state
+        match state
             .store
-            .update_provider(auth.org_id, provider_id, None, Some(&config), None, None)
+            .set_probed_provider_models(
+                auth.org_id,
+                provider_id,
+                &provider.config,
+                provider.secret_ref.as_deref(),
+                &serde_json::json!(result.models),
+            )
             .await
         {
-            tracing::warn!(%error, "failed to persist probed provider models");
+            Ok(true) => {}
+            Ok(false) => tracing::info!(
+                %provider_id,
+                "provider changed while it was probed; the probed models were not stored"
+            ),
+            Err(error) => tracing::warn!(%error, "failed to persist probed provider models"),
         }
     }
     Ok(Json(result))
@@ -724,8 +759,18 @@ fn implicit_endpoint_issues(
         .collect()
 }
 
-/// Connection config fields that name an endpoint ORBIT sends the credential to.
-const CONNECTION_URL_FIELDS: [&str; 4] = ["baseUrl", "cloneBaseUrl", "url", "apiServer"];
+/// Connection config fields that name an endpoint ORBIT sends the credential to: checked
+/// against the outbound policy on save, and a stored credential does not follow an edit
+/// of one (#321). Every URL field of a built-in manifest (`connectors.rs`) is listed,
+/// including Exchange's `ewsUrl` and S3's `endpoint`.
+const CONNECTION_URL_FIELDS: [&str; 6] = [
+    "baseUrl",
+    "cloneBaseUrl",
+    "url",
+    "apiServer",
+    "ewsUrl",
+    "endpoint",
+];
 
 /// Validate URL-typed connection config fields against the outbound policy
 /// (`ORBIT_OUTBOUND_ALLOW_PRIVATE` / `ORBIT_OUTBOUND_ALLOWED_HOSTS`, read once into
@@ -992,11 +1037,12 @@ pub async fn update_connection(
             }
         }
     }
-    let name = body
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
+    let name = body.name.as_deref().map(str::trim);
+    if name.is_some_and(str::is_empty) {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new("name", "name must not be empty"),
+        ]));
+    }
     if let Some(issue) = name.and_then(|name| orbit_domain::name_length_issue("name", name)) {
         return Err(ApiError::validation(vec![issue]));
     }
@@ -1019,7 +1065,7 @@ pub async fn update_connection(
             .await?;
         secret_ref = Some(reference);
     }
-    let updated = state
+    let updated = match state
         .store
         .update_connection(
             auth.org_id,
@@ -1029,13 +1075,25 @@ pub async fn update_connection(
             body.scopes.as_deref(),
             secret_ref.as_deref(),
         )
-        .await?;
-    if let Some(reference) = &secret_ref {
-        if let Some(old) = &existing.credential_ref {
-            if old != reference {
-                let _ = state.store.delete_secret(old).await;
+        .await
+    {
+        Ok(updated) => updated,
+        Err(error) => {
+            // The old credential stays in use; the new one is not left behind.
+            if let Some(reference) = &secret_ref {
+                let _ = state.store.delete_secret(reference).await;
             }
+            if error.is_unique_violation() {
+                return Err(ApiError::conflict(format!(
+                    "connection '{}' already exists",
+                    name.unwrap_or(&existing.name)
+                )));
+            }
+            return Err(error.into());
         }
+    };
+    if let (Some(reference), Some(old)) = (&secret_ref, &existing.credential_ref) {
+        retire_secret(&state, auth.org_id, old, reference).await;
     }
     let row = state
         .store
@@ -1051,6 +1109,77 @@ pub async fn update_connection(
     )
     .await;
     Ok(Json(ConnectionView::from(row)))
+}
+
+/// Retire a rotated credential's old secret once the new one is in place. Environment
+/// mappings and worker profile mappings may alias it through `secretRef` or `secretKey`;
+/// they are pointed at `new` in the same transaction that deletes `old`, so a mapping
+/// never names a secret that is gone. If that fails, the old secret is kept: an aliasing
+/// mapping then still resolves (to the old value) instead of failing its runs.
+async fn retire_secret(state: &AppState, org_id: Uuid, old: &str, new: &str) {
+    if old == new {
+        return;
+    }
+    if let Err(error) = repoint_aliases_and_delete(state.store.pool(), org_id, old, new).await {
+        tracing::warn!(%error, %org_id, "could not retire a rotated secret; it is kept");
+    }
+}
+
+async fn repoint_aliases_and_delete(
+    pool: &sqlx::PgPool,
+    org_id: Uuid,
+    old: &str,
+    new: &str,
+) -> Result<(), sqlx::Error> {
+    // Rewrite `secretRef` and `secretKey` entries equal to $2 in each JSON array of
+    // mappings, keeping the order and every other entry as it is.
+    let mut tx = pool.begin().await?;
+    for statement in [
+        r#"
+        UPDATE env_mappings SET mappings = (
+            SELECT jsonb_agg(
+                CASE WHEN x ->> 'secretKey' = $2
+                     THEN jsonb_set(x, '{secretKey}', to_jsonb($3::text)) ELSE x END
+                ORDER BY ord)
+            FROM (
+                SELECT CASE WHEN m ->> 'secretRef' = $2
+                            THEN jsonb_set(m, '{secretRef}', to_jsonb($3::text)) ELSE m END AS x,
+                       ord
+                FROM jsonb_array_elements(mappings) WITH ORDINALITY AS t(m, ord)
+            ) entries)
+        WHERE org_id = $1 AND jsonb_typeof(mappings) = 'array'
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements(mappings) m
+                      WHERE $2 IN (m ->> 'secretRef', m ->> 'secretKey'))
+        "#,
+        r#"
+        UPDATE worker_profiles SET env_mappings = (
+            SELECT jsonb_agg(
+                CASE WHEN x ->> 'secretKey' = $2
+                     THEN jsonb_set(x, '{secretKey}', to_jsonb($3::text)) ELSE x END
+                ORDER BY ord)
+            FROM (
+                SELECT CASE WHEN m ->> 'secretRef' = $2
+                            THEN jsonb_set(m, '{secretRef}', to_jsonb($3::text)) ELSE m END AS x,
+                       ord
+                FROM jsonb_array_elements(env_mappings) WITH ORDINALITY AS t(m, ord)
+            ) entries)
+        WHERE org_id = $1 AND jsonb_typeof(env_mappings) = 'array'
+          AND EXISTS (SELECT 1 FROM jsonb_array_elements(env_mappings) m
+                      WHERE $2 IN (m ->> 'secretRef', m ->> 'secretKey'))
+        "#,
+    ] {
+        sqlx::query(statement)
+            .bind(org_id)
+            .bind(old)
+            .bind(new)
+            .execute(&mut *tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM secrets WHERE reference = $1")
+        .bind(old)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await
 }
 
 /// The first endpoint field whose value differs between two connection configs, ignoring
@@ -1179,14 +1308,12 @@ pub async fn test_connection(
         row.connection.owner_team_id,
         &row.connection.visibility,
     )?;
-    let credential = match &row.connection.credential_ref {
-        Some(reference) => state
-            .store
-            .get_secret_value(reference)
-            .await?
-            .map(|value| value.expose().to_string()),
-        None => None,
-    };
+    let credential = super::stored_credential(
+        &state,
+        row.connection.credential_ref.as_deref(),
+        &format!("connection '{}'", row.connection.name),
+    )
+    .await?;
     let started = std::time::Instant::now();
     let Some((ok, status, message)) = probe_connection(
         &row.connector_slug,
@@ -1209,6 +1336,22 @@ pub async fn test_connection(
         }));
     };
     let latency_ms = started.elapsed().as_millis() as u64;
+    // The stored credential went upstream: say who sent it where, without the message,
+    // which is the service's own text.
+    audit::record(
+        &state,
+        &auth,
+        "connection.tested",
+        Some("connection"),
+        Some(connection_id),
+        serde_json::json!({
+            "name": row.connection.name,
+            "connector": row.connector_slug,
+            "ok": ok,
+            "status": status,
+        }),
+    )
+    .await;
     if let Err(error) = state
         .store
         .set_connection_check(auth.org_id, connection_id, ok, &message)
@@ -1461,6 +1604,10 @@ pub async fn list_worker_tools(
     Ok(Json(WorkerToolCatalog { items }))
 }
 
+/// Workers that reported recently. Like worker tokens, a worker belongs to its token's
+/// profile: for a profile the caller cannot see, or no profile unless the caller is an
+/// Owner or Admin, the worker is listed for its harnesses, target and liveness only,
+/// without its host, token, profile or credential findings.
 #[utoipa::path(get, path = "/api/v1/workers", tag = "harnesses", params(PageQuery), responses((status = 200, body = Page<WorkerView>)))]
 pub async fn list_workers(
     State(state): State<AppState>,
@@ -1468,12 +1615,27 @@ pub async fn list_workers(
     Query(query): Query<PageQuery>,
 ) -> Result<Json<Page<WorkerView>>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let visible_profiles: std::collections::HashSet<Uuid> = state
+        .store
+        .list_worker_profiles(auth.org_id, Some(&access.store_access()))
+        .await?
+        .into_iter()
+        .map(|profile| profile.id)
+        .collect();
     let now = chrono::Utc::now();
     let mut workers = state.store.list_worker_heartbeats(auth.org_id).await?;
     workers.sort_by_key(|worker| std::cmp::Reverse(worker.last_heartbeat_at));
     let items: Vec<WorkerView> = workers
         .into_iter()
-        .map(|worker| WorkerView {
+        .map(|worker| {
+            let visible = match worker.profile_id {
+                Some(id) => visible_profiles.contains(&id),
+                None => access.is_privileged(),
+            };
+            (worker, visible)
+        })
+        .map(|(worker, visible)| WorkerView {
             live: (now - worker.last_heartbeat_at).num_seconds() < 60,
             worker_id: worker.worker_id,
             harnesses: worker.harnesses,
@@ -1483,17 +1645,18 @@ pub async fn list_workers(
             guarantees: worker.guarantees,
             isolation: worker
                 .isolation
+                .filter(|_| visible)
                 .and_then(|value| serde_json::from_value(value).ok())
                 .unwrap_or_default(),
             target: worker.target,
-            hostname: worker.hostname,
+            hostname: worker.hostname.filter(|_| visible),
             started_at: worker.started_at,
             last_heartbeat_at: worker.last_heartbeat_at,
-            token_id: worker.token_id,
-            token_name: worker.token_name,
-            profile_id: worker.profile_id,
-            token_expires_at: worker.token_expires_at,
-            token_revoked_at: worker.token_revoked_at,
+            token_id: worker.token_id.filter(|_| visible),
+            token_name: worker.token_name.filter(|_| visible),
+            profile_id: worker.profile_id.filter(|_| visible),
+            token_expires_at: worker.token_expires_at.filter(|_| visible),
+            token_revoked_at: worker.token_revoked_at.filter(|_| visible),
         })
         .collect();
     Ok(Json(Page::from_vec(items, &query, 100)?))

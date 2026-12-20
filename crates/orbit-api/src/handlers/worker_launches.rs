@@ -25,13 +25,13 @@ pub struct LaunchLogs {
 }
 
 /// A launch is exactly as visible as the worker profile it was launched from. Launches
-/// whose profile no longer exists are visible to owners/admins only.
+/// whose profile no longer exists (`None`) are visible to owners/admins only. The launch
+/// list applies the same rule in SQL (`list_visible_worker_launches`).
 fn launch_visible(
     access: &crate::access::AccessScope,
-    profiles: &std::collections::HashMap<Uuid, orbit_store::WorkerProfile>,
-    launch: &WorkerLaunch,
+    profile: Option<&orbit_store::WorkerProfile>,
 ) -> bool {
-    match profiles.get(&launch.profile_id) {
+    match profile {
         Some(profile) => access.can_view(
             profile.owner_user_id,
             profile.owner_team_id,
@@ -41,27 +41,47 @@ fn launch_visible(
     }
 }
 
-async fn load_visible_launch(
+/// The launch, if the caller sees it, with the caller's access and the launch's profile
+/// (`None` when the profile is gone). Reads the one profile, not every profile of the
+/// organization.
+async fn visible_launch(
     state: &AppState,
     auth: &AuthContext,
     launch_id: Uuid,
-) -> Result<WorkerLaunch, ApiError> {
+) -> Result<
+    (
+        WorkerLaunch,
+        crate::access::AccessScope,
+        Option<orbit_store::WorkerProfile>,
+    ),
+    ApiError,
+> {
     let launch = state
         .store
         .get_worker_launch(auth.org_id, launch_id)
         .await?;
     let access = crate::access::AccessScope::load(state, auth).await?;
-    let profiles = state
+    let profile = match state
         .store
-        .list_worker_profiles(auth.org_id, None)
-        .await?
-        .into_iter()
-        .map(|profile| (profile.id, profile))
-        .collect();
-    if !launch_visible(&access, &profiles, &launch) {
+        .get_worker_profile(auth.org_id, launch.profile_id)
+        .await
+    {
+        Ok(profile) => Some(profile),
+        Err(orbit_store::StoreError::NotFound(_)) => None,
+        Err(error) => return Err(error.into()),
+    };
+    if !launch_visible(&access, profile.as_ref()) {
         return Err(ApiError::not_found("worker launch"));
     }
-    Ok(launch)
+    Ok((launch, access, profile))
+}
+
+async fn load_visible_launch(
+    state: &AppState,
+    auth: &AuthContext,
+    launch_id: Uuid,
+) -> Result<WorkerLaunch, ApiError> {
+    Ok(visible_launch(state, auth, launch_id).await?.0)
 }
 
 /// Like [`load_visible_launch`], but the caller must also be allowed to manage the
@@ -71,17 +91,14 @@ async fn load_managed_launch(
     auth: &AuthContext,
     launch_id: Uuid,
 ) -> Result<WorkerLaunch, ApiError> {
-    let launch = load_visible_launch(state, auth, launch_id).await?;
-    let access = crate::access::AccessScope::load(state, auth).await?;
+    let (launch, access, profile) = visible_launch(state, auth, launch_id).await?;
     if access.is_privileged() {
         return Ok(launch);
     }
-    // `load_visible_launch` already hid launches whose profile is gone from non-privileged
-    // callers, so the profile exists here.
-    let profile = state
-        .store
-        .get_worker_profile(auth.org_id, launch.profile_id)
-        .await?;
+    // `visible_launch` hides launches whose profile is gone from non-privileged callers.
+    let Some(profile) = profile else {
+        return Err(ApiError::not_found("worker launch"));
+    };
     access.require_manage(
         "worker launch",
         profile.owner_user_id,
@@ -116,28 +133,33 @@ pub async fn list_launches(
     Query(query): Query<WorkerLaunchesQuery>,
 ) -> Result<Json<Page<WorkerLaunch>>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
-    let launches = if query.include_inactive {
-        state.store.list_worker_launches(auth.org_id, None).await?
-    } else {
-        state.store.list_active_worker_launches(auth.org_id).await?
-    };
+    let page = query.page();
+    let limit = page.limit(100)?;
+    let offset = page.offset()?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
-    let profiles = state
+    // Paged in the database over the launches the caller may see, so older launches
+    // and a team's own launches are reachable however many others exist.
+    let (launches, total) = state
         .store
-        .list_worker_profiles(auth.org_id, None)
-        .await?
-        .into_iter()
-        .map(|profile| (profile.id, profile))
-        .collect();
-    let launches: Vec<WorkerLaunch> = launches
-        .into_iter()
-        .filter(|launch| launch_visible(&access, &profiles, launch))
-        .collect();
+        .list_visible_worker_launches(
+            auth.org_id,
+            Some(&access.store_access()),
+            query.include_inactive,
+            i64::try_from(limit).unwrap_or(i64::MAX),
+            i64::try_from(offset).unwrap_or(i64::MAX),
+        )
+        .await?;
     // Each refresh is a launcher call with its own timeout; run them together so a slow or
     // unreachable launcher costs one timeout, not one per launch (#306).
-    let refreshed =
+    let items =
         futures::future::join_all(launches.into_iter().map(|launch| refresh(&state, launch))).await;
-    Ok(Json(Page::from_window(refreshed, &query.page(), 100)?))
+    let next = offset + items.len();
+    Ok(Json(Page {
+        next_cursor: (i64::try_from(next).unwrap_or(i64::MAX) < total)
+            .then(|| crate::paging::encode_cursor(next)),
+        items,
+        total,
+    }))
 }
 
 #[utoipa::path(get, path = "/api/v1/worker-launches/{launch_id}", tag = "workers", responses((status = 200, body = WorkerLaunch)))]
@@ -158,6 +180,22 @@ pub async fn launch_profile(
     Path(profile_id): Path<Uuid>,
 ) -> Result<(StatusCode, Json<WorkerLaunch>), ApiError> {
     auth.require(Permission::SettingsWrite)?;
+    // Starting a worker by hand takes manage rights on its profile, like stopping or
+    // archiving its launches. `launch_profile_internal` itself checks view only: a team
+    // run's single-execution launch and the dispatcher's auto-launch use profiles their
+    // run may see.
+    let profile = state
+        .store
+        .get_worker_profile(auth.org_id, profile_id)
+        .await?;
+    crate::access::AccessScope::load(&state, &auth)
+        .await?
+        .require_manage(
+            "worker profile",
+            profile.owner_user_id,
+            profile.owner_team_id,
+            &profile.visibility,
+        )?;
     Ok((
         StatusCode::CREATED,
         Json(launch_profile_internal(&state, &auth, profile_id, None).await?),

@@ -329,6 +329,51 @@ async fn execution_creation_is_idempotent_and_streams_events() {
     assert!(text.contains("event: done"), "{text}");
 }
 
+/// A YAML escape in Markdown frontmatter decodes to NUL after the JSON extractor's check
+/// (#438). PostgreSQL text cannot store one, so the import refuses it with 422 instead of
+/// a storage error.
+#[tokio::test]
+async fn markdown_imports_refuse_nul_from_frontmatter_escapes() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    for (kind, frontmatter, field) in [
+        ("agent", "name: \"Bad\\0 Agent\"", "name"),
+        (
+            "agent",
+            "name: Agent\ndescription: \"bad\\0\"",
+            "description",
+        ),
+        ("agent", "name: Agent\nmodel: \"p/m\\0\"", "model"),
+        ("skill", "name: \"Bad\\0 Skill\"", "name"),
+        (
+            "skill",
+            "name: Skill\ndescription: \"bad\\0\"",
+            "description",
+        ),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/import/opencode",
+                json!({
+                    "kind": kind,
+                    "filename": "nul.md",
+                    "content": format!("---\n{frontmatter}\n---\nDo the work.\n"),
+                }),
+            ),
+        )
+        .await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        );
+        assert_eq!(body["error"]["details"][0]["path"], field, "{kind}: {body}");
+    }
+}
+
 /// #438: NUL characters, unknown worker-token harnesses and triggers on archived agents
 /// are refused with 4xx instead of a 500 or a resource that can never work.
 #[tokio::test]
@@ -706,6 +751,186 @@ async fn a2a_publishes_cards_and_maps_tasks_to_executions() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A task id names its agent or team: `agent:<A>:<run>` reaches only runs of A. A forged
+/// id with another agent's run is not found, so a published agent cannot be used to read
+/// (or cancel) the runs of a private one.
+#[tokio::test]
+async fn a2a_task_ids_reach_only_runs_of_their_own_agent_or_team() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let published = app.agent_id;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{published}/a2a"),
+            json!({ "enabled": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let private = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    make_private(&app.store, app.org_id, "agents", private, owner.id).await;
+    let hidden_run = seed_execution(&app.store, app.org_id, private).await;
+    let forged = format!("agent:{published}:{hidden_run}");
+
+    let member = operator(&app, "a2a-forger@test.local").await;
+    let member_token = token_for(&app.store, app.org_id, member.id, "a2a").await;
+    for token in [member_token.as_str(), "test-token"] {
+        for method in ["tasks/get", "tasks/resubscribe", "tasks/cancel"] {
+            let (status, body) = send(
+                &app.router,
+                auth_post(
+                    &format!("/a2a/agents/{published}"),
+                    token,
+                    json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "id": forged } }),
+                ),
+            )
+            .await;
+            assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+            assert!(!body.to_string().contains("seeded"), "{method}: {body}");
+        }
+    }
+    let untouched = app
+        .store
+        .get_execution(app.org_id, hidden_run)
+        .await
+        .unwrap();
+    assert_eq!(untouched.status, "queued");
+
+    // Team task ids are bound to their team the same way.
+    let published_team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{published_team}/a2a"),
+            json!({ "enabled": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let other_team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let other_run = start_run(&app, other_team).await;
+    let before = app.store.get_team_run(app.org_id, other_run).await.unwrap();
+    for method in ["tasks/get", "tasks/cancel"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/a2a/teams/{published_team}"),
+                json!({
+                    "jsonrpc": "2.0", "id": 2, "method": method,
+                    "params": { "id": format!("team:{published_team}:{other_run}") }
+                }),
+            ),
+        )
+        .await;
+        assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    }
+    let after = app.store.get_team_run(app.org_id, other_run).await.unwrap();
+    assert_eq!(after.status, before.status, "{after:?}");
+}
+
+/// An A2A endpoint answers only for runs of its own resource: a task id of another
+/// published agent, sent to this agent's endpoint, is not found there.
+#[tokio::test]
+async fn a2a_endpoints_answer_only_for_their_own_tasks() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let first = app.agent_id;
+    let second = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    for agent in [first, second] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agents/{agent}/a2a"),
+                json!({ "enabled": true }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let run = seed_execution(&app.store, app.org_id, second).await;
+    let task_id = format!("agent:{second}:{run}");
+    let ask = |agent: Uuid, method: &str| {
+        post(
+            &format!("/a2a/agents/{agent}"),
+            json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": { "id": task_id } }),
+        )
+    };
+    let (status, body) = send(&app.router, ask(second, "tasks/get")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for method in ["tasks/get", "tasks/resubscribe", "tasks/cancel"] {
+        let (status, body) = send(&app.router, ask(first, method)).await;
+        assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    }
+    let untouched = app.store.get_execution(app.org_id, run).await.unwrap();
+    assert_eq!(untouched.status, "queued");
+}
+
+/// Every A2A method answers with the task, so it needs the permission that reads the
+/// run through the REST API: executions:read for an agent, harnesses:read for a team.
+#[tokio::test]
+async fn a2a_methods_need_the_permission_that_reads_the_run() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    for path in [
+        format!("/api/v1/agents/{}/a2a", app.agent_id),
+        format!("/api/v1/agent-teams/{team}/a2a"),
+    ] {
+        let (status, body) = send(&app.router, post(&path, json!({ "enabled": true }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let get = json!({ "jsonrpc": "2.0", "id": 1, "method": "tasks/get",
+                      "params": { "id": format!("agent:{}:{}", app.agent_id, Uuid::now_v7()) } });
+    let team_get = json!({ "jsonrpc": "2.0", "id": 1, "method": "tasks/get",
+                           "params": { "id": format!("team:{team}:{}", Uuid::now_v7()) } });
+    let agent_path = format!("/a2a/agents/{}", app.agent_id);
+    let team_path = format!("/a2a/teams/{team}");
+    let without_executions = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "a2a-no-executions",
+        &["agents:read", "harnesses:read"],
+    )
+    .await;
+    let without_harnesses = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "a2a-no-harnesses",
+        &["agents:read", "executions:read"],
+    )
+    .await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(&agent_path, &without_executions, get.clone()),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = send(
+        &app.router,
+        auth_post(&team_path, &without_harnesses, team_get.clone()),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    // With the permission, an unknown task is simply not found.
+    let (status, body) = send(&app.router, auth_post(&agent_path, &without_harnesses, get)).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let (status, body) = send(
+        &app.router,
+        auth_post(&team_path, &without_executions, team_get),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
 }
 
 #[tokio::test]
@@ -1924,4 +2149,224 @@ async fn harness_health_follows_live_workers() {
     let mock = health(&body, "mock");
     assert_eq!(mock["status"], "healthy", "{body}");
     assert!(mock["reportedAt"].is_string());
+}
+
+/// A trigger PATCH changes only `enabled`. A field it cannot change is refused, not
+/// answered with 200 and an audited no-op.
+#[tokio::test]
+async fn trigger_patch_refuses_fields_it_cannot_change() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, trigger) = send(
+        &app.router,
+        post(
+            "/api/v1/triggers",
+            json!({ "agentId": app.agent_id, "kind": "manual", "config": {} }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{trigger}");
+    let path = format!("/api/v1/triggers/{}", trigger["id"].as_str().unwrap());
+    let (status, body) = send(
+        &app.router,
+        patch_json(&path, json!({ "config": { "cron": "* * * * *" } })),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    let (status, body) = send(&app.router, patch_json(&path, json!({ "enabled": false }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+}
+
+/// A spec-managed trigger has no owner of its own: who may change it follows the agent it
+/// runs. The agent's owner may disable and delete it; someone who cannot see the agent
+/// gets 404, as in the trigger list, and someone who sees it but cannot manage it 403.
+#[tokio::test]
+async fn spec_triggers_follow_the_access_of_the_agent_they_run() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let bob = operator(&app, &format!("bob-{}@example.test", Uuid::now_v7())).await;
+    let agent_id = create_demo_agent(&app.store, app.org_id, alice.id).await;
+    let trigger = app
+        .store
+        .list_triggers(app.org_id, Some(agent_id), None)
+        .await
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("the definition's schedule trigger");
+    assert!(trigger.owner_user_id.is_none());
+    let alice_token = token_for(&app.store, app.org_id, alice.id, "alice").await;
+    let bob_token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let path = format!("/api/v1/triggers/{}", trigger.id);
+    let disable = json!({ "enabled": false });
+
+    let (status, body) = send(&app.router, auth_patch(&path, &bob_token, disable.clone())).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+
+    make_private(&app.store, app.org_id, "agents", agent_id, alice.id).await;
+    let (status, body) = send(&app.router, auth_patch(&path, &bob_token, disable.clone())).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let (status, body) = send(&app.router, auth_delete(&path, &bob_token)).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+
+    let (status, body) = send(&app.router, auth_patch(&path, &alice_token, disable)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+    let (status, body) = send(&app.router, auth_delete(&path, &alice_token)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+/// A trigger a user owns fires as that user, so only someone who manages the trigger
+/// itself may change it: managing the agent it runs is not enough to re-enable or
+/// delete another user's trigger. The trigger's owner may still disable or delete it
+/// after losing sight of the agent, but not enable it again.
+#[tokio::test]
+async fn owned_triggers_need_manage_on_the_trigger_itself() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let bob = operator(&app, &format!("bob-{}@example.test", Uuid::now_v7())).await;
+    let carol = operator(&app, &format!("carol-{}@example.test", Uuid::now_v7())).await;
+    let agent_id = create_demo_agent(&app.store, app.org_id, alice.id).await;
+    // Alice owns the agent, which the organization sees.
+    sqlx::query("UPDATE agents SET owner_user_id = $2, visibility = 'org' WHERE id = $1")
+        .bind(agent_id)
+        .bind(alice.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let trigger = app
+        .store
+        .create_trigger(app.org_id, agent_id, "manual", None, json!({}), false)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE triggers SET owner_user_id = $2, owner_team_id = NULL, visibility = 'org' \
+         WHERE id = $1",
+    )
+    .bind(trigger.id)
+    .bind(bob.id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let token = |user: Uuid, name: &'static str| {
+        let store = app.store.clone();
+        let org_id = app.org_id;
+        async move { token_for(&store, org_id, user, name).await }
+    };
+    let (alice_token, bob_token, carol_token) = (
+        token(alice.id, "alice").await,
+        token(bob.id, "bob").await,
+        token(carol.id, "carol").await,
+    );
+    let path = format!("/api/v1/triggers/{}", trigger.id);
+    let enable = json!({ "enabled": true });
+    let disable = json!({ "enabled": false });
+
+    // The agent's owner may not turn on or delete bob's trigger.
+    let (status, body) = send(&app.router, auth_patch(&path, &alice_token, enable.clone())).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = send(&app.router, auth_delete(&path, &alice_token)).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = send(&app.router, auth_patch(&path, &bob_token, enable.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], true);
+
+    // Bob loses sight of the agent: he may stop his trigger, not start it again.
+    make_private(&app.store, app.org_id, "agents", agent_id, alice.id).await;
+    let (status, body) = send(
+        &app.router,
+        auth_patch(&path, &carol_token, disable.clone()),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let (status, body) = send(&app.router, auth_patch(&path, &bob_token, disable)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["enabled"], false);
+    let (status, body) = send(&app.router, auth_patch(&path, &bob_token, enable)).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let (status, body) = send(&app.router, auth_delete(&path, &carol_token)).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let (status, body) = send(&app.router, auth_delete(&path, &bob_token)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+/// Starting a run of an agent the caller cannot see is not found, whether or not the
+/// agent is archived: the archived state is not revealed before the access check.
+#[tokio::test]
+async fn running_a_hidden_archived_agent_is_not_found() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@example.test", Uuid::now_v7())).await;
+    let bob = operator(&app, &format!("bob-{}@example.test", Uuid::now_v7())).await;
+    let agent_id = create_demo_agent(&app.store, app.org_id, alice.id).await;
+    make_private(&app.store, app.org_id, "agents", agent_id, alice.id).await;
+    sqlx::query("UPDATE agents SET status = 'archived' WHERE id = $1")
+        .bind(agent_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let path = format!("/api/v1/agents/{agent_id}/executions");
+    let bob_token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(&path, &bob_token, json!({ "task": "run" })),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    let alice_token = token_for(&app.store, app.org_id, alice.id, "alice").await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(&path, &alice_token, json!({ "task": "run" })),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::BAD_REQUEST, "bad_request");
+}
+
+/// An idempotency key longer than 200 bytes is refused instead of being dropped, which
+/// let a retry create a second execution.
+#[tokio::test]
+async fn an_overlong_idempotency_key_is_refused() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let path = format!("/api/v1/agents/{}/executions", app.agent_id);
+    let key = "k".repeat(201);
+    let (status, body) = send(
+        &app.router,
+        post(&path, json!({ "task": "run", "idempotencyKey": key })),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(body["error"]["details"][0]["path"], "idempotencyKey");
+    let request = Request::builder()
+        .method("POST")
+        .uri(&path)
+        .header("content-type", "application/json")
+        .header("idempotency-key", &key)
+        .body(Body::from(json!({ "task": "run" }).to_string()))
+        .unwrap();
+    let (status, body) = send(&app.router, request).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
 }

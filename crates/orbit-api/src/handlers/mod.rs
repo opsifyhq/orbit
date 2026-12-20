@@ -52,6 +52,42 @@ use crate::dto::AgentDetail;
 use crate::error::ApiError;
 use crate::state::AppState;
 
+/// Declares a PATCH body for the OpenAPI document only: the fields of `$create`, none
+/// required, since one left out keeps its stored value. Handlers merge the raw JSON onto
+/// the stored resource (`crate::patch::merge_patch`), so the schema is derived from the
+/// create request rather than kept as a second copy.
+macro_rules! partial_body {
+    ($(#[$meta:meta])* $name:ident, $create:ty) => {
+        $(#[$meta])*
+        pub struct $name;
+
+        impl utoipa::PartialSchema for $name {
+            fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+                let mut schema = <$create as utoipa::PartialSchema>::schema();
+                if let utoipa::openapi::RefOr::T(utoipa::openapi::schema::Schema::Object(
+                    object,
+                )) = &mut schema
+                {
+                    object.required.clear();
+                }
+                schema
+            }
+        }
+
+        impl utoipa::ToSchema for $name {
+            fn schemas(
+                schemas: &mut Vec<(
+                    String,
+                    utoipa::openapi::RefOr<utoipa::openapi::schema::Schema>,
+                )>,
+            ) {
+                <$create as utoipa::ToSchema>::schemas(schemas);
+            }
+        }
+    };
+}
+pub(crate) use partial_body;
+
 pub(crate) fn parse_spec(version: &AgentVersion) -> Result<AgentSpec, ApiError> {
     serde_json::from_value(version.spec.clone()).map_err(|err| {
         tracing::error!(error = %err, agent_version = %version.id, "stored agent spec is invalid");
@@ -61,6 +97,37 @@ pub(crate) fn parse_spec(version: &AgentVersion) -> Result<AgentSpec, ApiError> 
 
 /// Existing keyed-list endpoints use the same limit range as `PageQuery`: an
 /// out-of-range `limit` is a bad request, never silently clamped (#443).
+/// Read a stored credential that a request is about to send. A reference whose secret
+/// is gone is an error, not a reason to send the request without its credential.
+pub(crate) async fn stored_credential(
+    state: &AppState,
+    reference: Option<&str>,
+    what: &str,
+) -> Result<Option<String>, ApiError> {
+    let Some(reference) = reference else {
+        return Ok(None);
+    };
+    match state.store.get_secret_value(reference).await? {
+        Some(value) => Ok(Some(value.expose().to_string())),
+        None => Err(ApiError::conflict(format!(
+            "the credential of {what} is missing from the secret store; enter it again"
+        ))),
+    }
+}
+
+/// A failed delivery or recovery read, without its text, which can carry storage
+/// details. A storage error keeps its status and transient flag; anything else is
+/// logged in full and answered with a generic message.
+pub(crate) fn read_failed(error: anyhow::Error, what: &str) -> ApiError {
+    match error.downcast::<orbit_store::StoreError>() {
+        Ok(error) => error.into(),
+        Err(error) => {
+            tracing::error!(error = %error, "{what} failed");
+            ApiError::internal(format!("{what} failed"))
+        }
+    }
+}
+
 pub(crate) fn limit(value: Option<u32>) -> Result<i64, ApiError> {
     let limit = value.unwrap_or(25);
     if !(1..=crate::paging::MAX_PAGE_LIMIT as u32).contains(&limit) {
@@ -82,6 +149,48 @@ pub(crate) fn limit_i64(value: Option<i64>, default: i64) -> Result<i64, ApiErro
         )));
     }
     Ok(limit)
+}
+
+/// The provider a settings form names. A provider other than the stored one needs use
+/// rights, because the platform then spends its credential on the caller's say-so; one
+/// the caller cannot see reads as not found. Failures are validation issues at
+/// `providerId`.
+pub(crate) async fn settings_provider(
+    state: &AppState,
+    auth: &AuthContext,
+    provider_id: Uuid,
+    stored: Option<Uuid>,
+) -> Result<orbit_store::Provider, ApiError> {
+    let issue = |message: &str| {
+        ApiError::validation(vec![orbit_domain::ValidationIssue::new(
+            "providerId",
+            message,
+        )])
+    };
+    let provider = state
+        .store
+        .get_provider(auth.org_id, provider_id)
+        .await
+        .map_err(|error| match error {
+            orbit_store::StoreError::NotFound(_) => issue("provider not found"),
+            // A storage outage is not the caller's mistake.
+            error => error.into(),
+        })?;
+    if stored != Some(provider_id) {
+        crate::access::AccessScope::load(state, auth)
+            .await?
+            .require_use(
+                "provider",
+                provider.owner_user_id,
+                provider.owner_team_id,
+                &provider.visibility,
+            )
+            .map_err(|error| match error.status() {
+                axum::http::StatusCode::NOT_FOUND => issue("provider not found"),
+                _ => issue(&error.message),
+            })?;
+    }
+    Ok(provider)
 }
 
 /// Load an agent the caller may view; invisible agents are indistinguishable from missing (404).

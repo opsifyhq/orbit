@@ -394,6 +394,51 @@ async fn reactivating_archived_agent_respects_agent_limit() {
     );
 }
 
+/// A bulk restore preview counts the seats its earlier rows would take: with one seat
+/// left it reports one archived agent restorable and refuses the next, as the real
+/// request would, instead of promising both.
+#[tokio::test]
+async fn a_bulk_restore_preview_counts_the_seats_it_would_take() {
+    let _serial = AGENT_COUNT_LOCK.lock().await;
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let mut archived = Vec::new();
+    for _ in 0..2 {
+        let id = create_demo_agent(&app.store, app.org_id, owner.id).await;
+        app.store
+            .set_agent_status(app.org_id, id, orbit_domain::AgentStatus::Archived)
+            .await
+            .unwrap();
+        archived.push(id);
+    }
+    let current = app.store.count_agents_installation().await.unwrap();
+    app.state.license = LicenseHandle::from_status(licensed(&[], json!({ "agents": current + 1 })));
+    app.router = build_router(app.state.clone());
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agents/bulk/activate",
+            json!({ "ids": archived, "dryRun": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let updated = body["updated"].as_array().map_or(0, Vec::len);
+    assert!(updated <= 1, "one seat left: {body}");
+    assert!(
+        body["failed"]
+            .as_array()
+            .is_some_and(|failed| failed.iter().any(|f| f["code"] == "license_limit")),
+        "{body}"
+    );
+    for id in archived {
+        let agent = app.store.get_agent(app.org_id, id).await.unwrap();
+        assert_eq!(agent.status, "archived", "a preview writes nothing");
+    }
+}
+
 #[tokio::test]
 async fn concurrent_agent_creates_cannot_race_past_the_limit() {
     let _serial = AGENT_COUNT_LOCK.lock().await;

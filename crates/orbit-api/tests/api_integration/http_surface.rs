@@ -280,6 +280,35 @@ async fn names_share_one_limit_and_nul_in_uris_is_refused() {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{name:?}: {body}");
         assert_eq!(body["error"]["details"][0]["path"], "name", "{body}");
     }
+    // So is an empty connection rename (it was dropped as "no change") and an empty
+    // worker token name (it was stored).
+    let (status, connection) = send(
+        &app.router,
+        post(
+            "/api/v1/connections",
+            json!({
+                "connectorSlug": "telegram",
+                "name": format!("named-{}", Uuid::now_v7()),
+                "credential": "123456:bot-secret",
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{connection}");
+    let path = format!("/api/v1/connections/{}", connection["id"].as_str().unwrap());
+    let (status, body) = send(&app.router, patch_json(&path, json!({ "name": "  " }))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "name", "{body}");
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-tokens",
+            json!({ "name": " ", "harnesses": ["mock"] }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "name", "{body}");
 
     for (uri, field) in [
         ("/api/v1/agents?q=%00", "query"),

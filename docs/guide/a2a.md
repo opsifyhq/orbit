@@ -94,6 +94,12 @@ an outbound A2A client remain out of scope (the former is explicitly out of scop
 - Every request needs a bearer/OIDC or scoped ORBIT API token.
 - An unpublished resource is not discoverable.
 - The caller needs view access for the card and use access for starting a run.
+- Every JSON-RPC method answers with a task, so the token needs the permission that reads
+  the run through the REST API: `executions:read` for an agent, `harnesses:read` for an
+  Agent Team. Starting a run (`message/send`, `message/stream`) also needs
+  `executions:create`, and `tasks/cancel` needs `executions:cancel`.
+- A task id reaches only runs of the agent or team in its endpoint. A task id that names
+  another resource's run, or a run that does not exist, is answered as not found.
 - Starting an execution/team run uses the same preflight, policy, approval and audit paths.
 - A2A never uses a system or nil user and does not bypass autonomy.
 

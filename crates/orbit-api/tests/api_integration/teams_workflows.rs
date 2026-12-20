@@ -3,6 +3,66 @@
 use super::*;
 
 /// #438: team validation names only the fields that are wrong, with the step's index.
+/// A team run's harness is checked as its steps will choose it: a `harnessOverride` in
+/// the run payload (the key step creation reads) wins over the team's harness. A bogus
+/// one is refused at the start, and a usable one is not refused because the team's own
+/// harness is disabled.
+#[tokio::test]
+async fn team_runs_check_the_harness_their_steps_will_use() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO harnesses (id, org_id, kind, name, description, enabled, \
+         implementation_status, capabilities, config) \
+         VALUES ($1, $2, 'opencode', 'OpenCode', '', false, 'available', '{}', '{}')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(app.org_id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let plain = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{plain}/runs"),
+            json!({ "task": "go", "payload": { "harnessOverride": "nonsense" } }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM team_runs WHERE team_id = $1")
+        .bind(plain)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, 0, "the refused run is not stored");
+    let team = make_team(&app, vec![app.agent_id], json!({ "harness": "opencode" })).await;
+    let path = format!("/api/v1/agent-teams/{team}/runs");
+    let (status, body) = send(&app.router, post(&path, json!({ "task": "go" }))).await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    let (status, body) = send(
+        &app.router,
+        post(
+            &path,
+            json!({ "task": "go", "payload": { "harnessOverride": "mock" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
 #[tokio::test]
 async fn team_validation_points_at_the_right_field() {
     let Some(app) = test_app(true).await else {
@@ -37,6 +97,82 @@ async fn team_validation_points_at_the_right_field() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["error"]["details"][0]["path"], "steps[1].agentId");
+}
+
+/// A team's harness, and a run's, is checked when it is given: an unknown harness is a
+/// validation error on save and on start, not a run that is stored and then fails.
+#[tokio::test]
+async fn team_and_run_harness_names_are_validated_when_given() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Odd harness", "mode": "pipeline", "harness": "no-such-harness",
+                    "steps": [{ "agentId": app.agent_id }] }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(body["error"]["details"][0]["path"], "harness", "{body}");
+
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    for field in ["harness", "harnessOverride"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &format!("/api/v1/agent-teams/{team_id}/runs"),
+                json!({ "task": "go", field: "no-such-harness" }),
+            ),
+        )
+        .await;
+        assert_envelope(
+            status,
+            &body,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "validation_error",
+        );
+        assert_eq!(body["error"]["details"][0]["path"], "harness", "{body}");
+    }
+    let (runs, _, _) = app
+        .store
+        .list_team_runs(app.org_id, None, Some(team_id), None, None, 10, None)
+        .await
+        .unwrap();
+    assert!(runs.is_empty(), "{runs:?}");
+}
+
+/// A wrongly typed value in a team PATCH may be a credential put in the wrong field:
+/// the error names its kind, not the value.
+#[tokio::test]
+async fn team_patch_errors_do_not_echo_values() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &format!("/api/v1/agent-teams/{team_id}"),
+            json!({ "autoLaunch": "sk-misplaced-value" }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert!(!body.to_string().contains("sk-misplaced-value"), "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "autoLaunch", "{body}");
 }
 
 #[tokio::test]
@@ -394,6 +530,29 @@ async fn terminal_team_run_can_be_rerun_with_its_original_input() {
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
+}
+
+/// Someone who cannot use a team learns nothing about its runs from rerun or delivery
+/// verification: both answer not found before saying whether the run is active.
+#[tokio::test]
+async fn a_private_teams_runs_are_not_found_for_rerun_and_verification() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let run_id = start_run(&app, team_id).await;
+    make_private(&app.store, app.org_id, "agent_teams", team_id, owner.id).await;
+    let member = operator(&app, "team-outsider@test.local").await;
+    let token = token_for(&app.store, app.org_id, member.id, "outsider").await;
+    for path in [
+        format!("/api/v1/team-runs/{run_id}/rerun"),
+        format!("/api/v1/team-runs/{run_id}/delivery/verify"),
+    ] {
+        let (status, body) = send(&app.router, auth_post(&path, &token, json!({}))).await;
+        assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+        assert!(!body.to_string().contains("terminal"), "{path}: {body}");
+    }
 }
 
 /// ADR 0023: nothing in this build runs a work contract. A caller cannot give a run

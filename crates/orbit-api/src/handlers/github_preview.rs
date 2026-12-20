@@ -1,4 +1,5 @@
-//! Read-only estimates. Never lease credentials or expose connection configuration.
+//! Read-only estimates. Never lease credentials. Of a connection's configuration only
+//! its repository or project allowlist is shown, which is not a secret.
 use super::worker_api::{merge_connections, resolve_grants};
 use crate::{
     access::AccessScope, error::ApiError, extract::ApiJson, preflight, state::AppState, team_runs,
