@@ -252,22 +252,50 @@ pub async fn get_auto_mode_status(
     Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<AutoModeStatusResponse>, ApiError> {
     auth.require(Permission::SettingsRead)?;
+    const ACTION: &str = "auto_mode.decision";
+    const RECENT: usize = 10;
+    // How far a caller without audit access looks for their recent decisions.
+    const PAGE: i64 = 50;
+    const PAGES: usize = 5;
     let settings = load_auto_mode_settings(&state.store).await?;
-    let (rows, _) = state
-        .store
-        .list_audit_logs(auth.org_id, 10, None, Some("auto_mode.decision"))
-        .await?;
     // Decisions name an execution and carry the reviewer's reasons. Callers who may
-    // read the audit log see them all; everyone else only those on executions they
-    // may view.
+    // read the audit log see them all; everyone else the newest ones on executions
+    // they may view, looked for past decisions on hidden executions (bounded).
     let rows = if auth.require(Permission::AuditRead).is_ok() {
-        rows
+        state
+            .store
+            .list_audit_logs(auth.org_id, RECENT as i64, None, Some(ACTION))
+            .await?
+            .0
     } else {
         let access = crate::access::AccessScope::load(&state, &auth).await?;
-        let mut visible = Vec::with_capacity(rows.len());
-        for row in rows {
-            if decision_visible(&state, &auth, &access, row.target_id).await? {
-                visible.push(row);
+        let mut seen = std::collections::HashMap::new();
+        let mut visible = Vec::with_capacity(RECENT);
+        let mut before = None;
+        'pages: for _ in 0..PAGES {
+            let (rows, next) = state
+                .store
+                .list_audit_logs(auth.org_id, PAGE, before, Some(ACTION))
+                .await?;
+            for row in rows {
+                let shown = match seen.get(&row.target_id) {
+                    Some(shown) => *shown,
+                    None => {
+                        let shown = decision_visible(&state, &auth, &access, row.target_id).await?;
+                        seen.insert(row.target_id, shown);
+                        shown
+                    }
+                };
+                if shown {
+                    visible.push(row);
+                    if visible.len() == RECENT {
+                        break 'pages;
+                    }
+                }
+            }
+            match next {
+                Some(cursor) => before = Some(cursor),
+                None => break,
             }
         }
         visible

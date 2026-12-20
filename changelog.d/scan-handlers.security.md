@@ -42,7 +42,8 @@
   against the outbound network policy when saved, and editing either needs the
   credential again in the same save, like the other connection URLs.
 - The auto mode status card lists recent decisions only on executions the caller may
-  view, unless the caller may read the audit log.
+  view, unless the caller may read the audit log. It looks past decisions on hidden
+  executions (up to 250) for the newest ten the caller may view.
 - Turning auto mode on, changing which model decides while it is on, reviewing fewer
   changes or dropping the different-reviewer rule of change review need every
   permission (an Owner), like the other approval settings, not just `settings:write`.
