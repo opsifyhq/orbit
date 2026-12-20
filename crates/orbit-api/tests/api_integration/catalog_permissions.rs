@@ -1832,6 +1832,7 @@ async fn oidc_settings_update_preserves_absent_fields() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _serial = OIDC_SETTING.lock().await;
     let path = "/api/v1/settings/oidc";
     let (status, body) = send(
         &app.router,
@@ -2495,6 +2496,7 @@ async fn settings_updates_are_validated_enveloped_and_audited() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _serial = OIDC_SETTING.lock().await;
 
     // Malformed bodies use the envelope for all three handlers.
     for path in [
@@ -4115,6 +4117,7 @@ async fn settings_write_has_a_ceiling_for_toggles_and_access_teams() {
     let Some(app) = licensed_test_app().await else {
         return;
     };
+    let _serial = OIDC_SETTING.lock().await;
     let fx = d2_fixture(&app).await;
     let m = fx.mallory_token.as_str();
 
@@ -8420,6 +8423,126 @@ async fn deletes_name_what_they_removed_in_the_audit() {
             "{action} names {name}"
         );
     }
+}
+
+/// The OIDC settings are one row for the whole platform: tests that write them or read
+/// what nothing stored looks like take turns.
+static OIDC_SETTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// With OIDC configured in the environment and no settings stored, the settings page
+/// shows the environment's values, and a first save of some fields keeps them: it used
+/// to merge onto built-in defaults, storing `autoProvision: true` over
+/// `ORBIT_OIDC_AUTO_PROVISION=false` without counting as a trust change. A delegated
+/// settings writer may make that first save while the environment maps a group to a
+/// role above theirs, and still may not turn auto-provisioning on.
+#[tokio::test]
+async fn oidc_settings_start_from_the_environment() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let _serial = OIDC_SETTING.lock().await;
+    let mut auth = (*app.state.auth).clone();
+    auth.oidc = Some(orbit_security::OidcConfig {
+        issuer: "https://idp.example.test".into(),
+        audience: "orbit-api".into(),
+        jwks_url: "https://idp.example.test/jwks".into(),
+        client_id: "orbit-web".into(),
+        client_secret: Some("not-a-real-secret".into()),
+        redirect_uri: "https://orbit.example.test/auth/callback".into(),
+        scopes: vec!["openid".into(), "email".into()],
+        auto_provision: false,
+        default_role: UserRole::Viewer,
+        role_claim: "groups".into(),
+        email_claim: "email".into(),
+        group_roles: vec![("idp-admins".into(), UserRole::Admin)],
+        team_groups: Vec::new(),
+        auto_create_teams: false,
+        require_mapped_group: false,
+        sync_roles: false,
+        require_verified_email: true,
+        clock_skew_seconds: 60,
+    });
+    app.state.auth = std::sync::Arc::new(auth);
+    app.router = orbit_api::build_router(app.state.clone());
+    let clear = || async {
+        sqlx::query("DELETE FROM platform_settings WHERE key = 'oidc'")
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+    };
+    clear().await;
+    let path = "/api/v1/settings/oidc";
+
+    let (status, body) = send(&app.router, get(path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["issuer"], "https://idp.example.test", "{body}");
+    assert_eq!(body["autoProvision"], false, "{body}");
+    assert_eq!(body["scopes"], "openid email", "{body}");
+    assert_eq!(
+        body["groupRoles"],
+        json!({ "idp-admins": "admin" }),
+        "{body}"
+    );
+    assert!(!body.to_string().contains("not-a-real-secret"), "{body}");
+
+    let writer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("oidc-writer-{}@example.test", Uuid::now_v7()),
+            "Writer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("OIDC writer {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["settings:read".to_string(), "settings:write".to_string()],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, writer.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, writer.id, "oidc-writer").await;
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "PUT",
+            path,
+            &token,
+            json!({ "settings": { "autoProvision": true } }),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    assert!(body.to_string().contains("autoProvision"), "{body}");
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "PUT",
+            path,
+            &token,
+            json!({ "settings": { "scopes": "openid email profile" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["autoProvision"], false, "{body}");
+    assert_eq!(body["issuer"], "https://idp.example.test", "{body}");
+    let stored = app
+        .store
+        .get_platform_setting("oidc")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored["autoProvision"], false, "{stored}");
+    assert_eq!(stored["scopes"], "openid email profile", "{stored}");
+    clear().await;
 }
 
 /// A user with a custom role that can create teams (settings:write) and read agents, but
