@@ -91,7 +91,9 @@ Each save is a new version, and a run records the version it used.
 - **A real model.** [From the demo to a real run](first-real-run.md) adds a model
   provider and a worker for a real harness.
 - **An approval.** An agent at autonomy level 3 stops before it changes something outside
-  ORBIT and waits under **Approvals**. See [Approvals](approvals.md).
+  ORBIT and waits under **Approvals**. The seeded agent **Demo: Notes Keeper** shows this
+  without a model: run it on the mock harness, then approve or reject what it asks. See
+  [Try it with the demo](approvals.md#try-it-with-the-demo).
 - **A connection.** An agent reaches GitHub, GitLab or another service only through a
   connection you give it. See [Connections](connections.md).
 - **Other people.** See [People and roles](people.md).
