@@ -5414,6 +5414,47 @@ async fn a_selected_scope_with_no_agents_serves_no_agent() {
     )
     .await;
     assert!(status.is_success(), "{status}: {body}");
+
+    // A row claimed before token binding is held by no known token: any token of the
+    // organization reaches it, so the legacy exemption does not apply to it.
+    let unbound = app
+        .store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: json!({ "task": "unbound" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: None,
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    app.store
+        .claim_execution(unbound.id, "another-worker")
+        .await
+        .unwrap()
+        .expect("queued");
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/executions/{}/running", unbound.id),
+            &issued.token,
+            Some(json!({})),
+        ),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
 }
 
 /// Turning a worker profile on or off and issuing, rotating or revoking its tokens are

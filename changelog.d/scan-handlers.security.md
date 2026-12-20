@@ -30,7 +30,8 @@
   worker tokens are now recorded in the audit log.
 - A worker profile with `agentScope: selected` and no agents on its list no longer
   serves every agent: saving or importing one is refused, and a profile stored that way
-  claims nothing new (runs it claimed before the upgrade still report and finish).
+  claims nothing new (runs its token claimed before the upgrade still report and
+  finish; a run claimed before claims were bound to a token does not).
 - Changing or deleting a trigger follows the agent or team it runs: someone who cannot
   see that agent or team gets 404 (it was 403), except that a trigger's owner may still
   disable or delete it (not enable it). Whoever manages an agent or team may enable,

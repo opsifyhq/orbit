@@ -2745,22 +2745,25 @@ async fn ensure_execution(
     // any other token (even of the same org/profile team) sees it as nonexistent.
     // Rows claimed before token binding existed (NULL token, worker id set) stay
     // reachable by org/profile scope so in-flight runs survive an upgrade.
-    match state.store.execution_worker_token(execution_id).await? {
+    // Only a row bound to this token is held by it: a legacy row is reachable by any
+    // token in scope, so it gets the profile check for new work.
+    let claim = match state.store.execution_worker_token(execution_id).await? {
         Some(bound) if bound != auth.token_id => return Err(ApiError::not_found("execution")),
-        Some(_) => {}
+        Some(_) => Claim::Held,
         None if execution.worker_id.is_none() => return Err(ApiError::not_found("execution")),
-        None => {}
-    }
-    ensure_agent_in_profile(state, auth, execution.agent_id, Claim::Held).await?;
+        None => Claim::New,
+    };
+    ensure_agent_in_profile(state, auth, execution.agent_id, claim).await?;
     Ok(execution)
 }
 
 /// Whether a profile check is for work the worker already holds or for taking new work.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Claim {
-    /// An execution already claimed by (and bound to) this worker.
+    /// An execution already claimed by, and bound to, this worker's token.
     Held,
-    /// New work, such as an instance lease.
+    /// New work, such as an instance lease, or a row claimed before token binding,
+    /// which no known token holds.
     New,
 }
 
