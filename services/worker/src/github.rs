@@ -89,7 +89,7 @@ impl GitHubClientConfig {
         if !url.ends_with(&format!("/{number}")) {
             return None;
         }
-        orbit_contracts::github_pull_url(&format!("{owner}/{repo}"), url)
+        orbit_contracts::github_pull_url_on(&self.base_url, &format!("{owner}/{repo}"), url)
     }
 
     fn requires_token(&self, capability: &str) -> Result<&str, String> {
@@ -555,6 +555,33 @@ mod tests {
             assert_eq!(
                 config.confirmed_pull_url(&json!({}), &result),
                 (url == valid).then_some(valid)
+            );
+        }
+    }
+
+    /// A GitHub Enterprise Server connection confirms the links of its own instance, and
+    /// only those: a github.com link is foreign there, as an Enterprise link is to
+    /// github.com.
+    #[test]
+    fn an_enterprise_connection_confirms_its_own_pull_links() {
+        let config = GitHubClientConfig {
+            base_url: "https://ghe.example.test/api/v3".into(),
+            token: None,
+            allowed_repositories: vec!["acme/app".into()],
+            default_repository: Some("acme/app".into()),
+        };
+        let ghe = "https://ghe.example.test/acme/app/pull/42";
+        for url in [
+            ghe,
+            "https://github.com/acme/app/pull/42",
+            "https://ghe.example.test/acme/other/pull/42",
+            "https://ghe.example.test/acme/app/pull/42?token=fixture",
+        ] {
+            let result = summarize_pull(&json!({"number":42,"html_url":url}));
+            assert_eq!(
+                config.confirmed_pull_url(&json!({}), &result),
+                (url == ghe).then_some(ghe),
+                "{url}"
             );
         }
     }

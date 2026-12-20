@@ -5,6 +5,17 @@ use crate::*;
 pub(crate) type RecordedIssueWrites = Arc<std::sync::Mutex<Vec<(String, Value)>>>;
 
 pub(crate) async fn github_outcome_fixture(app: &TestApp) -> (Uuid, RecordedIssueWrites) {
+    let (team, writes, _) = github_outcome_fixture_on(app, "").await;
+    (team, writes)
+}
+
+/// [`github_outcome_fixture`] with the connection's `baseUrl` ending in `api_path`
+/// (`/api/v3` is how a GitHub Enterprise Server is addressed). Also returns the origin of
+/// the stand-in, the instance its pull request links are on.
+pub(crate) async fn github_outcome_fixture_on(
+    app: &TestApp,
+    api_path: &str,
+) -> (Uuid, RecordedIssueWrites, String) {
     let writes: RecordedIssueWrites = Arc::default();
     let recorded = writes.clone();
     let mock = axum::Router::new().fallback(move |request: axum::extract::Request| {
@@ -43,7 +54,7 @@ pub(crate) async fn github_outcome_fixture(app: &TestApp) -> (Uuid, RecordedIssu
             app.org_id,
             github.id,
             &format!("cancel-outcome-{}", Uuid::now_v7()),
-            &json!({ "baseUrl": format!("http://{addr}") }),
+            &json!({ "baseUrl": format!("http://{addr}{api_path}") }),
             &[],
             None,
             None,
@@ -60,7 +71,7 @@ pub(crate) async fn github_outcome_fixture(app: &TestApp) -> (Uuid, RecordedIssu
     )
     .await;
 
-    (team, writes)
+    (team, writes, format!("http://{addr}"))
 }
 
 pub(crate) async fn private_github_connection(app: &TestApp, owner: Uuid, name: &str) -> Uuid {

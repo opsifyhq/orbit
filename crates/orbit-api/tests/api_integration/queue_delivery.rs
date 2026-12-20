@@ -2657,23 +2657,37 @@ async fn github_completion_snapshot_survives_edits_and_rerun() {
     );
 }
 
+/// A pull request counts, and is linked, only on the instance of the source's connection:
+/// a stand-in addressed as written and one addressed like a GitHub Enterprise Server
+/// (`/api/v3`). A github.com link is foreign on both.
 #[tokio::test]
 async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
     let Some(app) = test_app_allowing_loopback().await else {
         return;
     };
-    let (team, writes) = github_outcome_fixture(&app).await;
+    for api_path in ["", "/api/v3"] {
+        github_queue_outcomes_on(&app, api_path).await;
+    }
+}
+
+async fn github_queue_outcomes_on(app: &TestApp, api_path: &str) {
+    let (team, writes, instance) = github_outcome_fixture_on(app, api_path).await;
     let store = &app.store;
     let org = app.org_id;
-    let user = owner_user(&app).await;
-    let url = "https://github.com/acme/app/pull/42";
-    for (number, refused, confirmed, replay) in [
-        (1, Some(("harness", "bash")), false, false),
-        (2, Some(("github", "repo.push")), false, true),
-        (3, Some(("harness", "bash")), true, true),
-        (4, None, false, true),
-        (5, None, true, false),
+    let user = owner_user(app).await;
+    let own = format!("{instance}/acme/app/pull/42");
+    let url = own.as_str();
+    let foreign = "https://github.com/acme/app/pull/42";
+    for (number, refused, receipt, replay) in [
+        (1, Some(("harness", "bash")), None, false),
+        (2, Some(("github", "repo.push")), None, true),
+        (3, Some(("harness", "bash")), Some(url), true),
+        (4, None, None, true),
+        (5, None, Some(url), false),
+        (6, Some(("harness", "bash")), Some(foreign), false),
+        (7, None, Some(foreign), false),
     ] {
+        let confirmed = receipt == Some(url);
         let item = store
             .try_enqueue_team_item(
                 org,
@@ -2724,7 +2738,7 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
                 .await
                 .unwrap();
         }
-        if confirmed {
+        if let Some(receipt) = receipt {
             let mut data = json!({"writeId":Uuid::now_v7(),"capability":"pulls.create"});
             store
                 .append_execution_event(
@@ -2737,7 +2751,7 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
                 )
                 .await
                 .unwrap();
-            data["pullUrl"] = json!(url);
+            data["pullUrl"] = json!(receipt);
             for _ in 0..2 {
                 store
                     .append_execution_event(
@@ -2755,7 +2769,7 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
         let output = if number == 3 {
             json!({"summary":"finished"})
         } else {
-            json!({"summary":"finished","urls":[url,url,"https://github.com/acme/app/pull/7"]})
+            json!({"summary":"finished","urls":[url,url,foreign,"https://github.com/acme/app/pull/7"]})
         };
         store
             .finish_execution(
@@ -2788,11 +2802,11 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
                 .unwrap();
         }
         for _ in 0..2 {
-            reconcile_own_outcomes(&app).await.unwrap();
+            reconcile_own_outcomes(app).await.unwrap();
         }
         let stored = store.get_team_queue_item(org, item.id).await.unwrap();
         let history = store.get_team_run(org, run_id).await.unwrap();
-        let path = format!("/repos/acme/app/issues/{number}");
+        let path = format!("{api_path}/repos/acme/app/issues/{number}");
         let mut expected = Vec::new();
         if let Some((_, action)) = refused.filter(|_| !confirmed) {
             assert_eq!(history.status, "failed");
@@ -2805,9 +2819,9 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
             assert_eq!(history.status, "succeeded");
             assert_eq!(stored.status, "succeeded");
             let body = if confirmed {
-                "ORBIT agent team completed this issue.\n\nLinked changes:\n- https://github.com/acme/app/pull/42\n"
+                format!("ORBIT agent team completed this issue.\n\nLinked changes:\n- {url}\n")
             } else {
-                "ORBIT agent team completed this issue."
+                "ORBIT agent team completed this issue.".to_string()
             };
             // The claim label goes first and the done label last, so a label write
             // that keeps failing never posts the comment twice. By name: `keep-me` is
@@ -2816,7 +2830,11 @@ async fn github_queue_replays_refusals_and_comments_only_confirmed_pulls() {
             expected.push((format!("{path}/comments"), json!({"body":body})));
             expected.push((format!("{path}/labels"), json!({"labels":["agent-done"]})));
         }
-        assert_eq!(std::mem::take(&mut *writes.lock().unwrap()), expected);
+        assert_eq!(
+            std::mem::take(&mut *writes.lock().unwrap()),
+            expected,
+            "item {number} on {instance}{api_path}"
+        );
     }
 }
 

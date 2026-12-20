@@ -97,6 +97,16 @@ pub(crate) async fn github_outcome(
         return Ok(GithubOutcome::default());
     }
     let evidence = state.store.github_queue_evidence(run.id).await?;
+    // A pull request is confirmed on the instance the source's connection points at,
+    // GitHub Enterprise Server too. A connection that cannot be read is taken as
+    // github.com, as before: this decides a terminal run and must not fail on it.
+    let api_base = if evidence.pulls.iter().any(Option::is_some) {
+        source_api_base(state, run, source)
+            .await
+            .unwrap_or_else(|| DEFAULT_GITHUB_API.to_string())
+    } else {
+        DEFAULT_GITHUB_API.to_string()
+    };
     let mut links = Vec::new();
     let mut confirmed = false;
     for url in evidence.pulls {
@@ -104,8 +114,12 @@ pub(crate) async fn github_outcome(
             confirmed = true;
             continue;
         };
-        if orbit_contracts::github_pull_url(source.repository.as_deref().unwrap_or_default(), &url)
-            .is_some()
+        if orbit_contracts::github_pull_url_on(
+            &api_base,
+            source.repository.as_deref().unwrap_or_default(),
+            &url,
+        )
+        .is_some()
         {
             confirmed = true;
             if !links
@@ -538,10 +552,12 @@ pub(crate) async fn connector_for_work_source(
         .map(Some)
 }
 
+const DEFAULT_GITHUB_API: &str = "https://api.github.com";
+
 /// The API base of a work source's connection.
 pub(crate) fn api_base(provider: &str, config: &Value) -> anyhow::Result<String> {
     let default = match provider {
-        "github" => "https://api.github.com",
+        "github" => DEFAULT_GITHUB_API,
         "gitlab" => "https://gitlab.com/api/v4",
         other => anyhow::bail!("unsupported work source provider '{other}'"),
     };
@@ -569,6 +585,19 @@ pub(crate) async fn source_instance(
     run: &TeamRun,
     source: &WorkSourceDefinition,
 ) -> Option<String> {
+    instance_origin(
+        &source.provider,
+        &source_api_base(state, run, source).await?,
+    )
+}
+
+/// The API base a work source's connection points at now, read without its credential.
+/// `None` when the source names no connection or it cannot be read.
+async fn source_api_base(
+    state: &AppState,
+    run: &TeamRun,
+    source: &WorkSourceDefinition,
+) -> Option<String> {
     let team = state
         .store
         .get_agent_team(run.org_id, run.team_id)
@@ -578,10 +607,7 @@ pub(crate) async fn source_instance(
         crate::work_sources::work_source_connection(state, &team, source.connection_id?)
             .await
             .ok()?;
-    instance_origin(
-        &source.provider,
-        &api_base(&source.provider, &connection.config).ok()?,
-    )
+    api_base(&source.provider, &connection.config).ok()
 }
 
 /// The connector of a work source, for a team: its base URL, credential and a client

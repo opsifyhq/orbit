@@ -236,8 +236,10 @@ a tool event with a fresh write ID. The API serializes starts across a team run
 A successful response gets a matching confirmation. A failed queue run after
 either operation requires human inspection, even with retry attempts left.
 For `pulls.create`, the worker may add `pullUrl` to the confirmation. It accepts
-only the response's exact GitHub.com HTML URL for the requested repository and
-returned PR number. The queue checks the repository again before publishing it.
+only the response's exact HTML URL on the connection's instance (github.com, or the
+GitHub Enterprise Server host of a `.../api/v3` base) for the requested repository
+and returned PR number. The queue checks the instance of the work source's
+connection and the repository again before publishing it.
 Older confirmations remain valid without a link. No summary text is trusted as
 evidence of a GitHub write.
 
