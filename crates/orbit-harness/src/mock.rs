@@ -6,6 +6,8 @@ use orbit_contracts::{
     HarnessDescriptor, HarnessError, HarnessErrorKind, HarnessEvent, HarnessEventKind,
     HarnessHealth, HarnessInstance, InstanceRequest, InstanceState, InstanceStatus, TurnRequest,
 };
+use serde_json::Value;
+
 use orbit_domain::{
     ExecutionMode, ExecutionStatus, HarnessKind, ImplementationStatus, LogLevel, Usage,
     ValidationReport,
@@ -56,7 +58,12 @@ impl MockHarnessAdapter {
                 "type": "object",
                 "properties": {
                     "stepDelayMs": { "type": "integer", "minimum": 0, "maximum": 10000 },
-                    "slowMs": { "type": "integer", "minimum": 0, "maximum": 60000 }
+                    "slowMs": { "type": "integer", "minimum": 0, "maximum": 60000 },
+                    "script": {
+                        "type": "string",
+                        "enum": ["notes"],
+                        "description": "Scripted tool use through the worker's tool broker. 'notes' reads the notes of the agent's mock connection and asks to create one."
+                    }
                 }
             }),
             docs_url: None,
@@ -80,7 +87,7 @@ impl MockHarnessAdapter {
         let step_delay = request
             .harness_config
             .get("stepDelayMs")
-            .and_then(serde_json::Value::as_u64)
+            .and_then(Value::as_u64)
             .map_or(step_delay, |ms| Duration::from_millis(ms.min(10_000)));
         let task = request.input.task.trim().to_string();
         let task_is_empty = task.is_empty();
@@ -120,7 +127,7 @@ impl MockHarnessAdapter {
                 .input
                 .payload
                 .get("stepAttempt")
-                .and_then(serde_json::Value::as_u64)
+                .and_then(Value::as_u64)
                 .unwrap_or(1),
         );
 
@@ -147,28 +154,63 @@ impl MockHarnessAdapter {
             let slow_ms = request
                 .harness_config
                 .get("slowMs")
-                .and_then(serde_json::Value::as_u64)
+                .and_then(Value::as_u64)
                 .unwrap_or(25_000);
             tokio::time::sleep(Duration::from_millis(slow_ms)).await;
         }
 
-        for (index, step) in [
-            "Reading agent instructions",
-            "Inspecting provided context",
-            "Composing response",
-        ]
-        .iter()
-        .enumerate()
-        {
-            tokio::time::sleep(step_delay).await;
-            Self::emit(
-                &request.events,
-                HarnessEvent::log(LogLevel::Info, format!("{}. {}", index + 1, step)),
-            )
-            .await;
+        // A scripted run calls tools through the worker's broker instead of composing a
+        // canned answer. The script is chosen by the harness config, never by the task.
+        let script = match crate::mock_script::requested(&request.harness_config) {
+            Some(crate::mock_script::NOTES_SCRIPT) => {
+                tokio::time::sleep(step_delay).await;
+                match crate::mock_script::run_notes(&request).await {
+                    Ok(result) => Some(result),
+                    Err(error) => {
+                        Self::emit(
+                            &request.events,
+                            HarnessEvent::new(
+                                HarnessEventKind::Error,
+                                LogLevel::Error,
+                                error.message.clone(),
+                            ),
+                        )
+                        .await;
+                        let mut outcome = ExecutionOutcome::failed(error);
+                        outcome.session_ref = Some(session_ref);
+                        outcome.usage.wall_time_ms = Some(started.elapsed().as_millis() as i64);
+                        return Ok(outcome);
+                    }
+                }
+            }
+            _ => None,
+        };
+
+        if script.is_none() {
+            for (index, step) in [
+                "Reading agent instructions",
+                "Inspecting provided context",
+                "Composing response",
+            ]
+            .iter()
+            .enumerate()
+            {
+                tokio::time::sleep(step_delay).await;
+                Self::emit(
+                    &request.events,
+                    HarnessEvent::log(LogLevel::Info, format!("{}. {}", index + 1, step)),
+                )
+                .await;
+            }
         }
 
-        let summary = if task_is_empty {
+        let (script_summary, script_output) = match script {
+            Some(result) => (Some(result.summary), Some(result.output)),
+            None => (None, None),
+        };
+        let summary = if let Some(summary) = script_summary {
+            summary
+        } else if task_is_empty {
             "No task provided; the agent produced an empty observation.".to_string()
         } else {
             format!(
@@ -181,7 +223,7 @@ impl MockHarnessAdapter {
             Some(outcome) => format!("{summary}\n\nOUTCOME: {outcome}"),
             None => summary,
         };
-        let output = serde_json::json!({
+        let mut output = serde_json::json!({
             "summary": summary,
             "task": task,
             "harness": "mock",
@@ -192,6 +234,11 @@ impl MockHarnessAdapter {
                 "trusted": request.input.provenance.trusted,
             },
         });
+
+        if let (Some(fields), Some(Value::Object(script))) = (output.as_object_mut(), script_output)
+        {
+            fields.extend(script);
+        }
 
         Self::emit(&request.events, HarnessEvent::output(summary.clone())).await;
 
@@ -225,6 +272,11 @@ impl HarnessAdapter for MockHarnessAdapter {
             if delay > 10_000 {
                 report.push("stepDelayMs", "must be <= 10000");
             }
+        }
+        match config.settings.get(crate::mock_script::SCRIPT_SETTING) {
+            None | Some(Value::Null) => {}
+            Some(Value::String(script)) if script == crate::mock_script::NOTES_SCRIPT => {}
+            Some(_) => report.push("script", "must be 'notes'"),
         }
         report
     }

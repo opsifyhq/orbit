@@ -853,11 +853,18 @@ async fn run_execution_inner(
         orbit_contracts::max_approval_wait_seconds(),
     ));
 
-    // Each MCP-capable harness needs an execution-scoped broker.
-    let broker = if matches!(
+    // Each MCP-capable harness needs an execution-scoped broker. The mock harness calls
+    // tools only in its scripted demo, against the mock connector: it gets a broker when
+    // the agent is bound to one, and runs as before otherwise.
+    let tool_harness = matches!(
         harness_kind,
         HarnessKind::OpenCode | HarnessKind::Pi | HarnessKind::ClaudeCode
-    ) {
+    ) || (harness_kind == HarnessKind::Mock
+        && spec
+            .connectors
+            .iter()
+            .any(|binding| binding.connector == "mock"));
+    let broker = if tool_harness {
         match crate::broker::start(
             state.client.clone(),
             &spec,
@@ -1025,9 +1032,7 @@ async fn run_execution_inner(
     if harness_kind == HarnessKind::OpenCode && state.native_tool_permissions.is_object() {
         harness_config["nativeToolPermissions"] = state.native_tool_permissions.clone();
     }
-    if let (Some(handle), HarnessKind::OpenCode | HarnessKind::Pi | HarnessKind::ClaudeCode) =
-        (&broker, harness_kind)
-    {
+    if let (Some(handle), true) = (&broker, tool_harness) {
         if !harness_config.is_object() {
             harness_config = serde_json::json!({});
         }
@@ -1037,11 +1042,11 @@ async fn run_execution_inner(
             Some(route) => route.bridge(),
             None => (handle.url.as_str(), handle.token.as_str()),
         };
-        harness_config["orbitMcp"] = serde_json::json!({
+        harness_config[orbit_contracts::TOOL_BRIDGE_SETTING] = serde_json::json!({
             "command": handle.mcp_command(),
             "environment": {
-                "ORBIT_BROKER_URL": url,
-                "ORBIT_BROKER_TOKEN": token,
+                orbit_contracts::BROKER_URL_ENV: url,
+                orbit_contracts::BROKER_TOKEN_ENV: token,
             }
         });
     }

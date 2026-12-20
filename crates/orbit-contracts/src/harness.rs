@@ -94,6 +94,56 @@ pub struct HarnessDescriptor {
 pub const PLATFORM_ONLY_HARNESS_SETTINGS: &[&str] =
     &["binary", "extraArgs", "orbitMcp", "serverUrl"];
 
+/// The harness setting that carries the execution-scoped tool bridge. Only the platform
+/// sets it (see [`PLATFORM_ONLY_HARNESS_SETTINGS`]).
+pub const TOOL_BRIDGE_SETTING: &str = "orbitMcp";
+/// The broker's loopback address in the bridge's environment.
+pub const BROKER_URL_ENV: &str = "ORBIT_BROKER_URL";
+/// The execution-scoped broker token in the bridge's environment.
+pub const BROKER_TOKEN_ENV: &str = "ORBIT_BROKER_TOKEN";
+
+/// The worker's tool broker as a harness is handed it in
+/// `harness_config.orbitMcp.environment`.
+///
+/// A harness with an MCP client starts `orbitMcp.command` with that environment. An
+/// in-process adapter (the mock harness) has no MCP client and speaks the broker's
+/// loopback HTTP itself: `GET /tools` and `POST /tools/call` with the token as a bearer
+/// token. Either way the broker decides, asks for approval and holds the credentials.
+///
+/// `Debug` never prints the token.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ToolBridge {
+    pub url: String,
+    pub token: String,
+}
+
+impl ToolBridge {
+    /// The bridge in a harness config, when the platform put a complete one there.
+    pub fn from_harness_config(config: &serde_json::Value) -> Option<Self> {
+        let environment = config.get(TOOL_BRIDGE_SETTING)?.get("environment")?;
+        let read = |name: &str| {
+            environment
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        Some(Self {
+            url: read(BROKER_URL_ENV)?,
+            token: read(BROKER_TOKEN_ENV)?,
+        })
+    }
+}
+
+impl fmt::Debug for ToolBridge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ToolBridge")
+            .field("url", &self.url)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HarnessConfig {
@@ -1185,4 +1235,35 @@ fn private_events_include_unnamed_results_and_prefixed_calls() {
     assert!(!private_tool_event(
         &serde_json::json!({"tool":"read_artifact","artifact":{"id":"reference"}})
     ));
+}
+
+#[cfg(test)]
+mod tool_bridge_tests {
+    use super::ToolBridge;
+
+    #[test]
+    fn the_bridge_is_read_from_the_platform_setting_and_never_printed() {
+        let config = serde_json::json!({
+            "orbitMcp": {
+                "command": ["orbit-worker", "mcp-broker"],
+                "environment": {
+                    "ORBIT_BROKER_URL": "http://127.0.0.1:4010",
+                    "ORBIT_BROKER_TOKEN": "execution-scoped"
+                }
+            }
+        });
+        let bridge = ToolBridge::from_harness_config(&config).expect("bridge");
+        assert_eq!(bridge.url, "http://127.0.0.1:4010");
+        assert_eq!(bridge.token, "execution-scoped");
+        assert!(!format!("{bridge:?}").contains("execution-scoped"));
+
+        for incomplete in [
+            serde_json::json!({}),
+            serde_json::json!({ "orbitMcp": { "command": ["x"] } }),
+            serde_json::json!({ "orbitMcp": { "environment": { "ORBIT_BROKER_URL": "http://127.0.0.1:1" } } }),
+            serde_json::json!({ "orbitMcp": { "environment": { "ORBIT_BROKER_URL": "", "ORBIT_BROKER_TOKEN": "t" } } }),
+        ] {
+            assert!(ToolBridge::from_harness_config(&incomplete).is_none());
+        }
+    }
 }
