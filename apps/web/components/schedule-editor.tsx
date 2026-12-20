@@ -251,7 +251,7 @@ export function ScheduleEditor({
 
         {frequency === "weekly" ? (
           <Row label="On">
-            <div role="group" aria-label="Days of the week" className="grid w-full grid-cols-7 gap-1 sm:flex sm:w-auto">
+            <div role="group" aria-label="Days of the week" className="grid w-full grid-cols-7 gap-1 sm:flex sm:w-auto sm:flex-wrap">
               {DAY_ORDER.map((day) => {
                 const on = model.days.includes(day);
                 return (
@@ -266,7 +266,7 @@ export function ScheduleEditor({
                         : apply({ ...model, days: [...model.days, day] })
                     }
                     className={cn(
-                      "h-9 min-w-0 rounded-md border px-0 text-[13px] font-medium sm:h-8 sm:w-11 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      "h-9 min-w-0 rounded-md border px-0 text-[13px] font-medium sm:h-8 sm:w-11 sm:shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       on ? "border-primary bg-primary text-primary-foreground" : "bg-card text-muted-foreground hover:bg-muted/60",
                     )}
                   >

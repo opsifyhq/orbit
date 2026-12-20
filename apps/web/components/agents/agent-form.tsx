@@ -1444,7 +1444,7 @@ export function AgentForm({
               <p className="text-sm font-medium" id="autonomy-label">
                 Autonomy level
               </p>
-              <div role="radiogroup" aria-labelledby="autonomy-label" className="grid gap-2 sm:grid-cols-2">
+              <div role="radiogroup" aria-labelledby="autonomy-label" className="choice-grid">
                 {AUTONOMY_LEVELS.map((level) => (
                   <ChoiceCard
                     key={level.level}

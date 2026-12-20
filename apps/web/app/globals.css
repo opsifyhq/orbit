@@ -162,6 +162,33 @@
 }
 
 @layer components {
+  /*
+   * Option cards (ChoiceCard and friends): never more columns than fit readable text.
+   * The column count follows the width of the container, not the window, so a set
+   * inside a two-column wizard on a laptop wraps instead of squeezing. `--choice-cols`
+   * is the most columns the set may use when there is room.
+   */
+  .choice-grid {
+    --choice-cols: 2;
+    --choice-min: 12rem;
+    display: grid;
+    gap: 0.5rem;
+    grid-template-columns: repeat(
+      auto-fill,
+      minmax(
+        min(100%, max(var(--choice-min), calc((100% - (var(--choice-cols) - 1) * 0.5rem) / var(--choice-cols)))),
+        1fr
+      )
+    );
+  }
+  .choice-grid-3 {
+    --choice-cols: 3;
+  }
+  /* Four short cards (a destination, a placement) stay four across on a wide page. */
+  .choice-grid-4 {
+    --choice-cols: 4;
+    --choice-min: 10.5rem;
+  }
   /* Titles and headline figures: same family as the text, tighter and heavier. */
   .font-display {
     font-family: "Archivo Variable", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;

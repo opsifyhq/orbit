@@ -163,7 +163,7 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
         <Skeleton className="h-16" />
       ) : (
         <>
-          <div role="radiogroup" aria-labelledby={labelId} className="grid gap-2 sm:grid-cols-3">
+          <div role="radiogroup" aria-labelledby={labelId} className="choice-grid choice-grid-3">
             {VISIBILITY_OPTIONS.map((option) => (
               <ChoiceCard
                 key={option.value}
