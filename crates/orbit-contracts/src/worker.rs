@@ -10,8 +10,17 @@ use serde::{Deserialize, Serialize};
 
 /// Connector kinds the worker tool broker can serve. Workers advertise this list on
 /// heartbeat and claim, and the API only gives them executions whose agent bindings are
-/// covered. Adding a broker client means adding its slug here.
-pub const BROKER_CONNECTORS: &[&str] = &["github", "gitlab", "kubernetes", "x", "s3", "exchange"];
+/// covered. Adding a broker client means adding its slug here. `mock` is the local demo
+/// target: notes the worker keeps in memory, with no service behind them.
+pub const BROKER_CONNECTORS: &[&str] = &[
+    "github",
+    "gitlab",
+    "kubernetes",
+    "x",
+    "s3",
+    "exchange",
+    "mock",
+];
 
 /// Header a worker started for one execution sends when it fetches that execution's
 /// context: its guarantees as compact JSON (ADR 0020, #703). Such a worker never

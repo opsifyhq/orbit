@@ -853,11 +853,19 @@ async fn run_execution_inner(
         orbit_contracts::max_approval_wait_seconds(),
     ));
 
-    // Each MCP-capable harness needs an execution-scoped broker.
-    let broker = if matches!(
+    // Each MCP-capable harness needs an execution-scoped broker. The mock harness calls
+    // tools only in its scripted demo, against the mock connector: it gets a broker when
+    // the agent is bound to a mock connection, and runs as before otherwise (also with
+    // a mock binding that names no connection).
+    let tool_harness = matches!(
         harness_kind,
         HarnessKind::OpenCode | HarnessKind::Pi | HarnessKind::ClaudeCode
-    ) {
+    ) || (harness_kind == HarnessKind::Mock
+        && spec
+            .connectors
+            .iter()
+            .any(|binding| binding.connector == "mock" && binding.connection_id.is_some()));
+    let broker = if tool_harness {
         match crate::broker::start(
             state.client.clone(),
             &spec,
@@ -1025,9 +1033,7 @@ async fn run_execution_inner(
     if harness_kind == HarnessKind::OpenCode && state.native_tool_permissions.is_object() {
         harness_config["nativeToolPermissions"] = state.native_tool_permissions.clone();
     }
-    if let (Some(handle), HarnessKind::OpenCode | HarnessKind::Pi | HarnessKind::ClaudeCode) =
-        (&broker, harness_kind)
-    {
+    if let (Some(handle), true) = (&broker, tool_harness) {
         if !harness_config.is_object() {
             harness_config = serde_json::json!({});
         }
@@ -1037,11 +1043,11 @@ async fn run_execution_inner(
             Some(route) => route.bridge(),
             None => (handle.url.as_str(), handle.token.as_str()),
         };
-        harness_config["orbitMcp"] = serde_json::json!({
+        harness_config[orbit_contracts::TOOL_BRIDGE_SETTING] = serde_json::json!({
             "command": handle.mcp_command(),
             "environment": {
-                "ORBIT_BROKER_URL": url,
-                "ORBIT_BROKER_TOKEN": token,
+                orbit_contracts::BROKER_URL_ENV: url,
+                orbit_contracts::BROKER_TOKEN_ENV: token,
             }
         });
     }
@@ -1049,7 +1055,8 @@ async fn run_execution_inner(
     let autonomy = AutonomyLevel::from_level(spec.autonomy.level).unwrap_or(AutonomyLevel::OBSERVE);
     // #259: configured agent/team instructions and delegation guidance are system
     // context. The run instruction stays in `input.task` and is never copied here.
-    // The mock harness calls no tools, so it is only asked for the answer's line.
+    // The mock harness does not call the platform's own tools (its script only knows the
+    // mock connector's notes), so it is only asked for the answer's line.
     let report_tool = execution.harness_kind != "mock"
         && broker.as_ref().is_some_and(|handle| {
             handle
@@ -1063,7 +1070,7 @@ async fn run_execution_inner(
         report_tool,
     );
     // #740: a step whose broker serves the artifact tools is told to use them. The
-    // mock harness calls no tools.
+    // mock harness does not call them.
     if execution.harness_kind != "mock" {
         if let Some(handle) = broker.as_ref() {
             crate::prompt::add_artifact_tools(
@@ -2747,6 +2754,30 @@ mod lifecycle_tests {
                 "capabilities": ["repo.checkout"]
             }]
         })
+    }
+
+    /// #950: a mock binding that names no connection has nothing to serve. The mock
+    /// harness then runs as it always did, without a broker, instead of failing.
+    #[tokio::test]
+    async fn a_mock_binding_without_a_connection_starts_no_broker() {
+        let (api, state) = serve(Api::default()).await;
+        let spec = json!({
+            "instructions": { "system": "test" },
+            "connectors": [{ "connector": "mock", "capabilities": ["notes.list"] }]
+        });
+        run_execution(
+            state,
+            context_for("hello", "mock", spec),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let completes = api.completes();
+        assert_eq!(completes[0]["status"], "succeeded", "{completes:?}");
+        assert!(completes[0]["output"]["summary"]
+            .as_str()
+            .unwrap()
+            .starts_with("Mock harness processed"));
     }
 
     #[tokio::test]

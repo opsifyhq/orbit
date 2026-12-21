@@ -33,19 +33,24 @@ command does this:
 3. It asks the API for a worker token that is limited to the mock harness and adds it to
    `.env`, readable only by you. A token you exported in the shell is used instead.
 4. It starts the web app, the worker and the launcher.
-5. It starts one run of the seeded demo agent "Research Assistant" and waits until it
-   succeeds. Then it prints a link to that execution.
+5. It starts one run of the seeded demo agent "Demo: Notes Keeper" and waits until that
+   run asks for approval. Then it prints the address of the Approvals page and of the run.
 
-Open the printed link, or go to http://localhost:3000.
+Open the Approvals link. The demo agent read its notes and wants to add one. Choose
+**Approve** or **Reject** and open the run to see how it ends. The request stays open for
+15 minutes. [Try it with the demo](../guide/approvals.md#try-it-with-the-demo) explains
+each step.
 
 **The worker in this stack simulates runs.** It offers only the mock harness, which calls
-no model and returns a canned answer. That is enough to see how ORBIT works. To have a
-real model do the work, continue with
+no model. The demo agent follows a fixed script, and its notes are a list in the worker's
+memory. The approval is the real one: the platform holds the write until you decide. To
+have a real model do the work, continue with
 [From the demo to a real run](../guide/first-real-run.md).
 
-Run the command again at any time. Each time it checks the installation with one new mock
-run. Run one installation per checkout. If you changed the stack so that the seeded
-"Research Assistant" is gone, use the manual commands in Part 2.
+Run the command again at any time. Each time it checks the installation with one new demo
+run that waits for approval. Up to three demo runs can wait at once. Run one installation
+per checkout. If you removed the demo data or changed the stack so that "Demo: Notes
+Keeper" is gone, use the manual commands in Part 2.
 
 ### What runs
 
@@ -88,8 +93,9 @@ The command says what went wrong. The common cases:
 | Message | What to do |
 |---|---|
 | "API unavailable. Check database and API logs." | Look at the logs: `docker compose --env-file .env -f deploy/compose/compose.yaml logs api db` |
-| "Research Assistant is missing. ..." | The database was not seeded. Reset with `down -v` and run the command again, or use the manual commands in Part 2. |
-| "No completed mock run. Check the worker and its token. ..." | The token in `.env` is stale, usually after a reset. Remove the `ORBIT_WORKER_TOKEN` line and run the command again. |
+| "The demo agent "Demo: Notes Keeper" is missing. ..." | The database was not seeded, was seeded by an older release, or the demo data was removed. Reset with `down -v` and run the command again, or use the manual commands in Part 2. |
+| "The demo run did not ask for approval. Check the worker and its token. ..." | The token in `.env` is stale, usually after a reset. Remove the `ORBIT_WORKER_TOKEN` line and run the command again. |
+| "The demo agent is at its limit: ..." | Three demo runs wait already, or the agent started 60 runs this hour. Decide the waiting ones on the Approvals page, then run the command again. |
 | "Expected a regular file at .env. Move it aside and retry." | `.env` or `.orbit-auth-export.json` is a link or a folder. Move it away. |
 
 ### Next steps

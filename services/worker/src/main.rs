@@ -4,6 +4,8 @@ mod checks;
 mod claude_hook;
 mod client;
 mod connectors;
+#[cfg(test)]
+mod demo_e2e;
 mod dispatch;
 mod git;
 mod github;
@@ -15,6 +17,7 @@ mod isolation;
 mod issue_lookup;
 mod liveness;
 mod mcp_broker;
+mod mock_notes;
 mod prompt;
 mod retry;
 mod runner;

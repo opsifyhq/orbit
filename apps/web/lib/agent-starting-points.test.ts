@@ -5,6 +5,7 @@ import {
   BLANK_ANSWERS,
   GENERAL_EXAMPLES,
   STARTING_POINTS,
+  answersTyped,
   deriveAgentName,
   describeAgent,
   exampleFor,
@@ -155,5 +156,24 @@ test("what an agent can do is said in plain sentences", () => {
   assert.equal(
     describeAgent({ autonomy: { level: 4 } })[0],
     "It can act by itself, within what its connections allow.",
+  );
+  // Every write waits for a person under "always" and under its older name "writes".
+  for (const approvalMode of ["always", "writes"]) {
+    assert.equal(
+      describeAgent({ autonomy: { level: 4, approvalMode } })[0],
+      "It can prepare changes. A person approves each one before it happens.",
+    );
+  }
+});
+
+test("only an answer the person typed counts as typed", () => {
+  const point = startingPoint("triage");
+  assert.equal(answersTyped(BLANK_ANSWERS, null), false);
+  assert.equal(answersTyped(switchStartingPoint(BLANK_ANSWERS, null, point), point), false);
+  assert.equal(answersTyped({ ...BLANK_ANSWERS, audience: "  " }, null), false);
+  assert.equal(answersTyped({ ...BLANK_ANSWERS, purpose: "Watch the queue" }, null), true);
+  assert.equal(
+    answersTyped({ ...switchStartingPoint(BLANK_ANSWERS, null, point), examples: "Short and calm" }, point),
+    true,
   );
 });

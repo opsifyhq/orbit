@@ -9837,6 +9837,92 @@
         }
       }
     },
+    "/api/v1/settings/demo": {
+      "get": {
+        "tags": [
+          "settings"
+        ],
+        "operationId": "get_demo",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoData"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "settings"
+        ],
+        "summary": "Remove the seeded demo agents, with their runs, approvals and triggers, and the\nseeded demo connection. Nothing else is touched: removal goes by the ids recorded\nwhen the demo was seeded.",
+        "operationId": "delete_demo",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DemoRemoval"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "description": "A demo agent has an active run, or something that is not demo data uses it; `details` lists what (path `usedBy`). Nothing was removed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/settings/harness": {
       "get": {
         "tags": [
@@ -19182,6 +19268,79 @@
           "unreadable",
           "unsupported"
         ]
+      },
+      "DemoData": {
+        "type": "object",
+        "description": "The seeded demo rows that still exist.",
+        "required": [
+          "present",
+          "agents",
+          "connections"
+        ],
+        "properties": {
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DemoResource"
+            }
+          },
+          "connections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DemoResource"
+            }
+          },
+          "present": {
+            "type": "boolean",
+            "description": "Demo agents or connections exist."
+          }
+        }
+      },
+      "DemoRemoval": {
+        "type": "object",
+        "description": "What a removal did.",
+        "required": [
+          "removedAgents",
+          "removedConnections",
+          "keptConnections"
+        ],
+        "properties": {
+          "keptConnections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DemoResource"
+            },
+            "description": "Demo connections that stay because something that is not demo data uses them."
+          },
+          "removedAgents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DemoResource"
+            }
+          },
+          "removedConnections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DemoResource"
+            }
+          }
+        }
+      },
+      "DemoResource": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
       },
       "DiffFile": {
         "type": "object",

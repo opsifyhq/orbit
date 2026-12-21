@@ -215,9 +215,13 @@ transport option (`mcp` capability provider), not the only connector mechanism.
 
 Capability lists are taken from `builtin_manifests()` in
 `crates/orbit-api/src/connectors.rs`. The tool broker serves `github`, `gitlab`,
-`kubernetes`, `x`, `s3` and `exchange` bindings (`BROKER_CONNECTORS` in
+`kubernetes`, `x`, `s3`, `exchange` and `mock` bindings (`BROKER_CONNECTORS` in
 `crates/orbit-contracts/src/worker.rs`, used by `services/worker/src/broker.rs`); X only exposes
-`posts.create` as a tool because `posts.search` stays pre-execution hydration. A
+`posts.create` as a tool because `posts.search` stays pre-execution hydration. The `mock`
+connector is the demo's local target: its client (`services/worker/src/mock_notes.rs`)
+keeps a list of notes in the worker's memory, per connection, and talks to nothing. Every
+connection starts with the same three notes, a created note stays until that worker
+process ends, and a list holds at most 100 notes. A
 manifest-only connector can be selected and given a connection, but no code invokes its
 capabilities.
 
@@ -229,7 +233,7 @@ capabilities.
 | `exchange` | invokable through the broker | `basic` (Basic or NTLM, set by `config.authMode`) | read: `mail.search`, `mail.get`, `mail.attachments.get`; write: `mail.mark_read`, `mail.move`; external side effects: `mail.send`, `mail.reply`, `mail.forward` |
 | `s3` | invokable through the broker; Amazon S3 and RustFS | `api_token` (access-key JSON) | read: `buckets.list`, `objects.list`, `objects.get`; write: `objects.copy`; external side effects: `objects.put`, `objects.delete` |
 | `x` | read hydration + broker posting | `oauth2`, `api_token` (user-context token required for writes) | read: `posts.search`; external side effect: `posts.create` |
-| `mock` | manifest only | none | read: `notes.list`; write: `notes.create` |
+| `mock` | invokable through the broker; notes in the worker's memory, no service | none | read: `notes.list`; write: `notes.create` |
 | `telegram` | manifest only | `api_token` | read: `messages.list`; external side effect: `messages.send` |
 | `webhook` | manifest only | `hmac_webhook`, `none` | external side effect: `request.send` |
 

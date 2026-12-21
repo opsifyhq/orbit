@@ -21,6 +21,7 @@ import {
   BLANK_ANSWERS,
   CODE_HOST_CONNECTORS,
   STARTING_POINTS,
+  answersTyped,
   describeAgent,
   exampleFor,
   finishAgentDraft,
@@ -39,6 +40,7 @@ import { autonomyName, cronDescription } from "@/lib/presentation";
 import { isOrbitManagedProvider, catalogOf } from "@/lib/provider-meta";
 import { queryKeys, unwrap, useConnections, useConnectors, useProviders } from "@/lib/queries";
 import { browserTimeZone } from "@/lib/schedule";
+import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { cn } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 import { agentDefinitionSchema, type AgentDefinition } from "@orbit/contracts";
@@ -274,6 +276,11 @@ export function GuidedComposer({
     },
   });
 
+  // Answers are only kept on this screen. Leaving before anything is created asks first,
+  // as a form does; an answer a starting point filled in is not something the person typed.
+  const typed = answersTyped(answers, startingPoint(pointId)) || Boolean(tools.trim() || roles.trim());
+  useUnsavedChanges(typed, { enabled: !create.isSuccess });
+
   function apply() {
     if (!edited) return;
     window.sessionStorage.setItem(`orbit:composer:${resource}`, JSON.stringify(edited));
@@ -325,6 +332,14 @@ export function GuidedComposer({
   const stepIndex = STEPS.findIndex((item) => item.id === step);
   const activeStep = STEPS[stepIndex];
   const ready = answers.purpose.trim().length > 0;
+  const purposeLabel =
+    resource === "agent" ? "What is this agent for?" : resource === "skill" ? "What is this skill for?" : "What is this team's goal?";
+  // Why Next or Draft is off, said next to the buttons.
+  const missing = !ready
+    ? `Answer "${purposeLabel}" in step 1 to continue.`
+    : providerId && !model
+      ? "Choose a model in step 3, or set Model provider to Without AI."
+      : null;
   const canDraft = ready && !(Boolean(providerId) && !model);
   const noun = RESOURCES[resource].title.toLowerCase();
   const editor = RESOURCES[resource].editor;
@@ -348,7 +363,7 @@ export function GuidedComposer({
   return (
     <div className={cn("space-y-5", compact && "space-y-4")}>
       {resources.length > 1 ? (
-        <div role="radiogroup" aria-label="What are you creating?" className="choice-grid choice-grid-3">
+        <div role="radiogroup" aria-label="What are you creating?" className={cn("choice-grid", resources.length > 2 && "choice-grid-3")}>
           {resources.map((key) => {
             const item = RESOURCES[key];
             const Icon = item.icon;
@@ -427,7 +442,7 @@ export function GuidedComposer({
               {step === "job" ? (
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field
-                    label={resource === "agent" ? "What is this agent for?" : resource === "skill" ? "What is this skill for?" : "What is this team's goal?"}
+                    label={purposeLabel}
                     htmlFor="gc-purpose"
                     hint={`Describe the outcome in one or two sentences. The draft is named after it. ${example("purpose")}`}
                   >
@@ -597,6 +612,7 @@ export function GuidedComposer({
                   )}
                 </div>
               </div>
+              {missing ? <p className="text-right text-[13px] text-muted-foreground">{missing}</p> : null}
               <p className="text-[13px] text-muted-foreground">
                 Guided setup works without a model provider. Nothing is saved until you choose Create on the next
                 screen.
@@ -706,6 +722,9 @@ export function GuidedComposer({
             </Callout>
           ) : null}
 
+          {createsHere && !draftName.trim() ? (
+            <p className="text-right text-[13px] text-muted-foreground">Enter a name to create the agent.</p>
+          ) : null}
           <div className="flex flex-wrap justify-end gap-2 border-t pt-4">
             <Button type="button" variant="ghost" onClick={reset} disabled={create.isPending}>
               Change answers

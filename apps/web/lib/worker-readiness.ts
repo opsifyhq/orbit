@@ -61,6 +61,39 @@ export function liveWorkerCount(
   ).length;
 }
 
+/** Where a worker for a run placed on `placement` is started: its own target, or this machine. */
+export function workerTargetFor(placement: string | null | undefined): "local" | "docker" | "kubernetes" {
+  return placement === "kubernetes" ? "kubernetes" : placement === "docker" ? "docker" : "local";
+}
+
+export type WorkerSetupLike = {
+  id: string;
+  harnessKind: string;
+  enabled: boolean;
+  target?: string | null;
+  agentScope?: string | null;
+  agentIds: readonly string[];
+};
+
+/**
+ * The enabled worker setup a queued run can use: it offers the harness, covers the agent
+ * and runs where the run is placed. A disabled or out-of-scope setup, or one on another
+ * target than a pinned placement, would start a worker that never takes the run.
+ */
+export function reusableWorkerSetup<T extends WorkerSetupLike>(
+  profiles: readonly T[],
+  run: { harness: string; agentId: string; placement?: string | null },
+): T | undefined {
+  return profiles.find(
+    (profile) =>
+      profile.harnessKind === run.harness &&
+      profile.enabled &&
+      (profile.agentScope !== "selected" || profile.agentIds.includes(run.agentId)) &&
+      // A setup without a recorded target is taken as it was before targets were checked.
+      (!profile.target || placementAllows(run.placement, profile.target)),
+  );
+}
+
 /** The harnesses that have an online worker now, in the order workers report them. */
 export function onlineHarnesses(workers: readonly WorkerLike[] | undefined): string[] {
   const kinds: string[] = [];
@@ -98,12 +131,13 @@ export function workerCheck(
   return count > 0 ? { state: "online", harness, count } : { state: "offline", harness };
 }
 
-/** "A Mock worker is online and will pick this up." */
+/**
+ * "A Mock worker is online." It does not promise that the worker takes this run: the
+ * worker list does not say which agents a worker's setup is limited to.
+ */
 export function workerOnlineSentence(harness: string, count: number, harnesses?: readonly HarnessLike[]): string {
   const name = harnessLabel(harness, harnesses);
-  return count === 1
-    ? `${article(name)} ${name} worker is online and will pick this up.`
-    : `${count} ${name} workers are online and will pick this up.`;
+  return count === 1 ? `${article(name)} ${name} worker is online.` : `${count} ${name} workers are online.`;
 }
 
 /** "No Mock worker is online." */
@@ -371,8 +405,14 @@ export function installationReadiness(input: {
   return { lines, ready, summary };
 }
 
-/** The cancel dialog, worded for a run that is waiting or for one that has started. */
-export function cancelDialogWords(status: string): {
+/**
+ * The cancel dialog, worded for a run that is waiting or for one that has started. A run
+ * a worker picked up (`dispatched`) has not started until it has a start time.
+ */
+export function cancelDialogWords(
+  status: string,
+  startedAt?: string | null,
+): {
   title: string;
   description: string;
   confirmLabel: string;
@@ -382,6 +422,14 @@ export function cancelDialogWords(status: string): {
     return {
       title: "Cancel this waiting run?",
       description: "No worker has started it, so nothing has been done yet. It leaves the queue and does not run.",
+      confirmLabel: "Cancel run",
+      cancelLabel: "Leave it waiting",
+    };
+  }
+  if (status === "dispatched" && !startedAt) {
+    return {
+      title: "Cancel this waiting run?",
+      description: "A worker picked it up but has not started it, so nothing has been done yet. It does not run.",
       confirmLabel: "Cancel run",
       cancelLabel: "Leave it waiting",
     };

@@ -14,6 +14,7 @@ pub mod config;
 pub mod connectors;
 pub mod decision;
 pub mod delivery_result;
+pub mod demo;
 pub mod dispatcher;
 pub mod docs;
 pub mod dto;

@@ -51,7 +51,11 @@ export function useWorkerReadiness() {
     note: (harness: string, placement?: string | null) => harnessWorkerNote(workers.data, harness, placement),
     name: (harness: string | null | undefined) => harnessLabel(harness, harnesses.data),
     /** A fresh answer for the moment of submit; undefined when the list cannot be read. */
-    refetchWorkers: async () => workers.data ?? (await workers.refetch()).data,
+    refetchWorkers: async () => {
+      const fresh = await workers.refetch();
+      // A failed read keeps the old list in `data`: that is not a fresh answer.
+      return fresh.isError ? undefined : fresh.data;
+    },
   };
 }
 

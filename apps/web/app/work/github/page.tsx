@@ -10,6 +10,8 @@ import { toAgentDefinitionBody } from "@/lib/agent-body";
 import { unwrap, useAllAgents, useConnections, useExecution, useWorkers, useMe } from "@/lib/queries";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
+import { errorStatus } from "@/lib/http";
 import { Select } from "@/components/ui/select";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -90,11 +92,25 @@ export default function GithubGuide() {
   const mayConnect = hasPermission(me.data?.permissions, "connections:write");
   const mayManageWorkers = hasPermission(me.data?.permissions, "settings:write");
   const role = me.data?.user.role;
+  // A list that did not load. Only a refusal (403) is about the role; anything else is
+  // a load error with Try again, for an Owner as for anyone.
+  const failedLists = [connections, workers, agents].filter((list) => list.isError);
+  const refused = failedLists.some((list) => errorStatus(list.error) === 403);
+  const loadFailure =
+    failedLists.length && !refused
+      ? {
+          error: failedLists[0].error,
+          isFetching: failedLists.some((list) => list.isFetching),
+          refetch: () => failedLists.forEach((list) => void list.refetch()),
+        }
+      : null;
   // Each step names who can do it. Someone who can is sent to the page, not to a colleague.
   const problem: { text: string; link?: { href: string; label: string } } | null =
-    connections.isError || workers.isError || agents.isError
+    failedLists.length
       ? {
-          text: `Agents, connections or workers could not be loaded. If your role cannot see them, ask ${whoCan("members:write")} for a role that can.`,
+          text: refused
+            ? `Your role cannot see the agents, connections or workers this page needs. Ask ${whoCan("members:write")} for a role that can.`
+            : "Agents, connections or workers could not be loaded.",
         }
       : !mayRun
         ? { text: cannotSentence(role, "executions:create", "start executions") }
@@ -233,7 +249,10 @@ export default function GithubGuide() {
           Only issue reads are requested. Pushes, comments and pull requests are disabled. The worker checks
           policy before reading. The result is saved in run history.
         </p>
-        {ready && !connections.isPending && !agents.isPending && !workers.isPending && problem && (
+        {loadFailure ? (
+          <LoadError title="Agents, connections or workers could not be loaded" query={loadFailure} />
+        ) : null}
+        {ready && !connections.isPending && !agents.isPending && !workers.isPending && problem && !loadFailure && (
           <Callout tone="warning" title="Setup needed">
             {problem.text}
             {problem.link ? (

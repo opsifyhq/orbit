@@ -10,7 +10,7 @@ calls a notification an output.
 
 ## Create a notification
 
-1. Open **Notifications** and choose **New notification**. Notification Studio shows one
+1. Open **Notifications** and choose **New notification**. The form shows one
    section at a time.
 2. **Destination**: pick Slack, Mattermost, Telegram, Webhook, S3 or Email (SMTP). Enter a
    **Name** and the destination's credential: an incoming webhook URL, a bot token, S3
@@ -56,14 +56,14 @@ Notifications deliver an execution result after it reaches a terminal state. Man
 ### UI
 
 Agent and Agent Team detail pages show their linked notifications, an **Add notification** link that
-opens Notification Studio with that agent/team preselected, and **Link existing** to attach an
+opens the **New notification** form with that agent/team preselected, and **Link existing** to attach an
 already configured notification. The Work wizard's **Then**
 section ([Start work](start-work.md)) lists the enabled notifications that apply to the selected
 agent or team before the run is created.
 
 **Notifications** lists every notification with whether it will send: **On**, **Failing** (its last
 message was refused or gave up), **Off**, or **Cannot send** (no credential or no events),
-and how its last delivery went. **New notification** opens Notification Studio:
+and how its last delivery went. **New notification** opens the form:
 
 - **Destination**: Slack, Mattermost, Telegram, Webhook, S3 or Email (SMTP), a name, and
   the destination credential (incoming webhook URL, Telegram bot token, S3 access-key JSON,
@@ -74,7 +74,7 @@ and how its last delivery went. **New notification** opens Notification Studio:
 - **Message**: an optional note added under the run summary, an example of the message, and
   whether the notification is on.
 
-For Telegram, Notification Studio also asks for a numeric **chat id** and an optional numeric
+For Telegram, the form also asks for a numeric **chat id** and an optional numeric
 **message thread id** (forum topic). The bot token is password-masked and write-only; the chat
 id and topic id are returned by the API so they remain editable.
 

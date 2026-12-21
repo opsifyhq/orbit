@@ -170,7 +170,8 @@ export function RunAgentDialog({
             const profiles = unwrap(
               await api.GET("/api/v1/worker-profiles", { params: { query: { limit: 500 } } }),
             ).items;
-            await startWorkerFor({ harness: used, agentId, target: "local", profiles });
+            // Started where the run is placed, the same place the check above looked.
+            await startWorkerFor({ harness: used, agentId, placement: execution.placement, profiles });
           } catch {
             toast.warning("The run is queued. ORBIT could not read the worker setups, so no worker was started.");
           }

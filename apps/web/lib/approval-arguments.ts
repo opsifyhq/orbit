@@ -121,6 +121,8 @@ export function actionRows(
   }
   if (capability?.startsWith("issues.")) push("number", args.number);
   if (capability === "issues.update" || capability === "issues.create") {
+    // The title tells two requests apart: two new issues have no number yet.
+    push("title", args.title, 300);
     push("state", args.state);
     push("labels", Array.isArray(args.labels) ? args.labels.join(", ") : args.labels);
     push("assignees", Array.isArray(args.assignees) ? args.assignees.join(", ") : args.assignees);

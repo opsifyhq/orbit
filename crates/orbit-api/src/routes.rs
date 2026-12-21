@@ -592,6 +592,10 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/settings/work",
             get(handlers::settings::get_work).put(handlers::settings::update_work),
         )
+        .route(
+            "/api/v1/settings/demo",
+            get(handlers::demo::get_demo).delete(handlers::demo::delete_demo),
+        )
         .route("/api/v1/composer/draft", post(handlers::composer::compose))
         .route(
             "/api/v1/settings/self-learning",

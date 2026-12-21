@@ -17,13 +17,13 @@ prompt. Open **Connections** in the Connect group of the sidebar (`/connections`
 | Exchange on-premises | EWS tools through the broker: search, read and download attachments from an allowed mailbox, mark read and move, and send, reply and forward; see [Exchange connector](exchange-connector.md) |
 | S3 / object storage | Amazon S3 or RustFS; object list/get/put/delete/copy through the broker, with bucket/prefix/size allowlists (`allowedBuckets: ["*"]` permits every bucket the credential can reach) |
 | X | `posts.search` hydrates recent posts as untrusted context before a run; `posts.create` publishes posts and replies through the tool broker with a user-context token. See [X connector](x-connector.md) |
-| Mock | A stand-in for development and tests that talks to nothing |
+| Mock | The demo's local target: a short list of notes the worker keeps in memory (`notes.list`, `notes.create`). It talks to nothing and needs no credential. A created note is gone when the worker restarts. See [Try it with the demo](approvals.md#try-it-with-the-demo) |
 | Telegram | Listed with `messages.list` and `messages.send`, but the worker has no implementation for it yet, so an agent cannot use it |
 | Generic webhook | Listed with `request.send`, but the worker has no implementation for it yet. A connection can be created and tested, not used by an agent |
 
-Telegram, the generic webhook and the mock connector are not offered with the others. On
-the Connections page they sit under **Not for agents yet**; in Connection Studio a link
-under the services shows them. You can still create a connection for Telegram or the
+Telegram and the generic webhook are not offered with the others. On the Connections page
+they sit under **Not for agents yet**; in Connection Studio a link under the services
+shows them, together with the mock connector, which is for the demo and for tests. You can still create a connection for Telegram or the
 generic webhook and pass its credential to a run
 through a [worker variable set](worker-profiles.md#worker-variables).
 
@@ -79,7 +79,7 @@ Agent teams can also attach connections for all their steps
 
 A connection page (`/connections/<id>`) has **Test**, **Edit**, **Export as YAML** and
 **Remove connection**. A connection that an agent, agent team, worker variable set, worker
-profile or responsibility still uses cannot be removed: the page names them (the API answers
+setup or responsibility still uses cannot be removed: the page names them (the API answers
 `409` with them in `details`, path `usedBy`). **Test** contacts the service with the stored credential:
 
 - GitHub and GitLab: a request to `<baseUrl>/user`.
@@ -127,7 +127,7 @@ can be linked and survives the back button.
 Each row shows the capabilities the connection allows, counted riskiest first (act outside
 ORBIT, change data, read only; a capability the catalogue does not describe is counted as
 "unknown effect"), why the last check failed, and **Used by**: the agents, agent teams,
-worker variable sets, worker setups and responsibilities that use it (a mapping also
+worker variable sets, worker setups and responsibilities that use it (a variable set also
 when it names the connection's stored credential). These are the same ones that stop it
 being removed. Ones you cannot see are counted, not named; responsibilities are named
 without a link.

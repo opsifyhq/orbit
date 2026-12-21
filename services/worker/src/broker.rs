@@ -114,6 +114,8 @@ enum ConnectorClient {
     X(XClientConfig),
     S3(crate::s3::S3Connector),
     Exchange(orbit_exchange::ExchangeClient),
+    /// The local demo target: notes in this worker's memory, no service behind them.
+    Mock(crate::mock_notes::MockNotes),
 }
 
 impl BrokerState {
@@ -756,6 +758,45 @@ fn exchange_tool_specs(
         .collect()
 }
 
+/// Tools of the mock connector: the notes this worker keeps in memory.
+fn mock_tool_specs(
+    capabilities: &[String],
+    effects: &std::collections::BTreeMap<String, CapabilityEffect>,
+) -> Vec<ToolSpec> {
+    capabilities
+        .iter()
+        .filter_map(|capability| {
+            let (description, effect) = match capability.as_str() {
+                "notes.list" => (
+                    "List the demo notes this worker keeps in memory.",
+                    CapabilityEffect::Read,
+                ),
+                // Creating a note changes state, whatever a stale manifest row says.
+                "notes.create" => (
+                    "Create a demo note in this worker's memory. A write.",
+                    CapabilityEffect::Write,
+                ),
+                _ => return None,
+            };
+            let declared = effects.get(capability).copied();
+            if declared.is_some_and(|declared| declared != effect) {
+                tracing::warn!(
+                    capability = %capability,
+                    "mock connector manifest effect differs; enforcing the platform effect"
+                );
+            }
+            Some(ToolSpec {
+                capability: capability.clone(),
+                name: format!("mock_{}", capability.replace('.', "_")),
+                description: description.to_string(),
+                effect,
+                input_schema: crate::mock_notes::input_schema(capability),
+                binding: 0,
+            })
+        })
+        .collect()
+}
+
 fn gitlab_tool_specs(
     capabilities: &[String],
     effects: &std::collections::BTreeMap<String, CapabilityEffect>,
@@ -1006,6 +1047,12 @@ async fn start_with_http(
             continue;
         }
         let Some(connection_id) = binding.connection_id else {
+            // A mock binding without a connection is the simulated context of the mock
+            // harness (agent versions saved before the mock connector took calls): it has
+            // no tools, and it must not fail a run.
+            if connector_slug == "mock" {
+                continue;
+            }
             anyhow::bail!(
                 "Connector '{connector_slug}' is bound without a connection; select a connection in Agent Studio"
             );
@@ -1048,6 +1095,7 @@ async fn start_with_http(
             "x" => x_tool_specs(&allowed, &effects),
             "s3" => s3_tool_specs(&allowed, &effects),
             "exchange" => exchange_tool_specs(&allowed, &effects),
+            "mock" => mock_tool_specs(&allowed, &effects),
             _ => github_tool_specs(&allowed, &effects),
         };
         if binding_tools.is_empty() {
@@ -1076,6 +1124,7 @@ async fn start_with_http(
                 orbit_exchange::ExchangeClient::from_connection(&conn.config, credential)
                     .map_err(anyhow::Error::msg)?,
             ),
+            "mock" => ConnectorClient::Mock(crate::mock_notes::MockNotes::for_connection(conn.id)),
             _ => ConnectorClient::Github(GitHubClientConfig::from_connection(
                 &conn.config,
                 credential,
@@ -1673,6 +1722,7 @@ async fn call_tool(
             ConnectorClient::Exchange(config) => {
                 config.invoke(&tool.capability, &call.arguments).await
             }
+            ConnectorClient::Mock(notes) => notes.invoke(&tool.capability, &call.arguments),
         }
     };
 
@@ -5004,6 +5054,159 @@ mod tests {
 
     fn result_payload(response: &Value) -> Value {
         serde_json::from_str(response["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    /// A broker for a mock-harness run bound to one mock connection, at this autonomy
+    /// level and with these allowed capabilities.
+    async fn start_mock_broker(
+        level: u8,
+        capabilities: &[&str],
+    ) -> (BrokerHandle, Arc<MockControlPlane>, tempfile::TempDir) {
+        let (connection_id, connection) = connection_record(
+            "mock",
+            json!({}),
+            json!([
+                { "id": "notes.list", "effect": "read" },
+                { "id": "notes.create", "effect": "write" }
+            ]),
+        );
+        let (client, control_plane) = spawn_control_plane(connection).await;
+        control_plane
+            .quick
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [{
+                "connector": "mock",
+                "connectionId": connection_id,
+                "capabilities": capabilities
+            }],
+            "autonomy": { "level": level, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let handle = start_with_http(
+            client,
+            &spec,
+            &broker_execution(),
+            workspace.path(),
+            &[],
+            BrokerRuntime {
+                http: reqwest::Client::new(),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("broker");
+        (handle, control_plane, workspace)
+    }
+
+    fn note_count(listed: &Value) -> usize {
+        result_payload(listed)["notes"].as_array().unwrap().len()
+    }
+
+    /// #950: the demo's local target. A read runs at once. A write waits for a person at
+    /// Prepare (level 3) and is written only after the approval.
+    #[tokio::test]
+    async fn mock_notes_are_read_freely_and_written_only_after_approval() {
+        let (handle, control_plane, _workspace) =
+            start_mock_broker(3, &["notes.list", "notes.create"]).await;
+        assert_eq!(handle.connectors, ["mock"]);
+        assert_eq!(handle.tool_names, ["mock_notes_list", "mock_notes_create"]);
+
+        let listed = broker_call(&handle, "mock_notes_list", json!({})).await;
+        assert_eq!(listed["isError"], false);
+        assert_eq!(note_count(&listed), 3);
+        assert!(control_plane.approvals.lock().unwrap().is_empty());
+
+        let created = broker_call(
+            &handle,
+            "mock_notes_create",
+            json!({ "title": "Summary of 3 notes", "body": "Open items." }),
+        )
+        .await;
+        assert_eq!(created["isError"], false, "{created}");
+        assert_eq!(result_payload(&created)["note"]["id"], 4);
+
+        // One approval, and it shows a person what would be written and where.
+        let approvals = control_plane.approvals.lock().unwrap().clone();
+        assert_eq!(approvals.len(), 1);
+        let action = &approvals[0]["action"];
+        assert_eq!(action["capability"], "notes.create");
+        assert_eq!(action["connector"], "mock");
+        assert_eq!(action["effect"], "write");
+        assert_eq!(action["arguments"]["title"], "Summary of 3 notes");
+
+        let messages: Vec<String> = control_plane
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|event| event["message"].as_str().map(str::to_string))
+            .collect();
+        assert!(messages.iter().any(|m| m == "notes.list executed"));
+        assert!(messages
+            .iter()
+            .any(|m| m.starts_with("approval requested for notes.create")));
+        assert!(messages
+            .iter()
+            .any(|m| m.starts_with("notes.create executed after approval")));
+        let listed = broker_call(&handle, "mock_notes_list", json!({})).await;
+        assert_eq!(note_count(&listed), 4);
+    }
+
+    #[tokio::test]
+    async fn a_rejected_mock_note_is_not_written() {
+        let (handle, control_plane, _workspace) =
+            start_mock_broker(3, &["notes.list", "notes.create"]).await;
+        *control_plane.approval_status.lock().unwrap() = Some("rejected".into());
+        let refused = broker_call(
+            &handle,
+            "mock_notes_create",
+            json!({ "title": "Summary of 3 notes" }),
+        )
+        .await;
+        assert_eq!(refused["isError"], true);
+        assert!(result_payload(&refused)["error"]
+            .as_str()
+            .unwrap()
+            .contains("request rejected"));
+        let listed = broker_call(&handle, "mock_notes_list", json!({})).await;
+        assert_eq!(note_count(&listed), 3);
+    }
+
+    /// The agent's level and the connection's allowed capabilities decide, not the
+    /// harness: below Prepare a write is refused without asking anybody, and a
+    /// capability that is not allowed is not a tool at all.
+    #[tokio::test]
+    async fn mock_notes_follow_autonomy_and_the_allowed_capabilities() {
+        let (handle, control_plane, _workspace) =
+            start_mock_broker(2, &["notes.list", "notes.create"]).await;
+        assert_eq!(
+            broker_call_status(&handle, "mock_notes_create", json!({ "title": "x" })).await,
+            403
+        );
+        assert!(control_plane.approvals.lock().unwrap().is_empty());
+        let listed = broker_call(&handle, "mock_notes_list", json!({})).await;
+        assert_eq!(note_count(&listed), 3);
+
+        let (handle, control_plane, _workspace) = start_mock_broker(4, &["notes.list"]).await;
+        assert_eq!(handle.tool_names, ["mock_notes_list"]);
+        assert_eq!(
+            broker_call_status(&handle, "mock_notes_create", json!({ "title": "x" })).await,
+            403
+        );
+        assert!(control_plane.approvals.lock().unwrap().is_empty());
+
+        // Act (level 4) writes without asking.
+        let (handle, control_plane, _workspace) =
+            start_mock_broker(4, &["notes.list", "notes.create"]).await;
+        let created = broker_call(&handle, "mock_notes_create", json!({ "title": "x" })).await;
+        assert_eq!(created["isError"], false);
+        assert!(control_plane.approvals.lock().unwrap().is_empty());
     }
 
     fn workspace_contents(path: &std::path::Path) -> String {

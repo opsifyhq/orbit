@@ -108,9 +108,10 @@ installed, run one command. The first build compiles the Rust services.
 ```
 
 The command creates missing local configuration, starts the private development
-stack, issues a mock-only worker token once and prints a link to a successful
-mock execution. Rerun it to check the installation again. No GitHub account or
-model key is needed, and you need no Rust, Node.js, pnpm or make: Docker builds the
+stack, issues a mock-only worker token once and starts one demo run. It ends on an
+agent that waits for you: the demo agent read its notes, wants to add one, and the
+command prints the link to **Approvals** where you approve or reject that. Rerun it to
+check the installation again. No GitHub account or model key is needed, and you need no Rust, Node.js, pnpm or make: Docker builds the
 services. See [Run ORBIT locally](./docs/development/local.md).
 
 | | |
@@ -120,8 +121,12 @@ services. See [Run ORBIT locally](./docs/development/local.md).
 | API reference | http://localhost:8080/docs |
 
 The stack seeds demo agents, and its worker offers only the mock harness. The mock harness
-simulates a run and calls no model, so nothing needs a model key. Choose **Start work** in
-the sidebar, pick a demo agent and watch the run's live timeline. For a real repository,
+calls no model, so nothing needs a model key. The demo agent follows a fixed script and its
+notes live in the worker's memory, but the approval is the real one: the platform holds the
+write until you decide. See
+[Try it with the demo](./docs/guide/approvals.md#try-it-with-the-demo). To start another
+run, choose **Start work** in the sidebar and pick a demo agent. Remove the demo data in one
+step under **Settings → General**. For a real repository,
 add a GitHub connection scoped to one repository with read-only issue access. To have a
 real model do the work, continue with
 [From the demo to a real run](./docs/guide/first-real-run.md).

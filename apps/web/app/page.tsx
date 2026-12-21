@@ -120,7 +120,7 @@ export default function OverviewPage() {
                 summary.runningExecutions > 0 ? (
                   <StatusGlyph shape="orbiting" tone="info" className="h-5 w-5" />
                 ) : null,
-              detail: summary.runningExecutions > 0 ? "Live executions" : "Nothing in flight",
+              detail: summary.runningExecutions > 0 ? "Live executions" : "Nothing is running",
               href: "/executions?status=active",
             },
             {

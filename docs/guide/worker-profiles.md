@@ -16,7 +16,7 @@ Without a worker online for the right harness, a run waits as Queued.
    harness, for example "OpenCode worker", with a number when that name is taken.
 3. Check **Runs on**. It starts at where this installation's workers run already (Docker
    when there are none yet).
-4. Read **What the harness needs to sign in**. It says which login the harness needs
+4. Read **What OpenCode needs to sign in** (the title names your harness). It says which login the harness needs
    and where to put it, before you start a worker that cannot sign in. For Claude Code,
    choose the [variable set](#worker-variables) that holds its key under **Variable set
    with the login**.
@@ -45,7 +45,8 @@ resources. The editor shows one section at a time.
 4. **Variables**: attach a [variable set](#worker-variables) when the worker needs a key
    or token in its environment.
 5. **Resources**: keep the defaults, or set CPU and memory.
-6. Choose **Create setup**.
+6. Choose **Create setup**. A dialog, "Start <name> by hand", opens for starting the
+   worker yourself. Close it when ORBIT starts workers here.
 7. On the setup's card, choose **Launch**. A disabled setup cannot be launched: choose
    **Enable setup** in its menu.
 

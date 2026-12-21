@@ -10,7 +10,7 @@ the agent they are there.
 
 ## Create a skill
 
-1. Open **Skills** and choose **New skill**. Skill Studio shows one section at a time.
+1. Open **Skills** and choose **New skill**. The form shows one section at a time.
 2. **Identity**: enter the **Name**, the **Slug** (the short name agents refer to) and a
    description.
 3. **Instructions**: write the skill in Markdown. A preview shows how it reads.
@@ -61,7 +61,7 @@ Scripts must end in `.sh`, `.bash`, `.py`, `.js`, `.ts`, `.rb`, `.pl` or `.go`, 
 
 ### Required tools
 
-A skill can name the command-line tools its instructions or scripts run (Skill Studio,
+A skill can name the command-line tools its instructions or scripts run (the skill form,
 **Required tools**; `requiredTools` in the API). A run that uses the skill waits for a
 worker that has all of them; see [Required tools](worker-profiles.md#required-tools).
 The list is versioned with the skill: changing it saves a new version.
@@ -79,7 +79,7 @@ metadata:
 
 Import reads it, and the Markdown export writes it. Unknown tool names are refused.
 Only the skill's required tools field is enforced: the same key typed into a stored
-SKILL.md's frontmatter (Skill Studio's extra frontmatter, or `content` in the API) is
+SKILL.md's frontmatter (the skill form's "Other frontmatter", or `content` in the API) is
 kept as text but does not gate runs. Use the Required tools section instead.
 
 ### Assignment
@@ -97,7 +97,7 @@ kept separate from instructions.
 - A skill page (`/skills/<id>`) shows Instructions as formatted Markdown, Bundled files,
   "Used by" (agents and teams that use the skill) and Details. It warns
   when the stored SKILL.md does not match the name, slug and description.
-- Skill Studio (`/skills/new`, `/skills/<id>/edit`) has the sections Identity (Name, Slug,
+- The skill form (`/skills/new`, `/skills/<id>/edit`) has the sections Identity (Name, Slug,
   Description), Instructions (with a Markdown preview and "Other frontmatter" for extra
   YAML keys), Bundled files and Access control. Name, slug and description are written
   into the SKILL.md frontmatter when you save. **Upload files** adds text files only. It

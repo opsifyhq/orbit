@@ -8,6 +8,7 @@ import { toast } from "sonner";
 
 import { ActionNotice } from "@/components/action-notice";
 import { GithubPreview } from "@/components/github-preview";
+import { useCan } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { CheckboxField } from "@/components/ui/checkbox";
@@ -45,6 +46,8 @@ export function RunTeamDialog({
   const router = useRouter();
   const queryClient = useQueryClient();
   const harnesses = useHarnesses();
+  // Skipping approval is for a role that decides approvals; the API refuses it from anyone else.
+  const canAutoApprove = useCan("approvals:decide");
   const [open, setOpen] = useState(false);
   const [task, setTask] = useState("");
   const [repository, setRepository] = useState("");
@@ -61,6 +64,8 @@ export function RunTeamDialog({
   }, [open, task, repository, harness, autoApprove]);
   const fixedAutonomy = team.definition.autonomy?.mode === "fixed";
   const fixedLevel = team.definition.autonomy?.level ?? 2;
+
+  const missingTask = !task.trim() && !team.definition.instructions;
 
   function reset(next: boolean) {
     if (next) {
@@ -162,6 +167,12 @@ export function RunTeamDialog({
               <Callout tone="neutral" title={`Team autonomy: ${autonomyName(fixedLevel)} (level ${fixedLevel})`}>
                 This team runs every step and native subagent at the level configured on the team.
               </Callout>
+            ) : !canAutoApprove.allowed ? (
+              canAutoApprove.loading ? null : (
+                <p className="text-[13px] text-muted-foreground">
+                  {canAutoApprove.reason("auto-approve writes for a run")}
+                </p>
+              )
             ) : (
               <CheckboxField
                 title="Auto-approve writes for this run"
@@ -188,6 +199,11 @@ export function RunTeamDialog({
             {failure}
           </ActionNotice>
         ) : null}
+        {missingTask ? (
+          <p className="text-[13px] text-muted-foreground">
+            Enter a task to start the run. This team has no goal of its own to run.
+          </p>
+        ) : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>
             Cancel
@@ -195,7 +211,7 @@ export function RunTeamDialog({
           <Button
             onClick={() => run.mutate()}
             loading={run.isPending}
-            disabled={!task.trim() && !team.definition.instructions}
+            disabled={missingTask}
           >
             <Play /> Start run
           </Button>

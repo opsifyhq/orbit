@@ -200,6 +200,17 @@ export function switchStartingPoint(
   return next;
 }
 
+/**
+ * True when the person typed an answer of their own: a field that is neither empty nor
+ * what the starting point filled in. Guided setup asks before these are dropped.
+ */
+export function answersTyped(answers: GuidedAnswers, point: StartingPoint | null): boolean {
+  return (Object.keys(BLANK_ANSWERS) as Array<keyof GuidedAnswers>).some((field) => {
+    const value = answers[field].trim();
+    return value !== "" && value !== (point?.answers[field] ?? "").trim();
+  });
+}
+
 const LEAD_INS = [
   /^(please|kindly)\s+/i,
   /^(i|we)\s+(want|need|would like|wish)\s+(to have\s+|to\s+)?/i,
@@ -352,7 +363,8 @@ export function describeAgent(
   const lines: string[] = [];
   if (level <= 1) lines.push("It can read and report. It cannot change anything.");
   else if (level === 2) lines.push("It can read and propose actions. It cannot change anything.");
-  else if (level === 3 || spec.autonomy?.approvalMode === "always")
+  // "writes" is an older name for "always": the platform asks before every write for both.
+  else if (level === 3 || spec.autonomy?.approvalMode === "always" || spec.autonomy?.approvalMode === "writes")
     lines.push("It can prepare changes. A person approves each one before it happens.");
   else lines.push("It can act by itself, within what its connections allow.");
 

@@ -510,7 +510,7 @@ export function ConnectionForm({
                         <span className="line-clamp-2">{item.description}</span>
                         <span className="mt-1 block text-xs">{summary || "No capabilities"}</span>
                         {item.slug === "mock" ? (
-                          <span className="mt-1 block text-xs">For testing only.</span>
+                          <span className="mt-1 block text-xs">For the demo and for testing. It talks to nothing.</span>
                         ) : item.agentTools !== false ? null : (
                           <span className="mt-1 block text-xs">
                             No agent tools yet: worker variables can pass its credential to a run.

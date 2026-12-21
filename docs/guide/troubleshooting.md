@@ -11,7 +11,7 @@ is one of these:
 
 | Title | Text under it |
 |---|---|
-| "Waiting for a worker" | "It needs a ... worker." followed by "No workers are online. Launch one from Workers.", or "None of the N online workers can run it", or "N matching workers are online and busy; it starts when a slot frees up." |
+| "Waiting for a worker" | "It needs a ... worker." followed by "No workers are online. Start one in Workers." (or whom to ask, when your role cannot add workers), or "None of the N online workers can run it", or "N matching workers are online and busy; it starts when a slot frees up." |
 | "No worker has the tools this run needs" | The command-line tools the online workers lack. |
 | "No worker may take this run" | Why no online worker may take work under the team's completion policy. |
 
@@ -37,9 +37,10 @@ The agent's own limit on concurrent runs does not make a run wait. See the note 
 1. Read the notice on the execution page. It names the harness, the placement and the
    tools the run needs.
 2. Open **Workers**. **Live workers** lists each online worker with its harnesses and
-   tools. **Harnesses** shows under **Ready here** which harnesses a worker offers now.
-3. No worker for the harness: launch a worker setup for it, or create one with **New
-   worker setup**. See [Get a worker for a real harness](first-real-run.md#3-get-a-worker-for-a-real-harness).
+   tools. The **Harnesses** page names under **Ready here** the harnesses an online worker
+   offers; with no worker online it lists what ORBIT supports and says so.
+3. No worker for the harness: launch a worker setup for it, or create one with **Add a
+   worker** (**Advanced setup** opens the full form). See [Get a worker for a real harness](first-real-run.md#3-get-a-worker-for-a-real-harness).
 4. A tool is missing: add it to the worker setup under "Extra command-line tools". See
    [Required tools](worker-profiles.md#required-tools).
 5. The worker is online but does not take the run: compare the agent's owner team and
@@ -48,8 +49,10 @@ The agent's own limit on concurrent runs does not make a run wait. See the note 
 
 **Note: the agent's limits refuse a run, they do not queue it.** When an agent already
 runs as many executions as **Concurrent runs** allows (Agent Studio, **Autonomy and
-limits → Run limits**), a new manual run is refused with "agent already has N active
-execution(s); maxConcurrentExecutions is M". At the **Runs per hour** limit the message
+limits → Run limits**), a new manual run is refused. ORBIT shows **This run was not
+started** with a sentence such as "Notes Keeper runs one execution at a time, and one has
+not finished yet.", and a link to the run in the way. The API message is "agent already
+has N active execution(s); maxConcurrentExecutions is M". At the **Runs per hour** limit the message
 is "agent execution quota reached (N/hour)". A schedule skips that tick. Wait for a run
 to end, or raise the limit.
 
@@ -157,8 +160,8 @@ the time, "Enabled" or "Disabled".
 2. **No harness.** A schedule runs on the agent's own harness or on the installation
    default. Start work refuses to create the schedule without one: "Set a default harness
    in Settings first: a schedule runs on the agent's harness or the default." If the
-   default is removed later, each tick is skipped silently. Set **Settings → General →
-   Default harness**; see [Settings](settings.md#general).
+   default is removed later, each tick is skipped silently. Set **Harness** under **Settings → General →
+   Installation default harness**; see [Settings](settings.md#general).
 3. **The trigger is disabled.** After five failures in a row to start a run, ORBIT
    disables the trigger and the card shows "Disabled". A run fails to start when, for
    example, the schedule's owner lost access to the agent, a connection or the provider.

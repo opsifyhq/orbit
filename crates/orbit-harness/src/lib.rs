@@ -6,6 +6,7 @@
 
 pub mod claude_code;
 pub mod mock;
+mod mock_script;
 pub mod opencode;
 mod opencode_instance;
 pub mod paths;

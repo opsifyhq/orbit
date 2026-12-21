@@ -396,7 +396,6 @@ function WorkComposer() {
         const effectiveHarness =
           result.harnessKind ||
           runHarnessFor({ chosen: harness, agentHarness: selectedAgent?.harness, defaultHarness });
-        const target = where === "kubernetes" ? "kubernetes" : where === "docker" ? "docker" : "local";
 
         // A worker for this harness is already online: it will pick the work up, and
         // starting another would only add an error about the launcher.
@@ -421,7 +420,7 @@ function WorkComposer() {
           router.push(`/executions/${result.id}`);
           return;
         }
-        await startWorkerFor({ harness: effectiveHarness, agentId: who, target, profiles });
+        await startWorkerFor({ harness: effectiveHarness, agentId: who, placement: where, profiles });
         router.push(`/executions/${result.id}`);
       } else {
         const { startTeamRun } = await import("@/lib/teams");
@@ -903,13 +902,13 @@ function WorkComposer() {
                     />
                     {/* Only harnesses that can run here; planned ones are in the handbook. */}
                     {(harnesses.data ?? [])
-                      .filter((h) => h.implementationStatus === "available" || h.kind === harness)
+                      .filter((h) => (h.enabled && h.implementationStatus === "available") || h.kind === harness)
                       .map((h) => (
                         <ChoiceCard
                           key={h.kind}
                           selected={harness === h.kind}
                           onSelect={() => setHarness(h.kind)}
-                          disabled={h.implementationStatus !== "available"}
+                          disabled={!h.enabled || h.implementationStatus !== "available"}
                           title={h.name}
                           description={
                             <>
@@ -1054,7 +1053,8 @@ function WorkComposer() {
             <DialogTitle>Create with guided setup</DialogTitle>
           </DialogHeader>
           <GuidedComposer
-            resources={["agent", "team"]}
+            // Team Studio is for a role that can change settings; others are offered an agent only.
+            resources={canChangeSettings.allowed ? ["agent", "team"] : ["agent"]}
             initialResource={whoType === "team" ? "team" : "agent"}
             onApply={applyGuidedDraft}
             onCreated={(agentId) => {

@@ -637,7 +637,8 @@ function Catalogue({
 }
 
 /** A connector an agent can use today: it has agent tools and is not the test double. */
-const isReady = (connector: ConnectorView) => Boolean(connector.agentTools) && connector.slug !== "mock";
+// The mock connector is the demo's local target (#950 U9): agents can call it.
+const isReady = (connector: ConnectorView) => Boolean(connector.agentTools);
 
 /** Services agents can use come first; the rest sit under their own, quieter heading. */
 function ConnectorGroups({
@@ -666,7 +667,7 @@ function ConnectorGroups({
         >
           <p className="mb-3 max-w-[68ch] text-[13px] text-muted-foreground">
             Agents cannot call these services as tools. A connection to one can still hold a credential
-            that worker variables pass to a run; the mock connector is for testing only.
+            that worker variables pass to a run.
           </p>
           {grid(later)}
         </Disclosure>
@@ -705,7 +706,7 @@ function ConnectorCard({ connector, existing }: { connector: ConnectorView; exis
       {connector.agentTools ? null : (
         <p className="rounded-md border border-dashed px-2.5 py-1.5 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">No agent tools yet.</span> Agents cannot call this service;
-          an environment can still pass its credential to a run.
+          a variable set can still pass its credential to a run.
         </p>
       )}
       <div className="flex flex-wrap gap-1.5">

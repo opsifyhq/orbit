@@ -9,6 +9,8 @@ import {
   harnessWorkerNote,
   installationReadiness,
   liveWorkerCount,
+  reusableWorkerSetup,
+  workerTargetFor,
   noWorkerSentence,
   onlineHarnesses,
   proposedDefaultHarness,
@@ -59,9 +61,10 @@ test("the run's harness is the chosen one, then the agent's, then the default", 
 });
 
 test("the worker sentences name the harness and who can fix it", () => {
-  assert.equal(workerOnlineSentence("mock", 1), "A Mock worker is online and will pick this up.");
-  assert.equal(workerOnlineSentence("opencode", 1), "An OpenCode worker is online and will pick this up.");
-  assert.equal(workerOnlineSentence("pi", 2), "2 Pi workers are online and will pick this up.");
+  // No promise that it takes this run: a worker's setup can be limited to other agents.
+  assert.equal(workerOnlineSentence("mock", 1), "A Mock worker is online.");
+  assert.equal(workerOnlineSentence("opencode", 1), "An OpenCode worker is online.");
+  assert.equal(workerOnlineSentence("pi", 2), "2 Pi workers are online.");
   assert.match(noWorkerSentence({ canManageWorkers: false, ask: "an Owner" }), /Ask an Owner to add a worker\.$/);
   assert.ok(!noWorkerSentence({ canManageWorkers: true, ask: "an Owner" }).includes("Ask"));
 });
@@ -214,6 +217,46 @@ test("cancelling a waiting run does not offer to keep it running", () => {
   assert.equal(waiting.confirmLabel, "Cancel run");
   assert.equal(waiting.cancelLabel, "Leave it waiting");
   assert.equal(cancelDialogWords("running").cancelLabel, "Keep running");
+  assert.equal(cancelDialogWords("running", "2026-01-01T00:00:00Z").cancelLabel, "Keep running");
+  // Picked up by a worker but not started: still waiting.
+  const pickedUp = cancelDialogWords("dispatched", null);
+  assert.equal(pickedUp.title, "Cancel this waiting run?");
+  assert.equal(pickedUp.cancelLabel, "Leave it waiting");
+  assert.equal(cancelDialogWords("dispatched").cancelLabel, "Leave it waiting");
+  assert.equal(cancelDialogWords("dispatched", "2026-01-01T00:00:00Z").cancelLabel, "Keep running");
+});
+
+test("a worker is started where the run is placed", () => {
+  assert.equal(workerTargetFor("kubernetes"), "kubernetes");
+  assert.equal(workerTargetFor("docker"), "docker");
+  assert.equal(workerTargetFor("local"), "local");
+  assert.equal(workerTargetFor("auto"), "local");
+  assert.equal(workerTargetFor(null), "local");
+});
+
+test("a worker setup is reused only when it can take the run", () => {
+  const setup = (id: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    harnessKind: "mock",
+    enabled: true,
+    target: "local",
+    agentScope: "all",
+    agentIds: [] as string[],
+    ...extra,
+  });
+  const run = { harness: "mock", agentId: "a1" };
+  assert.equal(reusableWorkerSetup([setup("p1")], run)?.id, "p1");
+  assert.equal(reusableWorkerSetup([setup("p1", { enabled: false })], run), undefined);
+  assert.equal(reusableWorkerSetup([setup("p1", { harnessKind: "pi" })], run), undefined);
+  assert.equal(reusableWorkerSetup([setup("p1", { agentScope: "selected", agentIds: ["a2"] })], run), undefined);
+  assert.equal(reusableWorkerSetup([setup("p1", { agentScope: "selected", agentIds: ["a1"] })], run)?.id, "p1");
+  // A run pinned to Kubernetes is not served by a local setup; the matching one is taken.
+  const pinned = { ...run, placement: "kubernetes" };
+  assert.equal(reusableWorkerSetup([setup("p1")], pinned), undefined);
+  assert.equal(reusableWorkerSetup([setup("p1"), setup("p2", { target: "kubernetes" })], pinned)?.id, "p2");
+  // A run placed anywhere takes any enabled setup, whatever its target.
+  assert.equal(reusableWorkerSetup([setup("p1", { target: "docker" })], { ...run, placement: "auto" })?.id, "p1");
+  assert.equal(reusableWorkerSetup([setup("p1", { target: "docker" })], run)?.id, "p1");
 });
 
 test("running again without a worker asks first", () => {

@@ -30,7 +30,7 @@ import { errorMessage } from "@orbit/api-client";
  */
 const STATUSES = [
   { value: "all", label: "All", statuses: undefined },
-  { value: "active", label: "In flight", statuses: "queued,dispatched,running" },
+  { value: "active", label: "Active", statuses: "queued,dispatched,running" },
   { value: "awaiting_approval", label: "Waiting for approval", statuses: "awaiting_approval" },
   { value: "succeeded", label: "Succeeded", statuses: "succeeded" },
   { value: "failed", label: "Failed", statuses: "failed,timed_out" },
@@ -263,7 +263,7 @@ function Executions() {
             </Button>
           }
         >
-          A run that waits for a person stays under In flight, marked &quot;Waiting for approval&quot;.
+          A run that waits for a person stays under Active, marked &quot;Waiting for approval&quot;.
         </Callout>
       ) : null}
 

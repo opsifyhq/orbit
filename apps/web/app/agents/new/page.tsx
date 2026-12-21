@@ -109,7 +109,16 @@ export default function NewAgentPage() {
           title="New agent"
           description="Guided setup asks a few plain questions and drafts the agent for you to review. It works without a model provider. Nothing is saved until you choose Create."
           actions={
-            <Button type="button" variant="outline" onClick={() => show("form")}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                // Guided setup asks before typed answers are dropped, as the form does.
+                void confirmNavigation("/agents").then((ok) => {
+                  if (ok) show("form");
+                });
+              }}
+            >
               Set everything myself
             </Button>
           }

@@ -307,7 +307,7 @@ export function TeamResources({
           </Link>
           , hides a team-owned resource from other teams even when its visibility is Organization.
           This list shows what {teamName} owns plus organization-wide resources with no owning team;
-          outputs are delivery records, not shareable resources, so they are not listed.
+          notifications are delivery records, not shareable resources, so they are not listed.
         </p>
         <Link
           href={ACCESS_DOCS.accessTeams}
