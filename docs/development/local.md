@@ -95,7 +95,7 @@ The command says what went wrong. The common cases:
 | "API unavailable. Check database and API logs." | Look at the logs: `docker compose --env-file .env -f deploy/compose/compose.yaml logs api db` |
 | "The demo agent "Demo: Notes Keeper" is missing. ..." | The database was not seeded, was seeded by an older release, or the demo data was removed. Reset with `down -v` and run the command again, or use the manual commands in Part 2. |
 | "The demo run did not ask for approval. Check the worker and its token. ..." | The token in `.env` is stale, usually after a reset. Remove the `ORBIT_WORKER_TOKEN` line and run the command again. |
-| "Earlier demo runs still wait for a decision. ..." | Three demo runs wait already. Decide them on the Approvals page, then run the command again. |
+| "The demo agent is at its limit: ..." | Three demo runs wait already, or the agent started 60 runs this hour. Decide the waiting ones on the Approvals page, then run the command again. |
 | "Expected a regular file at .env. Move it aside and retry." | `.env` or `.orbit-auth-export.json` is a link or a folder. Move it away. |
 
 ### Next steps

@@ -122,12 +122,12 @@ placement.
 
 Open **Then** to see what happens afterwards:
 
-- The enabled [notifications](outputs.md) that apply to the chosen agent or team, with a link
-  to **Manage notifications**. Notifications are set up on the Notifications page, not here.
-- **Auto-approve writes** and **Keep the agent running** are shown disabled ("Not
-  available from here yet"). Whether writes need approval follows the agent's autonomy
-  level ([Approvals](approvals.md)); each piece of work runs once and then stops. Team
-  runs can auto-approve from the "Run <team>" dialog on the team page.
+- The enabled [notifications](outputs.md) that apply to the chosen agent or team, with the links
+  **New notification** and **Manage** (**View all** when you cannot change them). Notifications are set up on the Notifications page, not here.
+- Start work does not offer auto-approve or keeping the agent running. Whether writes
+  need approval follows the agent's autonomy level ([Approvals](approvals.md)); each piece
+  of work runs once and then stops. People who can decide approvals can auto-approve a
+  team run from the "Run <team>" dialog on the team page.
 
 ## Start
 

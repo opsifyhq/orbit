@@ -168,7 +168,7 @@ An agent runs when someone starts it, or on a schedule. Only these two start run
 If a schedule does not run, see
 [A schedule never fires](troubleshooting.md#a-schedule-never-fires).
 
-`event` and `webhook` triggers are saved with the agent, but nothing fires them yet. Agent
+`event` and `webhook` triggers are saved with the agent, but nothing fires them yet.
 Agent Studio says so next to each one. It does not offer "+ Webhook" while
 `GET /api/v1/meta` reports `features.webhookTriggers` as false.
 

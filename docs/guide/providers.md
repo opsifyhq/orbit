@@ -10,7 +10,7 @@ no model to call. The mock harness needs none.
 
 ## Add a provider
 
-1. Open **Model providers** and choose **New provider**. Provider Studio shows one section
+1. Open **Model providers** and choose **New provider**. The form shows one section
    at a time.
 2. **Type**: pick one. The type cannot be changed later.
 
@@ -100,14 +100,14 @@ The result of the last test is stored with the provider, so it is the same for e
 after a reload. Changing the base URL or the credential clears it.
 
 Each provider has a page with **Test connection**, **Edit**, and **Disable**, **Export as
-YAML** and **Delete** under ⋯. **Used by** lists the agents, agent teams and worker setups
+YAML** and **Delete provider** under ⋯. **Used by** lists the agents, agent teams and worker setups
 that name the provider. Disabling one that is in use asks first and names them, because their
 runs fail until it is enabled again. A provider that is still in use cannot be deleted (the
 API answers `409` with the users in `details`, path `usedBy`); the delete also lists
 worker variable sets and worker setups that name its stored credential, which **Used by**
 leaves out because disabling the provider does not affect them.
 
-**New provider** and **Edit** open Provider Studio, one section at a time:
+**New provider** and **Edit** open the provider form, one section at a time:
 
 - **Type**: OpenAI-compatible, Anthropic or Harness-managed (fixed after creation).
 - **Connection**: for a new OpenAI-compatible provider a known service to fill in from, then

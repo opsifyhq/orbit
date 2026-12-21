@@ -137,7 +137,7 @@ see [Agents](agents.md).
 4. Choose **Start work** and follow the timeline.
 
 To avoid choosing the harness every time, someone with `settings:write` (an Owner) can set
-**Settings → General → Default harness**. A schedule needs that default, or a harness on the agent; see
+**Harness** under **Settings → General → Installation default harness**. A schedule needs that default, or a harness on the agent; see
 [A schedule never fires](troubleshooting.md#a-schedule-never-fires).
 
 If the run stays Queued, see [A run stays Queued](troubleshooting.md#a-run-stays-queued).

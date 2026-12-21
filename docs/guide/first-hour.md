@@ -12,7 +12,7 @@ you are the Owner.
 ## 1. Start ORBIT (10 minutes, mostly waiting)
 
 Follow [Run ORBIT locally](../development/local.md). One command builds and starts
-everything and prints a link. Open the link and sign in.
+everything and prints a link. Open the link. This stack has no sign-in.
 
 ## 2. Look at the Overview (2 minutes)
 
@@ -20,8 +20,10 @@ everything and prints a link. Open the link and sign in.
 missing before a run can do work: a worker online, a default harness, a model. Each line
 has a button that fixes it or a link to the page that does.
 
-If a line says no worker is online, choose its button. ORBIT starts a worker for the mock
-harness, or shows the command to start one when it cannot start workers itself. See
+If a line says no worker is online, choose **Add a worker** on that line. It opens
+**Workers**. Choose **Add a worker** there, pick the mock harness under **Harness** and
+choose **Start worker**. When ORBIT cannot start workers itself, the button is **Create
+and show the command** and you run the command yourself. See
 [Workers](worker-profiles.md#add-a-worker).
 
 ## 3. Create an agent (5 minutes)
@@ -60,7 +62,7 @@ The run page opens. From top to bottom it shows:
   them.
 
 If the run stays **Queued**, no worker is online for the harness you chose. The page says
-so and names who can start one. See
+so and says how to get a worker, or whom to ask. See
 [A run stays Queued](troubleshooting.md#a-run-stays-queued).
 
 ## 5. Run it again with a changed task (3 minutes)

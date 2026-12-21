@@ -26,7 +26,9 @@ Read these in order:
 3. **[Words ORBIT uses](guide/glossary.md)**: one word per thing.
 4. **[Run ORBIT locally](development/local.md)**: a working installation with one
    command. Its worker only simulates runs.
-5. **[From the demo to a real run](guide/first-real-run.md)**: add a model and a worker
+5. **[Your first hour](guide/first-hour.md)**: create an agent and run it twice on the
+   simulated worker.
+6. **[From the demo to a real run](guide/first-real-run.md)**: add a model and a worker
    for a real harness.
 
 ## Use ORBIT

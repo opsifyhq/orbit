@@ -17,14 +17,14 @@ import never carries access settings, the importer becomes the owner like for an
 | Connection | `Connection` | YAML | Credentials are not included |
 | Model provider | `Provider` | YAML | API key is not included |
 | Worker setup | `WorkerProfile` | YAML | Environment variable *names* only |
-| Agent team | `AgentTeam` | YAML | Agents, profile and connections by name |
+| Agent team | `AgentTeam` | YAML | Agents, worker setup and connections by name |
 | Trigger | `Trigger` | YAML | API only (no page lists triggers on their own) |
 | Tool policy | `ToolPolicy` | YAML | API only |
 
 In the web app, **Export as YAML** is in the menu of the agent page, the skill page, the
 connection page, the agent team page, the provider card on **Model providers**, and the
 worker setup card on **Workers**. **Import** is in the header of Agents, Skills,
-Connectors, Model providers, Agent teams and Workers. The import dialog validates the file
+Connections, Model providers, Agent teams and Workers. The import dialog validates the file
 first and shows what would be created or updated, conflicts and missing references before
 anything is written.
 
@@ -79,7 +79,7 @@ Rules that hold for every kind:
   hidden from you. Importing such a document reports the id as an unresolved reference.
 - **`credentials.required`** tells the recipient that the source resource had a credential
   (connection, provider, worker setup with env vars or an auth secret, webhook trigger).
-  After import, set it on the resource (Connectors, Model providers, Worker setups).
+  After import, set it on the resource (Connections, Model providers, Workers).
 - Unknown fields are rejected, so typos are reported instead of silently ignored.
 
 ### Skill
@@ -186,7 +186,7 @@ spec:
   imageTag: ""
   agentScope: selected
   agents: [Docs agent]            # agent names
-  envMappings: [shared-github]    # names of reusable environment mappings
+  envMappings: [shared-github]    # names of worker variable sets
   env:
     GITHUB_TOKEN: <set-on-import> # names only; values never leave
     LOG_LEVEL: <set-on-import>
@@ -199,7 +199,7 @@ spec:
 ```
 
 Environment variables are imported **empty**: set their values afterwards. Updating an
-existing profile keeps the values it already has for variables that are still listed, and
+existing worker setup keeps the values it already has for variables that are still listed, and
 keeps its auth secret. Worker setups have no skills, provider or model; a `skills`,
 `provider` or `model` key in an older export is ignored.
 

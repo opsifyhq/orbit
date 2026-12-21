@@ -8,7 +8,7 @@ only owners and custom roles that include it have ([roles](rbac.md)).
 
 Two larger policy editors have their own pages, linked from **General**:
 [Auto mode](/settings/auto-mode) and [Self-learning](/settings/self-learning). The audit
-log is a separate **Logs** page (`/logs`) in the Admin group. Old links still work:
+log is a separate **Audit log** page (`/logs`) in the Admin group. Old links still work:
 `#policies` opens General, and `#auto-mode`, `#self-learning` and `#audit` redirect to
 their pages.
 
@@ -27,7 +27,7 @@ Old links still work: `#account` and `#tokens` open `/account`, and `#members` o
 | Settings → General | `settings:read` | `settings:write` (weakening change review or turning auto mode on: full authority) |
 | Settings → Sign-in | `settings:write` | `settings:write` (an Owner for the fields that decide whom ORBIT trusts) |
 | Settings → License and installation | `settings:read` | not editable here |
-| Logs (`/logs`) | `audit:read` | not editable |
+| Audit log (`/logs`) | `audit:read` | not editable |
 
 ## Sign-in
 
@@ -95,14 +95,18 @@ curl -X PUT "$API/api/v1/settings/work" \
 A fresh installation can be seeded with demo data (`ORBIT_SEED_DEMO`, on in the local
 quick start): the agents "Demo: Notes Keeper" and "Demo: Research Assistant" and the
 connection "Demo notes". **Settings → General → Demo data** lists what is still there and
-has one button, **Remove demo data**. It needs `settings:write`.
+has one button, **Remove demo data**. It needs `settings:write`, `agents:write` and
+`connections:write`; the Owner role has all three.
 
 The button removes exactly the seeded agents, with their runs, approvals and triggers,
-and the seeded connection. Nothing you made is removed, also not an agent you gave a
-similar name. Two things can stop it:
+and the seeded connection. Nothing else you made is removed, also not an agent you gave a
+similar name. A demo agent you changed is still a demo agent and goes too, with its runs:
+make your own agent for work you want to keep. Three things can stop it:
 
 - A demo run is still active, for example because it waits for an approval. Decide or
   cancel it first. Nothing is removed until then.
+- An agent team, a worker setup limited to a demo agent, or a responsibility uses a demo
+  agent. Take the demo agent out of it first. Nothing is removed until then.
 - An agent of yours uses the "Demo notes" connection. The demo agents are removed and the
   connection stays. Use the button again when nothing uses the connection.
 
@@ -111,7 +115,7 @@ no demo data is left. Over the API: `GET` and `DELETE /api/v1/settings/demo`.
 
 ## License and installation
 
-- **Licence**: tier, customer, expiry and grace period, licensed features, usage against
+- **License**: tier, customer, expiry and grace period, licensed features, usage against
   limits (seats, agents, workers, executions per day) and warnings. Without a valid license
   the tab shows "Community edition". See [Licensing](licensing.md).
 - **This installation**: version, API version, environment, sign-in mode and which features
@@ -119,7 +123,7 @@ no demo data is left. Over the API: `GET` and `DELETE /api/v1/settings/demo`.
 
 ## Audit log
 
-The audit log is the **Logs** page (`/logs`, in the Admin group of the sidebar), formerly
+The audit log is the **Audit log** page (`/logs`, in the Admin group of the sidebar), formerly
 the Audit log tab in Settings. The **Audit log** section lists who changed what in this
 organization, newest first: changes to
 agents, connections, roles, tokens and more. It needs `audit:read`, which Owner and Admin

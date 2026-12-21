@@ -79,7 +79,7 @@ Agent teams can also attach connections for all their steps
 
 A connection page (`/connections/<id>`) has **Test**, **Edit**, **Export as YAML** and
 **Remove connection**. A connection that an agent, agent team, worker variable set, worker
-profile or responsibility still uses cannot be removed: the page names them (the API answers
+setup or responsibility still uses cannot be removed: the page names them (the API answers
 `409` with them in `details`, path `usedBy`). **Test** contacts the service with the stored credential:
 
 - GitHub and GitLab: a request to `<baseUrl>/user`.
@@ -127,7 +127,7 @@ can be linked and survives the back button.
 Each row shows the capabilities the connection allows, counted riskiest first (act outside
 ORBIT, change data, read only; a capability the catalogue does not describe is counted as
 "unknown effect"), why the last check failed, and **Used by**: the agents, agent teams,
-worker variable sets, worker setups and responsibilities that use it (a mapping also
+worker variable sets, worker setups and responsibilities that use it (a variable set also
 when it names the connection's stored credential). These are the same ones that stop it
 being removed. Ones you cannot see are counted, not named; responsibilities are named
 without a link.

@@ -376,8 +376,8 @@ the primary execution runs with the strictest result, because subagents inherit 
 
 Starting a run with `autoApprove: true` requires the `approvals:decide` permission;
 without it the API returns 403. The checkbox is "Auto-approve writes for this run" in
-the "Run <team>" dialog. In [Start work](start-work.md) the same
-option is shown disabled. The API marks each step execution with a server-set
+the "Run <team>" dialog, shown only to people who can decide approvals and only when the
+team's autonomy is not fixed. [Start work](start-work.md) does not offer the option. The API marks each step execution with a server-set
 `approvalOverride: "auto"`. The worker applies it only to step agents whose own autonomy
 level is Prepare (L3) or higher, and only by switching the approval mode to `Auto`. It
 never raises the level: Observe (L1) and Recommend (L2) agents still deny every write. At

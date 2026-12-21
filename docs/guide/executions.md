@@ -26,8 +26,8 @@ every status into one filter:
 | Filter | Statuses it shows |
 |---|---|
 | All | every status |
-| In flight | `queued`, `dispatched`, `running` |
-| Needs approval | `awaiting_approval` |
+| Active | `queued`, `dispatched`, `running` |
+| Waiting for approval | `awaiting_approval` |
 | Succeeded | `succeeded` |
 | Failed | `failed`, `timed_out` |
 | Cancelled | `cancelled`, `rejected` |
@@ -35,7 +35,7 @@ every status into one filter:
 The switch has a row of its own and wraps onto more lines on a narrow screen, so every
 option stays visible. A run that has an approval request nobody has answered is marked
 "Waiting for approval" in the list for people who can decide approvals. Such a run keeps
-the status `running`, so it is listed under **In flight**. The right-hand column shows
+the status `running`, so it is listed under **Active**. The right-hand column shows
 when a run was created and how long it took, or "Not started".
 
 The Overview tiles link to the same groups. The **Show** menu chooses **Current**,
@@ -85,7 +85,7 @@ A short run shows its timeline as it is. Once a run has more than 12 events, the
 gets a **Filters** button, the same on a phone and on a desktop. It opens:
 
 - **Event detail**: **Story** shows the key events; **Everything** shows all of them.
-- **Group repeated tool calls** collapses repeats.
+- **Group repeats** collapses repeated tool calls.
 - **Event type**: All, Messages/output, Tool calls, Approvals, Errors, System/lifecycle.
 - **Tool or action**: search by name, capability or connector. **Effect**, shown when the
   run has tool calls: All effects, Read, Write or External side effect.
@@ -207,7 +207,7 @@ was stopped".
 
 Open a run, expand **Technical details** and then **Version IDs and digests** to compare the resolved agent
 and subagent versions, skill hashes, policy IDs and digest, model and worker
-profile across runs. **Not recorded** means the worker or platform did not establish
+setup across runs. **Not recorded** means the worker or platform did not establish
 the value. The record captures the first resolved context per dispatch attempt.
 It cannot prove which binary ran or what a remote service did. The CLI warning
 means a direct token was injected. Use broker-only profiles for governed writes.

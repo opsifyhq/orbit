@@ -8,8 +8,9 @@ their own team roles (Manager, Contributor, Read-only), described in
 
 ## What each role can do
 
-Every person has one role: Owner, Admin, Operator or Viewer. **Access → Roles** shows this
-same table.
+Every person has one role: a built-in one (Owner, Admin, Operator or Viewer) or a
+[custom role](#custom-roles-enterprise). **Access → Roles** shows this same table for the
+built-in roles.
 
 | Can they… | Owner | Admin | Operator | Viewer |
 |---|---|---|---|---|

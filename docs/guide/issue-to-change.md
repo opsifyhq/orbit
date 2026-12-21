@@ -35,15 +35,16 @@ Open **Connections** and choose **New connection**.
 1. **Service**: pick GitHub or GitLab.
 2. **Account**: enter a **Name** and the token as **Credential**.
    - GitHub: set `allowedRepositories` to the one repository, as `owner/repo`.
-   - GitLab: enter the **GitLab URL** of your instance and set `allowedProjects` to the one
-     project, as `group/project`. A connection without the URL reads nothing: no public
-     host stands in for your instance.
+   - GitLab: enter the **GitLab URL** of your instance. A connection without the URL
+     reads nothing: no public host stands in for your instance. Then, in the **Advanced**
+     section, add `"allowedProjects": ["group/project"]` with the one project to
+     **Config**.
 3. **Capabilities**: tick what agents may do with this connection.
 
    | | GitHub | GitLab |
    |---|---|---|
-   | Read | `issues.list`, `issues.get`, `pulls.list`, `pulls.get` | `issues.list`, `issues.get`, `merge_requests.list`, `merge_requests.get` |
-   | Write | `repo.checkout`, `repo.commit`, `repo.push`, `pulls.create` | `repo.checkout`, `repo.commit`, `repo.push`, `merge_requests.create` |
+   | Read | `issues.list`, `issues.get`, `pulls.list`, `pulls.get`, `repo.checkout` | `issues.list`, `issues.get`, `merge_requests.list`, `merge_requests.get`, `repo.checkout` |
+   | Write | `repo.commit`, `repo.push`, `pulls.create` | `repo.commit`, `repo.push`, `merge_requests.create` |
 
 4. Choose **Create connection**, then **Test** on its page.
 
@@ -53,7 +54,8 @@ token that can list issues but not label them fails later: the queue's poll repo
 
 ## 2. Create the agent
 
-Open **Agents** and choose **New agent**. See [Agents](agents.md) for every field.
+Open **Agents** and choose **New agent**. **Guided setup** opens; choose **Set everything
+myself** for the full form, Agent Studio. See [Agents](agents.md) for every field.
 
 1. **Instructions**: tell the agent to run the project's test before and after the edit,
    to use the ORBIT tools for commit, push and opening the pull or merge request, to use

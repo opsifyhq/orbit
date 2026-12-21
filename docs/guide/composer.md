@@ -1,6 +1,7 @@
 # Guided setup
 
-Guided setup drafts an agent, a skill or an agent team from a few plain questions. It is
+Guided setup drafts an agent, a skill or an agent team from a few plain questions (an
+agent team only for a role that can create teams). It is
 the first thing **New agent** offers. It is a drafting screen, never an execution: nothing
 runs, and nothing is saved until you choose Create.
 
@@ -65,8 +66,9 @@ The name comes from what you described.
   until you choose **Create agent** there.
 - For a skill or an agent team, choose **Continue in Skill Studio** or **Continue in Team
   Studio**. A team draft has no agents yet, so you choose them there.
-- In Start work, the agent draft still continues in Agent Studio and returns to Start work
-  after **Create agent**, with your task kept.
+- In Start work, **Create agent** saves the agent in the dialog and selects it, with your
+  task kept. **Adjust in Agent Studio** leaves for the full form and returns to Start work
+  after **Create agent** there.
 
 ## API
 

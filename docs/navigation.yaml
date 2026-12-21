@@ -52,7 +52,7 @@ sections:
         title: From the demo to a real run
 
   # ---------------------------------------------------------------- Use ORBIT
-  # The app sidebar's first group (Overview, Executions, Approvals) has no label, and
+  # The app sidebar's first group (Overview, Executions, Approvals, Changes) has no label, and
   # Start work is its button, so these pages share one section.
   - id: work
     title: "Use ORBIT: Run work"
