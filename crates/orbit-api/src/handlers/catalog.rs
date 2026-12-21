@@ -1334,6 +1334,11 @@ pub async fn delete_connection(
 #[derive(Debug, Clone, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerView {
+    /// Which agents' runs the worker takes: `all` (no worker profile, or a profile for
+    /// every agent), `selected` (a profile limited to chosen agents; the profile names
+    /// them) or `none` (its profile is disabled). Told for every worker, also one whose
+    /// profile the caller cannot see: it names no agent.
+    pub agent_scope: String,
     pub worker_id: String,
     pub harnesses: Vec<String>,
     /// Worker build version; absent on legacy workers.
@@ -1712,6 +1717,23 @@ pub async fn list_workers(
         .into_iter()
         .map(|profile| profile.id)
         .collect();
+    // The claim rule of `worker_api::claim`, as one word per profile.
+    let scopes: std::collections::HashMap<Uuid, &'static str> = state
+        .store
+        .list_worker_profiles(auth.org_id, None)
+        .await?
+        .into_iter()
+        .map(|profile| {
+            let scope = if !profile.enabled {
+                "none"
+            } else if profile.agent_scope == "selected" {
+                "selected"
+            } else {
+                "all"
+            };
+            (profile.id, scope)
+        })
+        .collect();
     let now = chrono::Utc::now();
     let mut workers = state.store.list_worker_heartbeats(auth.org_id).await?;
     workers.sort_by_key(|worker| std::cmp::Reverse(worker.last_heartbeat_at));
@@ -1725,6 +1747,12 @@ pub async fn list_workers(
             (worker, visible)
         })
         .map(|(worker, visible)| WorkerView {
+            agent_scope: match worker.profile_id {
+                // A profile that no longer exists hands out no session.
+                Some(id) => scopes.get(&id).copied().unwrap_or("none"),
+                None => "all",
+            }
+            .into(),
             live: (now - worker.last_heartbeat_at).num_seconds() < 60,
             worker_id: worker.worker_id,
             harnesses: worker.harnesses,

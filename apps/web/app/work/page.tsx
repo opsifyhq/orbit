@@ -43,6 +43,7 @@ import {
   unwrap,
   useAllAgents,
   useAgentTeams,
+  useConnections,
   useDefaultHarness,
   useHarnesses,
   useOutputs,
@@ -50,6 +51,8 @@ import {
   useWorkers,
 } from "@/lib/queries";
 import { api } from "@/lib/api";
+import { issueSources, showsRepositoryField } from "@/lib/code-host";
+import { useCodeHost } from "@/lib/use-code-host";
 import { queuedWithoutWorkerMessage, startWorkerFor } from "@/lib/start-worker";
 import {
   concurrencyRefusal,
@@ -408,7 +411,26 @@ function WorkComposer() {
           router.push(`/executions/${result.id}`);
           return;
         }
-        if (liveWorkerCount(liveWorkers, effectiveHarness, where)) {
+        // Only a worker whose setup takes this agent's runs counts. Null: one is online,
+        // but its setup cannot be read, so starting another is not decided here.
+        let takers = liveWorkerCount(liveWorkers, effectiveHarness, where, { agentId: who, setups: profiles });
+        if (takers === null) {
+          // The setups read earlier may be older than the worker: read them once more.
+          const fresh = await workerProfiles.refetch();
+          takers = liveWorkerCount(liveWorkers, effectiveHarness, where, {
+            agentId: who,
+            setups: fresh.isError ? undefined : fresh.data,
+          });
+        }
+        if (takers === null) {
+          // Only someone who could have had a worker started reads that none was.
+          if (canChangeSettings.allowed) {
+            toast.warning("The work is queued. ORBIT could not check whether an online worker takes this agent, so none was started.");
+          }
+          router.push(`/executions/${result.id}`);
+          return;
+        }
+        if (takers) {
           router.push(`/executions/${result.id}`);
           return;
         }
@@ -451,6 +473,15 @@ function WorkComposer() {
   const canCreateWho = whoType === "agent" ? canWriteAgents.allowed : canChangeSettings.allowed;
   const selectedAgent = agents.data?.items.find((a) => a.id === who);
   const selectedTeam = teams.data?.find((t) => t.id === who);
+  // General work first: the repository is asked only of an agent, or a team with an agent,
+  // that has a GitHub or GitLab connection. Undefined while that is not known.
+  const codeHost = useCodeHost(
+    whoType === "agent" ? { agentId: selectedAgent?.id } : { team: selectedTeam },
+  );
+  // A field that holds a value (a restored draft) stays on screen, so nothing unseen is sent.
+  const showRepository = showsRepositoryField(repository, codeHost);
+  // An issue can only be read through a connection of that kind.
+  const issueEntries = issueSources(useConnections().data);
   const visibleOutputs = (outputs.data ?? []).filter((output) => {
     if (!output.enabled) return false;
     if (whoType === "team") return output.teamId === who;
@@ -470,10 +501,15 @@ function WorkComposer() {
   const harnessProfiles = (workerProfiles.data ?? []).filter((p) => p.harnessKind === checkHarness);
   // A worker only takes runs placed on its own target (or placed anywhere). Null while
   // the worker list is not loaded: then nothing is said about workers.
-  const liveForHarness = liveWorkerCount(workers.data, checkHarness, where);
+  // For an agent, only workers whose setup takes that agent's runs; a team picks per step.
+  const scopeAgentId = whoType === "agent" && selectedAgent ? selectedAgent.id : null;
+  const liveForHarness = liveWorkerCount(workers.data, checkHarness, where, {
+    agentId: scopeAgentId,
+    setups: readiness.setups,
+  });
   /** "Worker online" or "No worker online" under a harness choice, for this placement. */
   const workerNote = (kind: string | null | undefined) => {
-    const note = kind ? readiness.note(kind, where) : null;
+    const note = kind ? readiness.note(kind, where, scopeAgentId) : null;
     if (!note) return null;
     return (
       <span className="mt-0.5 flex items-center gap-1.5">
@@ -598,10 +634,16 @@ function WorkComposer() {
       <PageHeader
         title="Start work"
         actions={
-          <>
-            <Button asChild variant="outline"><Link href="/work/github">Read a GitHub issue</Link></Button>
-            <Button asChild variant="outline"><Link href="/work/gitlab">Read a GitLab issue</Link></Button>
-          </>
+          issueEntries.github || issueEntries.gitlab ? (
+            <>
+              {issueEntries.github ? (
+                <Button asChild variant="outline"><Link href="/work/github">Read a GitHub issue</Link></Button>
+              ) : null}
+              {issueEntries.gitlab ? (
+                <Button asChild variant="outline"><Link href="/work/gitlab">Read a GitLab issue</Link></Button>
+              ) : null}
+            </>
+          ) : undefined
         }
         description={WORK_DESCRIPTION}
       />
@@ -780,18 +822,21 @@ function WorkComposer() {
                 <Field label="Name" optional htmlFor="work-name" hint="Shown in the executions list instead of the agent name.">
                   <Input id="work-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Evaluate article X" />
                 </Field>
-                <Field label="Repository" optional htmlFor="work-repo" hint="Checked out into the workspace when the agent has a GitHub or GitLab connector that allows it.">
-                  <Input id="work-repo" className="font-mono" value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="owner/repo" />
-                </Field>
+                {showRepository ? (
+                  <Field label="Repository" optional htmlFor="work-repo" hint="Checked out into the workspace when the agent has a GitHub or GitLab connector that allows it.">
+                    <Input id="work-repo" className="font-mono" value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="owner/repo" />
+                  </Field>
+                ) : null}
               </div>
             )}
-            {!scheduled && repository.trim() && whoType === "agent" && selectedAgent && selectedAgent.connectorCount === 0 ? (
+            {!scheduled && repository.trim() && codeHost === false && whoType === "agent" && selectedAgent ? (
               <Callout tone="warning" title="This repository will not be checked out">
-                {selectedAgent.name} has no connector, so it starts in an empty workspace and cannot
-                reach {repository.trim()}. Add a GitHub or GitLab connector with “Check out repository”
-                in Agent Studio first.
+                {selectedAgent.name} has no GitHub or GitLab connector, so it starts in an empty
+                workspace and cannot reach {repository.trim()}. Add a GitHub or GitLab connector with
+                “Check out repository” in Agent Studio first, or clear the field.
               </Callout>
             ) : null}
+
           </FormSection>
 
           <FormSection id="when" active={active} go={go}>

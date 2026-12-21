@@ -96,7 +96,8 @@ A fresh installation can be seeded with demo data (`ORBIT_SEED_DEMO`, on in the 
 quick start): the agents "Demo: Notes Keeper" and "Demo: Research Assistant" and the
 connection "Demo notes". **Settings → General → Demo data** lists what is still there and
 has one button, **Remove demo data**. It needs `settings:write`, `agents:write` and
-`connections:write`; the Owner role has all three.
+`connections:write`; the Owner role has all three. A role that lacks one of them reads
+which one in place of the button.
 
 The button removes exactly the seeded agents, with their runs, approvals and triggers,
 and the seeded connection. Nothing else you made is removed, also not an agent you gave a

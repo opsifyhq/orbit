@@ -520,6 +520,13 @@ pub struct ExecutionRecord {
     pub finished_at: Option<DateTime<Utc>>,
     pub updated_at: DateTime<Utc>,
     pub archived_at: Option<DateTime<Utc>>,
+    /// An action of this run waits for a person. A worker keeps the run `running` while
+    /// it waits, so the status does not say it. Set by the executions list, the Overview's
+    /// recent runs and one execution read through the API; other reads leave it false.
+    /// It carries nothing about the action itself.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub waiting_for_approval: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]

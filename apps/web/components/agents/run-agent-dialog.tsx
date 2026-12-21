@@ -114,12 +114,12 @@ export function RunAgentDialog({
   const mustChooseHarness = defaultKnown && !fallbackHarness && !harness;
   // The same check Start work makes: is a worker for this run's harness online now?
   const runHarness = effectiveHarness({ chosen: harness, agentHarness, defaultHarness });
-  const workerState = readiness.check(runHarness, continues?.placement ?? placement);
+  const workerState = readiness.check(runHarness, continues?.placement ?? placement, agentId);
   // The harness is not asked again for a follow-up while a worker for it is online.
   const keepsHarness =
     Boolean(continues) && !changingHarness && harnessChoice === null && workerState.state !== "offline" && !mustChooseHarness;
   const optionLabel = (name: string, kind: string) => {
-    const note = readiness.note(kind, placement);
+    const note = readiness.note(kind, placement, agentId);
     return note ? `${name} (${note.toLowerCase()})` : name;
   };
 
@@ -162,19 +162,17 @@ export function RunAgentDialog({
       const used = execution.harnessKind || runHarness;
       const liveWorkers = await readiness.refetchWorkers();
       if (used && liveWorkers && readiness.roleKnown) {
-        const online = Boolean(liveWorkerCount(liveWorkers, used, execution.placement));
-        if (!online && !readiness.canManageWorkers) {
+        // The setups say which agents a worker takes. Null: a worker is online, but
+        // whether it takes this agent is not known. Then nothing is said and none is started.
+        const profiles = await readiness.refetchSetups();
+        const online = liveWorkerCount(liveWorkers, used, execution.placement, { agentId, setups: profiles });
+        if (online === 0 && !readiness.canManageWorkers) {
           toast.warning(queuedWithoutWorkerMessage(used, readiness.ask));
-        } else if (!online) {
-          try {
-            const profiles = unwrap(
-              await api.GET("/api/v1/worker-profiles", { params: { query: { limit: 500 } } }),
-            ).items;
-            // Started where the run is placed, the same place the check above looked.
-            await startWorkerFor({ harness: used, agentId, placement: execution.placement, profiles });
-          } catch {
-            toast.warning("The run is queued. ORBIT could not read the worker setups, so no worker was started.");
-          }
+        } else if (online === 0 && profiles) {
+          // Started where the run is placed, the same place the check above looked.
+          await startWorkerFor({ harness: used, agentId, placement: execution.placement, profiles });
+        } else if (online === 0) {
+          toast.warning("The run is queued. ORBIT could not read the worker setups, so no worker was started.");
         }
       }
       setOpen(false);

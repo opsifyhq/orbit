@@ -8791,8 +8791,8 @@ async fn renames_onto_a_taken_name_are_conflicts() {
 }
 
 /// The worker list follows worker token visibility: a worker of a profile the caller
-/// cannot see is listed for its harnesses and liveness only, without its host, token,
-/// profile or credential findings.
+/// cannot see is listed for its harnesses, its liveness and which agents it takes (one
+/// word, no agent named), without its host, token, profile or credential findings.
 #[tokio::test]
 async fn workers_of_hidden_profiles_are_listed_without_their_details() {
     let Some(app) = licensed_test_app().await else {
@@ -8853,6 +8853,18 @@ async fn workers_of_hidden_profiles_are_listed_without_their_details() {
         assert!(redacted[key].is_null(), "{key}: {redacted}");
     }
     assert_eq!(redacted["isolation"], json!([]), "{redacted}");
+    // #950: which agents the worker takes is one word, the same for both callers, and
+    // names no agent.
+    let scope = full["agentScope"].as_str().unwrap();
+    assert!(["all", "selected"].contains(&scope), "{full}");
+    assert_eq!(redacted["agentScope"], full["agentScope"], "{redacted}");
+    // Its profile disabled, the worker takes nothing.
+    app.store
+        .set_worker_profile_enabled(app.org_id, fx.profile_id, false)
+        .await
+        .unwrap();
+    let (_, body) = send(&app.router, auth_get("/api/v1/workers", &fx.mallory_token)).await;
+    assert_eq!(find(&body)["agentScope"], "none", "{body}");
 }
 
 /// A verdict is a decision on the team's work, so it needs use access to the team, not

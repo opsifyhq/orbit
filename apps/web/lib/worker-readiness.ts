@@ -9,7 +9,18 @@ import { HARNESS_NAMES } from "./harness-names.ts";
  * Kept free of React and of the `@/` alias so plain `node --test` tests can import it.
  */
 
-export type WorkerLike = { live: boolean; harnesses: readonly string[]; target: string };
+export type WorkerLike = {
+  live: boolean;
+  harnesses: readonly string[];
+  target: string;
+  /** The worker setup the worker was started from. The API leaves it out for a setup the caller cannot see. */
+  profileId?: string | null;
+  /**
+   * Which agents' runs the worker takes, as the API says for every worker: "all",
+   * "selected" (its setup names the agents) or "none" (its setup is disabled).
+   */
+  agentScope?: string | null;
+};
 
 export type HarnessLike = {
   kind: string;
@@ -46,19 +57,63 @@ export function placementAllows(placement: string | null | undefined, target: st
 }
 
 /**
- * How many online workers offer `harness` for this placement. `null` means the worker
- * list is not known (still loading, or it failed): never read that as "no worker".
+ * The agent a run is for, and the worker setups this person can read. With an agent, a
+ * worker is only counted when its setup takes that agent's runs. `setups` is undefined
+ * while the list is loading or could not be read.
+ */
+export type AgentScope = {
+  agentId?: string | null;
+  setups: readonly WorkerSetupLike[] | undefined;
+};
+
+/**
+ * Whether a worker takes runs of this agent, by the rule the API claims with (`claim` in
+ * crates/orbit-api/src/handlers/worker_api.rs), which the workers list gives as one word
+ * per worker: "all" takes every agent (also a worker without a setup), "none" takes
+ * nothing (its setup is disabled), and "selected" takes only the agents its setup names.
+ * `null` when it cannot be known: the word is missing, the setups are not loaded, or the
+ * setup is not one this person can read.
+ */
+export function workerTakesAgent(
+  worker: WorkerLike,
+  agentId: string,
+  setups: readonly WorkerSetupLike[] | undefined,
+): boolean | null {
+  if (worker.agentScope === "all") return true;
+  if (worker.agentScope === "none") return false;
+  if (worker.agentScope !== "selected" || !worker.profileId) return null;
+  const setup = setups?.find((item) => item.id === worker.profileId);
+  return setup ? setup.agentIds.includes(agentId) : null;
+}
+
+/**
+ * How many online workers offer `harness` for this placement and, when `scope` names an
+ * agent, take that agent's runs. `null` means it is not known: the worker list is still
+ * loading or failed, or the only workers that could take the run have a setup whose
+ * agents cannot be read. Never read `null` as "no worker", and never as "a worker".
  */
 export function liveWorkerCount(
   workers: readonly WorkerLike[] | undefined,
   harness: string | null | undefined,
   placement?: string | null,
+  scope?: AgentScope,
 ): number | null {
   if (!workers) return null;
   if (!harness) return 0;
-  return workers.filter(
+  const offering = workers.filter(
     (worker) => worker.live && worker.harnesses.includes(harness) && placementAllows(placement, worker.target),
-  ).length;
+  );
+  const agentId = scope?.agentId;
+  if (!agentId) return offering.length;
+  let takes = 0;
+  let unknown = false;
+  for (const worker of offering) {
+    const answer = workerTakesAgent(worker, agentId, scope.setups);
+    if (answer) takes += 1;
+    else if (answer === null) unknown = true;
+  }
+  if (takes > 0) return takes;
+  return unknown ? null : 0;
 }
 
 /** Where a worker for a run placed on `placement` is started: its own target, or this machine. */
@@ -124,16 +179,18 @@ export function workerCheck(
   workers: readonly WorkerLike[] | undefined,
   harness: string | null | undefined,
   placement?: string | null,
+  scope?: AgentScope,
 ): WorkerCheck {
   if (!harness) return { state: "no_harness" };
-  const count = liveWorkerCount(workers, harness, placement);
+  const count = liveWorkerCount(workers, harness, placement, scope);
   if (count === null) return { state: "unknown" };
   return count > 0 ? { state: "online", harness, count } : { state: "offline", harness };
 }
 
 /**
- * "A Mock worker is online." It does not promise that the worker takes this run: the
- * worker list does not say which agents a worker's setup is limited to.
+ * "A Mock worker is online." Said for one agent, the count holds only workers whose setup
+ * takes that agent's runs (`liveWorkerCount` with a scope). It still does not promise the
+ * run is taken: the worker's tools and team visibility are checked when it claims.
  */
 export function workerOnlineSentence(harness: string, count: number, harnesses?: readonly HarnessLike[]): string {
   const name = harnessLabel(harness, harnesses);
@@ -168,8 +225,9 @@ export function harnessWorkerNote(
   workers: readonly WorkerLike[] | undefined,
   harness: string,
   placement?: string | null,
+  scope?: AgentScope,
 ): string | null {
-  const count = liveWorkerCount(workers, harness, placement);
+  const count = liveWorkerCount(workers, harness, placement, scope);
   if (count === null) return null;
   return count > 0 ? "Worker online" : "No worker online";
 }
@@ -272,10 +330,13 @@ export function agentRunBlockers(input: {
   harnesses: readonly HarnessLike[] | undefined;
   model?: ModelLike;
   placement?: string | null;
+  /** The agent and the worker setups, so a worker limited to other agents is not counted. */
+  scope?: AgentScope;
 }): { harness: string | null; ready: boolean; blockers: RunBlocker[] } {
   const harness = effectiveHarness(input);
   const blockers: RunBlocker[] = [];
   const name = harnessLabel(harness, input.harnesses);
+  const workerCount = liveWorkerCount(input.workers, harness, input.placement, input.scope);
   if (!harness) {
     if (input.defaultKnown) {
       blockers.push({
@@ -284,7 +345,7 @@ export function agentRunBlockers(input: {
         fix: "settings",
       });
     }
-  } else if (liveWorkerCount(input.workers, harness, input.placement) === 0) {
+  } else if (workerCount === 0) {
     blockers.push({
       code: "no_worker",
       title: `No ${name} worker is online. A run would wait in Queued.`,
@@ -313,7 +374,8 @@ export function agentRunBlockers(input: {
       fix: "agent",
     });
   }
-  const workersKnown = input.workers !== undefined;
+  // Not known also when the only workers have a setup whose agents cannot be read.
+  const workersKnown = workerCount !== null;
   return { harness, ready: blockers.length === 0 && Boolean(harness) && workersKnown, blockers };
 }
 

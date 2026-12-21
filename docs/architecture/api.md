@@ -193,7 +193,7 @@ query string (path `path` or `query`) is a 422.
 | `GET/POST /api/v1/outputs`, `PATCH/DELETE /api/v1/outputs/{id}`, `POST …/test`, `GET …/deliveries` | outputs (webhook, Slack, Mattermost, Telegram, S3, SMTP) |
 | `GET/POST /api/v1/env-mappings`, `PATCH/DELETE /api/v1/env-mappings/{id}` | environment mappings |
 | **Infrastructure** | |
-| `GET /api/v1/workers` | live worker heartbeats |
+| `GET /api/v1/workers` | live worker heartbeats. Each worker carries `agentScope`: `all`, `selected` (its worker profile names the agents) or `none` (its profile is disabled). A worker whose profile the caller cannot see is listed without host, token, profile and isolation details, but with `agentScope` |
 | `GET /api/v1/worker-tools` | the worker tool catalogue and whether the installer's allowlist (`ORBIT_WORKER_TOOLS`) allows each tool |
 | `GET/POST /api/v1/worker-profiles`, `GET/PATCH/DELETE /api/v1/worker-profiles/{id}` | worker profiles |
 | `POST /api/v1/worker-profiles/{id}/{enable,disable,token,launch}` | profile lifecycle |

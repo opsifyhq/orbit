@@ -123,7 +123,9 @@ impl Store {
 
         let recent_executions = sqlx::query_as::<_, ExecutionRecord>(sqlx::AssertSqlSafe(format!(
             r#"
-            SELECT e.* FROM executions e JOIN agents a ON a.id = e.agent_id
+            SELECT e.*, EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = e.id
+                                AND p.status = 'pending') AS waiting_for_approval
+            FROM executions e JOIN agents a ON a.id = e.agent_id
             WHERE e.org_id = $1 AND {agent_ok}
             ORDER BY e.created_at DESC LIMIT 8
             "#

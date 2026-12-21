@@ -287,8 +287,9 @@ export default function AgentDetailPage() {
     harnesses: readiness.harnesses,
     model: spec.model,
     placement: spec.harness?.placement,
+    scope: { agentId: data.id, setups: readiness.setups },
   });
-  const runWorkers = readiness.check(runState.harness, spec.harness?.placement);
+  const runWorkers = readiness.check(runState.harness, spec.harness?.placement, data.id);
   const firstSchedule = spec.triggers.find((trigger) => trigger.type === "schedule");
   const abilities = describeAgent(spec, {
     connectorName: brandName,

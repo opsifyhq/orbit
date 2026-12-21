@@ -5154,6 +5154,13 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             usage: unknown;
+            /**
+             * @description An action of this run waits for a person. A worker keeps the run `running` while
+             *     it waits, so the status does not say it. Set by the executions list, the Overview's
+             *     recent runs and one execution read through the API; other reads leave it false.
+             *     It carries nothing about the action itself.
+             */
+            waitingForApproval?: boolean;
             /** Format: uuid */
             workerBootId?: string | null;
             /** Format: date-time */
@@ -6746,6 +6753,13 @@ export interface components {
         Page_WorkerView: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: {
+                /**
+                 * @description Which agents' runs the worker takes: `all` (no worker profile, or a profile for
+                 *     every agent), `selected` (a profile limited to chosen agents; the profile names
+                 *     them) or `none` (its profile is disabled). Told for every worker, also one whose
+                 *     profile the caller cannot see: it names no agent.
+                 */
+                agentScope: string;
                 /** @description Broker connector kinds the worker advertised. */
                 connectors: string[];
                 /**
@@ -8674,6 +8688,13 @@ export interface components {
             version: string;
         };
         WorkerView: {
+            /**
+             * @description Which agents' runs the worker takes: `all` (no worker profile, or a profile for
+             *     every agent), `selected` (a profile limited to chosen agents; the profile names
+             *     them) or `none` (its profile is disabled). Told for every worker, also one whose
+             *     profile the caller cannot see: it names no agent.
+             */
+            agentScope: string;
             /** @description Broker connector kinds the worker advertised. */
             connectors: string[];
             /**

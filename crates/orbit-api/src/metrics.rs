@@ -1081,6 +1081,7 @@ mod tests {
             finished_at: None,
             updated_at: now,
             archived_at: None,
+            waiting_for_approval: false,
         }
     }
 

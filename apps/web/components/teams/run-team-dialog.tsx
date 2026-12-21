@@ -27,10 +27,12 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { teamMode } from "@/components/teams/team-parts";
 import { randomId } from "@/lib/browser";
+import { showsRepositoryField } from "@/lib/code-host";
 import { autonomyName } from "@/lib/presentation";
 import { queryKeys, useHarnesses } from "@/lib/queries";
 import { startTeamRun } from "@/lib/teams";
 import type { AgentTeam } from "@/lib/types";
+import { useCodeHost } from "@/lib/use-code-host";
 import { errorMessage } from "@orbit/api-client";
 
 /** Start a run of a team. On success it opens the run page, which follows the steps live. */
@@ -62,6 +64,10 @@ export function RunTeamDialog({
   useEffect(() => {
     runKey.current = randomId();
   }, [open, task, repository, harness, autoApprove]);
+  // General work first: the repository is asked only of a team that can reach GitHub or
+  // GitLab. Asked while the dialog is open; a field that holds a value always shows.
+  const codeHost = useCodeHost({ team: open ? team : undefined });
+  const showRepository = showsRepositoryField(repository, codeHost);
   const fixedAutonomy = team.definition.autonomy?.mode === "fixed";
   const fixedLevel = team.definition.autonomy?.level ?? 2;
 
@@ -135,20 +141,22 @@ export function RunTeamDialog({
             />
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field
-              label="Repository"
-              htmlFor="run-repo"
-              optional
-              hint="Leave blank to use the team's repository or the connection's default."
-            >
-              <Input
-                id="run-repo"
-                className="font-mono"
-                value={repository}
-                onChange={(event) => setRepository(event.target.value)}
-                placeholder="owner/repo"
-              />
-            </Field>
+            {showRepository ? (
+              <Field
+                label="Repository"
+                htmlFor="run-repo"
+                optional
+                hint="Leave blank to use the team's repository or the connection's default."
+              >
+                <Input
+                  id="run-repo"
+                  className="font-mono"
+                  value={repository}
+                  onChange={(event) => setRepository(event.target.value)}
+                  placeholder="owner/repo"
+                />
+              </Field>
+            ) : null}
             <Field label="Harness" htmlFor="run-harness">
               <Select id="run-harness" value={harness} onChange={(event) => setHarness(event.target.value)}>
                 <option value="">Team or agent default</option>

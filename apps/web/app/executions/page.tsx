@@ -88,7 +88,8 @@ function Executions() {
   const agentId = searchParams.get("agent") ?? "";
   const canStartWork = useCan("executions:create");
   // A worker keeps a run "running" while it waits for a person, so the status does not say
-  // it. A role that decides approvals can read the open requests and mark those runs.
+  // it. Each run says it itself (`waitingForApproval`), to every role. A role that decides
+  // approvals also reads the open requests, for the count and the way to Approvals.
   const canDecide = useCan("approvals:decide");
   const openApprovals = useApprovals("pending", {
     enabled: canDecide.allowed,

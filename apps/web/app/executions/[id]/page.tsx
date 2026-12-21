@@ -385,7 +385,7 @@ function ExecutionDetail() {
 
   /** "Run again" uses the same harness. With no worker online for it, ask before queueing another wait. */
   async function runAgain() {
-    const check = readiness.check(execution!.harnessKind, execution!.placement);
+    const check = readiness.check(execution!.harnessKind, execution!.placement, execution!.agentId);
     if (check.state === "offline") {
       const confirmed = await confirm(
         rerunWithoutWorkerWords(
