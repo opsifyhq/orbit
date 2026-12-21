@@ -130,6 +130,7 @@ function DefaultHarnessSection() {
             {runnable.map((harness) => (
               <option key={harness.kind} value={harness.kind}>
                 {harness.name}
+                {harness.kind === "mock" ? " (for testing, no model is called)" : ""}
               </option>
             ))}
             {/* A stored default that can no longer run stays visible, so the select tells the truth. */}

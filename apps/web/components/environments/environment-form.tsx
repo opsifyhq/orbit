@@ -6,6 +6,11 @@ import { ChevronLeft, Plus, X } from "lucide-react";
 import { toast } from "sonner";
 
 import {
+  OrganizationVisibilityNote,
+  useAccessControlAvailable,
+  withoutAccessStep,
+} from "@/components/access-control-available";
+import {
   ResourceAccessFields,
   type ResourceAccessHandle,
   type ResourceSubmit,
@@ -108,6 +113,14 @@ export function EnvironmentForm({
   // ------------------------------------------------------------------ sections
   const [active, setActive] = useState<SectionId>(editing ? "variables" : "details");
   const [focusRequest, setFocusRequest] = useState(0);
+  // Team and private access are licensed. Without the license the section would hold one
+  // sentence, so it is not a step; one line by the save button says who can see the set.
+  const access = useAccessControlAvailable();
+  const accessNote = !access.loading && !access.available;
+  const order = withoutAccessStep(SECTION_ORDER, "sharing", access.available);
+  useEffect(() => {
+    if (accessNote && active === "sharing") setActive(editing ? "variables" : "details");
+  }, [accessNote, active, editing]);
   useEffect(() => {
     const sync = () => {
       const fromHash = window.location.hash.replace(/^#/, "");
@@ -182,7 +195,7 @@ export function EnvironmentForm({
     },
     sharing: { value: editing ? "Who can see and use it" : "Saved with the variable set" },
   };
-  const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
+  const navSections: NavSection<SectionId>[] = order.map((id) => ({
     id,
     title: SECTION_TITLES[id],
     value: summary[id].value,
@@ -210,10 +223,11 @@ export function EnvironmentForm({
       title={SECTION_TITLES[id]}
       description={description}
       onGo={go}
-      {...sectionNeighbours(SECTION_ORDER, SECTION_TITLES, id)}
+      {...sectionNeighbours(order, SECTION_TITLES, id)}
     >
       {sectionIssues(id)}
       {children}
+      {accessNote && order[order.length - 1] === id ? <OrganizationVisibilityNote className="lg:hidden" /> : null}
     </SectionCard>
   );
 
@@ -237,6 +251,7 @@ export function EnvironmentForm({
               <Link href={cancelHref}>Cancel</Link>
             </Button>
             <p className="text-[13px] text-muted-foreground">Values are read when a worker starts and never shown here.</p>
+            {accessNote ? <OrganizationVisibilityNote /> : null}
           </div>
         </aside>
 
@@ -386,6 +401,7 @@ export function EnvironmentForm({
           )}
 
           {/* Kept mounted while hidden so its pending edits are still saved with the environment. */}
+          {access.available ? (
           <div className={cn(active !== "sharing" && "hidden")}>
             <Card id="section-sharing" className="scroll-mt-20" aria-labelledby="section-sharing-title">
               <CardHeader>
@@ -409,6 +425,7 @@ export function EnvironmentForm({
               </CardContent>
             </Card>
           </div>
+          ) : null}
         </div>
       </div>
 

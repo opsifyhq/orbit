@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Trash2,
   Zap,
+  Infinity as InfinityIcon,
 } from "lucide-react";
 import { toast } from "sonner";
 
@@ -119,6 +120,15 @@ export default function AgentDetailPage() {
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
+  async function keepRunning() {
+    const confirmed = await confirm({
+      title: "Keep this agent running?",
+      description:
+        "ORBIT keeps a harness running for this agent on a worker, day and night, so it answers faster and keeps its session. It uses a worker's capacity until you stop it. An ordinary run does not need this.",
+      confirmLabel: "Keep running",
+    });
+    if (confirmed) startRuntime.mutate();
+  }
   const stopRuntime = useMutation({
     mutationFn: () =>
       request(`/api/v1/agents/${agentId}/runtime/stop`, { method: "POST" }),
@@ -281,26 +291,11 @@ export default function AgentDetailPage() {
                 agentHarness={spec.harness?.type}
               />
             ) : null}
-            {data.status !== "active" || runtime.isError ? null : (
-              runtime.data ? (
-                <Button
-                  variant="outline"
-                  loading={stopRuntime.isPending}
-                  onClick={() => stopRuntime.mutate()}
-                >
-                  Stop 24/7
-                </Button>
-              ) : (
-                <Button
-                  variant="outline"
-                  disabled={blocked}
-                  loading={startRuntime.isPending}
-                  onClick={() => startRuntime.mutate()}
-                >
-                  Start 24/7
-                </Button>
-              )
-            )}
+            {data.status === "active" && !runtime.isError && runtime.data ? (
+              <Button variant="outline" loading={stopRuntime.isPending} onClick={() => stopRuntime.mutate()}>
+                Stop 24/7
+              </Button>
+            ) : null}
             {!archived ? (
               <Button asChild variant="outline">
                 <Link href={`/agents/${data.id}/edit`}>
@@ -328,6 +323,11 @@ export default function AgentDetailPage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
+                {data.status === "active" && !runtime.isError && !runtime.data ? (
+                  <DropdownMenuItem disabled={blocked || startRuntime.isPending} onSelect={() => void keepRunning()}>
+                    <InfinityIcon /> Keep running (24/7)
+                  </DropdownMenuItem>
+                ) : null}
                 <DropdownMenuItem onSelect={() => void exportResource("agents", data.id, data.name)}>
                   <Download /> Export as YAML
                 </DropdownMenuItem>

@@ -21,8 +21,10 @@ prompt. Open **Connections** in the Connect group of the sidebar (`/connections`
 | Telegram | Listed with `messages.list` and `messages.send`, but the worker has no implementation for it yet, so an agent cannot use it |
 | Generic webhook | Listed with `request.send`, but the worker has no implementation for it yet. A connection can be created and tested, not used by an agent |
 
-Telegram and the generic webhook are marked **No agent tools yet** in the catalogue and in
-Connection Studio. You can still create a connection for them and pass its credential to a run
+Telegram, the generic webhook and the mock connector are not offered with the others. On
+the Connections page they sit under **Not for agents yet**; in Connection Studio a link
+under the services shows them. You can still create a connection for Telegram or the
+generic webhook and pass its credential to a run
 through a [worker variable set](worker-profiles.md#worker-variables).
 
 Connections for GitHub, GitLab and Kubernetes also feed the CLI tokens described in
@@ -132,7 +134,7 @@ without a link.
 Select rows to change their access in bulk. Only rows in the current view are changed.
 
 Once you have a connection, the catalogue folds into **Connect another service** under the
-list.
+list. Its count is the number of services agents can use.
 
 ## Remove a connection
 

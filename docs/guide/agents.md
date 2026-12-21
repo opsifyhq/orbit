@@ -87,8 +87,12 @@ An agent runs when someone starts it, or on a schedule. Only these two start run
   failures to start a run the trigger is disabled.
 
 `event` and `webhook` triggers are saved with the agent, but nothing fires them yet. Agent
-Studio says so next to each one. It keeps "+ Webhook" disabled, because
+Studio says so next to each one. It does not offer "+ Webhook" while
 `GET /api/v1/meta` reports `features.webhookTriggers` as false.
+
+**Keep running (24/7)**, under ⋯ on an agent's page, keeps a harness running for the agent
+on a worker so it answers faster and keeps its session. It asks before it starts, because
+it uses a worker's capacity until you choose **Stop 24/7**. An ordinary run does not need it.
 
 ## Memory
 

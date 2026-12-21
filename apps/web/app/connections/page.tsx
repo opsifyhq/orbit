@@ -334,7 +334,7 @@ function Connections() {
                 </Button>
               }
             >
-              Which agents, teams, environments and worker profiles use each connection is unknown until it
+              Which agents, teams, variable sets and worker setups use each connection is unknown until it
               loads.
             </Callout>
           ) : null}
@@ -585,11 +585,7 @@ function Catalogue({
       {errorMessage(connectors.error)}
     </Callout>
   ) : (
-    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-      {(connectors.data ?? []).map((connector) => (
-        <ConnectorCard key={connector.id} connector={connector} existing={perConnector.get(connector.slug) ?? 0} />
-      ))}
-    </div>
+    <ConnectorGroups connectors={connectors.data ?? []} perConnector={perConnector} />
   );
   const description =
     "Each connector lists what its capabilities can do: act outside ORBIT, change data, or read only. You choose which ones a connection allows.";
@@ -600,7 +596,7 @@ function Catalogue({
       </Section>
     );
   }
-  const count = connectors.data?.length;
+  const count = connectors.data?.filter(isReady).length;
   return (
     <Disclosure
       title="Connect another service"
@@ -609,6 +605,45 @@ function Catalogue({
       <p className="max-w-[68ch] text-[13px] text-muted-foreground">{description}</p>
       {body}
     </Disclosure>
+  );
+}
+
+/** A connector an agent can use today: it has agent tools and is not the test double. */
+const isReady = (connector: ConnectorView) => Boolean(connector.agentTools) && connector.slug !== "mock";
+
+/** Services agents can use come first; the rest sit under their own, quieter heading. */
+function ConnectorGroups({
+  connectors,
+  perConnector,
+}: {
+  connectors: ConnectorView[];
+  perConnector: Map<string, number>;
+}) {
+  const ready = connectors.filter(isReady);
+  const later = connectors.filter((connector) => !isReady(connector));
+  const grid = (items: ConnectorView[]) => (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+      {items.map((connector) => (
+        <ConnectorCard key={connector.id} connector={connector} existing={perConnector.get(connector.slug) ?? 0} />
+      ))}
+    </div>
+  );
+  return (
+    <div className="space-y-4">
+      {grid(ready)}
+      {later.length ? (
+        <Disclosure
+          title="Not for agents yet"
+          summary={later.map((connector) => connector.name).join(", ")}
+        >
+          <p className="mb-3 max-w-[68ch] text-[13px] text-muted-foreground">
+            Agents cannot call these services as tools. A connection to one can still hold a credential
+            that worker variables pass to a run; the mock connector is for testing only.
+          </p>
+          {grid(later)}
+        </Disclosure>
+      ) : null}
+    </div>
   );
 }
 

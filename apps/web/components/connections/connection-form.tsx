@@ -1,10 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Plug } from "lucide-react";
 import { toast } from "sonner";
 
+import {
+  OrganizationVisibilityNote,
+  useAccessControlAvailable,
+  withoutAccessStep,
+} from "@/components/access-control-available";
 import {
   ResourceAccessFields,
   type ResourceAccessHandle,
@@ -117,6 +122,15 @@ interface Issue {
   message: string;
 }
 
+/**
+ * The sections this form has. Access control is left out when the license leaves nothing
+ * to choose in it; the last section then says who can see the item (phones).
+ */
+const SectionOrderContext = createContext<{ order: SectionId[]; accessNote: boolean }>({
+  order: SECTION_ORDER,
+  accessNote: false,
+});
+
 function FormSection({
   id,
   active,
@@ -133,6 +147,7 @@ function FormSection({
   keepMounted?: boolean;
   children: ReactNode;
 }) {
+  const { order, accessNote } = useContext(SectionOrderContext);
   return (
     <SectionCard
       id={id}
@@ -141,9 +156,10 @@ function FormSection({
       description={description}
       onGo={go}
       keepMounted={keepMounted}
-      {...sectionNeighbours(SECTION_ORDER, SECTION_TITLES, id)}
+      {...sectionNeighbours(order, SECTION_TITLES, id)}
     >
       {children}
+      {accessNote && order[order.length - 1] === id ? <OrganizationVisibilityNote className="lg:hidden" /> : null}
     </SectionCard>
   );
 }
@@ -255,6 +271,16 @@ export function ConnectionForm({
     setConfigError(null);
   }
 
+  // Services an agent can use are offered first. The rest (no agent tools yet, or the
+  // test double) appear on request, when editing one, or when a link asked for one.
+  const readyConnector = (item: Connector) => item.agentTools !== false && item.slug !== "mock";
+  const laterConnectors = connectors.filter((item) => !readyConnector(item));
+  const [showLater, setShowLater] = useState(false);
+  const shownConnectors =
+    showLater || editing
+      ? connectors
+      : connectors.filter((item) => readyConnector(item) || item.slug === connectorSlug);
+
   function chooseConnector(slug: string) {
     if (editing || slug === connectorSlug) return;
     setConnectorSlug(slug);
@@ -327,6 +353,14 @@ export function ConnectionForm({
   // ------------------------------------------------------------------ sections
   const [active, setActive] = useState<SectionId>(editing || initialConnector ? "account" : "service");
   const [focusRequest, setFocusRequest] = useState(0);
+  // Team and private access are licensed. Without the license the section would hold one
+  // sentence, so it is not a step; one line by the save button says who can see the connection.
+  const access = useAccessControlAvailable();
+  const accessNote = !access.loading && !access.available;
+  const order = withoutAccessStep(SECTION_ORDER, "sharing", access.available);
+  useEffect(() => {
+    if (accessNote && active === "sharing") setActive(editing || initialConnector ? "account" : "service");
+  }, [accessNote, active, editing, initialConnector]);
   useEffect(() => {
     const sync = () => {
       const fromHash = window.location.hash.replace(/^#/, "");
@@ -401,7 +435,7 @@ export function ConnectionForm({
     sharing: { value: editing ? "Who can see and use it" : "Saved with the connection" },
   };
 
-  const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
+  const navSections: NavSection<SectionId>[] = order.map((id) => ({
     id,
     title: SECTION_TITLES[id],
     value: summary[id].value,
@@ -426,6 +460,7 @@ export function ConnectionForm({
     ) : null;
 
   return (
+    <SectionOrderContext.Provider value={{ order, accessNote }}>
     <div className="pb-24 lg:pb-0">
       {/* Phones and tablets: the sections as a scrollable row of steps. */}
       <SectionPills label="Connection sections" sections={navSections} active={active} onGo={go} className="mb-4" />
@@ -446,6 +481,7 @@ export function ConnectionForm({
               <Link href={cancelHref}>Cancel</Link>
             </Button>
             <p className="text-[13px] text-muted-foreground">Credentials are encrypted at rest and never shown again.</p>
+            {accessNote ? <OrganizationVisibilityNote /> : null}
           </div>
         </aside>
 
@@ -458,7 +494,7 @@ export function ConnectionForm({
           >
             {sectionIssues("service")}
             <div role="radiogroup" aria-label="Service" className="choice-grid">
-              {connectors.map((item) => {
+              {shownConnectors.map((item) => {
                 const caps = (item.capabilities ?? []) as Capability[];
                 const summary = tallySummary(tallyEffects(caps.map((cap) => cap.effect)));
                 return (
@@ -473,9 +509,11 @@ export function ConnectionForm({
                       <>
                         <span className="line-clamp-2">{item.description}</span>
                         <span className="mt-1 block text-xs">{summary || "No capabilities"}</span>
-                        {item.agentTools !== false ? null : (
+                        {item.slug === "mock" ? (
+                          <span className="mt-1 block text-xs">For testing only.</span>
+                        ) : item.agentTools !== false ? null : (
                           <span className="mt-1 block text-xs">
-                            No agent tools yet: an environment can pass its credential to a run.
+                            No agent tools yet: worker variables can pass its credential to a run.
                           </span>
                         )}
                       </>
@@ -484,6 +522,16 @@ export function ConnectionForm({
                 );
               })}
             </div>
+            {!editing && laterConnectors.length && !showLater ? (
+              <button
+                type="button"
+                onClick={() => setShowLater(true)}
+                className="text-[13px] font-medium text-primary underline-offset-4 hover:underline"
+              >
+                Show {laterConnectors.length} more that agents cannot use yet (
+                {laterConnectors.map((item) => item.name).join(", ")})
+              </button>
+            ) : null}
           </FormSection>
 
           <FormSection id="account" active={active} go={go} description={`The ${connector?.name ?? "service"} account ORBIT uses, and how to reach it.`}>
@@ -812,20 +860,22 @@ export function ConnectionForm({
           </FormSection>
 
           {/* Kept mounted while hidden so its pending edits are still saved with the connection. */}
-          <FormSection
-            id="sharing"
-            active={active}
-            go={go}
-            keepMounted
-            description="Who can see this connection and use it for agents. Saved together with the connection."
-          >
-            <ResourceAccessFields
-              ref={accessRef}
-              resource="connections"
-              resourceId={connection?.id}
-              onDirtyChange={setAccessDirty}
-            />
-          </FormSection>
+          {access.available ? (
+            <FormSection
+              id="sharing"
+              active={active}
+              go={go}
+              keepMounted
+              description="Who can see this connection and use it for agents. Saved together with the connection."
+            >
+              <ResourceAccessFields
+                ref={accessRef}
+                resource="connections"
+                resourceId={connection?.id}
+                onDirtyChange={setAccessDirty}
+              />
+            </FormSection>
+          ) : null}
         </div>
       </div>
 
@@ -841,5 +891,6 @@ export function ConnectionForm({
         </div>
       </div>
     </div>
+    </SectionOrderContext.Provider>
   );
 }

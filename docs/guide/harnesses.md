@@ -5,10 +5,14 @@ harness).
 ORBIT does not run agents itself: a harness adapter on a worker does. **Harnesses** in the
 Infrastructure group of the sidebar (`/harnesses`) shows the registered adapters and which
 workers offer them. The page is read-only; adapters are built into ORBIT, not added here.
+The page opens with **Ready here**: the harnesses ORBIT supports that a worker online now
+offers (the mock harness is left out, because it only simulates).
 
 ## Implementation status
 
-Harnesses are grouped by their implementation status, which comes from the adapter itself:
+Harnesses are grouped by their implementation status, which comes from the adapter itself.
+The page heads the groups **Supported**, **Not ready yet** and **Planned**; the exact
+meaning of each status is:
 
 | Status | Meaning | Harnesses |
 |---|---|---|

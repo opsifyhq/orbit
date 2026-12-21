@@ -13,7 +13,8 @@ import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status, type StatusMeta } from "@/components/ui/status";
 import { ImplementationBadge } from "@/components/ui/status-badge";
-import { useMeta, useHarnesses, useWorkers } from "@/lib/queries";
+import { useHarnesses, useWorkers } from "@/lib/queries";
+import { LearnMore } from "@/components/settings/shared";
 import { HARNESS_NAMES } from "@/lib/harness-names";
 import { humanizeIdentifier } from "@/lib/presentation";
 import { cn, plural, relativeTime, titleCase } from "@/lib/utils";
@@ -22,16 +23,16 @@ const STATUS_ORDER = ["available", "scaffolded", "planned"] as const;
 
 const STATUS_SECTION: Record<string, { title: string; description: string }> = {
   available: {
-    title: "Available",
-    description: "Covered by contract tests and verified against the real harness.",
+    title: "Supported",
+    description: "ORBIT can run agents on these. The mock harness only simulates a run, for testing.",
   },
   scaffolded: {
-    title: "Scaffolded",
-    description: "Implemented but not yet certified against the real harness; ORBIT will not run it.",
+    title: "Not ready yet",
+    description: "Built, but not yet tested enough to use. ORBIT will not run these.",
   },
   planned: {
     title: "Planned",
-    description: "Registered so agents can reference them. Execution fails closed until they ship.",
+    description: "Not built yet. Nothing can run on these.",
   },
 };
 
@@ -60,7 +61,6 @@ function statusRank(status: string) {
 
 export default function HarnessesPage() {
   const harnesses = useHarnesses();
-  const meta = useMeta();
   const workers = useWorkers();
   const live = (workers.data ?? []).filter((worker) => worker.live);
   const liveCount = live.length;
@@ -70,6 +70,16 @@ export default function HarnessesPage() {
     for (const worker of live) for (const kind of worker.harnesses) counts.set(kind, (counts.get(kind) ?? 0) + 1);
     return [...counts.entries()].map(([kind, count]) => `${HARNESS_NAMES[kind] ?? humanizeIdentifier(kind)} on ${count}`).join(", ");
   })();
+
+  // Supported by ORBIT and, when workers are online, offered by at least one of them.
+  const readyNames = (harnesses.data ?? [])
+    .filter(
+      (harness) =>
+        harness.implementationStatus === "available" &&
+        harness.kind !== "mock" &&
+        (!liveCount || live.some((worker) => worker.harnesses.includes(harness.kind))),
+    )
+    .map((harness) => harness.name);
 
   const groups = (() => {
     const byStatus = new Map<string, NonNullable<typeof harnesses.data>>();
@@ -84,14 +94,17 @@ export default function HarnessesPage() {
     <div className="space-y-6">
       <PageHeader
         title="Harnesses"
-        description="The adapters workers can use to run agents, and what each one can do. Capabilities come from the adapter itself, not from this page."
+        description="A harness is the program a worker uses to drive the model: it reads the agent's instructions, calls the model and uses the tools. A run needs a worker that offers the chosen harness."
       />
 
-      <Callout tone="info" title="Implementation status is explicit">
-        Available adapters are certified. Scaffolded adapters are implemented but not yet
-        certified against the real CLI, so run them only for testing. Planned adapters cannot
-        execute tasks.
-      </Callout>
+      {readyNames.length ? (
+        <Callout tone="info" title={`Ready here: ${readyNames.join(", ")}`}>
+          {liveCount
+            ? "A harness is ready when ORBIT supports it and a worker that offers it is online."
+            : "ORBIT supports these, but no worker is online, so nothing can run yet."}{" "}
+          <LearnMore doc="guide/harnesses#implementation-status" />
+        </Callout>
+      ) : null}
 
       {harnesses.isLoading ? (
         <div className="grid gap-3 sm:grid-cols-2">
@@ -254,11 +267,6 @@ export default function HarnessesPage() {
         )}
       </Section>
 
-      {meta.data ? (
-        <p className="text-[13px] text-muted-foreground">
-          Event transport is {meta.data.eventsDriver} in the {meta.data.environment} environment.
-        </p>
-      ) : null}
     </div>
   );
 }
