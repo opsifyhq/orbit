@@ -7935,3 +7935,94 @@ async fn meta_says_whether_a_worker_launcher_is_configured() {
     let (_, body) = send(&app.router, get("/api/v1/meta")).await;
     assert_eq!(body["features"]["workerLauncher"], true, "{body}");
 }
+
+/// #950: a run that waits for a person says so to everyone who can read it, also to a
+/// role that cannot decide and so cannot list approvals. Only the fact is told.
+#[tokio::test]
+async fn a_waiting_run_says_so_to_a_role_that_cannot_decide() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let viewer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("viewer-{}@example.test", Uuid::now_v7()),
+            "Viewer",
+            orbit_domain::UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, viewer.id, "viewer").await;
+    let waiting = seed_execution(&app.store, app.org_id, app.agent_id).await;
+    let other = seed_execution(&app.store, app.org_id, app.agent_id).await;
+    let approval = app
+        .store
+        .create_approval(
+            app.org_id,
+            waiting,
+            json!({ "capability": "notes.create" }),
+            None,
+        )
+        .await
+        .unwrap();
+
+    let (status, body) = send(&app.router, auth_get("/api/v1/approvals", &token)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let flags = |body: &Value| -> Vec<(String, bool)> {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap().to_string(),
+                    row["waitingForApproval"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let (status, body) = send(&app.router, auth_get("/api/v1/executions", &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let listed = flags(&body);
+    assert!(listed.contains(&(waiting.to_string(), true)), "{body}");
+    assert!(listed.contains(&(other.to_string(), false)), "{body}");
+    assert!(!body.to_string().contains("notes.create"), "{body}");
+
+    let one = format!("/api/v1/executions/{waiting}");
+    let (status, body) = send(&app.router, auth_get(&one, &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["waitingForApproval"], true, "{body}");
+
+    // Decided: the run no longer waits.
+    let owner = owner_user(&app).await;
+    app.store
+        .decide_approval(app.org_id, approval.id, "rejected", owner.id, None)
+        .await
+        .unwrap();
+    let (_, body) = send(&app.router, auth_get(&one, &token)).await;
+    assert_eq!(body["waitingForApproval"], false, "{body}");
+}
+
+/// An `https` public address on loopback is still rewritten, and the note says that the
+/// certificate will not match the Docker host name.
+#[tokio::test]
+async fn bootstrap_output_warns_about_https_on_a_loopback_address() {
+    let Some(body) = bootstrap_output_at("https://localhost:9443").await else {
+        return;
+    };
+    let docker = body["docker"].as_str().unwrap();
+    assert!(
+        docker.contains("-e ORBIT_API_URL=https://host.docker.internal:9443 \\"),
+        "{docker}"
+    );
+    let notes = body["notes"].to_string();
+    assert!(notes.contains("the certificate is for the name"), "{notes}");
+
+    let Some(body) = bootstrap_output_at("http://localhost:9080").await else {
+        return;
+    };
+    let notes = body["notes"].to_string();
+    assert!(!notes.contains("certificate"), "{notes}");
+}

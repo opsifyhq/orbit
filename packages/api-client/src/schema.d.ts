@@ -5154,6 +5154,13 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             usage: unknown;
+            /**
+             * @description An action of this run waits for a person. A worker keeps the run `running` while
+             *     it waits, so the status does not say it. Set by the executions list, the Overview's
+             *     recent runs and one execution read through the API; other reads leave it false.
+             *     It carries nothing about the action itself.
+             */
+            waitingForApproval?: boolean;
             /** Format: uuid */
             workerBootId?: string | null;
             /** Format: date-time */

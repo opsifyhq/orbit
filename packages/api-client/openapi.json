@@ -20054,6 +20054,10 @@
             "format": "date-time"
           },
           "usage": {},
+          "waitingForApproval": {
+            "type": "boolean",
+            "description": "An action of this run waits for a person. A worker keeps the run `running` while\nit waits, so the status does not say it. Set by the executions list, the Overview's\nrecent runs and one execution read through the API; other reads leave it false.\nIt carries nothing about the action itself."
+          },
           "workerBootId": {
             "type": [
               "string",

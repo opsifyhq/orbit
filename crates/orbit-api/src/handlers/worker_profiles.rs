@@ -1301,6 +1301,10 @@ pub(crate) struct BootstrapApiUrls {
 /// The name Docker gives a container for the machine it runs on.
 const DOCKER_HOST_NAME: &str = "host.docker.internal";
 
+/// Added to the bootstrap note when the rewritten address is `https`: the certificate was
+/// issued for the loopback name, so the worker refuses it under the Docker host name.
+const HTTPS_HOST_GATEWAY_NOTE: &str = " The address uses https and the certificate is for the name in the public address, not for host.docker.internal, so the worker will refuse the connection. Set ORBIT_API_URL to an address the certificate names, or to the plain http port of the API on this machine.";
+
 /// Which API address each bootstrap snippet uses.
 ///
 /// - Docker and Compose: the installation's public address (`ORBIT_PUBLIC_BASE_URL`). When
@@ -1527,10 +1531,14 @@ spec:
         "Credentials are never included here; mount the harness auth Secret/volume.".into(),
         "Pin the image tag to a release and use the generated manifest as a starting point.".into(),
         if api_urls.host_gateway {
-            format!(
+            let mut note = format!(
                 "The public address of this installation is on this machine, so the Docker and Compose snippets set ORBIT_API_URL to {}. That reaches an API on the same Docker host. For a worker on another machine, use an address that machine can reach.",
                 api_urls.container
-            )
+            );
+            if api_urls.container.starts_with("https://") {
+                note.push_str(HTTPS_HOST_GATEWAY_NOTE);
+            }
+            note
         } else {
             format!(
                 "The Docker and Compose snippets set ORBIT_API_URL to the public address of this installation ({}). It must reach the API service itself: the web app does not pass worker requests on.",

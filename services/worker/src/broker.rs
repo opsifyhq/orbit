@@ -4550,6 +4550,7 @@ mod tests {
             finished_at: None,
             updated_at: now,
             archived_at: None,
+            waiting_for_approval: false,
             last_execution_heartbeat_at: None,
             execution_lease_until: None,
             worker_boot_id: None,
@@ -5102,6 +5103,64 @@ mod tests {
         .unwrap()
         .expect("broker");
         (handle, control_plane, workspace)
+    }
+
+    /// A mock binding without a connection is the mock harness's simulated context: it
+    /// offers no tools and must not fail the run, whatever else the agent is bound to.
+    #[tokio::test]
+    async fn a_mock_binding_without_a_connection_is_skipped() {
+        let (connection_id, connection) = connection_record(
+            "mock",
+            json!({}),
+            json!([{ "id": "notes.list", "effect": "read" }]),
+        );
+        let (client, _control_plane) = spawn_control_plane(connection).await;
+        let runtime = || BrokerRuntime {
+            http: reqwest::Client::new(),
+            pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
+            cancel: tokio_util::sync::CancellationToken::new(),
+            attempt: None,
+        };
+        let workspace = tempfile::tempdir().unwrap();
+
+        // Alone, it leaves nothing to serve: no broker, and no error.
+        let alone: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [{ "connector": "mock", "capabilities": ["notes.list"] }],
+            "autonomy": { "level": 3, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let started = start_with_http(
+            client.clone(),
+            &alone,
+            &broker_execution(),
+            workspace.path(),
+            &[],
+            runtime(),
+        )
+        .await
+        .unwrap();
+        assert!(started.is_none());
+
+        // A connector other than mock without a connection is still refused.
+        let unbound: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [{ "connector": "github", "capabilities": ["issues.list"] }],
+            "autonomy": { "level": 3, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let refused = start_with_http(
+            client.clone(),
+            &unbound,
+            &broker_execution(),
+            workspace.path(),
+            &[],
+            runtime(),
+        )
+        .await;
+        let message = refused.err().expect("refused").to_string();
+        assert!(message.contains("bound without a connection"), "{message}");
+        let _ = connection_id;
     }
 
     fn note_count(listed: &Value) -> usize {

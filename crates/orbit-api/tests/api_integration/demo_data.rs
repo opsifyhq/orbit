@@ -269,3 +269,33 @@ async fn a_demo_connection_somebody_uses_is_kept() {
     assert_eq!(removed["removedConnections"][0]["id"], connection_id);
     assert_eq!(demo(&app).await["present"], false);
 }
+
+/// Two API replicas that start on a fresh database at once: one seeds, the other adds
+/// nothing.
+#[tokio::test]
+async fn two_starts_at_once_seed_the_demo_once() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (first, second) = tokio::join!(
+        orbit_api::demo::seed_rows(&app.store, app.org_id),
+        orbit_api::demo::seed_rows(&app.store, app.org_id),
+    );
+    assert_ne!(first.unwrap(), second.unwrap(), "exactly one start seeds");
+    let seeded = demo(&app).await;
+    assert_eq!(seeded["agents"].as_array().unwrap().len(), 2, "{seeded}");
+    assert_eq!(
+        seeded["connections"].as_array().unwrap().len(),
+        1,
+        "{seeded}"
+    );
+    let (status, agents) = send(&app.router, get("/api/v1/agents?limit=100")).await;
+    assert_eq!(status, StatusCode::OK, "{agents}");
+    let demo_agents = agents["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|agent| agent["name"].as_str().unwrap().starts_with("Demo: "))
+        .count();
+    assert_eq!(demo_agents, 2, "{agents}");
+}

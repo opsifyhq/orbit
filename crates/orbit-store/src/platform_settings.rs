@@ -37,6 +37,19 @@ impl Store {
         .map_err(Into::into)
     }
 
+    /// Store `value` under `key` only when the key has no value yet. Returns whether this
+    /// call stored it: of several callers at once, exactly one gets `true`.
+    pub async fn claim_platform_setting(&self, key: &str, value: &Value) -> StoreResult<bool> {
+        let result = sqlx::query(
+            "INSERT INTO platform_settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     pub async fn delete_platform_setting(&self, key: &str) -> StoreResult<()> {
         sqlx::query("DELETE FROM platform_settings WHERE key = $1")
             .bind(key)

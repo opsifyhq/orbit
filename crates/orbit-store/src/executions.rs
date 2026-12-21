@@ -220,7 +220,9 @@ impl Store {
         execution_id: Uuid,
     ) -> StoreResult<ExecutionRecord> {
         sqlx::query_as::<_, ExecutionRecord>(
-            "SELECT * FROM executions WHERE org_id = $1 AND id = $2",
+            "SELECT e.*, EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = e.id \
+             AND p.status = 'pending') AS waiting_for_approval \
+             FROM executions e WHERE e.org_id = $1 AND e.id = $2",
         )
         .bind(org_id)
         .bind(execution_id)
@@ -268,7 +270,9 @@ impl Store {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         let rows = sqlx::query_as::<_, ExecutionRecord>(
             r#"
-            SELECT e.* FROM executions e
+            SELECT e.*, EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = e.id
+                                AND p.status = 'pending') AS waiting_for_approval
+            FROM executions e
             JOIN agents a ON a.id = e.agent_id
             WHERE e.org_id = $1
               AND ($2::text IS NULL OR e.status = ANY(string_to_array($2, ',')))

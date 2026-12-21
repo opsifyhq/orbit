@@ -89,14 +89,37 @@ pub async fn seed(store: &Store, org_id: Uuid) -> anyhow::Result<bool> {
 
 /// Create and record the demo rows, unless this organization already has a record:
 /// seeded before, or removed by a person. [`seed`] is what a start-up calls.
+///
+/// The record is claimed before any row is made, so of several API replicas that start
+/// on a fresh database at once, one seeds and the others add nothing.
 pub async fn seed_rows(store: &Store, org_id: Uuid) -> anyhow::Result<bool> {
-    if DemoRecord::load(store, org_id).await?.is_some() {
-        return Ok(false);
-    }
     let Some(connector) = store.get_connector_by_slug(org_id, "mock").await? else {
         anyhow::bail!("the mock connector is not in the catalog");
     };
+    let key = DemoRecord::key(org_id);
+    if !store
+        .claim_platform_setting(&key, &json!(DemoRecord::default()))
+        .await?
+    {
+        return Ok(false);
+    }
+    let seeded = create_rows(store, org_id, connector.id).await;
+    if seeded.is_err() {
+        // Nothing was made: give the claim back, so the next start tries again. A record
+        // that names rows stays, so "Remove demo data" can remove them.
+        let empty = DemoRecord::load(store, org_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|record| record.agent_ids.is_empty() && record.connection_ids.is_empty());
+        if empty {
+            let _ = store.delete_platform_setting(&key).await;
+        }
+    }
+    seeded.map(|()| true)
+}
 
+async fn create_rows(store: &Store, org_id: Uuid, connector_id: Uuid) -> anyhow::Result<()> {
     tracing::info!("seeding demo agents");
     let mut record = DemoRecord::default();
 
@@ -105,7 +128,7 @@ pub async fn seed_rows(store: &Store, org_id: Uuid) -> anyhow::Result<bool> {
     let connection = store
         .create_connection(
             org_id,
-            connector.id,
+            connector_id,
             NOTES_CONNECTION_NAME,
             &json!({}),
             &[],
@@ -213,7 +236,7 @@ pub async fn seed_rows(store: &Store, org_id: Uuid) -> anyhow::Result<bool> {
             )
             .await?;
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Autonomy level, time limit in seconds and how many runs may be active at once.
