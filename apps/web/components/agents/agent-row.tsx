@@ -93,7 +93,9 @@ export function AgentRow({
             <span className="tabular shrink-0 text-xs text-muted-foreground">v{agent.currentVersion}</span>
           </p>
           {agent.description ? (
-            <p className="mt-0.5 line-clamp-1 text-[13px] text-muted-foreground">{agent.description}</p>
+            // What the agent is for comes first and may take three lines: it says more than the
+            // settings under it.
+            <p className="mt-0.5 line-clamp-3 text-[13px] text-foreground/80">{agent.description}</p>
           ) : null}
           <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <span>

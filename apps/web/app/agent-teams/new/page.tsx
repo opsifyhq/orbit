@@ -63,8 +63,8 @@ export default function NewAgentTeamPage() {
     <div className="space-y-6">
       <PageHeader
         back={returnToWork ? { href: "/work", label: "Start work" } : { href: "/agent-teams", label: "Agent teams" }}
-        title="New agent team"
-        description="Choose the agents, how they work together and the goal they share. Everything after Agents is optional."
+        title="Team Studio: new agent team"
+        description="Give the team a goal, choose its agents and how they work together. Everything after Agents is optional."
       />
       <RoleGate permission="settings:write" action="create agent teams">
         <TeamForm key={prefill ? "composer-team" : "new-team"} initial={prefill} submitLabel="Create agent team" submitting={submitting} onSubmit={handleSubmit} cancelHref={returnToWork ? "/work" : "/agent-teams"} serverIssues={serverIssues} />

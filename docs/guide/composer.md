@@ -1,32 +1,83 @@
-# Guided setup (composer)
+# Guided setup
 
-The composer drafts an Agent, Skill or Agent Team from a short questionnaire. It is a
-separate control-plane drafting surface, never an execution: the model has no tools,
-connector credentials or autonomy, and a draft is never saved or activated automatically.
+Guided setup drafts an agent, a skill or an agent team from a few plain questions. It is
+the first thing **New agent** offers. It is a drafting screen, never an execution: nothing
+runs, and nothing is saved until you choose Create.
 
-## Flow
+## Where to find it
 
-Open **Guided setup** directly in **Start work → Who** when creating an Agent or Agent Team
-for the run, or from **Skills** for a Skill (the standalone `/composer` page remains
-available). Fill three short steps — the job, boundaries, and style/model — or call
-`POST /api/v1/composer/draft` with `resource` (`agent`, `skill` or `team`) and answers.
-Without AI, Orbit fills its standard prompt template directly from the answers; no provider
-is called. Optionally choose an enabled, API-callable provider (OpenAI-compatible or
-Anthropic) and a model from that provider's catalog (never a free-form model field);
-harness-managed subscriptions are rejected. If the model is unavailable, times out,
-returns invalid JSON or no provider is configured, the standard template still returns a
-draft with plain warnings and `fallback: true`.
+- **Agents → New agent**, and **New agent** on the Overview: Guided setup comes first.
+  **Set everything myself** opens Agent Studio instead.
+- **Start work → Who → Guided setup**, for an agent or an agent team for this run.
+- **Skills → Guided setup**, for a skill.
+- The page `/composer` offers all three.
 
-The response carries `draft`, `rendered`, `warnings` and `provenance` (template version,
-provider/model/protocol, latency, tokens, generated time and input hash). Credentials stay
-server-side; answers are redacted and bounded before any model call. Model output is
-treated as untrusted prose only: it cannot add capabilities, connections, required tools,
-approvals, autonomy or access. Unknown tools are omitted with a warning; team drafts always
-require explicit agents and review in Team Studio.
+## It works without AI
 
-Composer drafts are requests, not saved resources. Review and edit the prompt in the
-preview, then **Continue in Agent/Skill/Team Studio**: the normal editor opens pre-filled,
-and nothing is saved until you press Create there. The Work flow preserves the task and
-selection and returns to Start work after creation. Requests are
-rate-limited per user and audited without prompt content. Live paid-provider E2E remains
-the external verification gate.
+Guided setup needs no model provider. Without one, ORBIT builds the draft from your
+answers and calls nothing; the review then says "Made without AI". If a model provider
+with an API key exists (OpenAI-compatible or Anthropic), you can choose it and one of its
+listed models under **Style** to polish the wording. A harness that signs in by itself
+cannot be used for this. If the model is not available, times out or answers with
+something unusable, you still get the draft made without AI, with a warning.
+
+A model only phrases the draft. It cannot add capabilities, connections, command-line
+tools, approvals, autonomy or access.
+
+## Starting points for an agent
+
+Under **Start from**, pick one, or **Something else** to start with empty answers:
+
+| Starting point | What the draft gets |
+|---|---|
+| **Read-only assistant** | Autonomy level 1 (Observe). No schedule, no connection. |
+| **Issue triage** | Autonomy level 2 (Recommend). Read capabilities of the GitHub or GitLab connection you choose. |
+| **Scheduled report** | Autonomy level 1 (Observe), a schedule on working days at 09:00 in your time zone, and read capabilities of the connection you choose. |
+| **Issue to pull request** | Autonomy level 3 (Prepare), so each change waits for approval. On the GitHub or GitLab connection you choose: the read capabilities, plus comment on an issue, commit, push a branch and open the pull or merge request. Never merge or approve. |
+
+A starting point fills in the answers and the examples under the questions. You can
+change every answer; an answer you wrote is kept when you pick another starting point. A
+starting point is not stored: it only sets fields an agent already has (instructions,
+autonomy level, a schedule trigger and a connector binding). The connection is optional.
+Without one the draft has no binding, and the review says so.
+
+## The steps
+
+1. **The job**: what it is for (required), who it is for, what it receives and what a good
+   result looks like.
+2. **Boundaries**: rules, things it must never do, what to do when unsure and when to
+   involve a person.
+3. **Style**: output format and tone. **Advanced** holds "Command-line tools". Naming a
+   tool limits which workers can take the run, so leave it empty unless the agent runs the
+   tool itself. A tool name workers do not report is left out with a warning.
+
+**Draft without AI** (or **Draft with AI**) is available from the first step on.
+
+## Review and create
+
+The review shows the draft: its name, its description, the instructions as formatted text
+(**Edit text** to change them) and, for an agent, **What it can do** in plain sentences.
+The name comes from what you described.
+
+- For an agent, choose **Create agent**. That is the only Create: the agent is saved as a
+  draft and its page opens, saying what it can do now and offering **Run it**.
+  **Adjust in Agent Studio** opens the full form with the draft instead; nothing is saved
+  until you choose **Create agent** there.
+- For a skill or an agent team, choose **Continue in Skill Studio** or **Continue in Team
+  Studio**. A team draft has no agents yet, so you choose them there.
+- In Start work, the agent draft still continues in Agent Studio and returns to Start work
+  after **Create agent**, with your task kept.
+
+## API
+
+`POST /api/v1/composer/draft` takes `resource` (`agent`, `skill` or `team`) and `answers`,
+and optionally `providerId` and `model`. The response carries `draft`, `rendered`,
+`warnings` and `provenance` (template version, provider, model, protocol, latency, tokens,
+generated time, input hash and `fallback`, which is `true` when no model wrote the draft).
+Credentials stay on the server; answers are redacted and bounded before a model call.
+Requests are rate-limited per user and audited without the prompt text.
+
+The API names an agent draft after the "who is it for" answer, or "Operations agent". The
+app replaces that with a name taken from the description, and adds the starting point's
+autonomy level, schedule and connection, before the review. A client that calls the API
+directly gets the API's name.

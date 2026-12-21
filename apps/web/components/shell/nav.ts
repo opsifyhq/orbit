@@ -61,7 +61,7 @@ export const NAV_GROUPS: NavGroup[] = [
     id: "build",
     label: "Build",
     items: [
-      { href: "/agents", label: "Agents", icon: Bot, keywords: "definitions studio" },
+      { href: "/agents", label: "Agents", icon: Bot, keywords: "definitions agent studio guided setup" },
       { href: "/agent-teams", label: "Agent teams", icon: Workflow, keywords: "pipeline orchestration" },
       { href: "/skills", label: "Skills", icon: BookOpen, keywords: "skill.md packages" },
     ],

@@ -95,7 +95,7 @@ function EditAgentTeamEditor({ teamId }: { teamId: string }) {
     <div className="space-y-6">
       <PageHeader
         back={{ href: `/agent-teams/${teamId}`, label: team.data.name }}
-        title={`Edit ${team.data.name}`}
+        title={`Team Studio: ${team.data.name}`}
         description="Changes apply to runs started after you save."
       />
       <RoleGate permission="settings:write" action="edit agent teams">

@@ -191,7 +191,7 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
     <div className="space-y-6">
       <PageHeader
         back={{ href: `/agents/${agentId}`, label: agent.data.name }}
-        title={`Edit ${agent.data.name}`}
+        title={`Agent Studio: ${agent.data.name}`}
         description={
           reviewed
             ? "Configuration changes are reviewed before they take effect; name, description and labels save directly. Past executions keep the configuration they ran with."
