@@ -90,7 +90,7 @@ const SECTION_TITLES: Record<SectionId, string> = {
   repository: "Repository and work",
   triggers: "Triggers",
   skills: "Skills",
-  connections: "Connections and environment",
+  connections: "Connections and variables",
   worker: "Worker and limits",
   "access-control": "Access control",
 };
@@ -1252,7 +1252,7 @@ export function TeamForm({
             id="connections"
             active={active}
             go={go}
-            description="Connections and environment variables the team's runs get, in addition to each agent's own."
+            description="Connections and worker variables the team's runs get, in addition to each agent's own."
           >
             <div className="space-y-2">
               <p className="text-sm font-medium">Connections</p>

@@ -36,8 +36,8 @@ live workers that offer the harness, not from a check the API runs itself.
 
 A harness without platform providers (Claude Code) cannot use an ORBIT provider model. A
 run on it of an agent whose model ORBIT manages is refused, and an agent that pins it as
-its harness cannot be saved with such a model. Set **Who manages the model** to **The
-harness**, or run the agent on OpenCode or Pi.
+its harness cannot be saved with such a model. In Agent Studio, open **Advanced** in the **Model** section and set **Who manages the
+model** to **The harness**, or run the agent on OpenCode or Pi.
 
 ## Workers
 
