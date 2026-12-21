@@ -8791,8 +8791,8 @@ async fn renames_onto_a_taken_name_are_conflicts() {
 }
 
 /// The worker list follows worker token visibility: a worker of a profile the caller
-/// cannot see is listed for its harnesses and liveness only, without its host, token,
-/// profile or credential findings.
+/// cannot see is listed for its harnesses, its liveness and which agents it takes (one
+/// word, no agent named), without its host, token, profile or credential findings.
 #[tokio::test]
 async fn workers_of_hidden_profiles_are_listed_without_their_details() {
     let Some(app) = licensed_test_app().await else {
