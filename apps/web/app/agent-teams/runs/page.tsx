@@ -77,7 +77,7 @@ export default function TeamRunsPage() {
         <LoadError title="Runs could not be loaded" query={runs} />
       ) : all.length ? (
         <>
-          <ListCard columns={["Run", "Status", "Team", "Started"]} selectable={false}>
+          <ListCard columns={["Run", "Status", "Team", "Created"]} selectable={false}>
             {all.map((run) => {
               const task = String(run.input.task ?? "") || "Agent team run";
               const team = teamName(run.teamId) ?? "Agent team";

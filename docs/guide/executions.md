@@ -10,8 +10,15 @@ pages. You need `executions:read` to see runs, `executions:create` to run again 
 
 A finished standalone run also has **Follow up** next to **Run again**: ask a new question
 with the previous output passed as `payload.previousOutput` and the harness session resumed
-when the agent supports resume. Team-step executions keep their **Open team run** action
-instead, because a step's context belongs to its team run.
+when the agent supports resume. The dialog opens on the task field and keeps the harness
+of the run it continues; it asks for a harness only when no worker for that harness is
+online, or when you choose **Change harness**. The new run's page says "This run
+continues an earlier one" with a link back, and the earlier run says "A later run continued
+this one" with a link forward. ORBIT stores no parent run for a follow-up. The
+pages find each other through the harness session the two runs share, among the agent's
+50 newest runs. When the harness starts a new session for the follow-up, only the page you
+reach from the dialog has the link. Team-step executions keep their **Open team run** action instead, because a
+step's context belongs to its team run.
 
 To find a run, open **Executions** in the sidebar. The **Execution status** switch groups
 every status into one filter:
@@ -25,6 +32,12 @@ every status into one filter:
 | Failed | `failed`, `timed_out` |
 | Cancelled | `cancelled`, `rejected` |
 
+The switch has a row of its own and wraps onto more lines on a narrow screen, so every
+option stays visible. A run that has an approval request nobody has answered is marked
+"Waiting for approval" in the list for people who can decide approvals. Such a run keeps
+the status `running`, so it is listed under **In flight**. The right-hand column shows
+when a run was created and how long it took, or "Not started".
+
 The Overview tiles link to the same groups. The **Show** menu chooses **Current**,
 **Archived** or **Current and archived**. The filter and the menu are kept in the page
 address, so you can bookmark a filtered view. Runs that belong to a team run are grouped
@@ -33,14 +46,28 @@ runs and shows "Showing the latest N of M"; choose **Load older** for more.
 
 ## Follow and read one execution
 
-Open a run to see its page. A run on the mock harness says "Simulated, no model was
-called" at the top: its status and token counts show that ORBIT works end to end, not
-what an agent would do. While the run is active the **timeline** updates live, and
-the page shows the status, the agent, the task and when it started. Once there is a
-result, the **Output** leads; for a run that ended without one (a timeout or a
-cancellation), the card shows "Last message from the agent". Other cards are **Input**,
-**Error detail** and a details list: Trigger, Harness, Model, Duration, Tokens (in and
-out), Created, Started, Finished, Timeout, Worker, Session and Idempotency key.
+Open a run to see its page. The browser tab is named after the agent and the task. The
+page is ordered by what you need first:
+
+1. **Status and what to do next.** The header shows the status, the agent and when the
+   run started. A run no worker has started yet reads "Created 5 minutes ago, waiting for
+   a worker", not "Started". Notices follow: a run on the mock harness says "Simulated, no
+   model was called" (its status and token counts show that ORBIT works end to end, not
+   what an agent would do), a waiting run says "Paused: waiting for approval", and a failed
+   run says in plain words what happened and whether running it again will help.
+2. **Output.** Once there is a result it leads the page. For a run that ended without one
+   (a timeout or a cancellation), the card shows "Last message from the agent". While a
+   run is still going, the live timeline comes first.
+3. **Timeline.** What happened, in order.
+4. **Technical details**, collapsed. It holds the worker, worker version and boot,
+   heartbeat and lease, session, idempotency key, the execution ID, the
+   [dispatch history](#dispatch-history) and the raw error.
+
+Beside them, **Details** lists Trigger, Harness, Model, Duration, Tokens (in and out),
+Created, Started, Finished and Timeout, and **Input** shows what the run was given.
+
+A cancel, a run again or an approval decision that ORBIT refuses stays on the page with
+the reason until you dismiss it.
 
 A run that stored **typed artifacts** also has a **Stored artifacts** card. Open a row to
 read the findings, inventory, report, plan or checks, and where it came from: the agent,
@@ -54,17 +81,23 @@ a number of days (Helm `platform.artifactRetentionDays`). Then the content of ol
 removed once a day and the row shows **Expired**; where it came from and its digest stay.
 Content of a run, team run or piece of work that has not ended is kept until it has.
 
-To narrow the timeline:
+A short run shows its timeline as it is. Once a run has more than 12 events, the timeline
+gets a **Filters** button, the same on a phone and on a desktop. It opens:
 
 - **Event detail**: **Story** shows the key events; **Everything** shows all of them.
+- **Group repeated tool calls** collapses repeats.
 - **Event type**: All, Messages/output, Tool calls, Approvals, Errors, System/lifecycle.
 - **Tool or action**: search by name, capability or connector. **Effect**, shown when the
   run has tool calls: All effects, Read, Write or External side effect.
-- **Follow new events** keeps the view at the latest event, and **Group repeated tool
-  calls** collapses repeats. The filters stay in the page address.
 
-A run in `awaiting_approval` shows "Paused: waiting for approval" with **Approve** and
-**Reject** ([Approvals](approvals.md)). A `queued` run shows "Waiting for a worker" and
+The filters stay in the page address. A live run also has **Follow**, which keeps the view
+at the latest event. When the Story view leaves events out, the line under the timeline
+says how many and offers **Show everything**.
+
+A run that waits for a person shows the status "Waiting for approval" and the notice
+"Paused: waiting for approval". If you can decide approvals it has **Approve** and
+**Reject**; if you cannot, it names who can ([Approvals](approvals.md)). The page reads
+this from the run's events, because a worker keeps the run `running` while it waits. A `queued` run shows "Waiting for a worker" and
 what kind of worker it needs, with a link to **Workers**. A queued run under a
 completion policy that no online worker may take shows "No worker may take this run":
 it waits for a worker that keeps the code host's credential out of the agent's reach
@@ -140,8 +173,10 @@ remain expanded by default and can be collapsed.
 
 **Agent teams → Team runs** (`/agent-teams/runs`) lists team runs with a filter field
 (task, team or status) and a **Show runs** switch: Active, Archived or All. A team run
-page shows the task, the team, repository, start and finish times and "Auto-approved" when
-the run was started with auto-approve. Under **Steps** it shows "N of M steps done", each
+page leads with the team's **Result**: the output of the run, as the last step returned
+it. While the run is going it shows "Result so far" from the last step that finished, and
+says which step that is. Below it the page shows the task, the team, repository, created,
+start and finish times and "Auto-approved" when the run was started with auto-approve. Under **Steps** it shows "N of M steps done", each
 step with its agent, status, duration and an **Open execution** link; the first step is
 marked "Primary". Steps that have not started show "Up next". If a team run failed, the
 page shows "The run failed" with the error.
@@ -170,9 +205,9 @@ was stopped".
 
 ## Dispatch history
 
-Open a run and expand **Version IDs and digests** to compare the resolved agent
+Open a run, expand **Technical details** and then **Version IDs and digests** to compare the resolved agent
 and subagent versions, skill hashes, policy IDs and digest, model and worker
-profile across runs. **Unknown** means the worker or platform did not establish
+profile across runs. **Not recorded** means the worker or platform did not establish
 the value. The record captures the first resolved context per dispatch attempt.
 It cannot prove which binary ran or what a remote service did. The CLI warning
 means a direct token was injected. Use broker-only profiles for governed writes.

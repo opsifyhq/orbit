@@ -96,6 +96,13 @@ export const NAV_GROUPS: NavGroup[] = [
       },
       { href: "/settings", label: "Settings", icon: Settings, keywords: "sign-in oidc sso policies general auto mode self learning license installation" },
       { href: "/logs", label: "Audit log", icon: ScrollText, keywords: "logs audit activity history changes events", permission: "audit:read" },
+    ],
+  },
+  // Always in view, not inside a group that can be folded away (#950 U8).
+  {
+    id: "help",
+    label: null,
+    items: [
       { href: "/documentation", label: "Documentation", icon: LifeBuoy, keywords: "docs handbook help guide manual" },
     ],
   },

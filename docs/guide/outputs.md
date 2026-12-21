@@ -14,12 +14,19 @@ calls a notification an output.
    section at a time.
 2. **Destination**: pick Slack, Mattermost, Telegram, Webhook, S3 or Email (SMTP). Enter a
    **Name** and the destination's credential: an incoming webhook URL, a bot token, S3
-   keys or an SMTP user name and password. The credential is write-only.
+   keys or an SMTP user name and password. The credential is write-only. A webhook URL
+   is shown while you type it, with **Hide** next to the field for when someone is
+   looking on; after you save, it is not shown again. Tokens and passwords stay masked.
 3. **Trigger**: choose **Every agent**, several agents or **One agent team**, and which
    results send a message: succeeded, failed, cancelled.
 4. **Message**: add an optional note. The section shows an example of the message.
 5. Choose **Create notification**.
 6. On the notification's page, choose **Send test** and check that the message arrives.
+
+If the save is refused, the reason sits at the field it is about. "This address is not
+allowed from this installation" means the installation's outbound policy refuses the
+host: the person who runs the installation can allow it, as described in
+[An address is refused by the outbound policy](troubleshooting.md#an-address-is-refused-by-the-outbound-policy).
 
 A notification for every agent can only be created by an owner or admin who also has
 `settings:write`. In practice that is an Owner.
@@ -29,6 +36,11 @@ A notification for every agent can only be created by an owner or admin who also
 The Notifications list shows each one as **On**, **Failing**, **Off** or **Cannot send**.
 A notification's page lists **Recent deliveries** with the result of each. Runs that end
 while a notification is off are not sent later.
+
+When **Send test** fails, the page shows "The test message did not arrive" with the
+reason and what to check, and the status reads **Test failed** in place of **On**. The
+message stays until you dismiss it or **Send test again** succeeds. A test is not kept in
+Recent deliveries, so the status goes back to the last real delivery when you reload.
 
 You can also start from an agent or agent team page: **Add notification** opens the studio
 with that agent or team chosen, and **Link existing** attaches one you already have.
@@ -159,7 +171,7 @@ not supported by this first slice.
    accepted by `sendMessage`. A forum topic needs its numeric `message_thread_id`.
 4. Create a Telegram notification, then use **Send test**. The test message is
    `ORBIT test notification — your output is configured correctly.` plus the note (if any);
-   Telegram error descriptions are shown in the failure toast.
+   Telegram error descriptions are shown on the page, under "The test message did not arrive".
 
 This feature is **output-only**: ORBIT does not receive Telegram messages, approve runs over
 Telegram, or expose Telegram as an agent tool. No media, keyboards or inline buttons are sent.

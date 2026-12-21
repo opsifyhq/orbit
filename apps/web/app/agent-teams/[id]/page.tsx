@@ -10,6 +10,7 @@ import { Download, Ellipsis, Pencil, Play, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { A2aPublish } from "@/components/a2a-publish";
+import { ActionNotice } from "@/components/action-notice";
 import { exportResource } from "@/components/export-resource-button";
 import { LinkedOutputs } from "@/components/outputs/linked-outputs";
 import { RunTeamDialog } from "@/components/teams/run-team-dialog";
@@ -90,6 +91,8 @@ export default function AgentTeamPage() {
     window.history.replaceState(null, "", next === "overview" ? window.location.pathname : `#${next}`);
   }
 
+  // A refused delete stays on the page: it usually names what still uses the team.
+  const [deleteProblem, setDeleteProblem] = useState<string | null>(null);
   const remove = useMutation({
     mutationFn: () => deleteAgentTeam(teamId),
     onSuccess: () => {
@@ -97,7 +100,8 @@ export default function AgentTeamPage() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.agentTeams });
       router.push("/agent-teams");
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onMutate: () => setDeleteProblem(null),
+    onError: (error) => setDeleteProblem(errorMessage(error)),
   });
 
   const agent = useMemo(() => agentLookup(agents.data?.items ?? []), [agents.data]);
@@ -198,6 +202,12 @@ export default function AgentTeamPage() {
           </>
         }
       />
+
+      {deleteProblem ? (
+        <ActionNotice title="The agent team was not deleted" onDismiss={() => setDeleteProblem(null)}>
+          {deleteProblem}
+        </ActionNotice>
+      ) : null}
 
       {source?.enabled && data.lastPollError ? (
         <Callout tone="warning" title="The work source could not check for new issues">

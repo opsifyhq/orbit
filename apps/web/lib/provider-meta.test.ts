@@ -176,6 +176,11 @@ test("explainTestError says what to check", () => {
   assert.match(explainTestError("endpoint refused (dns)").message, /does not resolve/);
   assert.match(explainTestError("endpoint returned status 401").message, /rejected the credential/);
   assert.match(explainTestError("request failed (timeout)").message, /10 seconds/);
+  // Allowlist mode: a plain sentence, not the raw category.
+  const notListed = explainTestError("endpoint refused (not_listed)");
+  assert.match(notListed.message, /allowed list/);
+  assert.match(notListed.check ?? "", /add the host/);
+  assert.doesNotMatch(`${notListed.message} ${notListed.check}`, /not_listed|ORBIT_/);
   assert.equal(explainTestError("something new").message, "something new");
   assert.equal(explainTestError(null).message, "The endpoint did not answer.");
 });

@@ -2,9 +2,9 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Bot, Cloud, Globe, Hash, Mail, MessageSquare, Send, Users, Webhook } from "lucide-react";
-import { toast } from "sonner";
+import { Bot, Cloud, Eye, EyeOff, Globe, Hash, Mail, MessageSquare, Send, Users, Webhook } from "lucide-react";
 
+import { DocLink } from "@/components/access/policy/doc-link";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { CheckboxField } from "@/components/ui/checkbox";
@@ -30,6 +30,7 @@ import {
   type OutputKind,
 } from "@/lib/output-meta";
 import { hasPermission } from "@/lib/access";
+import { explainOutputIssue, outputFieldOfPath, type OutputProblem } from "@/lib/output-errors";
 import type { OutputInput, OutputView } from "@/lib/outputs";
 import { useAgentTeams, useAllAgents, useMe } from "@/lib/queries";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
@@ -147,6 +148,29 @@ function splitAddresses(value: string): string[] {
 interface Issue {
   section: SectionId;
   message: string;
+  /** Found by the server on the last save. It does not block trying again. */
+  server?: boolean;
+  /** Shown at its own field instead of at the top of the section. */
+  atField?: boolean;
+}
+
+/** Where the handbook says how an address the installation refuses is allowed. */
+const REFUSED_ADDRESS_DOC = "guide/troubleshooting#an-address-is-refused-by-the-outbound-policy";
+
+function fieldError(problem: OutputProblem | null): ReactNode {
+  if (!problem) return undefined;
+  return (
+    <>
+      {problem.message}
+      {problem.check ? ` ${problem.check}` : ""}
+      {problem.refused ? (
+        <>
+          {" "}
+          <DocLink doc={REFUSED_ADDRESS_DOC}>How an address is allowed</DocLink>
+        </>
+      ) : null}
+    </>
+  );
 }
 
 function sectionOfPath(path: string): SectionId {
@@ -272,7 +296,31 @@ export function OutputForm({
     issues.push({ section: "trigger", message: "Only an Owner can send for every agent. Choose specific agents or a team." });
   }
   if (!draft.events.length) issues.push({ section: "trigger", message: "Choose at least one event." });
-  for (const issue of serverIssues) issues.push({ section: sectionOfPath(issue.path), message: issue.message });
+  // What the server refused on the last save, in plain words. An issue about the address
+  // or the token sits at that field, until the field is edited again.
+  const [editedSinceSave, setEditedSinceSave] = useState<Set<string>>(() => new Set());
+  useEffect(() => setEditedSinceSave((current) => (current.size ? new Set() : current)), [serverIssues]);
+  const credentialField = isTelegram ? "botToken" : !isS3 && !isSmtp ? "webhookUrl" : null;
+  const serverProblem = (field: "webhookUrl" | "botToken"): OutputProblem | null => {
+    if (field !== credentialField || editedSinceSave.has(field)) return null;
+    const issue = serverIssues.find((item) => outputFieldOfPath(item.path) === field);
+    return issue ? explainOutputIssue(issue.path, issue.message) : null;
+  };
+  const touched = (field: "webhookUrl" | "botToken") =>
+    setEditedSinceSave((current) => (current.has(field) ? current : new Set(current).add(field)));
+  for (const issue of serverIssues) {
+    const field = outputFieldOfPath(issue.path);
+    const placed = field !== null && field === credentialField;
+    if (placed && editedSinceSave.has(field)) continue;
+    issues.push({
+      section: sectionOfPath(issue.path),
+      message: explainOutputIssue(issue.path, issue.message).message,
+      server: true,
+      atField: placed,
+    });
+  }
+  // The address is not a password while it is typed: it is shown, with a way to hide it.
+  const [showUrl, setShowUrl] = useState(true);
   const [showIssues, setShowIssues] = useState(false);
   const issueCount = (id: SectionId) => (showIssues ? issues.filter((issue) => issue.section === id).length : 0);
 
@@ -309,11 +357,11 @@ export function OutputForm({
   }, [serverIssues]);
 
   async function submit() {
-    const local = issues.filter((issue) => !serverIssues.some((server) => server.message === issue.message));
+    // The reasons are listed in each section and counted in the section list.
+    const local = issues.filter((issue) => !issue.server);
     if (local.length) {
       setShowIssues(true);
       go(local[0].section);
-      toast.error(local.length === 1 ? local[0].message : "Fix the highlighted sections");
       return;
     }
     await onSubmit({
@@ -426,11 +474,11 @@ export function OutputForm({
   }));
 
   const sectionIssues = (id: SectionId) =>
-    showIssues && issues.some((issue) => issue.section === id) ? (
+    showIssues && issues.some((issue) => issue.section === id && !issue.atField) ? (
       <Callout tone="danger" title="Fix before saving">
         <ul className="list-disc space-y-0.5 pl-4">
           {issues
-            .filter((issue) => issue.section === id)
+            .filter((issue) => issue.section === id && !issue.atField)
             .map((issue) => (
               <li key={issue.message}>{issue.message}</li>
             ))}
@@ -521,6 +569,7 @@ export function OutputForm({
                         ? "A token is stored. Leave this empty to keep it, or enter a new one to replace it."
                         : "Create one with @BotFather. Stored encrypted; you will not see it again."
                     }
+                    error={fieldError(serverProblem("botToken"))}
                   >
                     <Input
                       id="output-bot-token"
@@ -530,7 +579,10 @@ export function OutputForm({
                       className="font-mono"
                       value={draft.botToken}
                       placeholder={storedCredential ? "••••••••  (stored)" : "123456:ABC-def"}
-                      onChange={(event) => set("botToken", event.target.value)}
+                      onChange={(event) => {
+                        set("botToken", event.target.value);
+                        touched("botToken");
+                      }}
                     />
                   </Field>
                   <div className="grid gap-3 sm:grid-cols-2">
@@ -758,24 +810,46 @@ export function OutputForm({
                 <Field
                   label={draft.kind === "webhook" ? "Webhook URL" : `${kindName} incoming webhook URL`}
                   htmlFor="output-webhook"
+                  messageId="output-webhook-message"
                   hint={
                     storedCredential
-                      ? "A URL is stored. Leave this empty to keep it, or enter a new one to replace it."
+                      ? "A URL is stored and is not shown again. Leave this empty to keep it, or enter a new one to replace it."
                       : draft.kind === "webhook"
-                        ? "Stored encrypted; you will not see it again."
-                        : `Create one under your ${kindName} integrations. Stored encrypted; you will not see it again.`
+                        ? "Stored encrypted. After you save, it is not shown again."
+                        : `Create one under your ${kindName} integrations. Stored encrypted. After you save, it is not shown again.`
                   }
+                  error={fieldError(serverProblem("webhookUrl"))}
                 >
-                  <Input
-                    id="output-webhook"
-                    type="password"
-                    autoComplete="new-password"
-                    spellCheck={false}
-                    className="font-mono"
-                    value={draft.webhookUrl}
-                    placeholder={storedCredential ? "••••••••  (stored)" : "https://…"}
-                    onChange={(event) => set("webhookUrl", event.target.value)}
-                  />
+                  <div className="flex min-w-0 gap-2">
+                    <Input
+                      id="output-webhook"
+                      // The address can carry a secret, so it can be hidden while someone looks on.
+                      type={showUrl ? "text" : "password"}
+                      inputMode="url"
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      className="min-w-0 flex-1 font-mono"
+                      value={draft.webhookUrl}
+                      placeholder={storedCredential ? "••••••••  (stored)" : "https://…"}
+                      aria-describedby="output-webhook-message"
+                      aria-invalid={serverProblem("webhookUrl") ? true : undefined}
+                      onChange={(event) => {
+                        set("webhookUrl", event.target.value);
+                        touched("webhookUrl");
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="shrink-0"
+                      aria-pressed={!showUrl}
+                      onClick={() => setShowUrl((shown) => !shown)}
+                    >
+                      {showUrl ? <EyeOff /> : <Eye />}
+                      {showUrl ? "Hide" : "Show"}
+                    </Button>
+                  </div>
                 </Field>
               )}
             </>,

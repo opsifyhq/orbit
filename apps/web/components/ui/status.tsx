@@ -36,7 +36,7 @@ const EXECUTION_STATUS: Record<string, StatusMeta> = {
   queued: { label: "Queued", tone: "neutral", shape: "dashed" },
   dispatched: { label: "Dispatched", tone: "info", shape: "satellite" },
   running: { label: "Running", tone: "info", shape: "orbiting" },
-  awaiting_approval: { label: "Needs approval", tone: "warning", shape: "paused" },
+  awaiting_approval: { label: "Waiting for approval", tone: "warning", shape: "paused" },
   // Workflow steps (#610): waiting for a person's decision, and a parked step that
   // was run again.
   needs_attention: { label: "Needs attention", tone: "warning", shape: "alert" },

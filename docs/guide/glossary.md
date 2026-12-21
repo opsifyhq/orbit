@@ -30,6 +30,8 @@ need on day one. The second list is for when you set up or run ORBIT for others.
 | **Notification** | A message ORBIT sends to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when an execution ends. The API calls this an output. |
 | **Agent team** | Several agents working on one goal, in turn or side by side. |
 | **Access team** | A group of people who share agents, connections and other resources. Not an agent team. |
+| **Guided setup** | The short way to create an agent: a few plain questions, a draft to review, then Create. It works without a model provider. |
+| **Agent Studio** | The full form for an agent, with every setting. "Set everything myself" and "Edit" open it. |
 | **Skill** | A reusable set of instructions and files an agent can be given. |
 | **Change** | A proposed edit to an agent, waiting for review, under **Changes**. |
 | **Auto mode** | An optional setting that lets a model decide some approvals in place of a person. |
