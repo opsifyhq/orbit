@@ -110,7 +110,7 @@ export default function ConnectionPage() {
   async function confirmRemove() {
     const ok = await confirm({
       title: `Remove connection ${data.name}?`,
-      description: "Its stored credential is deleted. This cannot be undone. A connection that agents, agent teams, environments or worker profiles still use is not removed; you are told which ones.",
+      description: "Its stored credential is deleted. This cannot be undone. A connection that agents, agent teams, variable sets or worker setups still use is not removed; you are told which ones.",
       confirmLabel: "Remove connection",
       destructive: true,
     });
@@ -330,7 +330,7 @@ function UsedByCard({ connectionId }: { connectionId: string }) {
           </>
         ) : (
           <p className="text-muted-foreground">
-            Not used by any agent, agent team, environment, worker profile or responsibility.
+            Not used by any agent, agent team, variable set, worker setup or responsibility.
           </p>
         )}
       </CardContent>

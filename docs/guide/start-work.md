@@ -103,7 +103,7 @@ For a run you start now, open **Where**:
   an older agent is its default, not a lock: the harness you pick here wins for this run.
 
 Below the harness, the page tells you whether a matching worker is online. If none is, it
-lists the worker profiles for that harness, or offers **Create profile**. When you start
+lists the worker setups for that harness, or offers **Create setup**. When you start
 the work and no matching worker is online, Start work reuses an enabled profile for that
 harness that covers the agent, or creates one named "Auto: <harness>", enables it and
 launches it. If it cannot start a worker, the run stays queued until one connects; see
@@ -111,12 +111,12 @@ launches it. If it cannot start a worker, the run stays queued until one connect
 runs go to any free worker. For an agent team only the harness choice is sent, not the
 placement.
 
-## Outputs and options
+## Notifications and options
 
 Open **Then** to see what happens afterwards:
 
-- The enabled [outputs](outputs.md) that apply to the chosen agent or team, with a link
-  to **Manage outputs**. Outputs are set up on the Outputs page, not here.
+- The enabled [notifications](outputs.md) that apply to the chosen agent or team, with a link
+  to **Manage notifications**. Notifications are set up on the Notifications page, not here.
 - **Auto-approve writes** and **Keep the agent running** are shown disabled ("Not
   available from here yet"). Whether writes need approval follows the agent's autonomy
   level ([Approvals](approvals.md)); each piece of work runs once and then stops. Team

@@ -40,7 +40,7 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
       // The launcher is an optional service; its absence should not read as a crash.
       toast.error(
         /launcher/i.test(message)
-          ? "No worker launcher is reachable, so ORBIT cannot start this worker itself. Choose Bootstrap in the profile's menu to start it by hand, or configure the launcher."
+          ? "No worker launcher is reachable, so ORBIT cannot start this worker itself. Choose Bootstrap in the setup's menu to start it by hand, or configure the launcher."
           : `Launch failed: ${message}`,
       );
     },
@@ -128,7 +128,7 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
         ),
       ),
     onSuccess: (_data, variables) => {
-      toast.success(variables.enabled ? "Profile enabled" : "Profile disabled");
+      toast.success(variables.enabled ? "Setup enabled" : "Setup disabled");
       void queryClient.invalidateQueries({ queryKey: queryKeys.workerProfiles });
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -142,7 +142,7 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
         }),
       ),
     onSuccess: () => {
-      toast.success("Profile deleted");
+      toast.success("Setup deleted");
       void queryClient.invalidateQueries({ queryKey: queryKeys.workerProfiles });
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -207,8 +207,8 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
   async function confirmDeleteProfile(profile: WorkerProfile) {
     const confirmed = await confirm({
       title: `Delete ${profile.name}?`,
-      description: "The profile and its settings are removed. This cannot be undone.",
-      confirmLabel: "Delete profile",
+      description: "The setup and its settings are removed. This cannot be undone.",
+      confirmLabel: "Delete setup",
       destructive: true,
     });
     if (confirmed) remove.mutate(profile.id);
@@ -218,7 +218,7 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
     const confirmed = await confirm({
       title: `Delete launch ${item.name}?`,
       description:
-        "The launch record is removed from ORBIT. The worker has already ended; its profile and executions are kept. This cannot be undone.",
+        "The launch record is removed from ORBIT. The worker has already ended; its setup and executions are kept. This cannot be undone.",
       confirmLabel: "Delete launch",
       destructive: true,
     });

@@ -23,7 +23,7 @@ prompt. Open **Connections** in the Connect group of the sidebar (`/connections`
 
 Telegram and the generic webhook are marked **No agent tools yet** in the catalogue and in
 Connection Studio. You can still create a connection for them and pass its credential to a run
-through an [environment mapping](worker-profiles.md#environments).
+through a [worker variable set](worker-profiles.md#worker-variables).
 
 Connections for GitHub, GitLab and Kubernetes also feed the CLI tokens described in
 [CLI tools](cli-tools.md).
@@ -75,7 +75,7 @@ Agent teams can also attach connections for all their steps
 ## Test a connection
 
 A connection page (`/connections/<id>`) has **Test**, **Edit**, **Export as YAML** and
-**Remove connection**. A connection that an agent, agent team, environment mapping, worker
+**Remove connection**. A connection that an agent, agent team, worker variable set, worker
 profile or responsibility still uses cannot be removed: the page names them (the API answers
 `409` with them in `details`, path `usedBy`). **Test** contacts the service with the stored credential:
 
@@ -124,7 +124,7 @@ can be linked and survives the back button.
 Each row shows the capabilities the connection allows, counted riskiest first (act outside
 ORBIT, change data, read only; a capability the catalogue does not describe is counted as
 "unknown effect"), why the last check failed, and **Used by**: the agents, agent teams,
-environment mappings, worker profiles and responsibilities that use it (a mapping also
+worker variable sets, worker setups and responsibilities that use it (a mapping also
 when it names the connection's stored credential). These are the same ones that stop it
 being removed. Ones you cannot see are counted, not named; responsibilities are named
 without a link.

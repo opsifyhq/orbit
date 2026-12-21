@@ -68,7 +68,7 @@ export function DeliveryHistory({ outputId }: { outputId: string }) {
         ) : !deliveries.data?.length ? (
           <p className="text-[13px] text-muted-foreground">
             Nothing sent yet. A message goes out when a matching run finishes; runs that finished before
-            this output existed, or while it was off, are not sent.
+            this notification existed, or while it was off, are not sent.
           </p>
         ) : (
           <>

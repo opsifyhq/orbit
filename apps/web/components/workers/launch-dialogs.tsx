@@ -97,7 +97,7 @@ export function RelaunchOnSaveDialog({
         <DialogHeader>
           <DialogTitle>Relaunch the worker now?</DialogTitle>
           <DialogDescription>
-            This profile has a running worker and your changes need a restart to apply. Agents
+            This setup has a running worker and your changes need a restart to apply. Agents
             running on it may be interrupted.
           </DialogDescription>
         </DialogHeader>

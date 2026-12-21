@@ -22,8 +22,8 @@ export interface ConnectionUsers {
 const KINDS: Record<string, { one: string; many: string }> = {
   agent: { one: "agent", many: "agents" },
   agent_team: { one: "agent team", many: "agent teams" },
-  environment: { one: "environment mapping", many: "environment mappings" },
-  worker_profile: { one: "worker profile", many: "worker profiles" },
+  environment: { one: "variable set", many: "variable sets" },
+  worker_profile: { one: "worker setup", many: "worker setups" },
   responsibility: { one: "responsibility", many: "responsibilities" },
 };
 
@@ -39,7 +39,7 @@ export function connectionUserHref(user: { kind: string; id: string }): string |
   return null;
 }
 
-/** "2 agents, 1 environment mapping" (plus "1 you cannot see"), or "Not used". */
+/** "2 agents, 1 variable set" (plus "1 you cannot see"), or "Not used". */
 export function connectionUsageSummary({ users, hidden }: ConnectionUsers): string {
   const parts = Object.entries(KINDS)
     .map(([kind, word]) => {

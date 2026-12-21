@@ -41,11 +41,11 @@ function EditOutputEditor({ outputId }: { outputId: string }) {
   if (!output) {
     return (
       <LoadFailure
-        noun="output"
+        noun="notification"
         error={outputs.error}
         // The list loaded without it: deleted, or not visible to this caller.
         status={outputs.isSuccess ? 404 : undefined}
-        back={{ href: "/outputs", label: "Back to outputs" }}
+        back={{ href: "/outputs", label: "Back to notifications" }}
         onRetry={() => void outputs.refetch()}
         retrying={outputs.isFetching}
       />
@@ -57,7 +57,7 @@ function EditOutputEditor({ outputId }: { outputId: string }) {
     try {
       await updateOutput(outputId, input);
       await queryClient.invalidateQueries({ queryKey: ["outputs"] });
-      toast.success("Output saved");
+      toast.success("Notification saved");
       router.push(`/outputs/${outputId}`);
     } catch (error) {
       setServerIssues(validationDetails(error));

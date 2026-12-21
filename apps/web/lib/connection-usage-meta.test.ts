@@ -21,6 +21,6 @@ test("the summary counts responsibilities with the other users", () => {
   assert.equal(connectionUsageSummary({ users: [user("responsibility")], hidden: 1 }), "1 responsibility, 1 you cannot see");
   assert.equal(connectionUsageSummary({ users: [], hidden: 0 }), "Not used");
   assert.equal(kindWord("responsibility"), "responsibility");
-  assert.equal(kindWord("environment"), "environment mapping");
+  assert.equal(kindWord("environment"), "variable set");
   assert.equal(kindWord("something_new"), "something new");
 });

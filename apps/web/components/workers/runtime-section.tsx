@@ -210,7 +210,7 @@ export function VersionFields({
           label="Tag"
           htmlFor="wp-tag"
           error={tagError}
-          hint={tag.trim() ? undefined : "Enter the tag to pin. Left empty, the profile follows the platform."}
+          hint={tag.trim() ? undefined : "Enter the tag to pin. Left empty, the setup follows the platform."}
         >
           <Input
             id="wp-tag"

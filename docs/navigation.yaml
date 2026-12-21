@@ -2,7 +2,7 @@
 #
 # Sections roughly follow the app's own sidebar — Build, Connect, Infrastructure, Admin —
 # so a page usually sits where the matching screen lives, followed by the operator and
-# contributor material. Exceptions: Environments is documented in worker-profiles.md, the
+# contributor material. Exceptions: Worker variables is documented in worker-profiles.md, the
 # Changes screen in guide/change-review.md (Build), and tool policies have no screen of
 # their own. Files stay where they are; this file only decides grouping, order and the
 # short label shown in the sidebar (`title`, defaulting to the page's first heading).
@@ -20,6 +20,8 @@ sections:
         title: GitHub support and release checks
       - path: guide/README.md
         title: How ORBIT fits together
+      - path: guide/glossary.md
+        title: Words ORBIT uses
       - path: development/local.md
         title: Run ORBIT locally
       - path: development/github-smoke.md
@@ -69,7 +71,7 @@ sections:
       - path: guide/providers.md
         title: Model providers
       - path: guide/outputs.md
-        title: Outputs
+        title: Notifications
       - path: guide/cli-tools.md
         title: CLI tools (gh, glab)
       - path: guide/control-plane-mcp.md
@@ -87,7 +89,7 @@ sections:
     title: Infrastructure
     pages:
       - path: guide/worker-profiles.md
-        title: Workers and profiles
+        title: Workers and worker setups
       - path: guide/harnesses.md
         title: Harnesses
       - path: development/kubernetes-launcher.md
@@ -240,3 +242,5 @@ sections:
         title: 0028 Completion decisions
       - path: decisions/0029-typed-artifacts.md
         title: 0029 Typed artifacts
+      - path: decisions/0030-interface-vocabulary.md
+        title: 0030 Interface vocabulary

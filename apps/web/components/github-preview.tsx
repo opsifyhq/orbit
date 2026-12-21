@@ -27,7 +27,7 @@ export function GithubPreview({ agentId, teamId, autoApprove }: {
       <h3 className="font-medium">GitHub permissions</h3>
       {profiles.data?.length ? (
         <label className="block space-y-1">
-          <span>Compare worker profiles</span>
+          <span>Compare worker setups</span>
           <Select value={profile} onChange={(event) => setProfile(event.target.value)} className="w-full min-w-0">
             <option value="">Run defaults</option>
             {profiles.data.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
@@ -36,7 +36,7 @@ export function GithubPreview({ agentId, teamId, autoApprove }: {
       ) : null}
       {preview.isFetching ? <p role="status">Checking permissions…</p> : preview.isError ? (
         <Callout tone="warning" title="Permissions unavailable">
-          Check access to the agent, connections and worker profile before starting.
+          Check access to the agent, connections and worker setup before starting.
         </Callout>
       ) : preview.data?.map((row, index) => (
         <div key={index} className="space-y-2 [overflow-wrap:anywhere]">
@@ -53,13 +53,13 @@ export function GithubPreview({ agentId, teamId, autoApprove }: {
           </dl>
           {row.directCli === false ? <p>Direct GitHub CLI token injection off.</p> : (
             <Callout tone="warning" title={row.directCli ? "Direct CLI credentials enabled" : "CLI exposure unknown until placement"}>
-              Direct credentials can bypass broker restrictions, approvals and audit. Disable GitHub CLI credentials on the worker profile before starting.
+              Direct credentials can bypass broker restrictions, approvals and audit. Disable GitHub CLI credentials on the worker setup before starting.
             </Callout>
           )}
         </div>
       ))}
       <p className="text-xs text-muted-foreground">
-        Estimates only. Comparing a profile does not select a worker. Actual placement and tool arguments can change access.
+        Estimates only. Comparing a setup does not select a worker. Actual placement and tool arguments can change access.
       </p>
     </section>
   );

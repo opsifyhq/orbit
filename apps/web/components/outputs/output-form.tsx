@@ -455,11 +455,11 @@ export function OutputForm({
   return (
     <div className="pb-24 lg:pb-0">
       {/* Phones and tablets: the sections as a scrollable row of steps. */}
-      <SectionPills label="Output sections" sections={navSections} active={active} onGo={go} className="mb-4" />
+      <SectionPills label="Notification sections" sections={navSections} active={active} onGo={go} className="mb-4" />
 
       <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
         <aside className="hidden lg:sticky lg:top-6 lg:block">
-          <SectionRail label="Output sections" sections={navSections} active={active} onGo={go} wrapValues />
+          <SectionRail label="Notification sections" sections={navSections} active={active} onGo={go} wrapValues />
           <div className="mt-4 space-y-2 border-t pt-4">
             {showIssues && issues.length ? (
               <p className="text-[13px] text-destructive" role="status">
@@ -903,7 +903,7 @@ export function OutputForm({
               </div>
               <CheckboxField
                 title="On"
-                description="Turn off to keep the output without sending anything. Runs that finish while it is off are not sent later."
+                description="Turn off to keep the notification without sending anything. Runs that finish while it is off are not sent later."
                 checked={draft.enabled}
                 onChange={(event) => set("enabled", event.target.checked)}
               />

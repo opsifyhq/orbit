@@ -8,7 +8,7 @@ offline.
 The sections follow the app's sidebar where they can, so most screens are documented in
 the section of the same name. A few are not one page per screen: **Changes** is covered by
 [versions and change review](guide/change-review.md) under Build, **Environments** by
-[workers and profiles](guide/worker-profiles.md#environments), and tool policies have
+[workers and worker setups](guide/worker-profiles.md#worker-variables), and tool policies have
 no screen of their own (manage them through the API or an import).
 
 ## Get started

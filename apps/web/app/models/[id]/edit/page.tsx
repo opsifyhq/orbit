@@ -86,7 +86,7 @@ function EditProviderEditor({ providerId }: { providerId: string }) {
       <PageHeader
         back={{ href: `/models/${providerId}`, label: data.name }}
         title={`Edit ${data.name}`}
-        description="Changes apply to every agent and worker profile that uses this provider from their next run."
+        description="Changes apply to every agent and worker setup that uses this provider from their next run."
       />
       <ProviderForm
         provider={data}

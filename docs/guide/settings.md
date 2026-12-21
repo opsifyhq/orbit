@@ -1,7 +1,7 @@
 # Settings
 
 Settings is where you configure this installation: general policies, how people sign in,
-and the licence. Open **Settings** in the Admin group of the sidebar. The page has tabs;
+and the license. Open **Settings** in the Admin group of the sidebar. The page has tabs;
 the selected tab is kept in the address (`#general`, `#sign-in`, `#installation`) so you
 can link to it. Changing anything in Settings needs the `settings:write` permission, which
 only owners and custom roles that include it have ([roles](rbac.md)).
@@ -93,7 +93,7 @@ curl -X PUT "$API/api/v1/settings/work" \
 ## License and installation
 
 - **Licence**: tier, customer, expiry and grace period, licensed features, usage against
-  limits (seats, agents, workers, executions per day) and warnings. Without a valid licence
+  limits (seats, agents, workers, executions per day) and warnings. Without a valid license
   the tab shows "Community edition". See [Licensing](licensing.md).
 - **This installation**: version, API version, environment, sign-in mode and which features
   are enabled.

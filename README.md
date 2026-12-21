@@ -62,7 +62,7 @@ API process never executes agent work.
 - **Model providers.** OpenAI-compatible endpoints, Anthropic, or the harness's own
   provider configuration.
 - **Live runs and history.** A streaming timeline per run, schedules, skills, per-agent
-  memory and outputs to webhooks, Slack, Mattermost, Telegram, S3 and email (SMTP).
+  memory and notifications to webhooks, Slack, Mattermost, Telegram, S3 and email (SMTP).
 - **Administration.** OIDC single sign-on, roles and permissions, API tokens and an audit
   log.
 - **Built to be operated.** A responsive web app that works on a phone, a documented

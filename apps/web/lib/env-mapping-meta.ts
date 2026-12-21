@@ -93,7 +93,7 @@ export type SectionId = "details" | "variables" | "sharing";
 /** Problems that stop a draft from saving, by form section. */
 export function draftIssues(name: string, rows: VariableRow[]): Array<{ section: SectionId; message: string }> {
   const issues: Array<{ section: SectionId; message: string }> = [];
-  if (!name.trim()) issues.push({ section: "details", message: "Give the environment a name." });
+  if (!name.trim()) issues.push({ section: "details", message: "Give the variable set a name." });
   const filled = rows.filter((row) => row.envVar.trim());
   const names = filled.map((row) => row.envVar.trim());
   if (!filled.length) issues.push({ section: "variables", message: "Add at least one variable." });

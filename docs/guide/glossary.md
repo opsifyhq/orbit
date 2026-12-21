@@ -1,0 +1,44 @@
+# Words ORBIT uses
+
+One word per thing, the same in the app and in this handbook. The first list is all you
+need on day one. The second list is for when you set up or run ORBIT for others.
+
+## Day one
+
+| Word | What it means |
+|---|---|
+| **Agent** | A named helper with instructions, a model and a set of things it may reach. You create it once and give it tasks. |
+| **Instructions** | The standing text that tells an agent how to behave, whatever the task. |
+| **Task** | What you ask an agent to do this time. |
+| **Execution** | One time an agent worked on a task: what it was asked, what happened and what it returned. "Run" is the verb and the button; the record of a run is an execution. |
+| **Model** | The language model an agent thinks with. |
+| **Connection** | Your account on an outside service (GitHub, GitLab, Telegram), with the credential ORBIT stores for it. An agent reaches a service only through a connection it was given. |
+| **Autonomy level** | How far an agent may go: 1 Observe (read only), 2 Recommend (propose, never write), 3 Prepare (write only after a person approves), 4 Autonomous (act within what is allowed). |
+| **Approval** | A pause before an agent changes something outside ORBIT. A person sees the exact action and approves or rejects it. |
+| **Worker** | The process that does the work of an execution. Without a worker online, an execution waits in the queue. |
+| **Role** | What a person may do in ORBIT: Owner, Admin, Operator or Viewer. |
+
+## When you set ORBIT up
+
+| Word | What it means |
+|---|---|
+| **Harness** | The program a worker uses to drive the model: OpenCode, Pi, Claude Code, or the mock harness that only simulates. An execution needs a worker that offers the chosen harness. |
+| **Worker setup** | What a worker runs and where: its harness, where it starts and which agents it may take work from. The API calls this a worker profile (`workerProfile`). |
+| **Worker variables** | A named set of variables handed to a worker when it starts. The API calls a set an environment. |
+| **Model provider** | Where models come from: an endpoint with a credential, or a harness that signs in by itself. |
+| **Connector** | A kind of outside service ORBIT knows how to talk to. A connection is one account on a connector. |
+| **Notification** | A message ORBIT sends to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when an execution ends. The API calls this an output. |
+| **Agent team** | Several agents working on one goal, in turn or side by side. |
+| **Access team** | A group of people who share agents, connections and other resources. Not an agent team. |
+| **Skill** | A reusable set of instructions and files an agent can be given. |
+| **Change** | A proposed edit to an agent, waiting for review, under **Changes**. |
+| **Auto mode** | An optional setting that lets a model decide some approvals in place of a person. |
+| **Audit log** | The record of who changed what in this organization. |
+| **Launcher** | The service that starts workers for ORBIT on Docker or Kubernetes. |
+
+## Words the API keeps
+
+Routes, API fields and database names did not change when the screens did. Where a
+screen says "notification", "worker setup" or "worker variables", the API still says
+`output`, `workerProfile` and `environment`. The decision is recorded in
+[ADR 0030](../decisions/0030-interface-vocabulary.md).

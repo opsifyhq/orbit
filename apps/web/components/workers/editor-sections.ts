@@ -24,7 +24,7 @@ export const SECTION_TITLES: Record<SectionId, string> = {
   runtime: "Runtime",
   scope: "Agents",
   permissions: "Permissions",
-  environment: "Environment",
+  environment: "Variables",
   resources: "Resources",
   sharing: "Access control",
 };
@@ -35,7 +35,7 @@ export const SECTION_DESCRIPTIONS: Record<SectionId, string> = {
   permissions: "Which tools the worker may use. The switches here are off until you turn them on.",
   environment: "Credentials the worker fetches at startup and injects into its process and every script it spawns.",
   resources: "Requests and limits for the worker container.",
-  sharing: "Who can see and use this profile. Saved together with the profile.",
+  sharing: "Who can see and use this setup. Saved together with the setup.",
 };
 
 export function isSectionId(value: string): value is SectionId {
@@ -90,7 +90,7 @@ export function sectionSummaries(
     environment: {
       value:
         inline || reusable
-          ? [inline ? `${inline} inline` : null, reusable ? `${reusable} reusable` : null]
+          ? [inline ? `${inline} inline` : null, reusable ? `${reusable} ${reusable === 1 ? "variable set" : "variable sets"}` : null]
               .filter(Boolean)
               .join(" · ")
           : "None",
@@ -98,6 +98,6 @@ export function sectionSummaries(
     resources: {
       value: `${values.cpuLimit || "no"} CPU · ${values.memoryLimit || "no"} memory limit`,
     },
-    sharing: { value: isEditing ? "Who can see and use it" : "Saved with the profile" },
+    sharing: { value: isEditing ? "Who can see and use it" : "Saved with the setup" },
   };
 }

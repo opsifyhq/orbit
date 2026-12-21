@@ -102,9 +102,9 @@ export function ProfilesSection({
   const selectedIds = visible.filter((profile) => selected.has(profile.id)).map((profile) => profile.id);
   return (
     <Section
-      title="Profiles"
+      title="Setups"
       count={profiles.data?.length}
-      description="Each profile is one worker definition. Launch starts a worker from it."
+      description="Each setup is one worker definition. Launch starts a worker from it."
     >
       {profiles.isLoading ? (
         <Card className="overflow-hidden">
@@ -117,7 +117,7 @@ export function ProfilesSection({
       ) : profiles.isError ? (
         <Callout
           tone="danger"
-          title="Profiles could not be loaded"
+          title="Setups could not be loaded"
           action={
             <Button size="sm" variant="outline" onClick={() => void profiles.refetch()}>
               Try again
@@ -129,11 +129,11 @@ export function ProfilesSection({
       ) : !profiles.data?.length ? (
         <EmptyState
           icon={<Server />}
-          title="No worker profiles yet"
-          description="A profile says what a worker runs: its harness, where it starts, and which agents it may claim. Create one, then launch it."
+          title="No worker setups yet"
+          description="A setup says what a worker runs: its harness, where it starts, and which agents it may claim. Create one, then launch it."
           action={
             <Button variant="outline" onClick={onCreate}>
-              <Plus /> New worker profile
+              <Plus /> New worker setup
             </Button>
           }
         />
@@ -146,7 +146,7 @@ export function ProfilesSection({
               <option value="none">No access team</option>
               {(accessTeams.data ?? []).map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
             </Select>
-            <Select aria-label="Filter profiles by visibility" value={visibilityFilter} onChange={(event) => setVisibilityFilter(event.target.value)} className="w-auto min-w-40">
+            <Select aria-label="Filter setups by visibility" value={visibilityFilter} onChange={(event) => setVisibilityFilter(event.target.value)} className="w-auto min-w-40">
               <option value="all">All access</option>
               <option value="private">Private</option>
               <option value="team">Team</option>
@@ -162,7 +162,7 @@ export function ProfilesSection({
           ) : null}
           <SelectionBar
             count={selectedIds.length}
-            noun="worker profiles"
+            noun="worker setups"
             allShownSelected={visible.length > 0 && selectedIds.length === visible.length}
             onSelectAllShown={(checked) => setSelected((current) => toggleShown(current, visible.map((profile) => profile.id), checked))}
             onClear={() => setSelected(new Set())}
@@ -178,7 +178,7 @@ export function ProfilesSection({
           />
           {visible.length === 0 ? (
             <EmptyState
-              title="No profiles match these filters"
+              title="No setups match these filters"
               description="Change the team or access filter to see the others."
               action={
                 <Button

@@ -18,7 +18,7 @@ cannot make anyone an Owner or act on an Owner; only an Owner can.
 
 Each row shows the person's name and email, their **organization role**, their access
 teams with their team role, and their status (Active or Deactivated). A search box filters
-by name or email, and the page shows how many licence seats are in use
+by name or email, and the page shows how many license seats are in use
 ([licensing](licensing.md)).
 
 Access teams come from `GET /api/v1/team-memberships`. Owners and Admins see every
@@ -39,10 +39,10 @@ organization role and, optionally, access teams with a team role.
 
 - With OIDC, their first sign-in links to this account by email, when the identity
   provider marks the email as verified ([linking by email](../development/oidc.md#linking-by-email)).
-- Until then they are an active user and hold a licence seat. Adding a person at the seat
+- Until then they are an active user and hold a license seat. Adding a person at the seat
   limit is refused with `402 license_limit`.
 - An email that already belongs to someone is refused (`409`).
-- A custom role needs the `custom_roles` licence feature; adding the person to access teams
+- A custom role needs the `custom_roles` license feature; adding the person to access teams
   needs `teams`.
 
 API: `POST /api/v1/users` with `email`, `displayName`, `role` and `teams`

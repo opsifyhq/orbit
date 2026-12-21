@@ -45,7 +45,7 @@ const KIND_LABEL: Record<string, string> = {
   Skill: "Skill",
   Connection: "Connection",
   Provider: "Model provider",
-  WorkerProfile: "Worker profile",
+  WorkerProfile: "Worker setup",
   AgentTeam: "Agent team",
   Trigger: "Trigger",
   ToolPolicy: "Tool policy",
@@ -234,7 +234,7 @@ export function ImportPortableButton({
           <DialogHeader>
             <DialogTitle>Import from file</DialogTitle>
             <DialogDescription>
-              Agents, skills, connections, model providers, worker profiles and agent teams, as YAML or
+              Agents, skills, connections, model providers, worker setups and agent teams, as YAML or
               JSON, or a SKILL.md. Several documents in one file are imported together. Files never
               contain credentials: set them on the resource afterwards.
             </DialogDescription>

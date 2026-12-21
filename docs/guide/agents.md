@@ -18,7 +18,7 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `spec.requiredTools` | Command-line tools (`kubectl`, `helm`, `jq`, …) a worker must have to run the agent, at most 16; see [Required tools](worker-profiles.md#required-tools) |
 | `spec.triggers` | `manual`, `schedule` (cron, an optional IANA `timezone` that is UTC when omitted, and an optional `task`), `event` or `webhook`. Only manual and schedule start runs today; see [Triggers](#triggers) |
 | `spec.autonomy` | `level` 1–4 (default 2, Recommend), `approvalMode` and `maxExecutionsPerHour` (1–10000) |
-| `spec.resources` | Execution timeout (`timeoutSeconds`, default 300 = 5 minutes; Agent Studio edits it in minutes) and concurrency. Worker CPU/memory live on the worker profile. `network` (egress mode and allowed hosts) accepts only deployment defaults (see below) |
+| `spec.resources` | Execution timeout (`timeoutSeconds`, default 300 = 5 minutes; Agent Studio edits it in minutes) and concurrency. Worker CPU/memory live on the worker setup. `network` (egress mode and allowed hosts) accepts only deployment defaults (see below) |
 | `spec.memory` | `enabled`, `strategy` (`none`, `short_term` or `summary`; required when memory is enabled), `retentionDays` (1–3650), `maxEntries` (1–50, default 8) and `maxContextBytes` (512–65,536, default 16,000). See [Memory](#memory) |
 | `spec.skills` | SKILL.md bundles materialized into the workspace |
 
@@ -114,7 +114,7 @@ edit, delete or clear them. The same operations are available through
 and visibility of the agent; changes need `agents:write` and manage access.
 
 Memory content is stored as ordinary text in the database (not encrypted as a secret) and
-may contain model output. Avoid storing credentials; use secrets/environment mappings for
+may contain model output. Avoid storing credentials; use secrets/worker variable sets for
 those. Starting with this release, existing `short_term`/`summary` rows remain readable and
 new run summaries are capped around 4 KB.
 
@@ -126,9 +126,9 @@ stop and restart triggers. **Archive agent** stops triggers and means the agent 
 longer run or be edited; its versions and execution history are kept. **Restore agent**
 (also offered in the Archived filter of the Agents list) activates an archived agent again.
 **Delete permanently** is offered only for archived agents. The confirmation lists what goes
-with the agent (executions, triggers, tool policies, memory, and outputs that are deleted or
+with the agent (executions, triggers, tool policies, memory, and notifications that are deleted or
 no longer sent for it), and the audit entry records the same list. An agent that an agent
-team, a worker profile or a responsibility that is not retired still names, that agent team
+team, a worker setup or a responsibility that is not retired still names, that agent team
 runs used, or that has a run still queued, running or waiting for a decision, cannot be
 deleted: the page names them so you can remove it there first (the API answers `409` with
 them in `details`, path `usedBy`; `GET /api/v1/agents/{id}/delete-impact` returns both

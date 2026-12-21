@@ -48,7 +48,7 @@ export default function OutputPage() {
   const agents = useAllAgents();
   const teams = useAgentTeams();
   const output = outputs.data?.find((item) => item.id === outputId);
-  useResourceTitle(output?.name, "Outputs");
+  useResourceTitle(output?.name, "Notifications");
 
   const test = useMutation({
     mutationFn: () => testOutput(outputId),
@@ -58,7 +58,7 @@ export default function OutputPage() {
   const toggle = useMutation({
     mutationFn: (enabled: boolean) => updateOutput(outputId, outputInput(output!, { enabled })),
     onSuccess: (_result, enabled) => {
-      toast.success(enabled ? "Output turned on" : "Output turned off");
+      toast.success(enabled ? "Notification turned on" : "Notification turned off");
       void queryClient.invalidateQueries({ queryKey: ["outputs"] });
     },
     onError: (error) => toast.error(errorMessage(error)),
@@ -66,7 +66,7 @@ export default function OutputPage() {
   const remove = useMutation({
     mutationFn: () => deleteOutput(outputId),
     onSuccess: async () => {
-      toast.success("Output deleted");
+      toast.success("Notification deleted");
       await queryClient.invalidateQueries({ queryKey: ["outputs"] });
       router.push("/outputs");
     },
@@ -84,11 +84,11 @@ export default function OutputPage() {
   if (!output) {
     return (
       <LoadFailure
-        noun="output"
+        noun="notification"
         error={outputs.error}
         // The list loaded without it: deleted, or not visible to this caller.
         status={outputs.isSuccess ? 404 : undefined}
-        back={{ href: "/outputs", label: "Back to outputs" }}
+        back={{ href: "/outputs", label: "Back to notifications" }}
         onRetry={() => void outputs.refetch()}
         retrying={outputs.isFetching}
       />
@@ -138,7 +138,7 @@ export default function OutputPage() {
     const ok = await confirm({
       title: `Delete ${data.name}?`,
       description: "Messages stop and the stored credential is removed. This cannot be undone.",
-      confirmLabel: "Delete output",
+      confirmLabel: "Delete notification",
       destructive: true,
     });
     if (ok) remove.mutate();
@@ -147,7 +147,7 @@ export default function OutputPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        back={{ href: "/outputs", label: "Outputs" }}
+        back={{ href: "/outputs", label: "Notifications" }}
         title={data.name}
         description={`${kindLabel(data.kind)} · ${data.teamId ? "one message per team run" : "one message per run"}`}
         meta={
@@ -192,7 +192,7 @@ export default function OutputPage() {
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem destructive onSelect={() => void confirmDelete()}>
-                  <Trash2 /> Delete output
+                  <Trash2 /> Delete notification
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -205,7 +205,7 @@ export default function OutputPage() {
           tone="warning"
           title={
             needsCredential
-              ? `This output has no ${data.kind === "telegram" ? "bot token" : "webhook URL"}`
+              ? `This notification has no ${data.kind === "telegram" ? "bot token" : "webhook URL"}`
               : "No events are chosen"
           }
           action={
@@ -234,7 +234,7 @@ export default function OutputPage() {
       ) : !data.enabled ? (
         <Callout
           tone="info"
-          title="This output is off"
+          title="This notification is off"
           action={
             <Button size="sm" variant="outline" onClick={() => toggle.mutate(true)} loading={toggle.isPending}>
               Turn on

@@ -67,14 +67,14 @@ export function LinkOutputDialog({
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Link an existing output</DialogTitle>
+          <DialogTitle>Link an existing notification</DialogTitle>
           <DialogDescription>
             Select an existing notification. Its destination and message stay unchanged.
           </DialogDescription>
         </DialogHeader>
-        <Field label="Output" htmlFor="link-output">
+        <Field label="Notification" htmlFor="link-output">
           <Select id="link-output" value={selected} onChange={(event) => setSelected(event.target.value)}>
-            <option value="">Choose an output</option>
+            <option value="">Choose a notification</option>
             {candidates.map((output) => (
               <option key={output.id} value={output.id}>
                 {output.name} ({kindLabel(output.kind)})
@@ -83,7 +83,7 @@ export function LinkOutputDialog({
           </Select>
         </Field>
         {!candidates.length ? (
-          <p className="text-[13px] text-muted-foreground">Every output is already linked here.</p>
+          <p className="text-[13px] text-muted-foreground">Every notification is already linked here.</p>
         ) : null}
         <DialogFooter>
           <Button variant="outline" onClick={() => setOpen(false)}>

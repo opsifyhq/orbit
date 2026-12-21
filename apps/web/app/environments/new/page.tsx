@@ -31,7 +31,7 @@ function NewEnvironment() {
       await queryClient.invalidateQueries({ queryKey: ["env-mappings"] });
       const outcome = resourceSaveOutcome({
         mode: "create",
-        saved: "Environment created",
+        saved: "Variable set created",
         href: `/environments/${created.id}`,
         accessSaved,
       });
@@ -48,9 +48,9 @@ function NewEnvironment() {
   return (
     <div className="space-y-6">
       <PageHeader
-        back={{ href: "/environments", label: "Environments" }}
-        title={source.data ? `Duplicate ${source.data.name}` : "New environment"}
-        description="A named set of variables you can attach to any number of worker profiles."
+        back={{ href: "/environments", label: "Worker variables" }}
+        title={source.data ? `Duplicate ${source.data.name}` : "New variable set"}
+        description="A named set of variables you can attach to any number of worker setups."
       />
       {duplicateId && source.isLoading ? (
         <Skeleton className="h-96 rounded-xl" />
@@ -59,7 +59,7 @@ function NewEnvironment() {
           // Remount once the source arrives, so the copy starts from it.
           key={source.data?.id ?? "new"}
           copyOf={source.data}
-          submitLabel="Create environment"
+          submitLabel="Create variable set"
           submitting={submitting}
           onSubmit={handleSubmit}
           cancelHref="/environments"

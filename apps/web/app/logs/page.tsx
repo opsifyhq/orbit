@@ -4,8 +4,8 @@ import { SettingsDetailPage } from "@/components/settings/detail-page";
 export default function LogsPage() {
   return (
     <SettingsDetailPage
-      title="Logs"
-      description="Audit log of who changed what in this organization, newest first, with actor, target, request id and recorded metadata."
+      title="Audit log"
+      description="Who changed what in this organization, newest first, with actor, target, request id and recorded metadata."
       permission="audit:read"
     >
       <AuditTab />

@@ -145,8 +145,8 @@ export const TEAM_RESOURCE_TYPES = [
   { value: "skills", label: "Skills", countKey: "skills" },
   { value: "connections", label: "Connections", countKey: "connections" },
   { value: "providers", label: "Model providers", countKey: "providers" },
-  { value: "env_mappings", label: "Environments", countKey: "envMappings" },
-  { value: "worker_profiles", label: "Worker profiles", countKey: "workerProfiles" },
+  { value: "env_mappings", label: "Worker variables", countKey: "envMappings" },
+  { value: "worker_profiles", label: "Worker setups", countKey: "workerProfiles" },
   { value: "triggers", label: "Triggers", countKey: "triggers" },
   { value: "tool_policies", label: "Tool policies", countKey: "toolPolicies" },
 ] as const;

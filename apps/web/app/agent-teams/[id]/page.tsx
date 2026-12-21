@@ -321,7 +321,7 @@ export default function AgentTeamPage() {
                 <CardContent>
                   <DescriptionList
                     items={[
-                      { label: "Worker profile", value: profile?.name ?? (definition.workerProfileId ? "Unavailable" : "Any matching worker") },
+                      { label: "Worker setup", value: profile?.name ?? (definition.workerProfileId ? "Unavailable" : "Any matching worker") },
                       profile && { label: "Starts worker", value: definition.autoLaunch ? "Automatically" : "No" },
                       { label: "Harness", value: definition.harness ? brandName(definition.harness) : "Each agent's own" },
                       { label: "Team model", value: teamModel ?? "Each agent's own", mono: Boolean(teamModel) },
@@ -361,7 +361,7 @@ export default function AgentTeamPage() {
                     <TagList max={6} empty="None" items={connectionNames.map((name, i) => ({ key: `${name}-${i}`, label: name }))} />
                   </div>
                   <div className="space-y-1.5">
-                    <p className="text-[13px] text-muted-foreground">Environment mappings</p>
+                    <p className="text-[13px] text-muted-foreground">Worker variables</p>
                     <TagList max={6} empty="None" items={mappingNames.map((name, i) => ({ key: `${name}-${i}`, label: name }))} />
                   </div>
                 </CardContent>

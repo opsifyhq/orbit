@@ -30,10 +30,10 @@ export function LinkedOutputs({
   return (
     <Card>
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
-        <CardTitle as="h2">Outputs</CardTitle>
+        <CardTitle as="h2">Notifications</CardTitle>
         <div className="flex items-center gap-3 text-[13px] font-medium">
           <Link href={addHref} className="text-primary underline-offset-4 hover:underline">
-            Add output
+            Add notification
           </Link>
           <LinkOutputDialog outputs={outputs} scope={scope} id={id} />
           <Link href="/outputs" className="text-muted-foreground underline-offset-4 hover:underline">

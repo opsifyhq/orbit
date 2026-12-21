@@ -166,7 +166,7 @@ export function WorkerCard({
                 title={
                   tagState === "current" || !platformVersion
                     ? undefined
-                    : `The platform is on ${platformVersion}. This profile stays on ${profile.imageTag} until you change it.`
+                    : `The platform is on ${platformVersion}. This setup stays on ${profile.imageTag} until you change it.`
                 }
               >
                 Pinned
@@ -200,7 +200,7 @@ export function WorkerCard({
               className="max-md:flex-1"
               loading={launching}
               disabled={launchDisabled || !profile.enabled}
-              title={profile.enabled ? undefined : "Enable the profile to launch it"}
+              title={profile.enabled ? undefined : "Enable the setup to launch it"}
               onClick={onLaunch}
             >
               <Rocket /> {lastFailed ? "Launch again" : "Launch"}
@@ -221,11 +221,11 @@ export function WorkerCard({
               </DropdownMenuItem>
               <DropdownMenuItem
                 onSelect={async () => {
-                  if (await copyText(profile.id)) toast.success("Profile ID copied");
+                  if (await copyText(profile.id)) toast.success("Setup ID copied");
                   else toast.error("Copying is not available in this browser");
                 }}
               >
-                <Copy /> Copy profile ID
+                <Copy /> Copy setup ID
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => void exportResource("worker_profiles", profile.id, profile.name)}>
                 <Download /> Export as YAML
@@ -233,18 +233,18 @@ export function WorkerCard({
               <DropdownMenuItem onSelect={onToggle}>
                 {profile.enabled ? (
                   <>
-                    <PowerOff /> Disable profile
+                    <PowerOff /> Disable setup
                   </>
                 ) : (
                   <>
-                    <Power /> Enable profile
+                    <Power /> Enable setup
                   </>
                 )}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
               <DropdownMenuItem destructive disabled={profile.enabled} onSelect={onDelete}>
                 <Trash2 />
-                {profile.enabled ? "Delete profile (disable first)" : "Delete profile"}
+                {profile.enabled ? "Delete setup (disable first)" : "Delete setup"}
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>

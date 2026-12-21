@@ -151,7 +151,7 @@ export function RunTeamDialog({
               </Callout>
             ) : (
               <CheckboxField
-                title="Auto-approve approvals for this run"
+                title="Auto-approve writes for this run"
                 description={
                   teamMode(team) === "workflow"
                     ? "Only applies to steps whose agent is Level 3 or higher. It never raises an agent's autonomy."

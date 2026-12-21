@@ -49,7 +49,7 @@ export function workersSummary({
     const enabledCount = profiles.filter((profile) => profile.enabled).length;
     summary.push(
       <span key="enabled" className="tabular text-[13px] text-muted-foreground">
-        {enabledCount} of {profiles.length} profiles enabled
+        {enabledCount} of {profiles.length} setups enabled
       </span>,
     );
   }

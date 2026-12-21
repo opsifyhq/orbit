@@ -458,7 +458,7 @@ export default function ProviderPage() {
                   </>
                 ) : (
                   <p className="text-[13px] text-muted-foreground">
-                    No agent, agent team or worker profile uses this provider yet.
+                    No agent, agent team or worker setup uses this provider yet.
                   </p>
                 )}
               </CardContent>
