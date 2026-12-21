@@ -13,6 +13,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { createEnvMapping, useEnvMapping } from "@/lib/env-mappings";
 import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 function NewEnvironment() {
   const router = useRouter();
@@ -55,16 +56,18 @@ function NewEnvironment() {
       {duplicateId && source.isLoading ? (
         <Skeleton className="h-96 rounded-xl" />
       ) : (
-        <EnvironmentForm
-          // Remount once the source arrives, so the copy starts from it.
-          key={source.data?.id ?? "new"}
-          copyOf={source.data}
-          submitLabel="Create variable set"
-          submitting={submitting}
-          onSubmit={handleSubmit}
-          cancelHref="/environments"
-          serverIssues={serverIssues}
-        />
+        <RoleGate permission="settings:write" action="create worker variables">
+          <EnvironmentForm
+            // Remount once the source arrives, so the copy starts from it.
+            key={source.data?.id ?? "new"}
+            copyOf={source.data}
+            submitLabel="Create variable set"
+            submitting={submitting}
+            onSubmit={handleSubmit}
+            cancelHref="/environments"
+            serverIssues={serverIssues}
+          />
+        </RoleGate>
       )}
     </div>
   );

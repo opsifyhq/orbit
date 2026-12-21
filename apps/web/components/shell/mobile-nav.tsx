@@ -8,15 +8,17 @@ import { Menu, Play, Search, X } from "lucide-react";
 import { BrandLockup } from "@/components/shell/brand";
 import { useCommandPalette } from "@/components/shell/command-palette";
 import {
-  MOBILE_PRIMARY,
-  NAV_GROUPS,
-  NAV_ITEMS,
+  START_WORK_PERMISSION,
   isActivePath,
   isWorkPath,
+  mobilePrimaryFor,
+  navGroupsFor,
 } from "@/components/shell/nav";
 import { NavLink, type NavSignals } from "@/components/shell/sidebar";
 import { UserMenuCompact } from "@/components/shell/user-menu";
 import { DialogOverlay, DialogPortal, useRestoreFocus } from "@/components/ui/dialog";
+import { hasPermission } from "@/lib/access";
+import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
 /** Phone top bar: where you are, search, account. Nothing else competes for it. */
@@ -51,7 +53,11 @@ export function MobileHeader() {
 export function MobileTabBar({ pathname, signals }: { pathname: string; signals: NavSignals }) {
   const [open, setOpen] = React.useState(false);
   const focus = useRestoreFocus();
-  const primary = MOBILE_PRIMARY.map((href) => NAV_ITEMS.find((item) => item.href === href)!);
+  // Only what this role can use, here and in the More sheet.
+  const permissions = useMe().data?.permissions;
+  const groups = navGroupsFor(permissions);
+  const canStartWork = hasPermission(permissions, START_WORK_PERMISSION);
+  const primary = mobilePrimaryFor(permissions);
   const inMore =
     !primary.some((item) => isActivePath(pathname, item.href)) || isWorkPath(pathname);
 
@@ -138,14 +144,16 @@ export function MobileTabBar({ pathname, signals }: { pathname: string; signals:
               </DialogPrimitive.Close>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-4">
-              <Link
-                href="/work"
-                onClick={() => setOpen(false)}
-                className="mb-1 mt-2 flex h-11 items-center justify-center gap-2 rounded-md bg-primary text-[15px] font-semibold text-primary-foreground"
-              >
-                <Play className="h-4 w-4" /> Start work
-              </Link>
-              {NAV_GROUPS.map((group) => (
+              {canStartWork ? (
+                <Link
+                  href="/work"
+                  onClick={() => setOpen(false)}
+                  className="mb-1 mt-2 flex h-11 items-center justify-center gap-2 rounded-md bg-primary text-[15px] font-semibold text-primary-foreground"
+                >
+                  <Play className="h-4 w-4" /> Start work
+                </Link>
+              ) : null}
+              {groups.map((group) => (
                 <div key={group.id} className="mt-4">
                   {group.label ? (
                     <p className="px-2.5 pb-1 text-xs font-medium text-ink-muted">{group.label}</p>

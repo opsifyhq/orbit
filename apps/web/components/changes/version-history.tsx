@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { GitCompareArrows, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { DiffView } from "@/components/changes/diff-view";
 import { ProposeDialog } from "@/components/changes/propose-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -60,6 +61,8 @@ export function VersionHistory({
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  // Restoring writes a new version, so it needs a role that can change agents and skills.
+  const canWrite = useCan("agents:write").allowed;
   const review = useChangeReview();
   const pending = useChangeProposals({ status: "pending", resourceType: resource, resourceId });
   const sorted = [...versions].sort((a, b) => b.version - a.version);
@@ -202,7 +205,7 @@ export function VersionHistory({
                         >
                           <GitCompareArrows /> Compare
                         </Button>
-                        {canRestore ? (
+                        {canRestore && canWrite ? (
                           <Button size="sm" variant="outline" onClick={() => void restore(row.version)}>
                             <RotateCcw />
                             {review.data?.reviewRequiredForMe ? "Propose restore" : "Restore"}

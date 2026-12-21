@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Ellipsis, Pause, Pencil, Play, Send, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { DeliveryHistory } from "@/components/outputs/delivery-history";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -44,6 +45,8 @@ export default function OutputPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  // Sending a test, editing, turning on or off and deleting need a role that can change settings.
+  const canManage = useCan("settings:write");
   const outputs = useOutputs();
   const agents = useAllAgents();
   const teams = useAgentTeams();
@@ -157,6 +160,7 @@ export default function OutputPage() {
           </>
         }
         actions={
+          !canManage.allowed ? undefined : (
           <>
             <Button
               variant="outline"
@@ -197,6 +201,7 @@ export default function OutputPage() {
               </DropdownMenuContent>
             </DropdownMenu>
           </>
+          )
         }
       />
 
@@ -209,9 +214,11 @@ export default function OutputPage() {
               : "No events are chosen"
           }
           action={
-            <Button asChild size="sm" variant="outline">
-              <Link href={`/outputs/${data.id}/edit#${needsCredential ? "destination" : "trigger"}`}>Fix</Link>
-            </Button>
+            canManage.allowed ? (
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/outputs/${data.id}/edit#${needsCredential ? "destination" : "trigger"}`}>Fix</Link>
+              </Button>
+            ) : undefined
           }
         >
           It cannot send anything until this is fixed.
@@ -221,24 +228,30 @@ export default function OutputPage() {
           tone="danger"
           title={`The last message did not arrive${lastReason ? ` (${lastReason})` : ""}`}
           action={
-            <Button asChild size="sm" variant="outline">
-              <Link href={`/outputs/${data.id}/edit#destination`}>Check the destination</Link>
-            </Button>
+            canManage.allowed ? (
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/outputs/${data.id}/edit#destination`}>Check the destination</Link>
+              </Button>
+            ) : undefined
           }
         >
           {data.lastDelivery.status === "dead"
             ? "ORBIT retried five times and gave up."
             : "The destination refused it, so ORBIT did not retry."}{" "}
-          Fix the destination credential or the receiving end, then use Send test.
+          {canManage.allowed
+            ? "Fix the destination credential or the receiving end, then use Send test."
+            : "The destination credential or the receiving end needs fixing. Ask an Owner."}
         </Callout>
       ) : !data.enabled ? (
         <Callout
           tone="info"
           title="This notification is off"
           action={
-            <Button size="sm" variant="outline" onClick={() => toggle.mutate(true)} loading={toggle.isPending}>
-              Turn on
-            </Button>
+            canManage.allowed ? (
+              <Button size="sm" variant="outline" onClick={() => toggle.mutate(true)} loading={toggle.isPending}>
+                Turn on
+              </Button>
+            ) : undefined
           }
         >
           Runs that finish while it is off are not sent later.
@@ -267,10 +280,15 @@ export default function OutputPage() {
                   <p className="whitespace-pre-wrap rounded-lg border bg-subtle p-3 text-[13px]">{data.template}</p>
                 ) : (
                   <p className="text-[13px] text-muted-foreground">
-                    None.{" "}
-                    <Link href={`/outputs/${data.id}/edit#message`} className="font-medium text-primary underline-offset-4 hover:underline">
-                      Add a note
-                    </Link>
+                    None.
+                    {canManage.allowed ? (
+                      <>
+                        {" "}
+                        <Link href={`/outputs/${data.id}/edit#message`} className="font-medium text-primary underline-offset-4 hover:underline">
+                          Add a note
+                        </Link>
+                      </>
+                    ) : null}
                   </p>
                 )}
               </div>

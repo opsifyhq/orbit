@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { validationDetails } from "@/lib/http";
 import { createOutput, type OutputInput } from "@/lib/outputs";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 function NewOutput() {
   const router = useRouter();
@@ -43,14 +44,16 @@ function NewOutput() {
         title="New notification"
         description="Send results to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when a run finishes."
       />
-      <OutputForm
-        initial={{ agentId: params.get("agent") ?? undefined, teamId: params.get("team") ?? undefined }}
-        submitLabel="Create notification"
-        submitting={submitting}
-        onSubmit={handleSubmit}
-        cancelHref={returnToWork ? "/work" : "/outputs"}
-        serverIssues={serverIssues}
-      />
+      <RoleGate permission="settings:write" action="create notifications">
+        <OutputForm
+          initial={{ agentId: params.get("agent") ?? undefined, teamId: params.get("team") ?? undefined }}
+          submitLabel="Create notification"
+          submitting={submitting}
+          onSubmit={handleSubmit}
+          cancelHref={returnToWork ? "/work" : "/outputs"}
+          serverIssues={serverIssues}
+        />
+      </RoleGate>
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Play } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { GithubPreview } from "@/components/github-preview";
 import { Button } from "@/components/ui/button";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -52,6 +53,7 @@ export function RunAgentDialog({
   triggerVariant?: "default" | "outline";
 }) {
   const router = useRouter();
+  const canChangeSettings = useCan("settings:write").allowed;
   const [open, setOpen] = useState(false);
   const [task, setTask] = useState(
     defaultTask ?? "Follow your configured instructions.",
@@ -148,7 +150,9 @@ export function RunAgentDialog({
             hint={
               fallbackHarness
                 ? "Any available harness can run it. Changing it here does not change the agent."
-                : "This agent has no harness of its own and no organization default is set, so pick one for this run. A default can be set in Settings."
+                : canChangeSettings
+                  ? "This agent has no harness of its own and no organization default is set, so pick one for this run. A default can be set in Settings."
+                  : "This agent has no harness of its own and no organization default is set, so pick one for this run. An Owner can set a default in Settings."
             }
           >
             <Select

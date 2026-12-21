@@ -6,6 +6,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Cable, CircleHelp, Eye, PencilLine, Plus, RotateCcw, SlidersHorizontal, Webhook } from "lucide-react";
 
+import { useCan } from "@/components/role-gate";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -94,6 +95,10 @@ function Connections() {
   const searchParams = useSearchParams();
   const params = useMemo(() => readParams(searchParams), [searchParams]);
   const queryClient = useQueryClient();
+  // Adding and importing connections is for roles that manage connections. Changing
+  // access in bulk is for roles that can change settings.
+  const canWrite = useCan("connections:write");
+  const canShare = useCan("settings:write");
 
   const connections = useConnections();
   const connectors = useConnectors();
@@ -215,14 +220,16 @@ function Connections() {
           </>
         }
         actions={
-          <div className="flex flex-wrap gap-2">
-            <Button asChild className={HEADER_PRIMARY}>
-              <Link href="/connections/new">
-                <Plus /> New connection
-              </Link>
-            </Button>
-            <ImportPortableButton />
-          </div>
+          canWrite.allowed ? (
+            <div className="flex flex-wrap gap-2">
+              <Button asChild className={HEADER_PRIMARY}>
+                <Link href="/connections/new">
+                  <Plus /> New connection
+                </Link>
+              </Button>
+              <ImportPortableButton />
+            </div>
+          ) : undefined
         }
       />
 
@@ -230,7 +237,16 @@ function Connections() {
         <EmptyState
           icon={<Cable />}
           title="No connections yet"
-          description="Pick a service below, such as a GitHub or GitLab account, and store its credential. Then allow agents only the capabilities they need."
+          description={
+            canWrite.allowed || canWrite.loading
+              ? "Pick a service below, such as a GitHub or GitLab account, and store its credential. Then allow agents only the capabilities they need."
+              : "A connection stores the credential for one service, such as a GitHub or GitLab account."
+          }
+          action={
+            canWrite.allowed || canWrite.loading ? undefined : (
+              <p className="text-[13px] text-muted-foreground">{canWrite.reason("add connections")}</p>
+            )
+          }
         />
       ) : (
         <Section title="Your connections" count={connections.isSuccess ? all.length : undefined}>
@@ -358,12 +374,17 @@ function Connections() {
               <ListCard
                 columns={["Connection", "Status", "Used by", "Checked"]}
                 accessColumn="Team & access"
-                selectAll={{
-                  label: "Select all shown connections",
-                  checked: allShownSelected,
-                  indeterminate: selectedIds.length > 0 && !allShownSelected,
-                  onChange: toggleAllShown,
-                }}
+                selectable={canShare.allowed}
+                selectAll={
+                  canShare.allowed
+                    ? {
+                        label: "Select all shown connections",
+                        checked: allShownSelected,
+                        indeterminate: selectedIds.length > 0 && !allShownSelected,
+                        onChange: toggleAllShown,
+                      }
+                    : undefined
+                }
               >
                 {visible.map((connection) => (
                   <ConnectionRow
@@ -374,13 +395,17 @@ function Connections() {
                     users={usage.usersOf(connection.id)}
                     usageKnown={usage.isKnown}
                     selected={selected.has(connection.id)}
-                    onSelect={(checked) => setSelected((current) => toggleId(current, connection.id, checked))}
+                    onSelect={
+                      canShare.allowed
+                        ? (checked) => setSelected((current) => toggleId(current, connection.id, checked))
+                        : undefined
+                    }
                   />
                 ))}
               </ListCard>
               <ListCount shown={visible.length} total={all.length} singular="connection" plural="connections" />
               {/* At the end of the list, so it never pushes rows down; it stays in view while you scroll. */}
-              {selectedIds.length ? (
+              {selectedIds.length && canShare.allowed ? (
                 <div className="sticky bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-20 lg:bottom-6">
                   <SelectionBar
                     className="shadow-overlay"
@@ -459,7 +484,8 @@ function ConnectionRow({
   users: ConnectionUsers;
   usageKnown: boolean;
   selected: boolean;
-  onSelect: (checked: boolean) => void;
+  /** Left out for a role that has no bulk action, so the row shows no checkbox. */
+  onSelect?: (checked: boolean) => void;
 }) {
   const health = connectionHealth(connection);
   const allowed =
@@ -470,12 +496,14 @@ function ConnectionRow({
   return (
     <ListRow
       checkbox={
-        <Checkbox
-          data-target="lg"
-          aria-label={`Select ${connection.name}`}
-          checked={selected}
-          onChange={(event) => onSelect(event.target.checked)}
-        />
+        onSelect ? (
+          <Checkbox
+            data-target="lg"
+            aria-label={`Select ${connection.name}`}
+            checked={selected}
+            onChange={(event) => onSelect(event.target.checked)}
+          />
+        ) : undefined
       }
       name={
         <>
@@ -648,6 +676,7 @@ function ConnectorGroups({
 }
 
 function ConnectorCard({ connector, existing }: { connector: ConnectorView; existing: number }) {
+  const canWrite = useCan("connections:write");
   const caps = (connector.capabilities ?? []) as Capability[];
   const auth = (connector.auth ?? []) as string[];
   const tally = tallyEffects(caps.map((cap) => cap.effect));
@@ -695,11 +724,13 @@ function ConnectorCard({ connector, existing }: { connector: ConnectorView; exis
         <span className="text-[13px] text-muted-foreground">
           {existing ? `${existing} ${existing === 1 ? "connection" : "connections"}` : "No connections"}
         </span>
-        <Button asChild size="sm" variant="outline" aria-label={`Connect ${connector.name}`}>
-          <Link href={`/connections/new?connector=${connector.slug}`}>
-            <Plus /> Connect
-          </Link>
-        </Button>
+        {canWrite.allowed ? (
+          <Button asChild size="sm" variant="outline" aria-label={`Connect ${connector.name}`}>
+            <Link href={`/connections/new?connector=${connector.slug}`}>
+              <Plus /> Connect
+            </Link>
+          </Button>
+        ) : null}
       </div>
     </Card>
   );

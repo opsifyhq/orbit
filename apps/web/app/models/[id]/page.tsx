@@ -7,6 +7,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Download, Ellipsis, ListPlus, Pause, Pencil, Play, Trash2, Zap } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { exportResource } from "@/components/export-resource-button";
 import { LoadFailure } from "@/components/load-failure";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
@@ -62,8 +63,11 @@ export default function ProviderPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  // Test, edit, enable, disable, delete and importing the model list are for roles that
+  // manage model providers. So is the list of what uses the provider.
+  const canWrite = useCan("providers:write");
   const provider = useProvider(providerId);
-  const usage = useProviderUsage(providerId, Boolean(provider.data));
+  const usage = useProviderUsage(providerId, Boolean(provider.data) && canWrite.allowed);
   const runTest = useTestProvider();
   const [testing, setTesting] = useState(false);
   const [importing, setImporting] = useState(false);
@@ -248,16 +252,18 @@ export default function ProviderPage() {
         }
         actions={
           <>
-            {isEndpoint ? (
+            {isEndpoint && canWrite.allowed ? (
               <Button variant="outline" onClick={() => void testConnection()} loading={testing}>
                 <Zap /> Test connection
               </Button>
             ) : null}
-            <Button asChild variant="outline">
-              <Link href={`/models/${data.id}/edit`}>
-                <Pencil /> Edit
-              </Link>
-            </Button>
+            {canWrite.allowed ? (
+              <Button asChild variant="outline">
+                <Link href={`/models/${data.id}/edit`}>
+                  <Pencil /> Edit
+                </Link>
+              </Button>
+            ) : null}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button ref={moreRef} variant="outline" size="icon" aria-label="More actions">
@@ -265,7 +271,7 @@ export default function ProviderPage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {data.enabled ? (
+                {!canWrite.allowed ? null : data.enabled ? (
                   <DropdownMenuItem onSelect={() => void confirmDisable()} disabled={toggle.isPending}>
                     <Pause /> Disable
                   </DropdownMenuItem>
@@ -277,10 +283,14 @@ export default function ProviderPage() {
                 <DropdownMenuItem onSelect={() => void exportResource("providers", data.id, data.name)}>
                   <Download /> Export as YAML
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem destructive onSelect={() => void confirmDelete()}>
-                  <Trash2 /> Delete provider
-                </DropdownMenuItem>
+                {canWrite.allowed ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem destructive onSelect={() => void confirmDelete()}>
+                      <Trash2 /> Delete provider
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
           </>
@@ -294,9 +304,11 @@ export default function ProviderPage() {
             tone="info"
             title="This provider is disabled"
             action={
-              <Button size="sm" variant="outline" onClick={() => toggle.mutate(true)} loading={toggle.isPending}>
-                Enable
-              </Button>
+              canWrite.allowed ? (
+                <Button size="sm" variant="outline" onClick={() => toggle.mutate(true)} loading={toggle.isPending}>
+                  Enable
+                </Button>
+              ) : undefined
             }
           >
             {inUse
@@ -308,9 +320,11 @@ export default function ProviderPage() {
             tone="danger"
             title="The last test failed"
             action={
-              <Button asChild size="sm" variant="outline">
-                <Link href={`/models/${data.id}/edit#connection`}>Edit the connection</Link>
-              </Button>
+              canWrite.allowed ? (
+                <Button asChild size="sm" variant="outline">
+                  <Link href={`/models/${data.id}/edit#connection`}>Edit the connection</Link>
+                </Button>
+              ) : undefined
             }
           >
             <span className="break-words">
@@ -322,9 +336,11 @@ export default function ProviderPage() {
             tone="warning"
             title="No credential stored"
             action={
-              <Button asChild size="sm" variant="outline">
-                <Link href={`/models/${data.id}/edit#connection`}>Add a credential</Link>
-              </Button>
+              canWrite.allowed ? (
+                <Button asChild size="sm" variant="outline">
+                  <Link href={`/models/${data.id}/edit#connection`}>Add a credential</Link>
+                </Button>
+              ) : undefined
             }
           >
             Hosted APIs refuse requests without one; a local endpoint may not need it.
@@ -344,7 +360,7 @@ export default function ProviderPage() {
                     : "The models agents can pick. With no list, any model the harness defines is allowed."}
                 </p>
               </div>
-              {isEndpoint ? (
+              {isEndpoint && canWrite.allowed ? (
                 <Button size="sm" variant="outline" onClick={() => void importModelList()} loading={importing}>
                   <ListPlus /> Import model list
                 </Button>

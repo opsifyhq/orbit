@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { History, Plus, Users } from "lucide-react";
 
+import { useCan } from "@/components/role-gate";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
 import { MODE_LABEL, agentLookup, teamMode } from "@/components/teams/team-parts";
@@ -79,6 +80,9 @@ function inFilter(team: AgentTeam, filter: Filter) {
 export default function AgentTeamsPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
+  // Creating, importing and changing the access of agent teams is for roles that can
+  // change settings. Everyone who can see a team can open it.
+  const canManage = useCan("settings:write");
   const teams = useAgentTeams();
   const agents = useAllAgents();
   const accessTeams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams, staleTime: 60_000 });
@@ -142,12 +146,16 @@ export default function AgentTeamsPage() {
                 <History /> Runs
               </Link>
             </Button>
-            <ImportPortableButton />
-            <Button asChild>
-              <Link href="/agent-teams/new">
-                <Plus /> New agent team
-              </Link>
-            </Button>
+            {canManage.allowed ? (
+              <>
+                <ImportPortableButton />
+                <Button asChild>
+                  <Link href="/agent-teams/new">
+                    <Plus /> New agent team
+                  </Link>
+                </Button>
+              </>
+            ) : null}
           </div>
         }
       />
@@ -223,18 +231,20 @@ export default function AgentTeamsPage() {
         <LoadError title="Agent teams could not be loaded" query={teams} />
       ) : visible.length ? (
         <>
-          <ListCard columns={["Team", "Status", "Agents", "Updated"]} accessColumn="Team & access">
+          <ListCard columns={["Team", "Status", "Agents", "Updated"]} accessColumn="Team & access" selectable={canManage.allowed}>
             {visible.map((team) => {
               const mode = teamMode(team);
               return (
                 <ListRow
                   key={team.id}
                   checkbox={
-                    <Checkbox
-                      aria-label={`Select ${team.name}`}
-                      checked={selected.has(team.id)}
-                      onChange={(event) => setSelected((current) => toggleId(current, team.id, event.target.checked))}
-                    />
+                    canManage.allowed ? (
+                      <Checkbox
+                        aria-label={`Select ${team.name}`}
+                        checked={selected.has(team.id)}
+                        onChange={(event) => setSelected((current) => toggleId(current, team.id, event.target.checked))}
+                      />
+                    ) : undefined
                   }
                   name={
                     <>
@@ -312,11 +322,15 @@ export default function AgentTeamsPage() {
                 Clear filters
               </Button>
             ) : all.length === 0 ? (
-              <Button asChild variant="outline">
-                <Link href="/agent-teams/new">
-                  <Plus /> New agent team
-                </Link>
-              </Button>
+              canManage.allowed ? (
+                <Button asChild variant="outline">
+                  <Link href="/agent-teams/new">
+                    <Plus /> New agent team
+                  </Link>
+                </Button>
+              ) : canManage.loading ? undefined : (
+                <p className="text-[13px] text-muted-foreground">{canManage.reason("create agent teams")}</p>
+              )
             ) : (
               <Button variant="outline" onClick={() => setFilter("all")}>
                 Show all agent teams

@@ -15,6 +15,7 @@ import { toAgentDefinitionBody } from "@/lib/agent-body";
 import { queryKeys, unwrap } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 import type { AgentDefinition } from "@orbit/contracts";
+import { RoleGate } from "@/components/role-gate";
 
 export default function NewAgentPage() {
   const router = useRouter();
@@ -72,14 +73,16 @@ export default function NewAgentPage() {
         title="New agent"
         description="Define who the agent is, what it does and how much it may do alone. Saving creates version 1."
       />
-      <AgentForm
-        key={prefill ? "composer-agent" : "new-agent"}
-        initial={prefill}
-        serverIssues={serverIssues}
-        submitLabel="Create agent"
-        submitting={submitting}
-        onSubmit={handleSubmit}
-      />
+      <RoleGate permission="agents:write" action="create agents">
+        <AgentForm
+          key={prefill ? "composer-agent" : "new-agent"}
+          initial={prefill}
+          serverIssues={serverIssues}
+          submitLabel="Create agent"
+          submitting={submitting}
+          onSubmit={handleSubmit}
+        />
+      </RoleGate>
     </div>
   );
 }

@@ -15,6 +15,7 @@ import { createConnection, type ConnectionInput } from "@/lib/connections";
 import { queryKeys, useConnectors } from "@/lib/queries";
 import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 function NewConnection() {
   const router = useRouter();
@@ -63,15 +64,17 @@ function NewConnection() {
       ) : connectors.isError ? (
         <LoadError title="The connector catalogue could not be loaded" query={connectors} />
       ) : (
-        <ConnectionForm
-          connectors={connectors.data ?? []}
-          initialConnector={params.get("connector") ?? undefined}
-          submitLabel="Create connection"
-          submitting={submitting}
-          onSubmit={handleSubmit}
-          cancelHref="/connections"
-          serverIssues={serverIssues}
-        />
+        <RoleGate permission="connections:write" action="add connections">
+          <ConnectionForm
+            connectors={connectors.data ?? []}
+            initialConnector={params.get("connector") ?? undefined}
+            submitLabel="Create connection"
+            submitting={submitting}
+            onSubmit={handleSubmit}
+            cancelHref="/connections"
+            serverIssues={serverIssues}
+          />
+        </RoleGate>
       )}
     </div>
   );

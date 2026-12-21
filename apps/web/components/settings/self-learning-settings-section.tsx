@@ -174,7 +174,7 @@ export function SelfLearningSettingsSection() {
             </Button>
           ) : (
             <p className="text-[13px] text-muted-foreground">
-              Your role can view these settings but not change them.
+              Your role can view these settings but not change them. Ask an Owner.
             </p>
           )}
         </div>

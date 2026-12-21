@@ -14,6 +14,7 @@ import type { ProviderDraft } from "@/lib/provider-meta";
 import { createProvider } from "@/lib/providers";
 import { queryKeys } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 export default function NewProviderPage() {
   const router = useRouter();
@@ -50,13 +51,15 @@ export default function NewProviderPage() {
         title="New model provider"
         description="Where agents get their models. An endpoint provider can serve any harness that speaks its API; a harness-managed provider belongs to the harness that signs in to it."
       />
-      <ProviderForm
-        submitLabel="Create provider"
-        submitting={submitting}
-        onSubmit={handleSubmit}
-        cancelHref="/models"
-        serverIssues={serverIssues}
-      />
+      <RoleGate permission="providers:write" action="add model providers">
+        <ProviderForm
+          submitLabel="Create provider"
+          submitting={submitting}
+          onSubmit={handleSubmit}
+          cancelHref="/models"
+          serverIssues={serverIssues}
+        />
+      </RoleGate>
     </div>
   );
 }

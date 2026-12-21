@@ -20,7 +20,14 @@ import {
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
-import { ACCESS_ROUTES, BUILTIN_ORG_ROLES, DEFAULT_TEAM_ROLE, TEAM_ROLES, orgRoleLabel } from "@/lib/access";
+import {
+  ACCESS_ROUTES,
+  BUILTIN_ORG_ROLES,
+  DEFAULT_TEAM_ROLE,
+  ORG_ROLE_HINTS,
+  TEAM_ROLES,
+  orgRoleLabel,
+} from "@/lib/access";
 import { api } from "@/lib/api";
 import { errorStatus, validationDetails } from "@/lib/http";
 import { unwrap } from "@/lib/queries";
@@ -38,6 +45,30 @@ import {
 } from "./data";
 
 type TeamRow = { key: number; teamId: string; role: string };
+
+/**
+ * What happens for the new person. Adding someone only creates the account
+ * (`create_user` in `account.rs` sends nothing). With single sign-on their first sign-in
+ * links to it by verified email. With development sign-in every request is the one
+ * built-in user, so nobody else can sign in.
+ */
+function whatHappensNext(signInMode: string | undefined): { before: string; after: string } {
+  if (signInMode === "oidc") {
+    return {
+      before:
+        "No email is sent, so tell them yourself. They sign in with single sign-on using this email, which your identity provider must confirm, and get this role unless a sign-in group mapping sets another. They hold a seat from now on.",
+      after: "No email was sent. Tell them to sign in with single sign-on using this email.",
+    };
+  }
+  if (signInMode === "dev") {
+    return {
+      before:
+        "No email is sent. This installation uses development sign-in, where everyone works as the same built-in user, so this person cannot sign in as themselves until single sign-on is set up. They hold a seat straight away.",
+      after: "No email was sent. They cannot sign in as themselves until single sign-on is set up.",
+    };
+  }
+  return { before: "No email is sent. They hold a seat straight away.", after: "No email was sent." };
+}
 type Errors = Record<string, string>;
 
 /** Map the server's answer onto the field it is about; whatever is left goes in a callout. */
@@ -62,7 +93,7 @@ export function AddPersonDialog({ open, onOpenChange }: { open: boolean; onOpenC
   const roles = useCustomRoles(open);
   const { licensed: teamsLicensed } = useTeamsLicensed();
   const teams = useAccessTeams(open && teamsLicensed);
-  const signInMode = useSignInMode();
+  const whatNext = whatHappensNext(useSignInMode());
   const [email, setEmail] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [role, setRole] = useState("viewer");
@@ -103,6 +134,7 @@ export function AddPersonDialog({ open, onOpenChange }: { open: boolean; onOpenC
       void queryClient.invalidateQueries({ queryKey: PEOPLE_KEYS.memberships });
       void queryClient.invalidateQueries({ queryKey: PEOPLE_KEYS.license });
       toast.success(`Added ${personName(person)}`, {
+        description: whatNext.after,
         action: { label: "Open", onClick: () => router.push(ACCESS_ROUTES.person(person.id)) },
       });
       reset();
@@ -151,9 +183,7 @@ export function AddPersonDialog({ open, onOpenChange }: { open: boolean; onOpenC
           <DialogHeader>
             <DialogTitle>Add person</DialogTitle>
             <DialogDescription>
-              {signInMode === "oidc"
-                ? "When they sign in with single sign-on using this email, the account links to them. Until then they hold a seat."
-                : "They get an account with this email straight away and hold a seat."}
+              {whatNext.before}
             </DialogDescription>
           </DialogHeader>
 
@@ -175,7 +205,7 @@ export function AddPersonDialog({ open, onOpenChange }: { open: boolean; onOpenC
           >
             <Input value={displayName} onChange={(event) => setDisplayName(event.target.value)} />
           </Field>
-          <Field label="Organization role" error={errors.role}>
+          <Field label="Organization role" error={errors.role} hint={ORG_ROLE_HINTS[role]}>
             <Select value={role} onChange={(event) => setRole(event.target.value)}>
               {roleOptions.map((option) => (
                 <option

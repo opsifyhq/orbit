@@ -1,5 +1,6 @@
 "use client";
 
+import { useCan } from "@/components/role-gate";
 import { LoadFailure } from "@/components/load-failure";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -64,6 +65,10 @@ export default function AgentTeamPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  // Running needs a role that can start executions. Editing and deleting a team need a
+  // role that can change settings.
+  const canRun = useCan("executions:create");
+  const canManage = useCan("settings:write");
   const team = useAgentTeam(teamId);
   const agents = useAllAgents();
   const skills = useSkills();
@@ -162,12 +167,14 @@ export default function AgentTeamPage() {
         }
         actions={
           <>
-            <RunTeamDialog team={data} />
-            <Button asChild variant="outline">
-              <Link href={`/agent-teams/${data.id}/edit`}>
-                <Pencil /> Edit
-              </Link>
-            </Button>
+            {canRun.allowed ? <RunTeamDialog team={data} /> : null}
+            {canManage.allowed ? (
+              <Button asChild variant="outline">
+                <Link href={`/agent-teams/${data.id}/edit`}>
+                  <Pencil /> Edit
+                </Link>
+              </Button>
+            ) : null}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="icon" aria-label="More actions">
@@ -178,10 +185,14 @@ export default function AgentTeamPage() {
                 <DropdownMenuItem onSelect={() => void exportResource("agent_teams", data.id, data.name)}>
                   <Download /> Export as YAML
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem destructive onSelect={() => void deleteTeam()}>
-                  <Trash2 /> Delete agent team
-                </DropdownMenuItem>
+                {canManage.allowed ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem destructive onSelect={() => void deleteTeam()}>
+                      <Trash2 /> Delete agent team
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
           </>
@@ -381,7 +392,16 @@ export default function AgentTeamPage() {
             <EmptyState
               icon={<Play />}
               title="This team has not run yet"
-              description="Start a run with the Run button, or add work to the queue."
+              description={
+                canRun.allowed || canRun.loading
+                  ? "Start a run with the Run button, or add work to the queue."
+                  : "Runs of this team appear here."
+              }
+              action={
+                canRun.allowed || canRun.loading ? undefined : (
+                  <p className="text-[13px] text-muted-foreground">{canRun.reason("run agent teams")}</p>
+                )
+              }
             />
           ) : (
             <Card className="overflow-hidden">

@@ -7,6 +7,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Copy, Ellipsis, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { AttachedWorkers, VariableSource } from "@/components/environments/parts";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -37,6 +38,8 @@ export default function EnvironmentPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  // Editing, duplicating and deleting worker variables need a role that can change settings.
+  const canManage = useCan("settings:write");
   const mapping = useEnvMapping(id);
   useResourceTitle(mapping.data?.name, "Worker variables");
   const connections = useConnections();
@@ -110,6 +113,7 @@ export default function EnvironmentPage() {
           </>
         }
         actions={
+          !canManage.allowed ? undefined : (
           <>
             <Button asChild variant="outline">
               <Link href={`/environments/${data.id}/edit`}>
@@ -135,6 +139,7 @@ export default function EnvironmentPage() {
               </DropdownMenuContent>
             </DropdownMenu>
           </>
+          )
         }
       />
 
@@ -143,9 +148,11 @@ export default function EnvironmentPage() {
           tone="warning"
           title={`${broken.length === 1 ? "1 variable would be" : `${broken.length} variables would be`} empty`}
           action={
-            <Button asChild size="sm" variant="outline">
-              <Link href={`/environments/${data.id}/edit#variables`}>Fix</Link>
-            </Button>
+            canManage.allowed ? (
+              <Button asChild size="sm" variant="outline">
+                <Link href={`/environments/${data.id}/edit#variables`}>Fix</Link>
+              </Button>
+            ) : undefined
           }
         >
           {broken

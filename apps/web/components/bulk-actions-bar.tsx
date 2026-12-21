@@ -8,6 +8,7 @@ import { errorMessage } from "@orbit/api-client";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { useConfirm } from "@/components/ui/confirm";
+import { useCan } from "@/components/role-gate";
 import { request } from "@/lib/http";
 import { cn } from "@/lib/utils";
 
@@ -72,6 +73,10 @@ export function BulkActionsBar({
   className?: string;
 }) {
   const confirm = useConfirm();
+  // Each button shows only to a role that can use it: activate, archive and delete change
+  // the resources themselves, and changing access is an installation setting.
+  const canWrite = useCan("agents:write").allowed;
+  const canShare = useCan("settings:write").allowed;
   const [busy, setBusy] = useState<Action | null>(null);
   const alreadyArchived = archivedIds.length;
   const item = resource === "skills" ? "skill" : "agent";
@@ -208,10 +213,12 @@ export function BulkActionsBar({
         onChange={(event) => onToggleAllShown(event.target.checked)}
       />
       <span className="tabular text-[13px] font-medium">{selectedIds.length} selected</span>
-      <Button size="sm" variant="outline" onClick={onChangeAccess} disabled={busy !== null}>
-        Change access
-      </Button>
-      {resource === "agents" ? (
+      {canShare ? (
+        <Button size="sm" variant="outline" onClick={onChangeAccess} disabled={busy !== null}>
+          Change access
+        </Button>
+      ) : null}
+      {resource === "agents" && canWrite ? (
         <Button
           size="sm"
           variant="outline"
@@ -222,7 +229,7 @@ export function BulkActionsBar({
           <Play /> Activate
         </Button>
       ) : null}
-      {resource === "agents" ? (
+      {resource === "agents" && canWrite ? (
         <Button
           size="sm"
           variant="outline"
@@ -234,20 +241,22 @@ export function BulkActionsBar({
           <Archive /> Archive
         </Button>
       ) : null}
-      <Button
-        size="sm"
-        variant="outline"
-        className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-        onClick={() => void run("delete")}
-        loading={busy === "delete"}
-        disabled={busy !== null}
-      >
-        <Trash2 /> {resource === "agents" ? "Delete permanently" : "Delete"}
-      </Button>
+      {canWrite ? (
+        <Button
+          size="sm"
+          variant="outline"
+          className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+          onClick={() => void run("delete")}
+          loading={busy === "delete"}
+          disabled={busy !== null}
+        >
+          <Trash2 /> {resource === "agents" ? "Delete permanently" : "Delete"}
+        </Button>
+      ) : null}
       <Button size="sm" variant="ghost" onClick={onClear} disabled={busy !== null}>
         Clear selection
       </Button>
-      {resource === "agents" && alreadyArchived ? (
+      {resource === "agents" && canWrite && alreadyArchived ? (
         <p className="w-full text-[12px] text-muted-foreground">
           {noun(alreadyArchived, "agent")} {alreadyArchived === 1 ? "is" : "are"} already archived;
           archiving again changes nothing.

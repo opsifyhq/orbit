@@ -2,6 +2,7 @@ import { Plus, Server } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 
+import { useCan } from "@/components/role-gate";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -64,6 +65,8 @@ export function ProfilesSection({
   onToggle: (profile: WorkerProfile) => void;
   onDelete: (profile: WorkerProfile) => void;
 }) {
+  // Selecting setups leads only to changing their access, an installation setting.
+  const canManage = useCan("settings:write");
   const [teamFilter, setTeamFilter] = useState("all");
   const [visibilityFilter, setVisibilityFilter] = useState("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -130,11 +133,19 @@ export function ProfilesSection({
         <EmptyState
           icon={<Server />}
           title="No worker setups yet"
-          description="A setup says what a worker runs: its harness, where it starts, and which agents it may claim. Create one, then launch it."
+          description={
+            canManage.allowed || canManage.loading
+              ? "A setup says what a worker runs: its harness, where it starts, and which agents it may claim. Create one, then launch it."
+              : "A setup says what a worker runs: its harness, where it starts, and which agents it may claim."
+          }
           action={
-            <Button variant="outline" onClick={onCreate}>
-              <Plus /> New worker setup
-            </Button>
+            canManage.allowed ? (
+              <Button variant="outline" onClick={onCreate}>
+                <Plus /> New worker setup
+              </Button>
+            ) : canManage.loading ? undefined : (
+              <p className="text-[13px] text-muted-foreground">{canManage.reason("create worker setups")}</p>
+            )
           }
         />
       ) : (
@@ -152,7 +163,9 @@ export function ProfilesSection({
               <option value="team">Team</option>
               <option value="org">Organization</option>
             </Select>
-            <SelectAllButton count={visible.length} selected={selectedIds.length} onSelectAll={() => setSelected(new Set(visible.map((profile) => profile.id)))} />
+            {canManage.allowed ? (
+              <SelectAllButton count={visible.length} selected={selectedIds.length} onSelectAll={() => setSelected(new Set(visible.map((profile) => profile.id)))} />
+            ) : null}
             {filtered ? (
               <p className="tabular text-[13px] text-muted-foreground" aria-live="polite">
                 {visible.length} of {profiles.data.length} shown
@@ -200,7 +213,7 @@ export function ProfilesSection({
                 key={profile.id}
                 profile={profile}
                 checkbox={
-                  showTools ? (
+                  showTools && canManage.allowed ? (
                     // The label pads the 16px box out to a 32px target.
                     <label className="relative z-10 -m-2 inline-flex cursor-pointer p-2">
                       <Checkbox

@@ -14,6 +14,7 @@ import { LoadFailure } from "@/components/load-failure";
 import { updateEnvMapping, useEnvMapping } from "@/lib/env-mappings";
 import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 export default function EditEnvironmentPage() {
   const params = useParams<{ id: string }>();
@@ -85,14 +86,16 @@ function EditEnvironmentEditor({ id }: { id: string }) {
         title={`Edit ${data.name}`}
         description="Workers pick up changes the next time they start."
       />
-      <EnvironmentForm
-        mapping={data}
-        submitLabel="Save changes"
-        submitting={submitting}
-        onSubmit={handleSubmit}
-        cancelHref={`/environments/${id}`}
-        serverIssues={serverIssues}
-      />
+      <RoleGate permission="settings:write" action="edit worker variables">
+        <EnvironmentForm
+          mapping={data}
+          submitLabel="Save changes"
+          submitting={submitting}
+          onSubmit={handleSubmit}
+          cancelHref={`/environments/${id}`}
+          serverIssues={serverIssues}
+        />
+      </RoleGate>
     </div>
   );
 }

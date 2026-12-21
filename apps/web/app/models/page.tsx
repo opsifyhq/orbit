@@ -7,6 +7,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Boxes, Plus, Zap } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
 import { Button } from "@/components/ui/button";
@@ -72,6 +73,10 @@ export default function ModelsPage() {
 }
 
 function ModelsList() {
+  // Adding, importing and testing providers is for roles that manage model providers.
+  // Changing access in bulk is for roles that can change settings.
+  const canWrite = useCan("providers:write");
+  const canShare = useCan("settings:write");
   const providers = useProviders();
   const testProvider = useTestProvider();
   const queryClient = useQueryClient();
@@ -100,6 +105,8 @@ function ModelsList() {
   const license = useLicense();
   const features = license.data?.license.features ?? [];
   const accessControl = features.includes("teams") && features.includes("resource_permissions");
+  // A checkbox is worth showing only when a bulk action follows it.
+  const canSelect = canWrite.allowed || (accessControl && canShare.allowed);
   const accessTeams = useQuery({
     queryKey: ["access-teams"],
     queryFn: listAccessTeams,
@@ -205,14 +212,16 @@ function ModelsList() {
           </>
         }
         actions={
-          <div className="flex flex-wrap gap-2">
-            <Button asChild>
-              <Link href="/models/new">
-                <Plus /> New provider
-              </Link>
-            </Button>
-            <ImportPortableButton />
-          </div>
+          canWrite.allowed ? (
+            <div className="flex flex-wrap gap-2">
+              <Button asChild>
+                <Link href="/models/new">
+                  <Plus /> New provider
+                </Link>
+              </Button>
+              <ImportPortableButton />
+            </div>
+          ) : undefined
         }
       />
 
@@ -275,15 +284,17 @@ function ModelsList() {
         onSelectAllShown={(checked) => setSelected((current) => toggleShown(current, visible.map((provider) => provider.id), checked))}
         onClear={() => setSelected(new Set())}
       >
-        <Button size="sm" variant="outline" onClick={() => void testSelected()} loading={testing} disabled={!testable.length}>
-          <Zap /> Test connection
-        </Button>
-        {accessControl ? (
+        {canWrite.allowed ? (
+          <Button size="sm" variant="outline" onClick={() => void testSelected()} loading={testing} disabled={!testable.length}>
+            <Zap /> Test connection
+          </Button>
+        ) : null}
+        {accessControl && canShare.allowed ? (
           <Button size="sm" variant="outline" onClick={() => setBulkOpen(true)}>
             Change access
           </Button>
         ) : null}
-        {shownSelected.length && !testable.length ? (
+        {canWrite.allowed && shownSelected.length && !testable.length ? (
           <span className="text-[13px] text-muted-foreground">A harness tests its own providers.</span>
         ) : null}
       </SelectionBar>
@@ -305,7 +316,7 @@ function ModelsList() {
         <LoadError title="Providers could not be loaded" query={providers} />
       ) : visible.length ? (
         <>
-          <ListCard columns={["Provider", "Status", "Models", "Updated"]} accessColumn={accessControl ? "Team & access" : undefined}>
+          <ListCard columns={["Provider", "Status", "Models", "Updated"]} accessColumn={accessControl ? "Team & access" : undefined} selectable={canSelect}>
             {visible.map((provider) => {
               const isEndpoint = provider.kind !== "harness_managed";
               const model = modelOf(provider);
@@ -327,15 +338,17 @@ function ModelsList() {
                   key={provider.id}
                   selected={isSelected}
                   checkbox={
-                    // The padding makes the target 32px without moving the box, so a near
-                    // miss does not open the provider.
-                    <label className="-m-2 flex cursor-pointer p-2">
-                      <Checkbox
-                        aria-label={`Select ${provider.name}`}
-                        checked={isSelected}
-                        onChange={(event) => setSelected((current) => toggleId(current, provider.id, event.target.checked))}
-                      />
-                    </label>
+                    canSelect ? (
+                      // The padding makes the target 32px without moving the box, so a near
+                      // miss does not open the provider.
+                      <label className="-m-2 flex cursor-pointer p-2">
+                        <Checkbox
+                          aria-label={`Select ${provider.name}`}
+                          checked={isSelected}
+                          onChange={(event) => setSelected((current) => toggleId(current, provider.id, event.target.checked))}
+                        />
+                      </label>
+                    ) : undefined
                   }
                   name={
                     <>
@@ -377,7 +390,7 @@ function ModelsList() {
                       <span title={provider.lastTest ? `Tested ${relativeTime(provider.lastTest.at)}` : undefined}>
                         <Status meta={PROVIDER_STATUS[state]} />
                       </span>
-                      {isEndpoint ? (
+                      {isEndpoint && canWrite.allowed ? (
                         // Above the row link, so testing does not open the provider.
                         <Button
                           size="icon-sm"
@@ -418,13 +431,21 @@ function ModelsList() {
         <EmptyState
           icon={<Boxes />}
           title="No model providers yet"
-          description="Add vLLM, LiteLLM, an API gateway or any OpenAI-compatible endpoint, the Anthropic API, or a provider your harness signs in to."
+          description={
+            canWrite.allowed || canWrite.loading
+              ? "Add vLLM, LiteLLM, an API gateway or any OpenAI-compatible endpoint, the Anthropic API, or a provider your harness signs in to."
+              : "A model provider is vLLM, LiteLLM, an API gateway or any OpenAI-compatible endpoint, the Anthropic API, or a provider a harness signs in to."
+          }
           action={
-            <Button asChild variant="outline">
-              <Link href="/models/new">
-                <Plus /> New provider
-              </Link>
-            </Button>
+            canWrite.allowed ? (
+              <Button asChild variant="outline">
+                <Link href="/models/new">
+                  <Plus /> New provider
+                </Link>
+              </Button>
+            ) : canWrite.loading ? undefined : (
+              <p className="text-[13px] text-muted-foreground">{canWrite.reason("add model providers")}</p>
+            )
           }
         />
       ) : (

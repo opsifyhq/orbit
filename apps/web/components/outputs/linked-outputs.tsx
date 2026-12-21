@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 
+import { useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { LinkOutputDialog } from "./link-output-dialog";
@@ -26,18 +27,24 @@ export function LinkedOutputs({
       ? (output.agentIds ?? (output.agentId ? [output.agentId] : [])).includes(id)
       : output.teamId === id,
   );
+  // Notifications are created and linked by roles that can change settings.
+  const canManage = useCan("settings:write");
   const addHref = `/outputs/new?${scope === "agent" ? "agent" : "team"}=${id}`;
   return (
     <Card>
       <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
         <CardTitle as="h2">Notifications</CardTitle>
         <div className="flex items-center gap-3 text-[13px] font-medium">
-          <Link href={addHref} className="text-primary underline-offset-4 hover:underline">
-            Add notification
-          </Link>
-          <LinkOutputDialog outputs={outputs} scope={scope} id={id} />
+          {canManage.allowed ? (
+            <>
+              <Link href={addHref} className="text-primary underline-offset-4 hover:underline">
+                Add notification
+              </Link>
+              <LinkOutputDialog outputs={outputs} scope={scope} id={id} />
+            </>
+          ) : null}
           <Link href="/outputs" className="text-muted-foreground underline-offset-4 hover:underline">
-            Manage
+            {canManage.allowed ? "Manage" : "View all"}
           </Link>
         </div>
       </CardHeader>
@@ -60,6 +67,7 @@ export function LinkedOutputs({
         ) : (
           <p className="text-sm text-muted-foreground">
             Nothing is notified when this {scope === "agent" ? "agent" : "team"} finishes.
+            {canManage.allowed || canManage.loading ? null : ` ${canManage.reason("add notifications")}`}
           </p>
         )}
       </CardContent>

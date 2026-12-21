@@ -1,5 +1,6 @@
 "use client";
 
+import { useCan } from "@/components/role-gate";
 import { LoadFailure } from "@/components/load-failure";
 import { useMemo, useState } from "react";
 import Link from "next/link";
@@ -60,6 +61,7 @@ export default function SkillPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  const canWrite = useCan("agents:write");
   const skill = useSkill(skillId);
   const versions = useSkillVersions(skillId);
   const { usersOf, isLoading: usageLoading, isKnown: usageKnown } = useSkillUsage();
@@ -138,11 +140,13 @@ export default function SkillPage() {
         }
         actions={
           <>
-            <Button asChild variant="outline">
-              <Link href={`/skills/${data.id}/edit`}>
-                <Pencil /> Edit
-              </Link>
-            </Button>
+            {canWrite.allowed ? (
+              <Button asChild variant="outline">
+                <Link href={`/skills/${data.id}/edit`}>
+                  <Pencil /> Edit
+                </Link>
+              </Button>
+            ) : null}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant="outline" size="icon" aria-label="More actions">
@@ -156,10 +160,14 @@ export default function SkillPage() {
                 <DropdownMenuItem onSelect={() => void exportResource("skills", data.id, data.name)}>
                   <Download /> Export with files (YAML)
                 </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem destructive onSelect={() => void confirmDelete()}>
-                  <Trash2 /> Delete skill
-                </DropdownMenuItem>
+                {canWrite.allowed ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem destructive onSelect={() => void confirmDelete()}>
+                      <Trash2 /> Delete skill
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
               </DropdownMenuContent>
             </DropdownMenu>
           </>
@@ -167,7 +175,7 @@ export default function SkillPage() {
       />
 
       {!description ? (
-        <Callout tone="warning" title="No description" action={<Button asChild size="sm" variant="outline"><Link href={`/skills/${data.id}/edit`}>Add one</Link></Button>}>
+        <Callout tone="warning" title="No description" action={canWrite.allowed ? <Button asChild size="sm" variant="outline"><Link href={`/skills/${data.id}/edit`}>Add one</Link></Button> : undefined}>
           Agents read the description to decide when to load a skill, so without one this skill is rarely used.
         </Callout>
       ) : null}
@@ -175,7 +183,7 @@ export default function SkillPage() {
         <Callout
           tone="warning"
           title="SKILL.md does not match this page"
-          action={<Button asChild size="sm" variant="outline"><Link href={`/skills/${data.id}/edit`}>Edit and save</Link></Button>}
+          action={canWrite.allowed ? <Button asChild size="sm" variant="outline"><Link href={`/skills/${data.id}/edit`}>Edit and save</Link></Button> : undefined}
         >
           {nameDrift ? (
             <>

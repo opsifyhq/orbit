@@ -35,7 +35,14 @@ yourself. Each change is recorded as `user.role_changed`.
 
 **Add person** creates an account before the person signs in for the first time. Enter
 their email, optionally a display name (it defaults to the email until they sign in), an
-organization role and, optionally, access teams with a team role.
+organization role and, optionally, access teams with a team role. Not sure which role?
+See [Which role should I give?](rbac.md#which-role-should-i-give)
+
+ORBIT sends no invitation and no email. Tell the person yourself. They sign in through
+your identity provider with the same email address and get the role you chose. Sign-in
+group mappings can change that role ([OIDC group mapping](rbac.md#oidc-group-mapping)).
+With development sign-in (no identity provider) everyone works as the same built-in user,
+so an added person cannot sign in as themselves.
 
 - With OIDC, their first sign-in links to this account by email, when the identity
   provider marks the email as verified ([linking by email](../development/oidc.md#linking-by-email)).

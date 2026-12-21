@@ -13,6 +13,7 @@ import { validationDetails } from "@/lib/http";
 import { updateOutput, type OutputInput } from "@/lib/outputs";
 import { useOutputs } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 export default function EditOutputPage() {
   const params = useParams<{ id: string }>();
@@ -74,14 +75,16 @@ function EditOutputEditor({ outputId }: { outputId: string }) {
         title={`Edit ${output.name}`}
         description="Changes apply to runs that finish after you save."
       />
-      <OutputForm
-        output={output}
-        submitLabel="Save changes"
-        submitting={submitting}
-        onSubmit={handleSubmit}
-        cancelHref={`/outputs/${outputId}`}
-        serverIssues={serverIssues}
-      />
+      <RoleGate permission="settings:write" action="edit notifications">
+        <OutputForm
+          output={output}
+          submitLabel="Save changes"
+          submitting={submitting}
+          onSubmit={handleSubmit}
+          cancelHref={`/outputs/${outputId}`}
+          serverIssues={serverIssues}
+        />
+      </RoleGate>
     </div>
   );
 }

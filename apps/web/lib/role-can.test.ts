@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { cannotSentence, rolePlural, whoCan } from "./role-can.ts";
+
+test("a role is named in words", () => {
+  assert.equal(rolePlural("viewer"), "Viewers");
+  assert.equal(rolePlural("auditor"), "People with the auditor role");
+  assert.equal(rolePlural(undefined), "People with your role");
+});
+
+test("who to ask lists the built-in roles that hold the permission", () => {
+  assert.equal(whoCan("settings:write"), "an Owner");
+  assert.equal(whoCan("approvals:decide"), "an Owner or Admin");
+  assert.equal(whoCan("agents:write"), "an Owner, Admin or Operator");
+  assert.equal(whoCan("no:such"), "an Owner");
+});
+
+test("the sentence names the role and the action, never a permission code", () => {
+  const sentence = cannotSentence("viewer", "agents:write", "create agents");
+  assert.equal(sentence, "Viewers cannot create agents. Ask an Owner, Admin or Operator.");
+  assert.ok(!sentence.includes(":"));
+});

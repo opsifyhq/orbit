@@ -23,6 +23,7 @@ import { queryKeys, unwrap, useAgent } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 import { agentSpecSchema, type AgentDefinition } from "@orbit/contracts";
 import { useQueryClient } from "@tanstack/react-query";
+import { RoleGate } from "@/components/role-gate";
 
 export default function EditAgentPage() {
   const params = useParams<{ id: string }>();
@@ -211,16 +212,18 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
           changes are not overwritten. Copy anything you want to keep, then reload.
         </Callout>
       ) : null}
-      <AgentForm
-        serverIssues={serverIssues}
-        initial={initial}
-        submitLabel="Save changes"
-        cancelHref={`/agents/${agentId}`}
-        submitting={submitting}
-        onSubmit={handleSubmit}
-        resourceId={agentId}
-        onPropose={!offerProposal ? undefined : async (definition, commitAccess) => setProposal({ definition, commitAccess })}
-      />
+      <RoleGate permission="agents:write" action="edit agents">
+        <AgentForm
+          serverIssues={serverIssues}
+          initial={initial}
+          submitLabel="Save changes"
+          cancelHref={`/agents/${agentId}`}
+          submitting={submitting}
+          onSubmit={handleSubmit}
+          resourceId={agentId}
+          onPropose={!offerProposal ? undefined : async (definition, commitAccess) => setProposal({ definition, commitAccess })}
+        />
+      </RoleGate>
       <ProposeDialog
         open={proposal !== null}
         description={

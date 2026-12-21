@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Cable, ChevronDown, KeyRound, TriangleAlert } from "lucide-react";
 
+import { useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -72,6 +73,9 @@ export function AttachedWorkers({
   users: Array<{ id: string; name: string }>;
   profiles: Array<{ id: string; name: string }>;
 }) {
+  // Worker setups are created and edited by roles that can change settings. Others read
+  // the names without links into the editor.
+  const canManage = useCan("settings:write");
   const available = profiles.filter((profile) => !users.some((user) => user.id === profile.id));
   const linkClass = "font-medium text-foreground underline-offset-4 hover:underline";
 
@@ -79,9 +83,13 @@ export function AttachedWorkers({
     return (
       <span>
         No worker setups yet.{" "}
-        <Link href="/workers?create=1" className="font-medium text-primary underline-offset-4 hover:underline">
-          Create one in Workers
-        </Link>
+        {canManage.allowed ? (
+          <Link href="/workers?create=1" className="font-medium text-primary underline-offset-4 hover:underline">
+            Create one in Workers
+          </Link>
+        ) : canManage.loading ? null : (
+          "Ask an Owner to create a worker setup."
+        )}
       </span>
     );
   }
@@ -94,16 +102,20 @@ export function AttachedWorkers({
           {users.map((user, index) => (
             <span key={user.id}>
               {index ? ", " : null}
-              <Link href={`/workers?edit=${user.id}`} className={linkClass}>
-                {user.name}
-              </Link>
+              {canManage.allowed ? (
+                <Link href={`/workers?edit=${user.id}`} className={linkClass}>
+                  {user.name}
+                </Link>
+              ) : (
+                <span className="font-medium text-foreground">{user.name}</span>
+              )}
             </span>
           ))}
         </span>
       ) : (
         <span>Not attached to a worker yet.</span>
       )}
-      {available.length ? (
+      {available.length && canManage.allowed ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button size="sm" variant="link" className="h-auto p-0 text-[13px]">

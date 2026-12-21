@@ -13,6 +13,7 @@ import { queryKeys } from "@/lib/queries";
 import { createAgentTeam, type TeamInput } from "@/lib/teams";
 import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 export default function NewAgentTeamPage() {
   const router = useRouter();
@@ -65,7 +66,9 @@ export default function NewAgentTeamPage() {
         title="New agent team"
         description="Choose the agents, how they work together and the goal they share. Everything after Agents is optional."
       />
-      <TeamForm key={prefill ? "composer-team" : "new-team"} initial={prefill} submitLabel="Create agent team" submitting={submitting} onSubmit={handleSubmit} cancelHref={returnToWork ? "/work" : "/agent-teams"} serverIssues={serverIssues} />
+      <RoleGate permission="settings:write" action="create agent teams">
+        <TeamForm key={prefill ? "composer-team" : "new-team"} initial={prefill} submitLabel="Create agent team" submitting={submitting} onSubmit={handleSubmit} cancelHref={returnToWork ? "/work" : "/agent-teams"} serverIssues={serverIssues} />
+      </RoleGate>
     </div>
   );
 }

@@ -15,6 +15,7 @@ import { updateConnection, useConnection, type ConnectionInput } from "@/lib/con
 import { queryKeys, useConnectors } from "@/lib/queries";
 import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 export default function EditConnectionPage() {
   const params = useParams<{ id: string }>();
@@ -85,15 +86,17 @@ function EditConnectionEditor({ connectionId }: { connectionId: string }) {
         title={`Edit ${connection.data.name}`}
         description="Changes apply to every agent and team that uses this connection from their next run."
       />
-      <ConnectionForm
-        connection={connection.data}
-        connectors={connectors.data ?? []}
-        submitLabel="Save changes"
-        submitting={submitting}
-        onSubmit={handleSubmit}
-        cancelHref={`/connections/${connectionId}`}
-        serverIssues={serverIssues}
-      />
+      <RoleGate permission="connections:write" action="edit connections">
+        <ConnectionForm
+          connection={connection.data}
+          connectors={connectors.data ?? []}
+          submitLabel="Save changes"
+          submitting={submitting}
+          onSubmit={handleSubmit}
+          cancelHref={`/connections/${connectionId}`}
+          serverIssues={serverIssues}
+        />
+      </RoleGate>
     </div>
   );
 }

@@ -16,6 +16,7 @@ import { updateAgentTeam, type TeamInput } from "@/lib/teams";
 import type { AgentTeam } from "@/lib/types";
 import { validationDetails } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 export default function EditAgentTeamPage() {
   const params = useParams<{ id: string }>();
@@ -97,14 +98,16 @@ function EditAgentTeamEditor({ teamId }: { teamId: string }) {
         title={`Edit ${team.data.name}`}
         description="Changes apply to runs started after you save."
       />
-      <TeamForm
-        team={team.data}
-        submitLabel="Save changes"
-        submitting={submitting}
-        onSubmit={handleSubmit}
-        cancelHref={`/agent-teams/${teamId}`}
-        serverIssues={serverIssues}
-      />
+      <RoleGate permission="settings:write" action="edit agent teams">
+        <TeamForm
+          team={team.data}
+          submitLabel="Save changes"
+          submitting={submitting}
+          onSubmit={handleSubmit}
+          cancelHref={`/agent-teams/${teamId}`}
+          serverIssues={serverIssues}
+        />
+      </RoleGate>
     </div>
   );
 }

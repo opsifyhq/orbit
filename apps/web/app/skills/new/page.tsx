@@ -12,6 +12,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { queryKeys } from "@/lib/queries";
 import { createSkill, validationDetails } from "@/lib/skills";
 import { errorMessage } from "@orbit/api-client";
+import { RoleGate } from "@/components/role-gate";
 
 export default function NewSkillPage() {
   const router = useRouter();
@@ -61,15 +62,17 @@ export default function NewSkillPage() {
         title="New skill"
         description="A SKILL.md package agents load when its description matches their task. Name it, say when to use it and write the instructions; files are optional."
       />
-      <SkillForm
-        key={prefill ? "composer-skill" : "new-skill"}
-        initial={prefill}
-        submitLabel="Create skill"
-        submitting={submitting}
-        onSubmit={handleSubmit}
-        cancelHref="/skills"
-        serverIssues={serverIssues}
-      />
+      <RoleGate permission="agents:write" action="create skills">
+        <SkillForm
+          key={prefill ? "composer-skill" : "new-skill"}
+          initial={prefill}
+          submitLabel="Create skill"
+          submitting={submitting}
+          onSubmit={handleSubmit}
+          cancelHref="/skills"
+          serverIssues={serverIssues}
+        />
+      </RoleGate>
     </div>
   );
 }

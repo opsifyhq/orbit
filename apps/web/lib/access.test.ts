@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { ALL_PERMISSIONS, BUILTIN_ROLE_PERMISSIONS, PERMISSION_LABELS, teamRoleLabel } from "./access.ts";
+import {
+  ALL_PERMISSIONS,
+  BUILTIN_ROLE_PERMISSIONS,
+  ORG_ROLE_HINTS,
+  PERMISSION_LABELS,
+  ROLE_ABILITIES,
+  roleAbilityTable,
+  teamRoleLabel,
+} from "./access.ts";
 
 const RUST = readFileSync(
   new URL("../../../crates/orbit-security/src/permissions.rs", import.meta.url),
@@ -46,4 +54,44 @@ test("every API permission has a label and a group", () => {
 
 test("access-team roles never reuse an organization role name", () => {
   assert.deepEqual(["lead", "member", "viewer"].map(teamRoleLabel), ["Manager", "Contributor", "Read-only"]);
+});
+
+test("the role table answers each action for Owner, Admin, Operator and Viewer", () => {
+  const mark = (yes: boolean) => (yes ? "Yes" : "No");
+  const rows = roleAbilityTable().map((row) => [
+    row.action,
+    row.permission,
+    [row.can.owner, row.can.admin, row.can.operator, row.can.viewer].map(mark).join(" "),
+  ]);
+  assert.deepEqual(rows, [
+    ["Create and edit agents", "agents:write", "Yes Yes Yes No"],
+    ["Run agents", "executions:create", "Yes Yes Yes No"],
+    ["Approve actions", "approvals:decide", "Yes Yes No No"],
+    ["Add people", "members:write", "Yes Yes No No"],
+    ["Add connections", "connections:write", "Yes Yes Yes No"],
+    ["Add model providers", "providers:write", "Yes Yes No No"],
+    // Admin holds everything except settings:write, so these four are Owner only.
+    ["Build agent teams", "settings:write", "Yes No No No"],
+    ["Manage workers", "settings:write", "Yes No No No"],
+    ["Set up notifications", "settings:write", "Yes No No No"],
+    ["Change settings", "settings:write", "Yes No No No"],
+    ["Read the audit log", "audit:read", "Yes Yes No No"],
+  ]);
+  for (const { permission } of ROLE_ABILITIES) assert.ok(ALL_PERMISSIONS.includes(permission), permission);
+});
+
+test("the handbook shows the same role table", () => {
+  const handbook = readFileSync(new URL("../../../docs/guide/rbac.md", import.meta.url), "utf8");
+  const mark = (yes: boolean) => (yes ? "Yes" : "No");
+  for (const row of roleAbilityTable()) {
+    const line = `| ${row.action} | ${[row.can.owner, row.can.admin, row.can.operator, row.can.viewer].map(mark).join(" | ")} |`;
+    assert.ok(handbook.includes(line), `docs/guide/rbac.md lacks: ${line}`);
+  }
+});
+
+test("Admin and Operator hints name what only an Owner can do, on one line", () => {
+  for (const role of ["admin", "operator"]) {
+    assert.match(ORG_ROLE_HINTS[role], /cannot .*workers, notifications, agent teams or settings/);
+    assert.ok(!ORG_ROLE_HINTS[role].includes("\n"));
+  }
 });

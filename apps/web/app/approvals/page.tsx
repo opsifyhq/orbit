@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Check, ShieldCheck, X } from "lucide-react";
 import { toast } from "sonner";
 
+import { RoleGate, useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -38,7 +39,27 @@ import { GitReview } from "@/components/approvals/git-review";
 
 type ApprovalDecision = "approved" | "rejected";
 
+/**
+ * The approval list, pending and decided, is only served to a role that decides approvals.
+ * Anyone else reads who can, in place of a load error (#950 U7).
+ */
 export default function ApprovalsPage() {
+  const can = useCan("approvals:decide");
+  if (can.allowed) return <ApprovalsQueue />;
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title="Approvals"
+        description="When an agent wants to change something outside ORBIT, it stops and asks here."
+      />
+      <RoleGate permission="approvals:decide" action="see or decide approvals">
+        {null}
+      </RoleGate>
+    </div>
+  );
+}
+
+function ApprovalsQueue() {
   const pending = useApprovals("pending", { limit: APPROVALS_PAGE_LIMIT });
   // Decisions are requested on their own, so a long pending queue cannot crowd them out.
   // History only changes when someone decides; it does not need the pending list's pace.

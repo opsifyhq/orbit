@@ -7,6 +7,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useMe } from "@/lib/queries";
 import { hasPermission } from "@/lib/access";
+import { whoCan } from "@/lib/role-can";
 
 /** A settings sub-page with its own URL: permission check, title and a way back. */
 export function SettingsDetailPage({
@@ -27,7 +28,7 @@ export function SettingsDetailPage({
   if (!hasPermission(me.data?.permissions, permission)) {
     return (
       <Callout tone="neutral" title="Nothing to show">
-        Your role cannot view this page. Ask an owner if you need access.
+        Your role cannot view this page. Ask {whoCan(permission)} if you need access.
       </Callout>
     );
   }

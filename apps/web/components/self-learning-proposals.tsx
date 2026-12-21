@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -21,6 +22,10 @@ type Proposal = components["schemas"]["SelfLearningProposal"];
 export function SelfLearningProposals({ resourceType, resourceId }: { resourceType: "agent" | "skill"; resourceId: string }) {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
+  // Approving applies a change to the agent or skill, so it needs both.
+  const canDecide = useCan("approvals:decide");
+  const canWrite = useCan("agents:write");
+  const mayDecide = canDecide.allowed && canWrite.allowed;
   const key = ["self-learning", resourceType, resourceId] as const;
   const query = useQuery({
     queryKey: key,
@@ -90,12 +95,20 @@ export function SelfLearningProposals({ resourceType, resourceId }: { resourceTy
                     <div><p className="text-xs font-medium text-muted-foreground">After</p><pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded border bg-muted/40 p-2 text-xs">{p.afterText}</pre></div>
                   </div>
                 </details>
-                {p.status === "proposed" ? (
+                {p.status !== "proposed" ? null : !mayDecide ? (
+                  canDecide.loading ? null : (
+                    <p className="text-[13px] text-muted-foreground">
+                      {canDecide.allowed
+                        ? canWrite.reason("apply proposals")
+                        : canDecide.reason("approve or reject proposals")}
+                    </p>
+                  )
+                ) : (
                   <div className="flex flex-wrap gap-2">
                     <Button type="button" size="sm" loading={deciding(p.id, "approve")} disabled={deciding(p.id, "reject")} onClick={() => decide.mutate({ id: p.id, action: "approve" })}>Approve &amp; apply</Button>
                     <Button type="button" size="sm" variant="outline" loading={deciding(p.id, "reject")} disabled={deciding(p.id, "approve")} onClick={async () => { if (await confirm({ title: "Reject proposal?", description: "The definition stays unchanged.", confirmLabel: "Reject" })) decide.mutate({ id: p.id, action: "reject" }); }}>Reject</Button>
                   </div>
-                ) : null}
+                )}
               </li>
             ))}
           </ul>

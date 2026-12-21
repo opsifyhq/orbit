@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useCan } from "@/components/role-gate";
 import { exportResource } from "@/components/export-resource-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -111,6 +112,9 @@ export function WorkerCard({
   onToggle: () => void;
   onDelete: () => void;
 }) {
+  // Launching, editing, bootstrapping, enabling and deleting a worker setup, and stopping
+  // its workers, need a role that can change settings. Others read the row.
+  const canManage = useCan("settings:write").allowed;
   const scoped = (profile as WorkerProfile & { agentScope?: string }).agentScope === "selected";
   const tagState = pinnedTagState(profile.imageTag, platformVersion);
   const shownTag = profile.imageTag || platformVersion || "platform tag";
@@ -146,7 +150,11 @@ export function WorkerCard({
           </p>
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
             <ImageRef image={profile.image} tag={shownTag} />
-            {tagState === "older" ? (
+            {tagState === "older" && !canManage ? (
+              <Badge variant="warning" title={`Pinned to ${profile.imageTag}; the platform is ${platformVersion}.`}>
+                Update available
+              </Badge>
+            ) : tagState === "older" ? (
               <button
                 type="button"
                 onClick={() => onEdit("runtime")}
@@ -182,7 +190,7 @@ export function WorkerCard({
         </div>
 
         <div className="flex items-center gap-2 md:shrink-0 md:order-none">
-          {runningCount ? (
+          {!canManage ? null : runningCount ? (
             <Button
               size="sm"
               variant="outline"
@@ -206,9 +214,11 @@ export function WorkerCard({
               <Rocket /> {lastFailed ? "Launch again" : "Launch"}
             </Button>
           )}
-          <Button size="sm" variant="outline" className="max-md:flex-1" onClick={() => onEdit()}>
-            <Pencil /> Edit
-          </Button>
+          {canManage ? (
+            <Button size="sm" variant="outline" className="max-md:flex-1" onClick={() => onEdit()}>
+              <Pencil /> Edit
+            </Button>
+          ) : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button size="icon" variant="ghost" aria-label={`More actions for ${profile.name}`}>
@@ -216,9 +226,11 @@ export function WorkerCard({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={onBootstrap}>
-                <Boxes /> Bootstrap by hand
-              </DropdownMenuItem>
+              {canManage ? (
+                <DropdownMenuItem onSelect={onBootstrap}>
+                  <Boxes /> Bootstrap by hand
+                </DropdownMenuItem>
+              ) : null}
               <DropdownMenuItem
                 onSelect={async () => {
                   if (await copyText(profile.id)) toast.success("Setup ID copied");
@@ -230,22 +242,26 @@ export function WorkerCard({
               <DropdownMenuItem onSelect={() => void exportResource("worker_profiles", profile.id, profile.name)}>
                 <Download /> Export as YAML
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={onToggle}>
-                {profile.enabled ? (
-                  <>
-                    <PowerOff /> Disable setup
-                  </>
-                ) : (
-                  <>
-                    <Power /> Enable setup
-                  </>
-                )}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem destructive disabled={profile.enabled} onSelect={onDelete}>
-                <Trash2 />
-                {profile.enabled ? "Delete setup (disable first)" : "Delete setup"}
-              </DropdownMenuItem>
+              {canManage ? (
+                <>
+                  <DropdownMenuItem onSelect={onToggle}>
+                    {profile.enabled ? (
+                      <>
+                        <PowerOff /> Disable setup
+                      </>
+                    ) : (
+                      <>
+                        <Power /> Enable setup
+                      </>
+                    )}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem destructive disabled={profile.enabled} onSelect={onDelete}>
+                    <Trash2 />
+                    {profile.enabled ? "Delete setup (disable first)" : "Delete setup"}
+                  </DropdownMenuItem>
+                </>
+              ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -279,15 +295,17 @@ export function WorkerCard({
                     >
                       <ScrollText /> Logs
                     </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      loading={stoppingLaunch(item.launch)}
-                      onClick={() => onStopLaunch(item.launch!)}
-                      aria-label={`Stop ${workerId ?? `the launch of ${profile.name}`}`}
-                    >
-                      <Square /> Stop
-                    </Button>
+                    {canManage ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        loading={stoppingLaunch(item.launch)}
+                        onClick={() => onStopLaunch(item.launch!)}
+                        aria-label={`Stop ${workerId ?? `the launch of ${profile.name}`}`}
+                      >
+                        <Square /> Stop
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
               </li>
