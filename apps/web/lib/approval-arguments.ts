@@ -73,3 +73,78 @@ export function gitReview(raw: unknown) {
     base: proposal.base, baseSha: String(proposal.baseSha), digest: action.proposalDigest,
   } as const;
 }
+
+const KNOWN_CAPABILITIES = new Set([
+  "repo.commit",
+  "repo.push",
+  "pulls.create",
+  "merge_requests.create",
+  "issues.comment",
+  "issues.update",
+  "issues.create",
+]);
+
+/**
+ * The summary rows of an approval request: where the action happens and what it carries,
+ * in words, so two requests for different targets never look the same. A capability
+ * without rows of its own lists its plain arguments (text, numbers, yes or no); nested
+ * values stay under "Full arguments".
+ */
+export function actionRows(
+  capability: string | undefined,
+  args: Record<string, unknown>,
+  resolved: boolean,
+): Array<[string, string]> {
+  const rows: Array<[string, string]> = [];
+  const push = (label: string, value: unknown, limit?: number) => {
+    if (value !== undefined && value !== null && String(value).trim() !== "") {
+      rows.push([label, rowValue(value, limit)]);
+    }
+  };
+  // Where it happens comes first: the same action on another repository is another decision.
+  // A reviewed Git change shows the repository the broker resolved instead (#659, #697).
+  const repository = [args.owner, args.repo ?? args.project].filter(Boolean).join("/");
+  if (!resolved) push("repository", repository);
+  if (capability === "repo.commit") push("message", args.message);
+  if (capability === "repo.push") push("branch", args.branch);
+  if (capability === "pulls.create") {
+    push("title", args.title);
+    push("head", args.head);
+    push("base", args.base);
+    push("draft", args.draft);
+  }
+  if (capability === "merge_requests.create") {
+    push("title", args.title);
+    push("source branch", args.sourceBranch ?? args.source_branch);
+    push("target branch", args.targetBranch ?? args.target_branch);
+    push("draft", args.draft);
+  }
+  if (capability?.startsWith("issues.")) push("number", args.number);
+  if (capability === "issues.update" || capability === "issues.create") {
+    push("state", args.state);
+    push("labels", Array.isArray(args.labels) ? args.labels.join(", ") : args.labels);
+    push("assignees", Array.isArray(args.assignees) ? args.assignees.join(", ") : args.assignees);
+  }
+  if (capability === "issues.comment") push("body", args.body);
+  if (capability && KNOWN_CAPABILITIES.has(capability)) return rows;
+
+  // Any other action: its plain arguments, so the channel, address or name is in view.
+  const inRepository = new Set(repository ? ["owner", "repo", "project"] : []);
+  const shown = new Set(rows.map(([label]) => label));
+  for (const [key, value] of Object.entries(args)) {
+    if (rows.length >= 8) break;
+    if (inRepository.has(key) || shown.has(key)) continue;
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      push(humanKey(key), value, 300);
+    }
+  }
+  return rows;
+}
+
+/** "chat_id" and "chatId" both read "chat id". */
+function humanKey(key: string): string {
+  return key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/[_-]+/g, " ")
+    .toLowerCase();
+}

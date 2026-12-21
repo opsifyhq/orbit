@@ -137,7 +137,9 @@ export function useDashboard() {
   return useQuery<DashboardResponse>({
     queryKey: queryKeys.dashboard,
     queryFn: async () => unwrap(await api.GET("/api/v1/dashboard/summary")),
-    refetchInterval: 15_000,
+    // The sidebar badge and the Overview banner for a waiting approval come from here;
+    // the same pace as the approvals list, so they do not trail it.
+    refetchInterval: 5_000,
   });
 }
 

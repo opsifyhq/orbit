@@ -503,6 +503,14 @@ async function main() {
       const page = await browser.newPage({ viewport: { width, height: 820 } });
       page.setDefaultTimeout(9000);
       const button = (name) => page.getByRole("button", { name, exact: true });
+      // A decision is asked once (#950): the card's button opens a question that takes
+      // the note, and its button of the same name decides.
+      const decide = async (target, name, text) => {
+        await target.getByRole("button", { name, exact: true }).click();
+        const dialog = target.getByRole("dialog");
+        if (text) await dialog.getByRole("textbox").fill(text);
+        await dialog.getByRole("button", { name, exact: true }).click();
+      };
       for (const decision of ["Approve", "Reject", "Expire", "Cancel"]) {
         console.log(width, decision);
         const before = writes.length;
@@ -544,7 +552,7 @@ async function main() {
             assert.ok(await button("Approve").isDisabled());
             await field.fill(revision("review"));
           }
-          await button(decision).click();
+          await decide(page, decision);
         }
         const expected = {
           Approve: "succeeded",
@@ -635,7 +643,6 @@ async function main() {
       };
       const read = page.getByRole("checkbox", { name: /I read the whole change/ });
       const typed = page.getByLabel("Confirm the commit SHA you inspected");
-      const note = page.getByLabel("Note");
       for (const scenario of ["push", "binary", "moved", "race", "pull"]) {
         console.log(width, scenario);
         const branch = scenario + "-" + width;
@@ -671,7 +678,7 @@ async function main() {
           assert.equal(await typed.count(), 0);
           assert.ok(await button("Approve").isDisabled());
           await read.check();
-          await button("Approve").click();
+          await decide(page, "Approve");
           await ended(run.id, "succeeded");
           assert.equal(writes.length, before + 1);
           const [, body] = writes.at(-1);
@@ -687,12 +694,11 @@ async function main() {
           await second
             .getByLabel("Confirm the commit SHA you inspected")
             .fill(revision("review"));
-          await note.fill("not this one");
           await Promise.all([
             page.waitForResponse((r) => r.url().endsWith("/reject")),
-            button("Reject").click(),
+            decide(page, "Reject", "not this one"),
           ]);
-          await second.getByRole("button", { name: "Approve", exact: true }).click();
+          await decide(second, "Approve");
           // The second reviewer is told what actually happened, by whom.
           await second.getByText(/approval was already rejected by /).first().waitFor();
           await second.close();
@@ -735,20 +741,25 @@ async function main() {
           await page.getByText("Binary content cannot be shown here.").first().waitFor();
           assert.equal(await read.count(), 0);
           await typed.waitFor();
-          await note.fill("binary not reviewed");
-          await button("Reject").click();
+          await decide(page, "Reject", "binary not reviewed");
           await ended(run.id, "failed");
           assert.equal(remote.head(branch), null);
           await page.getByText(/“binary not reviewed”/).first().waitFor();
           continue;
         }
         assert.equal(await typed.count(), 0);
-        // Keyboard only: confirm, add a note, approve.
+        // Keyboard only: confirm, ask to approve, add a note in the question, approve.
         await read.focus();
         await page.keyboard.press("Space");
-        await note.focus();
-        await page.keyboard.type("looks right");
+        // Wait until the confirmation has enabled the button; nothing is clicked.
+        await button("Approve").click({ trial: true });
         await button("Approve").focus();
+        await page.keyboard.press("Enter");
+        await page.getByRole("dialog").getByRole("textbox").waitFor();
+        // The note field has the focus when the question opens.
+        await page.keyboard.type("looks right");
+        await page.keyboard.press("Tab");
+        await page.keyboard.press("Tab");
         await page.keyboard.press("Enter");
         if (scenario === "moved") {
           // HEAD moved after the request: the approval is granted but never used.

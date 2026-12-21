@@ -45,14 +45,21 @@ To decide, open **Approvals** in the sidebar. **Waiting for a decision** lists e
 with the agent, the call (for example "Comment on issue #12"), its arguments and when it
 expires. The arguments are shown in full up to 64 KiB. A longer call shows only its
 start and its end, with an "Arguments truncated" warning that gives the full size; approving
-it allows the whole call, so reject it if you need to see the rest. Choose **Approve** or
-**Reject**; both are at the bottom of the card, after everything there is to read. **Note**
-takes an optional text of up to 2000 characters that is kept with the decision. If a request
+it allows the whole call, so reject it if you need to see the rest. The card names where the
+action happens (the repository, the issue number, the chat or channel) above **Full
+arguments**, and **Open the run** shows the run that asked. Choose **Approve** or
+**Reject**; both are at the bottom of the card, after everything there is to read. Either
+one asks once before it is sent: the question repeats the action and its target, says that
+the decision cannot be undone, and takes an optional **Note** (for a rejection, a
+**Reason**) of up to 2000 characters that is kept with the decision. A decided card stays
+in place for a few seconds, marked "Approved" or "Rejected", so the next card's buttons do
+not move under the pointer. If a request
 has expired, the card says "Expired ...; the action was refused" and both buttons are
 disabled. The page shows up to 200 waiting requests, newest first; with more, a notice says
 so and older ones appear as these are decided. **Recent decisions** shows the 30 latest
 decisions, loaded apart from the queue, with the status, the agent, the time, the note if
-there is one, and a link to the execution. A request that ended before its deadline, because
+there is one, and a link to the run. Select a decision's title to see exactly what was
+decided: the same summary and arguments the card showed. A request that ended before its deadline, because
 the run ended or the agent changed what it asked for, is shown as **Withdrawn**; **Expired**
 means nobody answered in time. An approved GitHub change also says whether the agent used
 the approval.

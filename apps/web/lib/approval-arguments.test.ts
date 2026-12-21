@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { approvalArguments, gitReview, rowValue, truncationNotice } from "./approval-arguments.ts";
+import { actionRows, approvalArguments, gitReview, rowValue, truncationNotice } from "./approval-arguments.ts";
 
 test("complete arguments are shown whole without a notice", () => {
   const value = approvalArguments({
@@ -75,4 +75,40 @@ test("GitLab review needs a version 2 proposal for a commit, a push and a merge 
   // Other GitLab tools are not Git changes.
   assert.equal(gitReview({ connector: "gitlab", capability: "merge_requests.comment" }), null);
   assert.equal(gitReview({ connector: "gitlab", capability: "pulls.create" }), null);
+});
+
+test("a known action names its repository first", () => {
+  const rows = actionRows("issues.comment", { owner: "acme", repo: "shop", number: 7, body: "Done" }, false);
+  assert.deepEqual(rows, [
+    ["repository", "acme/shop"],
+    ["number", "7"],
+    ["body", "Done"],
+  ]);
+});
+
+test("any other action lists its plain arguments, so the target is in words", () => {
+  const rows = actionRows(
+    "messages.send",
+    { chat_id: "-100200", text: "Release is out", parseMode: "html", extra: { nested: true } },
+    false,
+  );
+  assert.deepEqual(rows, [
+    ["chat id", "-100200"],
+    ["text", "Release is out"],
+    ["parse mode", "html"],
+  ]);
+});
+
+test("two requests for different targets do not look the same", () => {
+  const a = actionRows("posts.create", { channel: "#alerts", text: "x" }, false);
+  const b = actionRows("posts.create", { channel: "#general", text: "x" }, false);
+  assert.notDeepEqual(a, b);
+});
+
+test("an unknown action on a repository does not repeat owner and repo", () => {
+  const rows = actionRows("releases.create", { owner: "acme", repo: "shop", tag: "v1" }, false);
+  assert.deepEqual(rows, [
+    ["repository", "acme/shop"],
+    ["tag", "v1"],
+  ]);
 });
