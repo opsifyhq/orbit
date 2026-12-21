@@ -61,8 +61,8 @@ export default function SkillPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
-  const canWrite = useCan("agents:write");
   const skill = useSkill(skillId);
+  const canWrite = useCan("agents:write", skill.data?.canManage);
   const versions = useSkillVersions(skillId);
   const { usersOf, isLoading: usageLoading, isKnown: usageKnown } = useSkillUsage();
   const [view, setView] = useState<"rendered" | "source">("rendered");
@@ -274,6 +274,7 @@ export default function SkillPage() {
               currentVersion={data.version}
               versions={versions.data ?? []}
               loading={versions.isLoading}
+              canRestore={canWrite.allowed}
             />
           </section>
         </div>

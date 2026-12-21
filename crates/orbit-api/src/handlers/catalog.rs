@@ -848,7 +848,7 @@ pub async fn list_connections(
         .list_connections(auth.org_id, Some(&access.store_access()))
         .await?
         .into_iter()
-        .map(ConnectionView::from)
+        .map(|row| ConnectionView::for_caller(row, &access))
         .collect();
     Ok(Json(Page::from_vec(rows, &query, 100)?))
 }
@@ -1001,7 +1001,11 @@ pub async fn create_connection(
         }),
     )
     .await;
-    Ok((StatusCode::CREATED, Json(ConnectionView::from(row))))
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(ConnectionView::for_caller(row, &access)),
+    ))
 }
 
 #[utoipa::path(patch, path = "/api/v1/connections/{connection_id}", tag = "connectors", request_body = UpdateConnectionRequest, responses((status = 200, body = ConnectionView)))]
@@ -1137,7 +1141,7 @@ pub async fn update_connection(
         serde_json::json!({ "name": row.connection.name, "credentialRotated": secret_ref.is_some() }),
     )
     .await;
-    Ok(Json(ConnectionView::from(row)))
+    Ok(Json(ConnectionView::for_caller(row, &access)))
 }
 
 /// A turn at rotating the credential of the provider or connection `id`. Rotations of

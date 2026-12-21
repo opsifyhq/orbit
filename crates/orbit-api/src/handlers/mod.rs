@@ -216,7 +216,15 @@ pub(crate) async fn load_agent_detail(
     auth: &AuthContext,
     agent_id: Uuid,
 ) -> Result<AgentDetail, ApiError> {
-    let agent = load_visible_agent(state, auth, agent_id).await?;
+    let agent = state.store.get_agent(auth.org_id, agent_id).await?;
+    let access = crate::access::AccessScope::load(state, auth).await?;
+    access.require_view(
+        "agent",
+        agent.owner_user_id,
+        agent.owner_team_id,
+        &agent.visibility,
+    )?;
+    let can_manage = access.can_manage(agent.owner_user_id, agent.owner_team_id);
     let version = state.store.get_current_version(auth.org_id, &agent).await?;
     let spec = parse_spec(&version)?;
     let triggers = state
@@ -243,6 +251,7 @@ pub(crate) async fn load_agent_detail(
         triggers,
         a2a_enabled: agent.a2a_enabled,
         recent_executions: executions,
+        can_manage,
         created_at: agent.created_at,
         updated_at: agent.updated_at,
     })

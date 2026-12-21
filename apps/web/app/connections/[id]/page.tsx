@@ -49,8 +49,8 @@ export default function ConnectionPage() {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   // Test, edit and remove are for roles that manage connections.
-  const canWrite = useCan("connections:write");
   const connection = useConnection(connectionId);
+  const canWrite = useCan("connections:write", connection.data?.canManage);
   const connectors = useConnectors();
   useResourceTitle(connection.data?.name, "Connections");
 

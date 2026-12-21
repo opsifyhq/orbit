@@ -106,12 +106,12 @@ pub async fn create_skill(
     Ok((StatusCode::CREATED, Json(skill)))
 }
 
-#[utoipa::path(get, path = "/api/v1/skills/{skill_id}", tag = "skills", responses((status = 200, body = Skill)))]
+#[utoipa::path(get, path = "/api/v1/skills/{skill_id}", tag = "skills", responses((status = 200, body = crate::dto::SkillView)))]
 pub async fn get_skill(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(skill_id): Path<Uuid>,
-) -> Result<Json<Skill>, ApiError> {
+) -> Result<Json<crate::dto::SkillView>, ApiError> {
     auth.require(Permission::AgentsRead)?;
     let skill = state.store.get_skill(auth.org_id, skill_id).await?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
@@ -121,7 +121,8 @@ pub async fn get_skill(
         skill.owner_team_id,
         &skill.visibility,
     )?;
-    Ok(Json(skill))
+    let can_manage = access.can_manage(skill.owner_user_id, skill.owner_team_id);
+    Ok(Json(crate::dto::SkillView { skill, can_manage }))
 }
 
 #[utoipa::path(patch, path = "/api/v1/skills/{skill_id}", tag = "skills", request_body = UpdateSkillRequest, responses((status = 200, body = Skill)))]

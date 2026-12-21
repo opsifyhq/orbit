@@ -526,7 +526,8 @@ export function useSkills() {
 }
 
 export function useSkill(id: string | undefined) {
-  return useQuery<Skill>({
+  // The detail also says whether this person may change the skill.
+  return useQuery<Skill & { canManage?: boolean }>({
     queryKey: queryKeys.skill(id ?? ""),
     queryFn: async () => unwrap(await api.GET("/api/v1/skills/{skill_id}", { params: { path: { skill_id: id! } } })),
     enabled: Boolean(id),

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cannotSentence, rolePlural, whoCan } from "./role-can.ts";
+import { cannotSentence, ownerOnlySentence, rolePlural, whoCan } from "./role-can.ts";
 
 test("a role is named in words", () => {
   assert.equal(rolePlural("viewer"), "Viewers");
@@ -19,4 +19,11 @@ test("the sentence names the role and the action, never a permission code", () =
   const sentence = cannotSentence("viewer", "agents:write", "create agents");
   assert.equal(sentence, "Viewers cannot create agents. Ask an Owner, Admin or Operator.");
   assert.ok(!sentence.includes(":"));
+});
+
+test("an item somebody else owns names who can change it, not a role that cannot", () => {
+  assert.equal(
+    ownerOnlySentence("edit this agent"),
+    "Only the owner of this item, a lead of its team, an Owner or an Admin can edit this agent.",
+  );
 });

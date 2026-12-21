@@ -86,7 +86,7 @@ function EditConnectionEditor({ connectionId }: { connectionId: string }) {
         title={`Edit ${connection.data.name}`}
         description="Changes apply to every agent and team that uses this connection from their next run."
       />
-      <RoleGate permission="connections:write" action="edit connections">
+      <RoleGate permission="connections:write" canManage={connection.data?.canManage} action="edit this connection">
         <ConnectionForm
           connection={connection.data}
           connectors={connectors.data ?? []}

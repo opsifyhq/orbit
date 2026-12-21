@@ -86,11 +86,13 @@ export default function AgentDetailPage() {
   const confirm = useConfirm();
   const confirmAgentDelete = useConfirmAgentDelete();
   // What this role may do to the agent. Buttons for the rest are not shown (#950 U7).
-  const canWrite = useCan("agents:write");
+  const agent = useAgent(agentId);
+  // Also what the platform allows on this agent: an Operator cannot change one they do
+  // not own.
+  const canWrite = useCan("agents:write", agent.data?.canManage);
   const canRun = useCan("executions:create");
   const canCancel = useCan("executions:cancel");
   const readiness = useWorkerReadiness();
-  const agent = useAgent(agentId);
   const skillList = useSkills();
   const outputs = useOutputs();
   const versions = useAgentVersions(agentId);
@@ -772,7 +774,7 @@ export default function AgentDetailPage() {
                 </CardContent>
               </Card>
 
-              <A2aPublish kind="agent" id={data.id} enabled={data.a2aEnabled} />
+              <A2aPublish kind="agent" id={data.id} enabled={data.a2aEnabled} canManage={data.canManage} />
 
               <LinkedOutputs outputs={outputs.data ?? []} scope="agent" id={agentId} />
               <SelfLearningProposals resourceType="agent" resourceId={agentId} />
@@ -838,7 +840,7 @@ export default function AgentDetailPage() {
         </TabsContent>
 
         <TabsContent value="memory">
-          <AgentMemoryTab agentId={agentId} />
+          <AgentMemoryTab agentId={agentId} canManage={data.canManage} />
         </TabsContent>
 
         <TabsContent value="definition">
