@@ -5,6 +5,7 @@ import { ArrowRight, Bot, Boxes, Play, Plus, Timer } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -16,7 +17,6 @@ import { StatStrip } from "@/components/dashboard/stat-strip";
 import { UsageChart } from "@/components/dashboard/usage-chart";
 import { ExecutionRow } from "@/components/executions/execution-row";
 import { useAgents, useDashboard, useDefaultHarness } from "@/lib/queries";
-import { errorMessage } from "@orbit/api-client";
 import { plural, relativeTime } from "@/lib/utils";
 
 export default function OverviewPage() {
@@ -54,9 +54,7 @@ export default function OverviewPage() {
       />
 
       {dashboard.isError ? (
-        <Callout tone="danger" title="The overview could not be loaded">
-          {errorMessage(dashboard.error)}
-        </Callout>
+        <LoadError title="The overview could not be loaded" query={dashboard} />
       ) : null}
 
       {summary && summary.pendingApprovals > 0 ? (

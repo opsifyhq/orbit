@@ -7,6 +7,7 @@ import { GitPullRequestArrow } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { ListCard, ListRow, ListSkeleton, ROW_LINK } from "@/components/ui/resource-list";
@@ -15,7 +16,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { REVIEW_MODE_LABEL, STATUS_LABEL, STATUS_VARIANT, useChangeProposals, useChangeReview } from "@/lib/changes";
 import type { ChangeProposal } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
-import { errorMessage } from "@orbit/api-client";
 
 type Filter = "pending" | "approved" | "rejected" | "all";
 
@@ -80,9 +80,7 @@ function ChangesList() {
       {proposals.isLoading ? (
         <ListSkeleton />
       ) : proposals.error ? (
-        <Callout tone="danger" title="Changes could not be loaded">
-          {errorMessage(proposals.error)}
-        </Callout>
+        <LoadError title="Changes could not be loaded" query={proposals} />
       ) : proposals.data?.items.length ? (
         <ListCard columns={["Change", "Status", "Author", "Proposed"]} selectable={false}>
           {proposals.data.items.map((proposal) => (

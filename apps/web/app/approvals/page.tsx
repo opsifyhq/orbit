@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -103,9 +104,7 @@ export default function ApprovalsPage() {
         {pending.isLoading ? (
           <Skeleton className="h-40 rounded-xl" />
         ) : pending.isError ? (
-          <Callout tone="danger" title="Approvals could not be loaded">
-            {errorMessage(pending.error)}
-          </Callout>
+          <LoadError title="Approvals could not be loaded" query={pending} />
         ) : pending.data?.length ? (
           <>
           {pendingCapped ? (

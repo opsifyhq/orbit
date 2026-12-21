@@ -9,6 +9,7 @@ import { Activity, CalendarClock, ChevronDown, ChevronRight, Play, Workflow } fr
 
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -236,9 +237,7 @@ function Executions() {
       {executions.isLoading ? (
         <ListSkeleton />
       ) : executions.isError ? (
-        <Callout tone="danger" title="Executions could not be loaded">
-          {errorMessage(executions.error)}
-        </Callout>
+        <LoadError title="Executions could not be loaded" query={executions} />
       ) : shown ? (
         <>
           <Card className="overflow-hidden">

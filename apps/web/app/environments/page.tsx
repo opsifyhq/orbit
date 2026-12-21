@@ -7,7 +7,7 @@ import { KeyRound, Plus } from "lucide-react";
 
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -33,7 +33,6 @@ import { useEnvMappingUsage } from "@/lib/env-mappings";
 import { useConnections, useEnvMappings } from "@/lib/queries";
 import { listAccessTeams } from "@/lib/access-teams";
 import { relativeTime } from "@/lib/utils";
-import { errorMessage } from "@orbit/api-client";
 
 type Filter = "all" | EnvState;
 
@@ -173,9 +172,7 @@ export default function EnvironmentsPage() {
       {mappings.isLoading ? (
         <ListSkeleton />
       ) : mappings.isError ? (
-        <Callout tone="danger" title="Environments could not be loaded">
-          {errorMessage(mappings.error)}
-        </Callout>
+        <LoadError title="Environments could not be loaded" query={mappings} />
       ) : visible.length ? (
         <>
           <ListCard columns={["Environment", "Status", "Used by", "Updated"]} accessColumn="Team & access">

@@ -5,7 +5,7 @@ import Link from "next/link";
 import { Megaphone, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import {
@@ -33,7 +33,6 @@ import {
 import type { OutputView } from "@/lib/outputs";
 import { useAgentTeams, useAllAgents, useOutputs } from "@/lib/queries";
 import { relativeTime } from "@/lib/utils";
-import { errorMessage } from "@orbit/api-client";
 
 type Filter = "all" | OutputState;
 
@@ -164,9 +163,7 @@ export default function OutputsPage() {
       {outputs.isLoading ? (
         <ListSkeleton />
       ) : outputs.isError ? (
-        <Callout tone="danger" title="Outputs could not be loaded">
-          {errorMessage(outputs.error)}
-        </Callout>
+        <LoadError title="Outputs could not be loaded" query={outputs} />
       ) : visible.length ? (
         <>
           <ListCard columns={["Output", "Status", "Sends", "Updated"]} accessColumn="Applies to" selectable={false}>

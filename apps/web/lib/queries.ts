@@ -660,6 +660,8 @@ export function usePagedTeamRuns(
     error: pages.error,
     isFetchingNextPage: pages.isFetchingNextPage,
     fetchNextPage: pages.fetchNextPage,
+    isFetching: pages.isFetching,
+    refetch,
   };
 }
 
