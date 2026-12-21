@@ -4,6 +4,7 @@ import { errorMessage } from "@orbit/api-client";
 import { api } from "@/lib/api";
 import { unwrap } from "@/lib/http";
 import { brandName } from "@/lib/presentation";
+import type { WorkerProfile } from "@/lib/types";
 
 type ProfileLike = {
   id: string;
@@ -12,6 +13,45 @@ type ProfileLike = {
   agentScope?: string | null;
   agentIds: string[];
 };
+
+/**
+ * Create a worker setup with everything but its harness and target defaulted, and enable
+ * it. Start work and "Add a worker" on the Workers page share it. Throws what the API
+ * answered, so the caller says what went wrong where the person is looking.
+ */
+export async function createWorkerSetup(options: {
+  name: string;
+  harness: string;
+  target: "local" | "docker" | "kubernetes";
+  /** Limit the setup to these agents; empty means every agent. */
+  agentIds?: string[];
+  /** Variable sets to attach, for a harness that signs in from a worker variable. */
+  envMappingIds?: string[];
+}): Promise<WorkerProfile> {
+  const created = unwrap(
+    await api.POST("/api/v1/worker-profiles", {
+      body: {
+        name: options.name,
+        harnessKind: options.harness,
+        target: options.target,
+        executionDriver: "process",
+        // Empty image/tag: the API applies ORBIT_IMAGE_PREFIX/TAG, and an empty
+        // tag makes the worker follow the installed platform version.
+        image: "",
+        imageTag: "",
+        agentIds: options.agentIds ?? [],
+        envMappingIds: options.envMappingIds ?? [],
+        env: {},
+        resources: {},
+      },
+    }),
+  );
+  return unwrap(
+    await api.POST("/api/v1/worker-profiles/{profile_id}/enable", {
+      params: { path: { profile_id: created.id } },
+    }),
+  );
+}
 
 /**
  * Start a worker for a run that was just queued with no worker online for its harness.
@@ -37,29 +77,13 @@ export async function startWorkerFor(options: {
   )?.id;
   if (!profileId) {
     try {
-      const created = unwrap(
-        await api.POST("/api/v1/worker-profiles", {
-          body: {
-            name: `Auto: ${harness}`,
-            harnessKind: harness,
-            target,
-            executionDriver: "process",
-            // Empty image/tag: the API applies ORBIT_IMAGE_PREFIX/TAG, and an empty
-            // tag makes the worker follow the installed platform version.
-            image: "",
-            imageTag: "",
-            agentIds: [agentId],
-            env: {},
-            resources: {},
-          },
-        }),
-      );
+      const created = await createWorkerSetup({
+        name: `Auto: ${harness}`,
+        harness,
+        target,
+        agentIds: [agentId],
+      });
       profileId = created.id;
-      unwrap(
-        await api.POST("/api/v1/worker-profiles/{profile_id}/enable", {
-          params: { path: { profile_id: created.id } },
-        }),
-      );
       toast.success("Worker setup created");
     } catch (error) {
       toast.error(errorMessage(error));

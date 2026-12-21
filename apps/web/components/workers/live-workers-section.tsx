@@ -95,9 +95,36 @@ export function LiveWorkersSection({
         <EmptyState
           icon={<Server />}
           title="No workers are connected"
-          description="Launch a setup above, or choose Bootstrap by hand in its menu to start one yourself. A worker appears here after its first heartbeat."
+          description="Add a worker above, or start one from a worker setup. A worker appears here after its first heartbeat."
         />
       ) : (
+        <div className="space-y-3">
+        {/* A safety fact about a worker is its own notice, never a line inside its row. */}
+        {workerList.map((worker) => {
+          const found = credentialFindings(worker.isolation ?? []);
+          if (!found.length) return null;
+          const hosts = [...new Set(found.flatMap((finding) => finding.codeHosts))].map(codeHostName);
+          return (
+            <Callout
+              key={worker.workerId}
+              tone="warning"
+              title={
+                <>
+                  An agent can read login material on worker{" "}
+                  <span className="break-all font-mono text-[13px]">{worker.workerId}</span>
+                </>
+              }
+            >
+              <p className="break-words">
+                Found {found.map(findingLabel).join(", ")} where an agent can read it.
+                {hosts.length
+                  ? ` This worker takes no work under a completion policy for ${hosts.join(" and ")}.`
+                  : ""}{" "}
+                Run the worker in a home directory without it.
+              </p>
+            </Callout>
+          );
+        })}
         <Card className="overflow-hidden">
           <div
             aria-hidden
@@ -141,6 +168,9 @@ export function LiveWorkersSection({
                     {worker.tokenId && !worker.profileId ? (
                       <Badge variant="outline">Org-wide token</Badge>
                     ) : null}
+                    {credentialFindings(worker.isolation ?? []).length ? (
+                      <Badge variant="warning">Login material in reach</Badge>
+                    ) : null}
                     {worker.tokenRevokedAt ? <Badge variant="destructive">Token revoked</Badge> : null}
                     {worker.tokenExpiresAt && !worker.tokenRevokedAt ? (
                       <Badge variant="outline">Token expires {relativeTime(worker.tokenExpiresAt)}</Badge>
@@ -160,16 +190,6 @@ export function LiveWorkersSection({
                     <p className="mt-0.5 break-words text-xs text-muted-foreground">
                       Takes policy work for {brokerOnlyHosts(worker).map(codeHostName).join(" and ")}: no credential
                       for it in the agent&apos;s reach
-                    </p>
-                  ) : null}
-                  {credentialFindings(worker.isolation ?? []).length ? (
-                    <p className="mt-0.5 break-words text-xs text-warning">
-                      Found {credentialFindings(worker.isolation ?? []).map(findingLabel).join(", ")} where an agent
-                      can read it. This worker takes no work under a completion policy for{" "}
-                      {[...new Set(credentialFindings(worker.isolation ?? []).flatMap((finding) => finding.codeHosts))]
-                        .map(codeHostName)
-                        .join(" and ")}
-                      .
                     </p>
                   ) : null}
                   {keepsInstances(worker.isolation ?? []) ? (
@@ -216,6 +236,7 @@ export function LiveWorkersSection({
             ))}
           </ul>
         </Card>
+        </div>
       )}
     </Section>
   );

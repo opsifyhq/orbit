@@ -5544,6 +5544,12 @@ export interface components {
             oidc: boolean;
             scheduledTriggers: boolean;
             webhookTriggers: boolean;
+            /**
+             * @description A worker launcher is configured, so `POST …/worker-profiles/{id}/launch` can start
+             *     workers. It says the launcher is set up, not that it answers right now. False
+             *     means workers are started by hand from a setup's bootstrap output.
+             */
+            workerLauncher: boolean;
         };
         MetaResponse: {
             apiVersion: string;

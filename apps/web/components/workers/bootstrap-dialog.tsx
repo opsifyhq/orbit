@@ -10,19 +10,17 @@ import { Callout } from "@/components/ui/callout";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { BOOTSTRAP_MODE_LABEL, bootstrapModes } from "@/lib/add-worker";
 import { api } from "@/lib/api";
 import { copyText } from "@/lib/browser";
 import { unwrap } from "@/lib/queries";
 import type { WorkerBootstrap, WorkerProfile } from "@/lib/types";
 import { errorMessage } from "@orbit/api-client";
 
-const MODES = [
-  { value: "docker", label: "Docker" },
-  { value: "compose", label: "Compose" },
-  { value: "kubernetes", label: "Kubernetes" },
-] as const;
+import { HarnessLoginNote } from "./harness-login-note";
+import { targetLabel } from "./shared";
 
-/** Docker, Compose and Kubernetes snippets for starting a worker from a profile by hand. */
+/** The command for starting a worker from a setup by hand, for the setup's own target. */
 export function BootstrapDialog({
   profile,
   onClose,
@@ -44,6 +42,9 @@ export function BootstrapDialog({
   // Output belongs to one profile: clear it when the dialog closes or switches profile.
   useEffect(() => reset(), [profile?.id, reset]);
 
+  // Only what fits the setup's target: a Kubernetes setup does not lead with `docker run`.
+  const modes = bootstrapModes(profile?.target).map((value) => ({ value, label: BOOTSTRAP_MODE_LABEL[value] }));
+
   async function copy(value: string) {
     if (await copyText(value)) toast.success("Copied");
     else toast.error("Copy unavailable");
@@ -61,41 +62,45 @@ export function BootstrapDialog({
         tabIndex={-1}
       >
         <DialogHeader>
-          <DialogTitle>Bootstrap {profile?.name}</DialogTitle>
+          <DialogTitle className="break-words">Start {profile?.name} by hand</DialogTitle>
           <DialogDescription>
-            The output sets <code className="font-mono text-[13px]">ORBIT_WORKER_PROFILE_ID</code>{" "}
-            and a worker token for you. Check that{" "}
-            <code className="font-mono text-[13px]">ORBIT_API_URL</code> reaches the API and supply
-            the harness auth from your secret store. Workers need no database, NATS or master key.
+            {profile?.target === "kubernetes"
+              ? "A Kubernetes manifest for this worker setup."
+              : `A Docker command and a Compose file for this worker setup, which runs on ${targetLabel(profile?.target ?? "docker")}.`}{" "}
+            It sets the setup, a worker token and the address of this installation for you. Check that the
+            address reaches ORBIT from the machine that runs the worker.
           </DialogDescription>
         </DialogHeader>
         {bootstrap.isIdle ? (
           <div className="space-y-3">
+            {profile ? <HarnessLoginNote harness={profile.harnessKind} target={profile.target} /> : null}
             <p className="text-[13px] text-muted-foreground">
-              Generating the output issues a new worker token for this setup and shows it
+              Showing the command issues a new worker token for this setup and shows it
               once: closing this dialog discards it. Workers that are already running keep
               their tokens.
             </p>
             <Button onClick={() => bootstrap.mutate()}>
-              <KeyRound /> Generate bootstrap output
+              <KeyRound /> Show the command
             </Button>
           </div>
         ) : bootstrap.isPending ? (
           <Skeleton className="h-64" />
         ) : bootstrap.data ? (
-          <Tabs defaultValue={profile?.target === "kubernetes" ? "kubernetes" : "docker"}>
-            <Callout tone="warning" title="This output contains a worker token" className="mb-4">
+          <Tabs defaultValue={modes[0].value} className="min-w-0">
+            <Callout tone="warning" title="This command contains a worker token" className="mb-4">
               Treat it like a password. Copy it now; it is not shown again. Revoke a token under
               Live workers once its worker has connected.
             </Callout>
-            <TabsList>
-              {MODES.map((mode) => (
-                <TabsTrigger key={mode.value} value={mode.value}>
-                  {mode.label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-            {MODES.map((mode) => (
+            {modes.length > 1 ? (
+              <TabsList>
+                {modes.map((mode) => (
+                  <TabsTrigger key={mode.value} value={mode.value}>
+                    {mode.label}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            ) : null}
+            {modes.map((mode) => (
               <TabsContent key={mode.value} value={mode.value} className="mt-4">
                 <div className="relative">
                   <Button
@@ -107,9 +112,9 @@ export function BootstrapDialog({
                     <Copy /> Copy {mode.label}
                   </Button>
                   <pre
-                    className="code-block max-h-[50vh] pr-4 pt-12"
+                    className="code-block max-h-[50vh] max-w-full overflow-auto pr-4 pt-12"
                     tabIndex={0}
-                    aria-label={`${mode.label} bootstrap output`}
+                    aria-label={`${mode.label} command`}
                   >
                     {bootstrap.data[mode.value]}
                   </pre>
@@ -117,7 +122,7 @@ export function BootstrapDialog({
               </TabsContent>
             ))}
             {bootstrap.data.notes.length ? (
-              <ul className="mt-4 list-inside list-disc space-y-1 text-[13px] text-muted-foreground">
+              <ul className="mt-4 list-inside list-disc space-y-1 break-words text-[13px] text-muted-foreground">
                 {bootstrap.data.notes.map((note) => (
                   <li key={note}>{note}</li>
                 ))}
@@ -125,7 +130,7 @@ export function BootstrapDialog({
             ) : null}
           </Tabs>
         ) : (
-          <Callout tone="danger" title="Bootstrap output could not be generated">
+          <Callout tone="danger" title="The command could not be made">
             {errorMessage(bootstrap.error)}
           </Callout>
         )}

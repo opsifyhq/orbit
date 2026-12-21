@@ -7,6 +7,7 @@ import { Disclosure } from "@/components/ui/disclosure";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { workerSetupName } from "@/lib/add-worker";
 import { brandName } from "@/lib/presentation";
 import type { HarnessView } from "@/lib/types";
 
@@ -47,7 +48,16 @@ const DEFAULT_AUTH_SECRET: Record<string, string> = {
 };
 
 /** Name, harness and target. */
-export function BasicsFields({ form, harnesses }: { form: WorkerFormApi; harnesses: HarnessView[] | undefined }) {
+export function BasicsFields({
+  form,
+  harnesses,
+  takenNames,
+}: {
+  form: WorkerFormApi;
+  harnesses: HarnessView[] | undefined;
+  /** Names of the other worker setups, so a suggested name is free. Absent when editing. */
+  takenNames?: readonly string[];
+}) {
   const { values, set, errors } = form;
   return (
     <>
@@ -71,7 +81,13 @@ export function BasicsFields({ form, harnesses }: { form: WorkerFormApi; harness
               // another harness's default would never sign this one in.
               const previousDefault = DEFAULT_AUTH_SECRET[values.harness] ?? "";
               const ownSecret = values.authSecret.trim() && values.authSecret !== previousDefault;
+              // A new setup is named after its harness until someone types a name of their own.
+              const suggested = values.harness ? workerSetupName(brandName(values.harness), takenNames ?? []) : "";
+              const ownName = !takenNames || (values.name.trim() !== "" && values.name !== suggested);
               set({
+                ...(ownName || !nextHarness
+                  ? {}
+                  : { name: workerSetupName(brandName(nextHarness), takenNames ?? []) }),
                 harness: nextHarness,
                 image: "",
                 authSecret:

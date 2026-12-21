@@ -26,6 +26,7 @@ const FEATURE_LABELS: Record<string, string> = {
   webhookTriggers: "Runs started by webhooks",
   oidc: "Single sign-on",
   apiTokens: "API tokens",
+  workerLauncher: "Starting workers from ORBIT",
 };
 
 /** Licensed feature flags (`custom_roles`) in words. */

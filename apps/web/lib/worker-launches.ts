@@ -54,7 +54,7 @@ export type LaunchErrorParts = {
   summary: string;
   /** The launcher's own words, when they add something the summary leaves out. */
   detail?: string;
-  /** No launcher answered: Bootstrap is the way to start this worker. */
+  /** No launcher answered: starting the worker by hand is the way on. */
   launcherUnreachable: boolean;
 };
 
@@ -67,7 +67,7 @@ export function launchErrorParts(error: string): LaunchErrorParts {
   if (isLauncherUnreachable(raw)) {
     return {
       summary:
-        "ORBIT could not reach a worker launcher, so nothing was started. Start this worker with Bootstrap, or configure the launcher.",
+        "ORBIT could not reach a worker launcher, so nothing was started. Start this worker by hand, or configure the launcher.",
       detail: raw,
       launcherUnreachable: true,
     };

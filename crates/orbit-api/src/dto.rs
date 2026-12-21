@@ -766,6 +766,10 @@ pub struct MetaFeatures {
     pub webhook_triggers: bool,
     pub oidc: bool,
     pub api_tokens: bool,
+    /// A worker launcher is configured, so `POST …/worker-profiles/{id}/launch` can start
+    /// workers. It says the launcher is set up, not that it answers right now. False
+    /// means workers are started by hand from a setup's bootstrap output.
+    pub worker_launcher: bool,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

@@ -29,20 +29,28 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
 
+  // A refused launch stays on the page until it is dismissed or a launch works: a toast
+  // is gone before anyone has read what to do next.
+  const [launchProblem, setLaunchProblem] = useState<{
+    profileId: string;
+    message: string;
+    /** No launcher answered, so starting the worker by hand is the way on. */
+    launcherMissing: boolean;
+  } | null>(null);
+
   const launch = useMutation({
     mutationFn: launchWorkerProfile,
     onSuccess: () => {
+      setLaunchProblem(null);
       toast.success("Launch requested");
       void queryClient.invalidateQueries({ queryKey: queryKeys.workerLaunches });
     },
-    onError: (error) => {
+    onError: (error, profileId) => {
       const message = errorMessage(error);
       // The launcher is an optional service; its absence should not read as a crash.
-      toast.error(
-        /launcher/i.test(message)
-          ? "No worker launcher is reachable, so ORBIT cannot start this worker itself. Choose Bootstrap in the setup's menu to start it by hand, or configure the launcher."
-          : `Launch failed: ${message}`,
-      );
+      // Only "no launcher answered" counts: a launcher that answered with an error has a cause
+      // of its own, which the notice shows as it is.
+      setLaunchProblem({ profileId, message, launcherMissing: isLauncherUnreachable(message) });
     },
   });
 
@@ -227,6 +235,8 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
 
   return {
     launch,
+    launchProblem,
+    dismissLaunchProblem: () => setLaunchProblem(null),
     archive,
     restore,
     archiveEnded,

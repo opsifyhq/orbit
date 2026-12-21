@@ -80,7 +80,8 @@ type Resources = {
  * worker profile.
  */
 export const DEFAULT_WORKER_FORM: WorkerFormValues = {
-  name: "New worker setup",
+  // Named after the harness once one is chosen (see `workerSetupName`).
+  name: "",
   harness: "",
   target: "docker",
   driver: "process",
