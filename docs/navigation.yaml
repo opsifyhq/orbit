@@ -1,38 +1,59 @@
 # Sidebar of the in-app documentation (Documentation in the web app, /api/v1/docs).
 #
-# Sections roughly follow the app's own sidebar — Build, Connect, Infrastructure, Admin —
-# so a page usually sits where the matching screen lives, followed by the operator and
-# contributor material. Exceptions: Worker variables is documented in worker-profiles.md, the
-# Changes screen in guide/change-review.md (Build), and tool policies have no screen of
-# their own. Files stay where they are; this file only decides grouping, order and the
-# short label shown in the sidebar (`title`, defaulting to the page's first heading).
+# The sidebar has one start section and four groups, in this order:
+#
+#   Get started          user pages only: what ORBIT is, the concepts, a local installation
+#                        and the step from the demo to a real run
+#   Use ORBIT            for people who run and build agents (Run work, Build, Connect)
+#   Administer ORBIT     for people who set ORBIT up for others (Workers, Access)
+#   Install and operate  for people who install and run the installation (Deploy, Security)
+#   For contributors     for people who change ORBIT itself (Architecture, Develop, Decisions)
+#
+# The loader accepts a flat list of sections only (`id`, `title`, `pages`; a page has
+# `path` and an optional `title`). Sections cannot nest, so a group is shown by the prefix
+# of each section title ("Use ORBIT: Build") and by the order of the sections. Titles with
+# a colon must be quoted. Keep them short: the sidebar cuts off a title that does not fit.
+#
+# Fixed by code, do not change without changing the code:
+#   - the first section must have id `start`, title `Get started` and README.md labelled
+#     `Introduction` as its first page (test in crates/orbit-api/src/docs.rs);
+#   - security/idor-matrix.md must stay in a section with id `security` (same test);
+#   - section ids select the icon and whether a section starts folded
+#     (apps/web/components/docs/doc-nav.tsx), so keep the ids when you rename a title.
+#
+# Within Use ORBIT and Administer ORBIT the sections follow the app's own sidebar (Build,
+# Connect, Infrastructure, Admin), so a page usually sits where the matching screen lives.
+# Exceptions: Worker variables is documented in worker-profiles.md, the Changes screen in
+# guide/change-review.md (Build), and tool policies have no screen of their own. Files stay
+# where they are; this file only decides grouping, order and the short label shown in the
+# sidebar (`title`, defaulting to the page's first heading).
 #
 # Every Markdown page under docs/ must be listed here (planning/ is not served). A test in
 # crates/orbit-api/src/docs.rs fails when a page is missing or a listed path does not exist.
 
 sections:
+  # ---------------------------------------------------------------- Get started
   - id: start
     title: Get started
     pages:
       - path: README.md
         title: Introduction
-      - path: guide/github-support.md
-        title: GitHub support and release checks
       - path: guide/README.md
         title: How ORBIT fits together
+      - path: guide/concepts.md
+        title: Concepts
       - path: guide/glossary.md
         title: Words ORBIT uses
       - path: development/local.md
         title: Run ORBIT locally
-      - path: development/github-smoke.md
-        title: Verify the GitHub issue-to-PR path
-      - path: development/orbstack.md
-        title: OrbStack test environment
+      - path: guide/first-real-run.md
+        title: From the demo to a real run
 
-  # The sidebar's first group (Overview, Executions, Approvals) has no label, and Start
-  # work is its button, so these three pages share one section.
+  # ---------------------------------------------------------------- Use ORBIT
+  # The app sidebar's first group (Overview, Executions, Approvals) has no label, and
+  # Start work is its button, so these pages share one section.
   - id: work
-    title: Run work
+    title: "Use ORBIT: Run work"
     pages:
       - path: guide/start-work.md
         title: Start work
@@ -40,9 +61,13 @@ sections:
         title: Executions
       - path: guide/approvals.md
         title: Approvals
+      - path: guide/issue-to-change.md
+        title: From an issue to a pull request
+      - path: guide/troubleshooting.md
+        title: Troubleshooting
 
   - id: build
-    title: Build
+    title: "Use ORBIT: Build"
     pages:
       - path: guide/agents.md
         title: Agents
@@ -64,7 +89,7 @@ sections:
         title: Versions and change review
 
   - id: connect
-    title: Connect
+    title: "Use ORBIT: Connect"
     pages:
       - path: guide/connections.md
         title: Connections
@@ -85,27 +110,26 @@ sections:
       - path: guide/x-connector.md
         title: X connector
 
+  # ---------------------------------------------------------------- Administer ORBIT
   - id: infrastructure
-    title: Infrastructure
+    title: "Administer ORBIT: Workers"
     pages:
       - path: guide/worker-profiles.md
         title: Workers and worker setups
       - path: guide/harnesses.md
         title: Harnesses
-      - path: development/kubernetes-launcher.md
-        title: Kubernetes launcher
 
   - id: admin
-    title: Admin
+    title: "Administer ORBIT: Access"
     pages:
       - path: guide/people.md
         title: People and access policy
       - path: guide/access-teams.md
         title: Access teams and sharing
-      - path: guide/settings.md
-        title: Settings
       - path: guide/rbac.md
         title: Roles and permissions
+      - path: guide/settings.md
+        title: Settings
       - path: development/oidc.md
         title: Single sign-on (OIDC)
       - path: development/oidc-team-sync.md
@@ -113,32 +137,32 @@ sections:
       - path: guide/licensing.md
         title: Licensing
 
+  # ---------------------------------------------------------------- Install and operate
   - id: operate
-    title: Deploy and operate
+    title: "Install and operate: Deploy"
     pages:
-      - path: development/dependency-updates.md
-        title: Dependency updates
       - path: development/deployment.md
         title: Deployment
+      - path: development/kubernetes-launcher.md
+        title: Kubernetes launcher
       - path: development/disconnected-kubernetes.md
         title: Disconnected Kubernetes profile
       - path: development/licensing.md
         title: Installing a license
       - path: development/observability.md
         title: Metrics (Prometheus)
-      - path: development/releasing.md
-        title: Releasing
 
   - id: security
-    title: Security
+    title: "Install and operate: Security"
     pages:
       - path: security/threat-analysis.md
         title: Threat analysis
       - path: security/idor-matrix.md
         title: Access matrix
 
+  # ---------------------------------------------------------------- For contributors
   - id: architecture
-    title: Architecture
+    title: "For contributors: Architecture"
     pages:
       - path: architecture/overview.md
         title: Overview
@@ -163,24 +187,35 @@ sections:
       - path: development/rbac.md
         title: Permission model
 
+  # Development, test environments, verification procedures and release work.
   - id: contribute
-    title: Contributing
+    title: "For contributors: Develop"
     pages:
       - path: development/testing.md
         title: Testing
-      - path: development/delegation-benchmark.md
-        title: Delegation benchmark
+      - path: development/orbstack.md
+        title: OrbStack test environment
       - path: development/ui-test-plan.md
         title: UI test plan
+      - path: guide/github-support.md
+        title: GitHub support and release checks
+      - path: development/github-smoke.md
+        title: Verify the GitHub issue-to-PR path
       - path: development/provider-conformance.md
         title: Provider conformance
+      - path: development/delegation-benchmark.md
+        title: Delegation benchmark
       - path: development/design-system.md
         title: Design system
+      - path: development/dependency-updates.md
+        title: Dependency updates
+      - path: development/releasing.md
+        title: Releasing
       - path: assets/brand/README.md
         title: Brand assets
 
   - id: decisions
-    title: Decision records
+    title: "For contributors: Decisions"
     pages:
       - path: decisions/README.md
         title: About the records

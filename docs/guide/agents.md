@@ -1,9 +1,52 @@
 # Agents
 
+An agent is a named helper that you set up once and then give tasks. It holds the
+instructions, the model, the outside services it may reach and how far it may go without
+asking. Open **Agents** in the Build group of the sidebar (`/agents`). You need
+`agents:write` to create or change an agent, and use access to run one.
+
+ORBIT keeps every saved version of an agent. A worker does the actual work; the agent
+itself contains no program.
+
+## Create an agent
+
+1. Open **Agents** and choose **New agent**. Agent Studio opens and shows one section at a
+   time. The list on the left marks what is still missing.
+2. **Identity**: give the agent a name and, if you like, a description and labels.
+3. **Instructions**: write how the agent should behave, whatever the task.
+4. **Model**: under **Who manages the model**, choose **The harness** or **ORBIT
+   provider**, then pick the **Provider** and the **Model**. See
+   [From the demo to a real run](first-real-run.md#4-set-the-model-on-the-agent).
+5. **Connectors and skills**: tick a connector, choose the **Connection** and tick the
+   "Allowed capabilities". Attach skills here too. See [Connections](connections.md).
+6. **Triggers**: add a schedule if the agent should run by itself. See
+   [Triggers](#triggers).
+7. **Autonomy and limits**: choose the autonomy level (1 Observe to 4 Autonomous) and the
+   **Approval mode**. See [Autonomy](#autonomy).
+8. Choose **Create agent**.
+
+## Run and change an agent
+
+- A new agent is a **Draft**. You can run a Draft by hand. Choose **Activate** on its page
+  so that its schedules fire.
+- To run it, choose **Run agent** on the agent's page, or use
+  [Start work](start-work.md).
+- To change it, choose **Edit**, change a section and choose **Save changes**. Each save
+  that changes the definition creates a new version. The **Versions** tab compares and
+  restores versions.
+- **Pause** stops its schedules. **Archive agent** retires it and keeps its history.
+
+If a run does not start or a write is refused, see [Troubleshooting](troubleshooting.md).
+
+## Reference
+
+The rest of this page is reference: every field, the rules behind each setting and the
+API.
+
 An agent is a versioned definition (`orbit.io/v1`) of *what* should run. It does not
 contain an execution loop; a worker runs it through a harness adapter.
 
-## Definition
+### Definition
 
 | Field | Purpose |
 |---|---|
@@ -22,7 +65,7 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `spec.memory` | `enabled`, `strategy` (`none`, `short_term` or `summary`; required when memory is enabled), `retentionDays` (1–3650), `maxEntries` (1–50, default 8) and `maxContextBytes` (512–65,536, default 16,000). See [Memory](#memory) |
 | `spec.skills` | SKILL.md bundles materialized into the workspace |
 
-## Upgrading agents with an output token cap
+### Upgrading agents with an output token cap
 
 ORBIT reports token usage when available. A provider response limit applies to a
 single model response. One run can involve many calls, and no supported harness
@@ -35,7 +78,7 @@ Agent Studio, choose **Remove cap** and save a new version. For YAML imports,
 omit the field. Check affected schedules and continuous runtimes after upgrading
 and re-enable any that stopped. Keep the agent paused if you need a hard cap.
 
-## Autonomy
+### Autonomy
 
 | Level | Behaviour |
 |---|---|
@@ -44,7 +87,8 @@ and re-enable any that stopped. Keep the agent paused if you need a hard cap.
 | 3 Prepare | Writes/side effects require approval |
 | 4 Autonomous | Allowlisted writes execute without approval |
 
-Levels 1 and 2 deny writes regardless of approval mode; an approver cannot override that.
+Levels 1 and 2 deny writes regardless of approval mode; an approver cannot override that
+(see [A write is denied](troubleshooting.md#a-write-is-denied)).
 To allow approval-gated writes, raise the agent to level 3 (Prepare). Reads that are on the
 connector allowlist are allowed at every level.
 
@@ -60,7 +104,7 @@ Approval is enforced by the platform (`evaluate_capability`), never by the promp
 tool policy layer can add argument-level restrictions and approvals on top
 ([tool-policies.md](tool-policies.md)).
 
-## Network egress (not enforced yet)
+### Network egress (not enforced yet)
 
 Omit `spec.resources.network` or use `mode: default` with no hosts. ORBIT adds no
 egress isolation. Saves, imports and starts (including schedules) reject `denied`,
@@ -73,7 +117,7 @@ legacy policy in Agent Studio under **Autonomy and limits → Run limits**, save
 check affected schedules and continuous runtimes. Keep agents paused if isolation
 cannot be guaranteed.
 
-## Triggers
+### Triggers
 
 An agent runs when someone starts it, or on a schedule. Only these two start runs today:
 
@@ -86,6 +130,9 @@ An agent runs when someone starts it, or on a schedule. Only these two start run
   skips a tick when the agent is at its concurrent-run limit. After five consecutive
   failures to start a run the trigger is disabled.
 
+If a schedule does not run, see
+[A schedule never fires](troubleshooting.md#a-schedule-never-fires).
+
 `event` and `webhook` triggers are saved with the agent, but nothing fires them yet. Agent
 Studio says so next to each one. It does not offer "+ Webhook" while
 `GET /api/v1/meta` reports `features.webhookTriggers` as false.
@@ -94,7 +141,7 @@ Studio says so next to each one. It does not offer "+ Webhook" while
 on a worker so it answers faster and keeps its session. It asks before it starts, because
 it uses a worker's capacity until you choose **Stop 24/7**. An ordinary run does not need it.
 
-## Memory
+### Memory
 
 ORBIT stores durable per-agent memory in PostgreSQL (`agent_memory`) and injects a bounded,
 task-relevant selection into each run's payload:
@@ -122,7 +169,7 @@ may contain model output. Avoid storing credentials; use secrets/worker variable
 those. Starting with this release, existing `short_term`/`summary` rows remain readable and
 new run summaries are capped around 4 KB.
 
-## Lifecycle
+### Lifecycle
 
 A new agent is a **Draft**. Draft → Active ⇄ Paused → Archived. A Draft can be run by hand;
 its triggers only fire once it is Active. Use **Pause** and **Resume** on the agent page to
@@ -149,7 +196,7 @@ earlier one; an organization can require changes to be proposed and approved fir
 [Versions and change review](change-review.md)). Run an agent from its page,
 [Start work](start-work.md), or the API.
 
-## Agents list
+### Agents list
 
 The Agents list filters on the server, and the filters are kept in the page URL so a
 filtered view can be shared or reloaded:
@@ -170,7 +217,7 @@ runs), how many runs are `running` (queued, dispatched or running), how many are
 `awaitingApproval`, `needsAttention`, and `nextTriggerAt`, the next enabled schedule. Only
 Active agents have a next trigger, because schedules skip other agents.
 
-## Agent Studio
+### Agent Studio
 
 Create an agent at **Agents → New agent** and change one with **Edit** on its page. Studio
 shows one section at a time; the section rail on the left shows what is missing:
@@ -197,7 +244,7 @@ else saved a newer version first, Studio shows "Someone saved version N while yo
 editing" and the API refuses your save with 409: "this agent changed while you were
 editing". Reload, then make your change again.
 
-## Harness and placement
+### Harness and placement
 
 The harness is the execution environment, not the agent's identity. For a run, ORBIT picks
 the harness in this order: the `harness` sent with the request (`harnessOverride` is an

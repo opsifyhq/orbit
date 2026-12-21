@@ -63,9 +63,12 @@ and set `ORBIT_LICENSE_FILE`, or set `ORBIT_LICENSE` to the token. If `ORBIT_LIC
 is unset, ORBIT reads `/etc/orbit/license.jwt` when that file exists. When both
 `ORBIT_LICENSE` and a file are present, the inline token is used.
 
-No restart is needed when the license is delivered as a mounted file: ORBIT re-reads it
-about every 60 seconds. If you use `license.value` / `ORBIT_LICENSE`, restart the API or
-run a Helm upgrade.
+ORBIT re-reads the license file about every 60 seconds, so a changed file needs no
+restart. That helps only when the running API can see the new file. The Helm chart mounts
+the file with `subPath`, and Kubernetes does not update such a mount when the Secret
+changes, so with the chart you restart the API after replacing the license (see
+[Renew a license](#renew-a-license)). An inline token (`license.value` / `ORBIT_LICENSE`)
+is read at start: restart the API or run a Helm upgrade.
 
 ## Renew a license
 
@@ -78,7 +81,16 @@ kubectl -n orbit create secret generic orbit-license \
   --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-3. Wait ~1 minute. The API picks it up automatically.
+3. Restart the API so the pod mounts the new file:
+
+```bash
+kubectl -n orbit rollout restart deployment/orbit-api
+```
+
+The chart mounts the license with `subPath`, so a running pod keeps the old file until it
+is replaced. Without the chart, when the license reaches the API through a mounted
+directory, no restart is needed: wait about a minute and the API picks the new file up.
+Check the result under **Settings → License and installation**.
 
 ## Expiry and grace
 

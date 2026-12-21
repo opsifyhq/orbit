@@ -1,45 +1,125 @@
-# Local Development
+# Run ORBIT locally
 
-## Prerequisites
+This page has two parts. **Part 1** is for anyone who wants to try ORBIT: one command
+starts everything in containers. **Part 2** is for contributors who change ORBIT's code
+and need the build tools.
+
+## Part 1: Run ORBIT on your machine
+
+### What you need
+
+- macOS or Linux
+- Docker with Compose v2
+- Python 3.9 or newer
+- A checkout of the repository
+
+You do not need Rust, Node.js, pnpm or make for this part. Docker builds the services.
+You also need no model key and no GitHub account.
+
+### Start it
+
+From the repository root, run:
+
+```bash
+./scripts/start-local.py
+```
+
+Allow several minutes for the first run, because Docker compiles the Rust services. The
+command does this:
+
+1. It creates `.env` (from `.env.example`) and an empty `.orbit-auth-export.json` if they
+   are missing. It keeps existing files as they are.
+2. It builds the images and starts PostgreSQL, NATS and the API.
+3. It asks the API for a worker token that is limited to the mock harness and adds it to
+   `.env`, readable only by you. A token you exported in the shell is used instead.
+4. It starts the web app, the worker and the launcher.
+5. It starts one run of the seeded demo agent "Research Assistant" and waits until it
+   succeeds. Then it prints a link to that execution.
+
+Open the printed link, or go to http://localhost:3000.
+
+**The worker in this stack simulates runs.** It offers only the mock harness, which calls
+no model and returns a canned answer. That is enough to see how ORBIT works. To have a
+real model do the work, continue with
+[From the demo to a real run](../guide/first-real-run.md).
+
+Run the command again at any time. Each time it checks the installation with one new mock
+run. Run one installation per checkout. If you changed the stack so that the seeded
+"Research Assistant" is gone, use the manual commands in Part 2.
+
+### What runs
+
+| Service | Address | Notes |
+|---|---|---|
+| Web app | http://localhost:3000 | The API is reached through the same address |
+| API | http://localhost:8080/api/v1 | API reference at `/docs`, readiness at `/readyz` |
+| PostgreSQL | `localhost:5432` | User `orbit`, password `orbit`, database `orbit` |
+| NATS | `localhost:4222` | JetStream enabled |
+| Worker | none | Mock harness only (`ORBIT_WORKER_HARNESSES=mock`) |
+| Launcher | not published | Starts further workers through the Docker socket |
+
+All published ports listen on your own machine only (IPv4 loopback). Migrations and demo
+data are applied automatically.
+
+**This stack has no sign-in.** Anyone who can reach the web app is the owner. Keep it on
+your own machine. To reach it from another machine, tunnel the web port over SSH (for
+example `ssh -L 3000:127.0.0.1:3000 dev-host`). For shared use, install ORBIT with
+sign-in and TLS; see [Deployment](deployment.md).
+
+### Stop, restart and reset
+
+```bash
+docker compose --env-file .env -f deploy/compose/compose.yaml restart api worker
+docker compose --env-file .env -f deploy/compose/compose.yaml down        # stop, keep data
+docker compose --env-file .env -f deploy/compose/compose.yaml down -v     # stop and delete the database and NATS data
+```
+
+After `down -v` the worker token no longer exists. Remove the `ORBIT_WORKER_TOKEN` line
+from `.env`, unset the variable in your shell if you exported it, and run
+`./scripts/start-local.py` again.
+
+Stop workers you launched from the **Workers** page before `down`, so Docker can remove
+the network they use.
+
+### If it does not start
+
+The command says what went wrong. The common cases:
+
+| Message | What to do |
+|---|---|
+| "API unavailable. Check database and API logs." | Look at the logs: `docker compose --env-file .env -f deploy/compose/compose.yaml logs api db` |
+| "Research Assistant is missing. ..." | The database was not seeded. Reset with `down -v` and run the command again, or use the manual commands in Part 2. |
+| "No completed mock run. Check the worker and its token. ..." | The token in `.env` is stale, usually after a reset. Remove the `ORBIT_WORKER_TOKEN` line and run the command again. |
+| "Expected a regular file at .env. Move it aside and retry." | `.env` or `.orbit-auth-export.json` is a link or a folder. Move it away. |
+
+### Next steps
+
+- [Concepts](../guide/concepts.md): the parts of ORBIT and how one run flows.
+- [Start work](../guide/start-work.md): give a demo agent a task.
+- [From the demo to a real run](../guide/first-real-run.md): a real model and a real
+  harness.
+- [Troubleshooting](../guide/troubleshooting.md).
+
+## Part 2: For contributors
+
+Everything below is for people who change ORBIT's code. To use ORBIT, Part 1 is enough.
+
+### Toolchain
+
 - Docker (Compose v2) and make
 - Rust 1.100.1 (pinned via `rust-toolchain.toml`, installed automatically by rustup; MSRV 1.94). Docker images use `rust:1.100-bookworm`; bump both together
 - Node.js >= 20 and pnpm 12 (the version is pinned by `packageManager` in the root
   `package.json`; `corepack enable` installs it)
 
-## Fast path (everything in containers)
-
-On macOS or Linux with Python 3.9+ and Docker Compose v2, run
-`./scripts/start-local.py` from the repository root. Allow several minutes for
-the first build. It creates missing `.env` and `.orbit-auth-export.json` files,
-starts the infrastructure and API, requests a mock-only token through the worker
-token API if missing, then starts the remaining services and waits for a successful
-Research Assistant mock run. The empty auth export is enough for the mock worker.
-No model key or GitHub login is needed. Follow the printed execution link.
-
-Every invocation runs one new check. The installer preserves existing settings
-and export contents. It appends a missing worker token to the ignored `.env`
-with owner-only permissions. An exported token takes precedence for that shell.
-Run one installation per checkout. A custom installation without the seeded
-Research Assistant should use the manual commands below.
+### The Compose stack in detail
 
 To check startup, restart and token reuse in a disposable copy with its own
 ports and volumes, run `./scripts/test-local.sh` from a committed checkout.
 
-| Service | URL / port | Notes |
-|---|---|---|
-| Web | http://localhost:3000 | Next.js + PWA; API proxied same-origin |
-| API | http://localhost:8080/api/v1 · /docs · /readyz | OpenAPI + Swagger UI |
-| PostgreSQL | `localhost:5432` (loopback only) | `orbit`/`orbit`, database `orbit` |
-| NATS | `localhost:4222` | JetStream enabled (monitor port 8222 is not published) |
-| worker | — | `ORBIT_WORKER_HARNESSES=mock` (mock harness only) |
-| launcher | internal, port 8090 | Docker socket access; not published on the host |
-
 The first `--build` takes a few minutes (Rust release build); later restarts are seconds.
-Migrations and demo seeding are automatic. `localhost` is a secure context, so the web
-UI (Web Crypto, clipboard, service worker) works over HTTP. All published ports bind to IPv4 loopback. For remote development, tunnel
-the web port over SSH (for example `ssh -L 3000:127.0.0.1:3000 dev-host`).
-Anyone with access to this development UI has owner privileges. Use authenticated
-deployment with TLS for shared access.
+`localhost` is a secure context, so the web UI (Web Crypto, clipboard, service worker)
+works over HTTP. The NATS monitor port 8222 is not published. The launcher listens on
+port 8090 inside the Compose network only.
 
 The Compose worker and launcher-created Docker workers contact `http://api:8080`
 over the project's dedicated workers network. Compose sets
@@ -49,23 +129,17 @@ bringing the stack down so Docker can remove the network. Native launchers
 without this setting keep the default Docker network. Run
 `./scripts/check-compose.sh` to check the rendered defaults.
 
-Common commands:
+To rebuild the images after a code change:
 
 ```bash
-docker compose --env-file .env -f deploy/compose/compose.yaml restart api worker
-docker compose --env-file .env -f deploy/compose/compose.yaml down        # keep data
-docker compose --env-file .env -f deploy/compose/compose.yaml down -v     # reset DB/NATS volumes
 docker compose --env-file .env -f deploy/compose/compose.yaml build api worker web
 ```
-
-After `down -v` the issued worker token is gone. Remove only the obsolete
-`ORBIT_WORKER_TOKEN` line from `.env`, unset any shell override and rerun the installer.
 
 The Makefile targets `make compose-up`, `compose-down`, `compose-logs` and
 `compose-reset` run the same commands with `--env-file .env`, and stop with a hint when
 `.env` is missing.
 
-## Fast iteration without rebuilding Rust images
+### Fast iteration without rebuilding Rust images
 
 Stop the full stack first (the dev infrastructure file uses the same ports; the dev file
 needs no `--env-file` because it has no required variables), then use Compose for infrastructure and run the API/worker/web natively:
@@ -120,14 +194,14 @@ launcher container cannot translate its own mount paths into sibling mounts.
 The Next.js dev server proxies `/api/*` to `ORBIT_API_INTERNAL_URL` (default
 `http://localhost:8080`).
 
-## Real harnesses, fake services and Kubernetes on OrbStack
+### Real harnesses, fake services and Kubernetes on OrbStack
 
 On a Mac with OrbStack, `make harnesses-up` runs OpenCode and Pi workers in containers next
 to this stack, `make fakes-up` adds a fake GitHub, GitLab, Telegram, X and webhook service,
 and `make k8s-up` installs ORBIT on OrbStack's built-in Kubernetes. See
 [OrbStack test environment](orbstack.md).
 
-## Docker container per execution (OpenCode)
+### Docker container per execution (OpenCode)
 
 For a stronger local isolation story, run the host dispatcher. Each OpenCode execution
 starts a **new Docker container** running the worker in single-execution mode (own
@@ -145,7 +219,7 @@ make worker-docker
 The mock Compose worker stays running; the host dispatcher claims only `opencode`
 executions. Requires Docker socket/CLI access; treat it as a single-user/homelab mode.
 
-## Host workers need their own token
+### Host workers need their own token
 
 `scripts/dev-worker-opencode.sh`, `dev-worker-pi.sh` and `dev-worker-docker.sh` do not set
 `ORBIT_WORKER_TOKEN`, and the worker refuses to start without it. The worker also loads
@@ -161,7 +235,7 @@ export ORBIT_WORKER_TOKEN=$(curl -sf -X POST http://localhost:8080/api/v1/worker
 
 Use `["pi"]` for the Pi worker.
 
-## Host workers and work under a completion policy
+### Host workers and work under a completion policy
 
 A worker started on your machine inherits your home directory. When that holds a
 `gh` or `glab` login, a `.netrc`, stored Git credentials or an SSH key, the worker
@@ -179,7 +253,7 @@ which on macOS also has no keychain; a
 harness that keeps its own login in the home directory then needs it there). A worker
 with `ORBIT_WORKER_INSTANCES` takes no policy work either.
 
-## OpenCode + GitHub locally
+### OpenCode + GitHub locally
 
 Keep the compose stack running (PostgreSQL, NATS, API, web, mock worker), then start a
 host-side OpenCode worker. It uses the OpenCode CLI/auth installed on your machine and the
@@ -194,7 +268,7 @@ Then create a GitHub connection (PAT or public read-only) and an agent with harn
 **OpenCode** and the GitHub connector. The mock worker stays responsible for mock agents;
 the host worker claims only `opencode` executions.
 
-## Pi locally
+### Pi locally
 
 Run a host-side Pi worker the same way. It uses the Pi CLI and credentials installed on
 your machine (`~/.pi/agent`) and claims only `pi` executions:
@@ -204,7 +278,7 @@ your machine (`~/.pi/agent`) and claims only `pi` executions:
 # or: make worker-pi
 ```
 
-## The MCP broker binary
+### The MCP broker binary
 
 Images, the Kubernetes launcher and the host scripts (`dev-worker-opencode.sh`,
 `dev-worker-docker.sh`, `dev-worker-pi.sh`) run the tool broker as a subcommand of the
@@ -213,7 +287,7 @@ worker (`orbit-worker mcp-broker`); the scripts point `ORBIT_MCP_BROKER_BIN` at
 ends in `orbit-worker` the worker appends `mcp-broker`; otherwise it runs the binary as
 given. The default is `/usr/local/bin/orbit-worker`.
 
-## Native dev loop (recommended for coding)
+### Native dev loop (recommended for coding)
 
 ```bash
 # infrastructure only
@@ -234,7 +308,7 @@ Auth in dev: `ORBIT_AUTH_MODE=dev`, user `dev@orbit.local` with role `owner`.
 Requests without an `Authorization` header are accepted by default
 (`ORBIT_DEV_AUTH_ALLOW_ANONYMOUS`, default `true`); set it to `false` to require the dev token.
 
-## Migrations
+### Migrations
 
 ```bash
 cargo install sqlx-cli --no-default-features --features postgres
@@ -247,7 +321,7 @@ sqlx migrate info --source crates/orbit-store/migrations
 Migrations are embedded in the binaries and applied automatically at startup
 (`ORBIT_DB_AUTO_MIGRATE`, default `true`).
 
-## API client generation
+### API client generation
 
 ```bash
 pnpm api:generate            # after any API change
@@ -264,7 +338,7 @@ compares `schema.d.ts` with `openapi.json`.
 `./scripts/dump-openapi.sh [file]` writes the same document through the `openapi_parity`
 test; `ORBIT_OPENAPI_SPEC=<file> pnpm api:generate` generates from such a file.
 
-## Useful commands
+### Useful commands
 
 ```bash
 cargo fmt --all

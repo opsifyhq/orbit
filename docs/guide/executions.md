@@ -69,7 +69,8 @@ what kind of worker it needs, with a link to **Workers**. A queued run under a
 completion policy that no online worker may take shows "No worker may take this run":
 it waits for a worker that keeps the code host's credential out of the agent's reach
 (`requiredGuarantees` on the execution; see
-[Agent teams](agent-teams.md#readiness)).
+[Agent teams](agent-teams.md#readiness)). What to do about a run that stays queued is in
+[A run stays Queued](troubleshooting.md#a-run-stays-queued).
 
 ## Cancel or run again
 

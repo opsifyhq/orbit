@@ -33,7 +33,8 @@ While a request is open the worker waits on it and the run's timeout clock is pa
 that wait (the run normally remains `running`; `awaiting_approval` is kept for older and
 imported runs). A request stays open for up to 15 minutes. A request that nobody answers
 expires and counts like a rejection: the action is refused, and the agent cannot ask for
-the same action again in that run. A run can only wait a limited total time for approvals;
+the same action again in that run (what to do then is in
+[An approval expired](troubleshooting.md#an-approval-expired)). A run can only wait a limited total time for approvals;
 once that is used up, further calls that need approval are denied and waiting counts
 toward the run's timeout. A run can have at most 50 pending requests. When a run ends or is
 cancelled, its pending requests are expired in the same transaction and can no longer be

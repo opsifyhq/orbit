@@ -37,8 +37,23 @@ ORBIT, as they do for any other run.
 
 ## Create a token
 
-Create an API token under **Your account → API tokens** (user menu) for the person or service the client
-acts as, and grant only the scopes the mode needs:
+Create an API token for the person or service the client acts as, with only the scopes
+the mode needs. **API only:** the **New token** dialog under **Your account → API tokens**
+asks for a name and nothing else, and a token made there can do whatever your role can do.
+To limit the scopes, create the token through the API, signed in as that person. Creating
+a token needs `settings:write`, and a token cannot get a scope its owner does not hold:
+
+```bash
+curl -X POST "https://orbit.example.com/api/v1/api-tokens" \
+  -H "Authorization: Bearer <your-token>" \
+  -H 'content-type: application/json' \
+  -d '{"name":"mcp-read-only","scopes":["agents:read","executions:read","harnesses:read"],"expiresInDays":90}'
+```
+
+The answer shows the new token once. `expiresInDays` is optional (1 to 3650); leave it
+out for a token that does not expire. See
+[Your account](settings.md#your-account).
+
 
 | Mode | Scopes |
 |---|---|

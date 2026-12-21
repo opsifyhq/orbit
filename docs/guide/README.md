@@ -1,11 +1,24 @@
-# ORBIT guide
+# How ORBIT fits together
 
-Practical, task-oriented documentation. For design rationale see
+ORBIT stores your agents, hands each run to a worker you control and checks every
+outside action against the agent's permission level. A person approves the actions that
+need it, and ORBIT keeps the history of every run. Read [Concepts](concepts.md) first: it
+shows the parts in one diagram and follows one run through them.
+
+New to ORBIT? Go from [Run ORBIT locally](../development/local.md) to
+[From the demo to a real run](first-real-run.md). When something does not work, open
+[Troubleshooting](troubleshooting.md).
+
+The table lists every guide page by topic. For design rationale see
 [architecture](../architecture/overview.md) and [decisions](../decisions/README.md).
 
 | Topic | Page |
 |---|---|
+| The parts and how one run flows | [concepts.md](concepts.md) |
 | The words ORBIT uses | [glossary.md](glossary.md) |
+| From the demo to a real model and worker | [first-real-run.md](first-real-run.md) |
+| From an issue to a pull request or merge request | [issue-to-change.md](issue-to-change.md) |
+| When something does not work | [troubleshooting.md](troubleshooting.md) |
 | Start work: who, what, when, where | [start-work.md](start-work.md) |
 | Executions, timeline and team runs | [executions.md](executions.md) |
 | Approvals queue and four-eyes | [approvals.md](approvals.md) |

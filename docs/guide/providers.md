@@ -1,4 +1,50 @@
-# Providers and models
+# Model providers
+
+A model provider tells ORBIT where an agent's model comes from. It is either an endpoint
+with a credential that ORBIT stores, or a harness that signs in by itself. Open **Model
+providers** in the Connect group of the sidebar (`/models`). Adding and changing providers
+needs `providers:write`.
+
+An agent names a provider and a model. Without a provider that works, a real harness has
+no model to call. The mock harness needs none.
+
+## Add a provider
+
+1. Open **Model providers** and choose **New provider**. Provider Studio shows one section
+   at a time.
+2. **Type**: pick one. The type cannot be changed later.
+
+   | Type | Pick it when |
+   |---|---|
+   | **OpenAI-compatible** | You have an API key for a hosted service with an OpenAI-style API, or you run a model server yourself (vLLM, LiteLLM, a gateway, any `/v1` API). |
+   | **Anthropic** | You have an Anthropic API key. |
+   | **Harness-managed** | The harness signs in by itself, for example OpenCode Go or Claude Code. ORBIT normally stores no key for it. |
+
+3. **Connection**: enter a **Name**. For an OpenAI-compatible provider, **Fill in from**
+   fills the **Base URL** for a known service, or you type the address. Enter the key
+   under **Credential**. For a harness-managed provider, pick the **Harness** and enter
+   the **Provider name in the harness**.
+4. Choose **Test connection**. It asks the endpoint for its model list and changes
+   nothing. **Use these models** takes the list over into the form.
+5. **Models**: check the **Model list** and choose the **Default model**.
+6. Choose **Create provider**.
+
+## Check and use it
+
+- The list shows each provider as **Reachable**, **Test failed**, **Not tested**,
+  **Enabled** (harness-managed, cannot be tested) or **Disabled**.
+- **Test connection** checks the model list only. It sends no prompt. See
+  [Test the provider](first-real-run.md#2-test-the-provider).
+- To use the provider, name it on an agent: Agent Studio, **Model** section. See
+  [From the demo to a real run](first-real-run.md#4-set-the-model-on-the-agent).
+
+If the key is refused or the address is blocked, see
+[Troubleshooting](troubleshooting.md#the-model-key-is-refused).
+
+## Reference
+
+The rest of this page is reference: the provider kinds, known endpoints, the screens in
+detail, the outbound network policy and the API.
 
 ORBIT supports three provider kinds:
 
@@ -13,10 +59,10 @@ ORBIT supports three provider kinds:
 `https://api.anthropic.com/v1`; model discovery probes `/models` with `x-api-key` and
 `anthropic-version`. The key is still encrypted, write-only and sent only to that base URL.
 
-## Known OpenAI-compatible endpoints
+### Known OpenAI-compatible endpoints
 
 These providers expose an OpenAI-compatible API and need no extra ORBIT adapter. Under
-**Model providers → Add provider**, pick one under **Start from** or enter the base URL
+**Model providers → New provider**, pick one under **Fill in from** or enter the base URL
 directly:
 
 | Provider | Base URL | Credential |
@@ -31,7 +77,7 @@ Model ids are not bundled: use the provider's `/models` discovery or type the id
 v1 accepts the key as a bearer token; do not use the legacy deployment-specific URL unless
 you know your provider endpoint expects it.
 
-## In the app
+### In the app
 
 **Model providers** lists every provider like the other registries: search by name, URL or
 model and a filter by type with counts (both kept in the page address, so a filtered list can
@@ -61,7 +107,7 @@ API answers `409` with the users in `details`, path `usedBy`); the delete also l
 worker variable sets and worker setups that name its stored credential, which **Used by**
 leaves out because disabling the provider does not affect them.
 
-**Add provider** and **Edit** open Provider Studio, one section at a time:
+**New provider** and **Edit** open Provider Studio, one section at a time:
 
 - **Type**: OpenAI-compatible, Anthropic or Harness-managed (fixed after creation).
 - **Connection**: for a new OpenAI-compatible provider a known service to fill in from, then
@@ -77,7 +123,7 @@ leaves out because disabling the provider does not affect them.
 
 Problems are shown on the field they belong to, and the section list counts them.
 
-## Models
+### Models
 
 `config.settings.models` is the model catalog used by agent and worker selectors; every
 provider kind accepts it. **Test connection** only reports: it probes `/models` (when
@@ -92,7 +138,7 @@ called with `?saveModels=false`; either way it records the test result, returned
 `lastTest` on the provider. `GET /api/v1/providers/{id}` reads one provider and
 `GET /api/v1/providers/{id}/usage` lists what uses it.
 
-## Credentials and the base URL
+### Credentials and the base URL
 
 The stored API key is only ever sent to the provider's `baseUrl`. To keep it that way,
 **changing `config.baseUrl` on a provider that has a stored credential requires sending a
@@ -103,7 +149,7 @@ Testing a saved provider sends the stored key to the endpoint and records the re
 unless `saveModels=false`, the discovered models), so it requires the right to manage the
 provider, not just to view it.
 
-## Outbound network policy
+### Outbound network policy
 
 ORBIT makes requests to URLs that users configure: provider endpoints, connection tests,
 notification webhooks and work-source (GitHub/GitLab) base URLs. These requests go through an
@@ -131,9 +177,10 @@ metadata endpoint:
 - Host names are resolved and every resulting address is checked, also at connection time
   (so DNS rebinding does not bypass it). Redirects are followed only within the same host.
 - Failures are reported as a category (`blocked`, `dns`, `connect`, `tls`, `status N`),
-  not the raw error. A blocked target shows `endpoint refused (blocked)`.
+  not the raw error. A blocked target shows `endpoint refused (blocked)`. What to do is in
+  [An address is refused by the outbound policy](troubleshooting.md#an-address-is-refused-by-the-outbound-policy).
 
-## Harness-managed providers in an agent
+### Harness-managed providers in an agent
 
 An agent names a harness-managed provider in `spec.model.provider` either by its ORBIT
 name or by the harness's own provider id (`config.provider`); ORBIT looks for the name first. Either way the harness receives its own
@@ -142,18 +189,18 @@ provider's stored credential if it has one. A disabled harness-managed provider 
 when the worker fetches the run's context (409 "provider '…' is disabled"), so the run fails
 instead of starting with the harness's defaults.
 
-## Using OpenCode as a platform provider
+### Using OpenCode as a platform provider
 
 Create an `openai_compatible` provider with the OpenCode gateway base URL and API key if
 you want ORBIT-managed credentials instead of a harness auth Secret.
 
-## Decoupling from the agent
+### Decoupling from the agent
 
 The agent stores a default harness/model. Work and team runs can override the harness for
 that run; model selection can be per agent, per team step, or worker-profile-level. There
 is no hardcoded provider or model inventory in the control plane.
 
-## Renaming a provider
+### Renaming a provider
 
 Renaming a provider updates current agent specifications, Agent Team model, step and
 workflow node overrides and worker setup provider fields in the same transaction.

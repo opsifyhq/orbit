@@ -16,7 +16,7 @@ need on day one. The second list is for when you set up or run ORBIT for others.
 | **Autonomy level** | How far an agent may go: 1 Observe (read only), 2 Recommend (propose, never write), 3 Prepare (write only after a person approves), 4 Autonomous (act within what is allowed). |
 | **Approval** | A pause before an agent changes something outside ORBIT. A person sees the exact action and approves or rejects it. |
 | **Worker** | The process that does the work of an execution. Without a worker online, an execution waits in the queue. |
-| **Role** | What a person may do in ORBIT: Owner, Admin, Operator or Viewer. |
+| **Role** | What a person may do in ORBIT: Owner, Admin, Operator or Viewer. See [what each role can do](rbac.md#what-each-role-can-do). |
 
 ## When you set ORBIT up
 
