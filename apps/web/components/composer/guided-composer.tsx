@@ -195,7 +195,7 @@ export function GuidedComposer({
   return (
     <div className={cn("space-y-5", compact && "space-y-4")}>
       {resources.length > 1 ? (
-        <div role="radiogroup" aria-label="What are you creating?" className="grid gap-2 sm:grid-cols-3">
+        <div role="radiogroup" aria-label="What are you creating?" className="choice-grid choice-grid-3">
           {resources.map((key) => {
             const item = RESOURCES[key];
             const Icon = item.icon;

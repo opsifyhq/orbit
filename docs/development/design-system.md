@@ -84,7 +84,7 @@ numbers that sit in columns or update in place.
 | `Checkbox`, `CheckboxField` | `ui/checkbox.tsx` | Native checkbox; `CheckboxField` is the titled, fully clickable row |
 | `Switch` | `ui/switch.tsx` | For settings that apply immediately |
 | `Field` | `ui/field.tsx` | Label + control + hint/error; pass `optional` instead of writing "(optional)". A single control child is wired for assistive tech automatically: the label names it, the hint or error describes it (`aria-describedby`) and an error marks it invalid. Pass `htmlFor` (with the control's `id`) only when the control sits inside a wrapper |
-| `ChoiceCard` | `ui/choice-card.tsx` | Radio option with title and explanation; wrap a set in `role="radiogroup"`; `roving` makes the set one tab stop (the checked card) |
+| `ChoiceCard` | `ui/choice-card.tsx` | Radio option with title and explanation; wrap a set in `role="radiogroup"`; `roving` makes the set one tab stop (the checked card). Lay a set out with the `choice-grid` class (`choice-grid-3`, `choice-grid-4` for the most columns it may use): columns follow the width of the container, never the window, and a card is never narrower than readable text, so a set inside a two-column editor wraps on a laptop. Do not use `sm:grid-cols-*` for option cards |
 | `Disclosure` | `ui/disclosure.tsx` | Collapsed group of settings most people skip ("Advanced"); `summary` says what is inside or currently set |
 | `Callout` | `ui/callout.tsx` | Inline page message: `info`, `warning`, `danger`, `neutral`, with optional `action` |
 | `EmptyState` | `ui/empty-state.tsx` | What belongs here plus the action that fills it |

@@ -26,7 +26,7 @@ export function AgentScopeFields({ form, agents }: { form: WorkerFormApi; agents
         aria-label="Agent scope"
         aria-invalid={form.errors.agents ? true : undefined}
         aria-describedby={form.errors.agents ? "wp-agents-error" : undefined}
-        className="grid gap-2 sm:grid-cols-2"
+        className="choice-grid"
       >
         <ChoiceCard
           selected={values.agentScope === "all"}

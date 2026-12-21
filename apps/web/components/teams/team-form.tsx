@@ -619,7 +619,7 @@ export function TeamForm({
             }
           >
             {sectionIssues("agents")}
-            <div role="radiogroup" aria-label="How the team runs" className="grid gap-2 sm:grid-cols-3">
+            <div role="radiogroup" aria-label="How the team runs" className="choice-grid choice-grid-3">
               {(["native", "pipeline", "workflow"] as const).map((mode) => (
                 <ChoiceCard
                   key={mode}

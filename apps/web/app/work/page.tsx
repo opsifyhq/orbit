@@ -585,7 +585,7 @@ export default function WorkPage() {
               ) : agents.isError ? (
                 <LoadError title="Agents could not be loaded" query={agents} />
               ) : agentOptions.length ? (
-                <div role="radiogroup" aria-label="Agent" className="grid gap-2 sm:grid-cols-2">
+                <div role="radiogroup" aria-label="Agent" className="choice-grid">
                   {agentOptions.map((agent) => (
                     <ChoiceCard
                       key={agent.id}
@@ -614,7 +614,7 @@ export default function WorkPage() {
             ) : teams.isError ? (
               <LoadError title="Agent teams could not be loaded" query={teams} />
             ) : (teams.data ?? []).length ? (
-              <div role="radiogroup" aria-label="Agent team" className="grid gap-2 sm:grid-cols-2">
+              <div role="radiogroup" aria-label="Agent team" className="choice-grid">
                 {(teams.data ?? []).map((team) => (
                   <ChoiceCard
                     key={team.id}
@@ -672,7 +672,7 @@ export default function WorkPage() {
 
           <FormSection id="when" active={active} go={go}>
             {sectionIssues("when")}
-            <div role="radiogroup" aria-label="When" className="grid gap-2 sm:grid-cols-2">
+            <div role="radiogroup" aria-label="When" className="choice-grid">
               <ChoiceCard
                 selected={when === "manual"}
                 onSelect={() => setWhen("manual")}
@@ -734,7 +734,7 @@ export default function WorkPage() {
               </Callout>
             ) : (
               <>
-                <div role="radiogroup" aria-label="Placement" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+                <div role="radiogroup" aria-label="Placement" className="choice-grid choice-grid-4">
                   {([
                     { value: "auto", label: "Anywhere", desc: "Any worker that matches", icon: <Sparkles /> },
                     { value: "local", label: "Local", desc: "A worker on this host", icon: <Server /> },
@@ -753,7 +753,7 @@ export default function WorkPage() {
                 </div>
                 <div className="space-y-1.5">
                   <p className="text-[13px] font-medium">Harness</p>
-                  <div role="radiogroup" aria-label="Harness" className="grid gap-2 sm:grid-cols-2">
+                  <div role="radiogroup" aria-label="Harness" className="choice-grid">
                     <ChoiceCard
                       selected={harness === ""}
                       onSelect={() => setHarness("")}

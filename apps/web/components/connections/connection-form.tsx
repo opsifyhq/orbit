@@ -457,7 +457,7 @@ export function ConnectionForm({
             description={editing ? "The service this connection belongs to. It cannot change after creation." : "Which service this connection is for."}
           >
             {sectionIssues("service")}
-            <div role="radiogroup" aria-label="Service" className="grid gap-2 sm:grid-cols-2">
+            <div role="radiogroup" aria-label="Service" className="choice-grid">
               {connectors.map((item) => {
                 const caps = (item.capabilities ?? []) as Capability[];
                 const summary = tallySummary(tallyEffects(caps.map((cap) => cap.effect)));

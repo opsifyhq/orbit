@@ -184,7 +184,7 @@ export function VersionFields({
       <p id="wp-version-label" className="text-sm font-medium">
         Image version
       </p>
-      <div role="radiogroup" aria-labelledby="wp-version-label" className="grid gap-2 sm:grid-cols-2">
+      <div role="radiogroup" aria-labelledby="wp-version-label" className="choice-grid">
         <ChoiceCard
           selected={!pinning}
           onSelect={() => {

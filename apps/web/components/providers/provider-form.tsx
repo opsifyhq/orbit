@@ -415,7 +415,7 @@ export function ProviderForm({
           {section(
             "type",
             editing ? "How agents reach this provider. It cannot change after creation." : "How agents will reach models.",
-            <div role="radiogroup" aria-label="Provider type" className="grid gap-2 sm:grid-cols-3">
+            <div role="radiogroup" aria-label="Provider type" className="choice-grid choice-grid-3">
               {KIND_CHOICES.map((choice) => (
                 <ChoiceCard
                   key={choice.kind}

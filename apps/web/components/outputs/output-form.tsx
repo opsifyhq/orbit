@@ -481,7 +481,7 @@ export function OutputForm({
             "destination",
             "Where the message goes.",
             <>
-              <div role="radiogroup" aria-label="Destination" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <div role="radiogroup" aria-label="Destination" className="choice-grid choice-grid-4">
                 {OUTPUT_KINDS.map((item) => (
                   <ChoiceCard
                     key={item.kind}
@@ -782,7 +782,7 @@ export function OutputForm({
             <>
               <fieldset className="space-y-2">
                 <legend className="text-[13px] font-medium">Applies to</legend>
-                <div role="radiogroup" aria-label="Applies to" className="grid gap-2 sm:grid-cols-3">
+                <div role="radiogroup" aria-label="Applies to" className="choice-grid choice-grid-3">
                   <ChoiceCard
                     selected={draft.scope === "all"}
                     onSelect={() => set("scope", "all")}
@@ -851,7 +851,7 @@ export function OutputForm({
               ) : null}
               <fieldset className="space-y-2">
                 <legend className="text-[13px] font-medium">Send when a run</legend>
-                <div className="grid gap-2 sm:grid-cols-3">
+                <div className="choice-grid choice-grid-3">
                   {OUTPUT_EVENTS.map((event) => (
                     <CheckboxField
                       key={event}
