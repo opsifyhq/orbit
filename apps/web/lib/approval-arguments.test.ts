@@ -105,6 +105,22 @@ test("two requests for different targets do not look the same", () => {
   assert.notDeepEqual(a, b);
 });
 
+test("creating or updating an issue shows its title", () => {
+  const first = actionRows("issues.create", { owner: "acme", repo: "shop", title: "Checkout fails", labels: ["bug"] }, false);
+  assert.deepEqual(first, [
+    ["repository", "acme/shop"],
+    ["title", "Checkout fails"],
+    ["labels", "bug"],
+  ]);
+  const second = actionRows("issues.create", { owner: "acme", repo: "shop", title: "Search is slow", labels: ["bug"] }, false);
+  assert.notDeepEqual(first, second);
+  assert.deepEqual(actionRows("issues.update", { owner: "acme", repo: "shop", number: 7, title: "New title" }, false), [
+    ["repository", "acme/shop"],
+    ["number", "7"],
+    ["title", "New title"],
+  ]);
+});
+
 test("an unknown action on a repository does not repeat owner and repo", () => {
   const rows = actionRows("releases.create", { owner: "acme", repo: "shop", tag: "v1" }, false);
   assert.deepEqual(rows, [

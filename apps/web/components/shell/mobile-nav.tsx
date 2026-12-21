@@ -58,8 +58,8 @@ export function MobileTabBar({ pathname, signals }: { pathname: string; signals:
   const groups = navGroupsFor(permissions);
   const canStartWork = hasPermission(permissions, START_WORK_PERMISSION);
   const primary = mobilePrimaryFor(permissions);
-  const inMore =
-    !primary.some((item) => isActivePath(pathname, item.href)) || isWorkPath(pathname);
+  // Start work is its own destination (the button in the More sheet), not one of "More"'s pages.
+  const inMore = !isWorkPath(pathname) && !primary.some((item) => isActivePath(pathname, item.href));
 
   React.useEffect(() => {
     setOpen(false);

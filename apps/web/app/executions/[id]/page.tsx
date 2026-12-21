@@ -9,7 +9,7 @@ import { cancelDialogWords, concurrencyRefusal, rerunWithoutWorkerWords } from "
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Bot, Check, Copy, CornerDownRight, RotateCw, Workflow, X } from "lucide-react";
 import { toast } from "sonner";
@@ -184,6 +184,35 @@ function ExecutionDetail() {
   const followedById = neighbours.next?.id ?? null;
   // What was refused or failed and needs the person: it stays until dismissed or retried.
   const [problem, setProblem] = useState<{ title: string; message: string } | null>(null);
+  // The approval decided on this page a moment ago. The run still reads "waiting" until
+  // the worker reports, so the page says what was decided instead of asking again.
+  const [decided, setDecided] = useState<{
+    approvalId: string;
+    decision: "approved" | "rejected";
+    /** How many requests the run had made when this one was decided. */
+    requests: number;
+  } | null>(null);
+  const pendingApprovalId = pendingApproval?.id;
+  const approvalRequests = useMemo(
+    () => events.filter((event) => /^approval requested/.test(event.message)).length,
+    [events],
+  );
+  const approvalRequestsRef = useRef(approvalRequests);
+  approvalRequestsRef.current = approvalRequests;
+  useEffect(() => {
+    // Forgotten once the run moves on, or when it asks for something else: another
+    // request in this person's list, or a later request in the run's events.
+    if (
+      decided &&
+      (!waitingOnPerson ||
+        approvalRequests > decided.requests ||
+        (pendingApprovalId && pendingApprovalId !== decided.approvalId))
+    ) {
+      setDecided(null);
+    }
+  }, [decided, waitingOnPerson, approvalRequests, pendingApprovalId]);
+  const justDecided =
+    decided && waitingOnPerson && (!pendingApprovalId || pendingApprovalId === decided.approvalId) ? decided : null;
   useResourceTitle(
     execution ? runTabName(executionTitle(execution), executionTask(execution), execution.status) : null,
     "Executions",
@@ -249,6 +278,7 @@ function ExecutionDetail() {
       ),
     onSuccess: (_, variables) => {
       toast.success(variables.decision === "approved" ? "Approved" : "Rejected");
+      setDecided({ ...variables, requests: approvalRequestsRef.current });
       void queryClient.invalidateQueries({ queryKey: queryKeys.approvalLists });
       void queryClient.invalidateQueries({ queryKey: queryKeys.execution(executionId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
@@ -369,6 +399,13 @@ function ExecutionDetail() {
     rerun.mutate();
   }
 
+  // Workers are added and started by a role that can change settings; others read who to ask.
+  const workersButton = readiness.canManageWorkers ? (
+    <Button asChild size="sm" variant="outline">
+      <Link href="/workers">Workers</Link>
+    </Button>
+  ) : undefined;
+
   const timeline = (
     <ExecutionTimeline
       closing={
@@ -433,7 +470,7 @@ function ExecutionDetail() {
               loading={cancel.isPending}
               onClick={async () => {
                 // A run that has not started is not "running": the words follow its status.
-                const confirmed = await confirm({ ...cancelDialogWords(execution.status), destructive: true });
+                const confirmed = await confirm({ ...cancelDialogWords(execution.status, execution.startedAt), destructive: true });
                 if (confirmed) cancel.mutate();
               }}
             >
@@ -526,7 +563,18 @@ function ExecutionDetail() {
         </Callout>
       ) : null}
 
-      {waitingOnPerson && canDecide.allowed && !pendingApproval && pendingApprovals.isFetched ? (
+      {justDecided ? (
+        <Callout
+          tone="info"
+          title={
+            justDecided.decision === "approved"
+              ? "Approved, the agent is continuing."
+              : "Rejected, the agent is told no."
+          }
+        />
+      ) : null}
+
+      {waitingOnPerson && canDecide.allowed && !pendingApproval && pendingApprovals.isFetched && !justDecided ? (
         // The request is not in this person's list (not theirs to see, or just decided).
         <Callout
           tone="warning"
@@ -541,7 +589,7 @@ function ExecutionDetail() {
         </Callout>
       ) : null}
 
-      {pendingApproval ? (
+      {pendingApproval && !justDecided ? (
         <Callout
           tone="warning"
           title="Paused: waiting for approval"
@@ -642,11 +690,7 @@ function ExecutionDetail() {
         <Callout
           tone="warning"
           title="No worker may take this run"
-          action={
-            <Button asChild size="sm" variant="outline">
-              <Link href="/workers">Workers</Link>
-            </Button>
-          }
+          action={workersButton}
         >
           {guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.need}{" "}
           {guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.waiting}
@@ -655,13 +699,13 @@ function ExecutionDetail() {
         <Callout
           tone={missingToolsFor(execution, workers.data ?? []) ? "warning" : "info"}
           title={missingToolsFor(execution, workers.data ?? []) ? "No worker has the tools this run needs" : "Waiting for a worker"}
-          action={
-            <Button asChild size="sm" variant="outline">
-              <Link href="/workers">Workers</Link>
-            </Button>
-          }
+          action={workersButton}
         >
-          {queuedHint(execution, workers.data ?? [], workers.isLoading)}{" "}
+          {queuedHint(execution, workers.data ?? [], workers.isLoading, {
+            canManageWorkers: readiness.canManageWorkers,
+            roleKnown: readiness.roleKnown,
+            ask: readiness.ask,
+          })}{" "}
           {guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.need}
         </Callout>
       ) : null}
@@ -884,6 +928,7 @@ function queuedHint(
   execution: ExecutionRecord,
   workers: Array<{ live: boolean; harnesses: string[]; target: string; tools?: ToolReport[] | null }>,
   loading: boolean,
+  role: { canManageWorkers: boolean; roleKnown: boolean; ask: string },
 ): string {
   const required = execution.requiredTools ?? [];
   const need = `It needs a ${brandName(execution.harnessKind)} worker${
@@ -903,14 +948,28 @@ function queuedHint(
       count === 1
         ? `The online ${brandName(execution.harnessKind)} worker lacks ${joinTools(missing)}.`
         : `None of the ${count} online ${brandName(execution.harnessKind)} workers has them all; the closest lacks ${joinTools(missing)}.`;
-    return `${need} ${who} Add ${missing.length === 1 ? "it" : "them"} to a worker setup under Extra command-line tools, or to the worker image.`;
+    const them = missing.length === 1 ? "it" : "them";
+    const fix = role.canManageWorkers
+      ? `Add ${them} to a worker setup under Extra command-line tools, or to the worker image.`
+      : role.roleKnown
+        ? `Ask ${role.ask} to add ${them} to a worker setup.`
+        : "";
+    return `${need} ${who} ${fix}`.trimEnd();
   }
   // With requirements, only workers that have every tool count as able to run it.
   const capable = matching.filter((worker) => !unmetRequirement(required, [worker]));
   if (capable.length > 0) {
     return `${need} ${capable.length} matching worker${capable.length === 1 ? " is" : "s are"} online and busy; it starts when a slot frees up.`;
   }
-  if (liveWorkers.length === 0) return `${need} No workers are online. Launch one from Workers.`;
+  if (liveWorkers.length === 0) {
+    // The same words as before a run is started, without the part about Queued: it is queued.
+    const fix = role.canManageWorkers
+      ? "Start one in Workers."
+      : role.roleKnown
+        ? `Ask ${role.ask} to add a worker.`
+        : "";
+    return `${need} No workers are online. ${fix}`.trimEnd();
+  }
   return `${need} None of the ${plural(liveWorkers.length, "online worker")} can run it (${liveWorkers
     .map((worker) => `${worker.target}: ${worker.harnesses.join(", ")}`)
     .join("; ")}).`;

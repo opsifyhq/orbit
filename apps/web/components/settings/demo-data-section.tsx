@@ -50,7 +50,7 @@ export function DemoDataSection() {
   async function removeDemo() {
     const confirmed = await confirm({
       title: "Remove the demo data?",
-      description: `This removes ${demoContents(data)}. Nothing you made is removed. It cannot be undone.`,
+      description: `This removes ${demoContents(data)}. Changes you made to these agents go with them; nothing else you made is removed. It cannot be undone.`,
       confirmLabel: "Remove demo data",
       destructive: true,
     });

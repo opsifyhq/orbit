@@ -5,14 +5,7 @@ import { api } from "@/lib/api";
 import { unwrap } from "@/lib/http";
 import { brandName } from "@/lib/presentation";
 import type { WorkerProfile } from "@/lib/types";
-
-type ProfileLike = {
-  id: string;
-  harnessKind: string;
-  enabled: boolean;
-  agentScope?: string | null;
-  agentIds: string[];
-};
+import { reusableWorkerSetup, workerTargetFor, type WorkerSetupLike } from "@/lib/worker-readiness";
 
 /**
  * Create a worker setup with everything but its harness and target defaulted, and enable
@@ -56,25 +49,21 @@ export async function createWorkerSetup(options: {
 /**
  * Start a worker for a run that was just queued with no worker online for its harness.
  * Start work and the Run dialog share it, and call it only for a role that may change
- * worker setups. It reuses an enabled worker setup that covers the agent, or creates one,
- * then asks the launcher to start it. A failure leaves the run queued and says so.
+ * worker setups. It reuses an enabled worker setup that covers the agent and runs where
+ * the run is placed, or creates one there, then asks the launcher to start it. A failure
+ * leaves the run queued and says so.
  */
 export async function startWorkerFor(options: {
   harness: string;
   agentId: string;
-  /** Where a newly created worker setup runs. */
-  target: "local" | "docker" | "kubernetes";
-  profiles: readonly ProfileLike[];
+  /** Where the run is placed: "local", "docker", "kubernetes", or anywhere when empty or "auto". */
+  placement?: string | null;
+  profiles: readonly WorkerSetupLike[];
 }): Promise<void> {
-  const { harness, agentId, target, profiles } = options;
-  // Reuse an enabled profile for this harness that covers this agent; a disabled
-  // or out-of-scope profile would accept the work and then never run it.
-  let profileId = profiles.find(
-    (p) =>
-      p.harnessKind === harness &&
-      p.enabled &&
-      (p.agentScope !== "selected" || p.agentIds.includes(agentId)),
-  )?.id;
+  const { harness, agentId, placement, profiles } = options;
+  // A new setup runs where the run is placed; a run placed anywhere gets one on this machine.
+  const target = workerTargetFor(placement);
+  let profileId = reusableWorkerSetup(profiles, { harness, agentId, placement })?.id;
   if (!profileId) {
     try {
       const created = await createWorkerSetup({

@@ -706,7 +706,7 @@ function ConnectorCard({ connector, existing }: { connector: ConnectorView; exis
       {connector.agentTools ? null : (
         <p className="rounded-md border border-dashed px-2.5 py-1.5 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">No agent tools yet.</span> Agents cannot call this service;
-          an environment can still pass its credential to a run.
+          a variable set can still pass its credential to a run.
         </p>
       )}
       <div className="flex flex-wrap gap-1.5">

@@ -193,7 +193,8 @@ export function WorkerCard({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 md:shrink-0 md:order-none">
+        <div className="flex flex-col gap-1.5 md:shrink-0 md:items-end">
+        <div className="flex items-center gap-2">
           {!canManage ? null : runningCount ? (
             <Button
               size="sm"
@@ -211,7 +212,6 @@ export function WorkerCard({
               variant="outline"
               className="max-md:flex-1"
               disabled={!profile.enabled}
-              title={profile.enabled ? undefined : "Enable the setup to start a worker from it"}
               onClick={onBootstrap}
             >
               <Terminal /> Show command
@@ -224,7 +224,6 @@ export function WorkerCard({
               className="max-md:flex-1"
               loading={launching}
               disabled={launchDisabled || !profile.enabled}
-              title={profile.enabled ? undefined : "Enable the setup to launch it"}
               onClick={onLaunch}
             >
               <Rocket /> {lastFailed ? "Launch again" : "Launch"}
@@ -280,6 +279,14 @@ export function WorkerCard({
               ) : null}
             </DropdownMenuContent>
           </DropdownMenu>
+        </div>
+          {/* Why Launch or Show command is off, in words; a tooltip is not seen on a phone. */}
+          {canManage && !runningCount && !profile.enabled ? (
+            <p className="text-[13px] text-muted-foreground md:max-w-56 md:text-right">
+              This setup is disabled. Enable it from the menu next to Edit to{" "}
+              {launcher === false ? "start a worker from it" : "launch it"}.
+            </p>
+          ) : null}
         </div>
       </div>
       {activity.length ? (

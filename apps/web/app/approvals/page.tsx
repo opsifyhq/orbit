@@ -6,6 +6,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Check, ShieldCheck, X } from "lucide-react";
 import { toast } from "sonner";
 
+import { ActionNotice } from "@/components/action-notice";
 import { RoleGate, useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { actionRows, approvalArguments, gitReview } from "@/lib/approval-arguments";
 import { endedEarly } from "@/lib/git-review";
 import { APPROVALS_PAGE_LIMIT, queryKeys, unwrap, useApprovals } from "@/lib/queries";
+import { errorStatus } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
 import { formatDateTime, relativeTime, titleCase } from "@/lib/utils";
 import { capabilityLabel, effectLabel } from "@/lib/presentation";
@@ -74,6 +76,16 @@ function ApprovalsQueue() {
   const [settled, setSettled] = useState<
     Record<string, { approval: ApprovalWithExecution; decision: ApprovalDecision | "gone"; index: number }>
   >({});
+  // A decision that was not recorded (no connection, a server error, not allowed): the
+  // card stays as it was and says so until the next try or a dismissal.
+  const [failed, setFailed] = useState<Record<string, string>>({});
+  const clearFailed = (approvalId: string) =>
+    setFailed((current) => {
+      if (!(approvalId in current)) return current;
+      const next = { ...current };
+      delete next[approvalId];
+      return next;
+    });
   const settleTimers = useRef<Record<string, number>>({});
   useEffect(() => {
     const timers = settleTimers.current;
@@ -130,29 +142,36 @@ function ApprovalsQueue() {
           },
         ),
       ),
-    onMutate: ({ approval, decision }) =>
-      setDeciding((current) => ({ ...current, [approval.id]: decision })),
+    onMutate: ({ approval, decision }) => {
+      clearFailed(approval.id);
+      setDeciding((current) => ({ ...current, [approval.id]: decision }));
+    },
     onSuccess: (_, variables) => {
       toast.success(variables.decision === "approved" ? "Approved" : "Rejected");
     },
-    onError: (error) => toast.error(errorMessage(error)),
-    // Also after a failure: "already decided" or "expired" means the card is stale.
+    onError: (error, { approval }) => {
+      if (noLongerWaiting(error)) toast.error(errorMessage(error));
+      else setFailed((current) => ({ ...current, [approval.id]: errorMessage(error) }));
+    },
     onSettled: (_data, error, variables) => {
-      // Decided, or refused because it was already decided or had expired: either way the
-      // card is about to leave the list. Hold its place first.
       const { approval } = variables;
-      const index = Math.max(0, cards.findIndex((card) => card.approval.id === approval.id));
-      const decision = error ? "gone" : variables.decision;
-      setSettled((current) => ({ ...current, [approval.id]: { approval, decision, index } }));
-      window.clearTimeout(settleTimers.current[approval.id]);
-      settleTimers.current[approval.id] = window.setTimeout(() => {
-        delete settleTimers.current[approval.id];
-        setSettled((current) => {
-          const next = { ...current };
-          delete next[approval.id];
-          return next;
-        });
-      }, 4000);
+      // Decided, or refused because it was already decided or had expired (404 or 409):
+      // either way the card is about to leave the list. Hold its place first. Any other
+      // failure decided nothing, so the card keeps its buttons.
+      if (!error || noLongerWaiting(error)) {
+        const index = Math.max(0, cards.findIndex((card) => card.approval.id === approval.id));
+        const decision = error ? "gone" : variables.decision;
+        setSettled((current) => ({ ...current, [approval.id]: { approval, decision, index } }));
+        window.clearTimeout(settleTimers.current[approval.id]);
+        settleTimers.current[approval.id] = window.setTimeout(() => {
+          delete settleTimers.current[approval.id];
+          setSettled((current) => {
+            const next = { ...current };
+            delete next[approval.id];
+            return next;
+          });
+        }, 4000);
+      }
       setDeciding((current) => {
         const next = { ...current };
         delete next[variables.approval.id];
@@ -201,6 +220,16 @@ function ApprovalsQueue() {
                   onApprove={(comment) => setAsking({ approval, decision: "approved", comment })}
                   onReject={() => setAsking({ approval, decision: "rejected" })}
                 />
+                {failed[approval.id] && !decision ? (
+                  <ActionNotice
+                    className="mt-2"
+                    title="Your decision was not recorded"
+                    onDismiss={() => clearFailed(approval.id)}
+                  >
+                    {failed[approval.id]}
+                    <span className="mt-1 block">The request is still waiting.</span>
+                  </ActionNotice>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -217,6 +246,8 @@ function ApprovalsQueue() {
       <Section title="Recent decisions">
         {decided.isLoading ? (
           <Skeleton className="h-24 rounded-xl" />
+        ) : decided.isError && !decided.data ? (
+          <LoadError title="Decisions could not be loaded" query={decided} />
         ) : history.length ? (
           <Card className="overflow-hidden">
             <ul>
@@ -473,6 +504,12 @@ function ApprovalCard({
       </div>
     </Card>
   );
+}
+
+/** The API answers 404 or 409 when the request was decided, withdrawn or expired meanwhile. */
+function noLongerWaiting(error: unknown): boolean {
+  const status = errorStatus(error);
+  return status === 404 || status === 409;
 }
 
 function approvalTitle(approval: ApprovalWithExecution): string {

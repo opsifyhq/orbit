@@ -1,5 +1,5 @@
 import { PERMISSION_LABELS } from "./access.ts";
-import { cannotSentence } from "./role-can.ts";
+import { cannotSentence, whoCan } from "./role-can.ts";
 
 /**
  * The API refuses a request a role may not make with "missing permission agents:write".
@@ -14,6 +14,10 @@ export function permissionMessage(message: string): string {
   if (!match) return message;
   const permission = match[1];
   const label = PERMISSION_LABELS[permission];
-  if (!label) return "Your role cannot do this. Ask an Owner.";
+  // One permission gates agent teams, workers, notifications, variable sets and settings:
+  // naming only "installation settings" would be wrong for most of what it refuses.
+  if (!label || permission === "settings:write") {
+    return `Your role cannot do this. Ask ${label ? whoCan(permission) : "an Owner"}.`;
+  }
   return cannotSentence(undefined, permission, label.charAt(0).toLowerCase() + label.slice(1));
 }
