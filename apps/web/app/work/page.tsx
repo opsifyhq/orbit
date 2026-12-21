@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { changeKeys, isReviewRequired, proposeAgentChange } from "@/lib/changes";
 
 import { RoleGate, useCan } from "@/components/role-gate";
+import { ConcurrencyNotice, useWorkerReadiness } from "@/components/worker-readiness";
 import { ScheduleEditor, type ScheduleValue } from "@/components/schedule-editor";
 import { GuidedComposer } from "@/components/composer/guided-composer";
 import { Badge } from "@/components/ui/badge";
@@ -47,6 +48,15 @@ import {
   useWorkers,
 } from "@/lib/queries";
 import { api } from "@/lib/api";
+import { queuedWithoutWorkerMessage, startWorkerFor } from "@/lib/start-worker";
+import {
+  concurrencyRefusal,
+  effectiveHarness as runHarnessFor,
+  liveWorkerCount,
+  noWorkerSentence,
+  noWorkerTitle,
+  workerOnlineSentence,
+} from "@/lib/worker-readiness";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
 import { errorMessage } from "@orbit/api-client";
 import { cn, plural, titleCase } from "@/lib/utils";
@@ -210,12 +220,23 @@ function WorkComposer() {
 
   const queryClient = useQueryClient();
   const [creating, setCreating] = useState(false);
+  const readiness = useWorkerReadiness();
+  // The agent's limit refused the last try; shown until the next one or another agent.
+  const [limit, setLimit] = useState<{ active: number; maximum: number; agentId: string } | null>(null);
   const [guidedOpen, setGuidedOpen] = useState(false);
   // Identifies this attempt to start work; renewed whenever what is being started changes.
   const runKey = useRef(randomId());
   useEffect(() => {
     runKey.current = randomId();
   }, [who, task, name, repository, harness, where]);
+  useEffect(() => {
+    setLimit(null);
+  }, [who]);
+  // The notice sits above the sections; bring it into view from wherever the button was.
+  const limitRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (limit) limitRef.current?.scrollIntoView({ block: "center" });
+  }, [limit]);
 
   /**
    * "On a schedule" adds a schedule trigger (cron, time zone and this task) to the agent
@@ -285,6 +306,7 @@ function WorkComposer() {
       return;
     }
     setCreating(true);
+    setLimit(null);
     try {
       if (scheduled) {
         await createSchedule();
@@ -307,7 +329,10 @@ function WorkComposer() {
             headers: { "idempotency-key": runKey.current },
           }),
         );
-        const effectiveHarness = harness || selectedAgent?.harness || defaultHarness || "mock";
+        // The API says which harness the run got; the form's own answer is the fallback.
+        const effectiveHarness =
+          result.harnessKind ||
+          runHarnessFor({ chosen: harness, agentHarness: selectedAgent?.harness, defaultHarness });
         const target = where === "kubernetes" ? "kubernetes" : where === "docker" ? "docker" : "local";
 
         // A worker for this harness is already online: it will pick the work up, and
@@ -316,80 +341,24 @@ function WorkComposer() {
         // on it would create a profile and launch a worker beside one that is online.
         const liveWorkers = workers.data ?? (await workers.refetch()).data;
         const profiles = workerProfiles.data ?? (await workerProfiles.refetch()).data;
-        if (!liveWorkers || !profiles) {
+        if (!liveWorkers || !profiles || !effectiveHarness) {
           toast.warning("The work is queued. ORBIT could not check for workers, so none was started.");
           router.push(`/executions/${result.id}`);
           return;
         }
-        const workerOnline = liveWorkers.some(
-          (worker) => worker.live && worker.harnesses.includes(effectiveHarness) && canRunHere(worker.target),
-        );
-        if (workerOnline) {
+        if (liveWorkerCount(liveWorkers, effectiveHarness, where)) {
           router.push(`/executions/${result.id}`);
           return;
         }
 
-        // Reuse an enabled profile for this harness that covers this agent; a disabled
-        // or out-of-scope profile would accept the work and then never run it.
-        let profileId = profiles.find(
-          (p) =>
-            p.harnessKind === effectiveHarness &&
-            p.enabled &&
-            (p.agentScope !== "selected" || p.agentIds.includes(who)),
-        )?.id;
         // Creating and launching a worker setup is for roles that can change settings.
         // Anyone else leaves the work queued and reads who can start a worker.
         if (!canChangeSettings.allowed) {
-          toast.warning(
-            `No ${brandName(effectiveHarness)} worker is online. The work is queued until one connects. Ask an Owner to launch a worker.`,
-          );
+          toast.warning(queuedWithoutWorkerMessage(effectiveHarness, readiness.ask));
           router.push(`/executions/${result.id}`);
           return;
         }
-        if (!profileId) {
-          try {
-            const created = unwrap(
-              await api.POST("/api/v1/worker-profiles", {
-                body: {
-                  name: `Auto: ${effectiveHarness}`,
-                  harnessKind: effectiveHarness,
-                  target,
-                  executionDriver: "process",
-                  // Empty image/tag: the API applies ORBIT_IMAGE_PREFIX/TAG, and an empty
-                  // tag makes the worker follow the installed platform version.
-                  image: "",
-                  imageTag: "",
-                  agentIds: [who],
-                  env: {},
-                  resources: {},
-                },
-              }),
-            );
-            profileId = created.id;
-            unwrap(
-              await api.POST("/api/v1/worker-profiles/{profile_id}/enable", {
-                params: { path: { profile_id: created.id } },
-              }),
-            );
-            toast.success("Worker setup created");
-          } catch (error) {
-            toast.error(errorMessage(error));
-          }
-        }
-
-        if (profileId) {
-          try {
-            unwrap(
-              await api.POST("/api/v1/worker-profiles/{profile_id}/launch", {
-                params: { path: { profile_id: profileId } },
-              }),
-            );
-          } catch {
-            toast.warning(
-              `No ${brandName(effectiveHarness)} worker is online and ORBIT could not start one. The work is queued until a worker connects.`,
-            );
-          }
-        }
+        await startWorkerFor({ harness: effectiveHarness, agentId: who, target, profiles });
         router.push(`/executions/${result.id}`);
       } else {
         const { startTeamRun } = await import("@/lib/teams");
@@ -405,7 +374,11 @@ function WorkComposer() {
         router.push(`/agent-teams/runs/${result.run.id}`);
       }
     } catch (error) {
-      toast.error(errorMessage(error));
+      // The agent's limit stays on the page with the run that is in the way.
+      const refusal = whoType === "agent" ? concurrencyRefusal(error) : null;
+      if (refusal) {
+        setLimit({ ...refusal, agentId: who });
+      } else toast.error(errorMessage(error));
     } finally {
       setCreating(false);
     }
@@ -425,12 +398,27 @@ function WorkComposer() {
         : [];
     return !output.teamId && (!agentIds.length || agentIds.includes(who));
   });
-  const harnessProfiles = (workerProfiles.data ?? []).filter((p) => p.harnessKind === harness);
-  // A worker only takes runs placed on its own target (or placed anywhere).
-  const canRunHere = (target: string) => where === "auto" || target === where;
-  const liveForHarness = (workers.data ?? []).filter(
-    (worker) => worker.live && worker.harnesses.includes(harness) && canRunHere(worker.target),
-  ).length;
+  // The harness this run would use: the one picked here, else the agent's, else the default.
+  // A team run picks per step, so only an explicit choice is checked for it.
+  const checkHarness =
+    whoType === "agent" && selectedAgent
+      ? (runHarnessFor({ chosen: harness, agentHarness: selectedAgent.harness, defaultHarness }) ?? "")
+      : harness;
+  const harnessProfiles = (workerProfiles.data ?? []).filter((p) => p.harnessKind === checkHarness);
+  // A worker only takes runs placed on its own target (or placed anywhere). Null while
+  // the worker list is not loaded: then nothing is said about workers.
+  const liveForHarness = liveWorkerCount(workers.data, checkHarness, where);
+  /** "Worker online" or "No worker online" under a harness choice, for this placement. */
+  const workerNote = (kind: string | null | undefined) => {
+    const note = kind ? readiness.note(kind, where) : null;
+    if (!note) return null;
+    return (
+      <span className="mt-0.5 flex items-center gap-1.5">
+        <StatusGlyph shape={note === "Worker online" ? "solid" : "ring"} tone={note === "Worker online" ? "success" : "warning"} />
+        {note}
+      </span>
+    );
+  };
   const agentOptions = (agents.data?.items ?? []).filter(
     (agent) => agent.status === "active" || agent.status === "draft",
   );
@@ -554,6 +542,12 @@ function WorkComposer() {
         }
         description={WORK_DESCRIPTION}
       />
+
+      {limit && limit.agentId === who && selectedAgent ? (
+        <div ref={limitRef} className="scroll-mt-4">
+          <ConcurrencyNotice agentId={who} agentName={selectedAgent.name} refusal={limit} />
+        </div>
+      ) : null}
 
       {/* Phones and tablets: the sections as a scrollable row of steps. */}
       <SectionPills label="Work sections" sections={navSections} active={active} onGo={go} />
@@ -820,11 +814,14 @@ function WorkComposer() {
                       onSelect={() => setHarness("")}
                       title="Agent default"
                       description={
-                        agentHarness
-                          ? `${selectedAgent?.name}'s default, ${brandName(agentHarness)}`
-                          : defaultHarness
-                            ? `The agent's own harness, or the organization default (${titleCase(defaultHarness)})`
-                            : "The harness set on the agent, if it has one"
+                        <>
+                          {agentHarness
+                            ? `${selectedAgent?.name}'s default, ${brandName(agentHarness)}`
+                            : defaultHarness
+                              ? `The agent's own harness, or the organization default (${brandName(defaultHarness)})`
+                              : "The harness set on the agent, if it has one"}
+                          {workerNote(agentHarness || defaultHarness)}
+                        </>
                       }
                     />
                     {/* Only harnesses that can run here; planned ones are in the handbook. */}
@@ -838,25 +835,32 @@ function WorkComposer() {
                           disabled={h.implementationStatus !== "available"}
                           title={h.name}
                           description={
-                            h.kind === "mock"
-                              ? "For testing: simulates a run, no model is called"
-                              : agentHarness === h.kind
-                                ? "Agent default"
-                                : undefined
+                            <>
+                              {h.kind === "mock"
+                                ? "For testing: simulates a run, no model is called"
+                                : agentHarness === h.kind
+                                  ? "Agent default"
+                                  : null}
+                              {workerNote(h.kind)}
+                            </>
                           }
                         />
                       ))}
                   </div>
                 </div>
-                {harness ? (
+                {checkHarness && liveForHarness !== null ? (
                   liveForHarness ? (
                     <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
                       <StatusGlyph shape="solid" tone="success" />
-                      {liveForHarness === 1 ? (/^[aeiou]/i.test(brandName(harness)) ? "An" : "A") : liveForHarness} {brandName(harness)} worker{liveForHarness === 1 ? " is" : "s are"} online and will pick this up.
+                      {workerOnlineSentence(checkHarness, liveForHarness, harnesses.data)}
                     </p>
                   ) : harnessProfiles.length ? (
                     <div className="space-y-1.5">
-                      <p className="text-[13px] font-medium">Worker setups for {brandName(harness)}</p>
+                      <p className="text-[13px] text-muted-foreground">
+                        <span className="font-medium text-foreground">{noWorkerTitle(checkHarness, harnesses.data)}.</span>{" "}
+                        {noWorkerSentence({ canManageWorkers: canChangeSettings.allowed, ask: readiness.ask, startsOne: whoType === "agent" })}
+                      </p>
+                      <p className="text-[13px] font-medium">Worker setups for {brandName(checkHarness)}</p>
                       <ul className="divide-y rounded-lg border bg-card">
                         {harnessProfiles.map((p) => (
                           <li key={p.id} className={cn("flex items-center justify-between gap-3 px-3 py-2 text-sm", !p.enabled && "text-muted-foreground")}>
@@ -871,11 +875,11 @@ function WorkComposer() {
                   ) : (
                     <Callout
                       tone="warning"
-                      title={`No worker setup for ${brandName(harness)}`}
+                      title={`No ${brandName(checkHarness)} worker is online, and there is no worker setup for it`}
                       action={
                         canChangeSettings.allowed ? (
                           <Button asChild size="sm" variant="outline">
-                            <Link href={`/workers?create=1&harness=${harness}&placement=${where}`}>Create setup</Link>
+                            <Link href={`/workers?create=1&harness=${checkHarness}&placement=${where}`}>Create setup</Link>
                           </Button>
                         ) : undefined
                       }

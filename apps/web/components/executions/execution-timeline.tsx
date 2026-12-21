@@ -42,12 +42,18 @@ export function ExecutionTimeline({
   connected,
   status,
   pendingApproval,
+  closing,
 }: {
   events: ExecutionEventRecord[];
   active: boolean;
   connected: boolean;
   status: string;
   pendingApproval: boolean;
+  /**
+   * How the run ended when no event records it (a run cancelled while it waited leaves
+   * none). Shown as the last line of the story.
+   */
+  closing?: string;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -307,7 +313,9 @@ export function ExecutionTimeline({
               {events.length === 0
                 ? active
                   ? "Waiting for the harness to report."
-                  : "No events were recorded."
+                  : closing
+                    ? "Nothing ran."
+                    : "No events were recorded."
                 : hasFilters
                   ? "Nothing matches these filters."
                   : `No key events${active ? " yet" : ""}. Everything shows debug logs and bookkeeping too.`}
@@ -339,6 +347,12 @@ export function ExecutionTimeline({
         )}
       </div>
 
+      {closing && !active ? (
+        <div className="flex items-center gap-2 border-t bg-subtle px-4 py-2.5 text-[13px] text-muted-foreground sm:px-5">
+          <StatusGlyph shape="ring" tone="neutral" />
+          {closing}
+        </div>
+      ) : null}
       {active && events.length > 0 ? (
         <div className="flex items-center gap-2 border-t bg-subtle px-4 py-2.5 text-[13px] text-muted-foreground sm:px-5">
           <StatusGlyph shape={pendingApproval ? "paused" : "orbiting"} tone={pendingApproval ? "warning" : "info"} />

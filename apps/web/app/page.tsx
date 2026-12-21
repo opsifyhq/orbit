@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, Bot, Boxes, Play, Plus, Timer } from "lucide-react";
+import { ArrowRight, Bot, Boxes, Play, Plus, Server, Timer } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -13,18 +13,19 @@ import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { StatusGlyph } from "@/components/ui/status";
 import { AgentStatusBadge } from "@/components/ui/status-badge";
+import { ReadinessSummary } from "@/components/dashboard/readiness-summary";
 import { StatStrip } from "@/components/dashboard/stat-strip";
 import { UsageChart } from "@/components/dashboard/usage-chart";
 import { ExecutionRow } from "@/components/executions/execution-row";
 import { useCan } from "@/components/role-gate";
-import { useAgents, useDashboard, useDefaultHarness } from "@/lib/queries";
+import { useAgents, useDashboard } from "@/lib/queries";
+import { whoCan } from "@/lib/role-can";
 import { plural, relativeTime } from "@/lib/utils";
 
 export default function OverviewPage() {
   const dashboard = useDashboard();
   // Archived agents are not "your agents": ask for the current ones, not six of anything.
   const agents = useAgents({ limit: 6, status: "current" });
-  const harnessDefault = useDefaultHarness();
   // What this role can start from here. The rest is not offered (#950 U7).
   const canCreateAgent = useCan("agents:write");
   const canStartWork = useCan("executions:create");
@@ -156,26 +157,16 @@ export default function OverviewPage() {
         />
       )}
 
-      {harnessDefault.known && !harnessDefault.defaultHarness ? (
-        <Callout
-          tone="info"
-          title="No default harness is set"
-          action={
-            canChangeSettings.allowed ? (
-              <Button asChild size="sm" variant="outline">
-                <Link href="/settings#general">Choose a default</Link>
-              </Button>
-            ) : undefined
-          }
-        >
-          {canChangeSettings.allowed || canChangeSettings.loading
-            ? "Agents do not carry a harness of their own, so every run asks for one. Set an organization default once and runs can start without choosing."
-            : "Agents do not carry a harness of their own, so every run asks for one. Ask an Owner to set an organization default in Settings."}
-        </Callout>
-      ) : null}
+      {/* An agent, a worker, a harness and a model: what is in place and what is not. It
+          also carries the default harness, which used to be a banner of its own. */}
+      <ReadinessSummary agentCount={summary?.totalAgents} />
 
       {firstRun ? (
-        <GettingStarted canCreateAgent={canCreateAgent.allowed} canStartWork={canStartWork.allowed} />
+        <GettingStarted
+          canCreateAgent={canCreateAgent.allowed}
+          canStartWork={canStartWork.allowed}
+          canManageWorkers={canChangeSettings.allowed}
+        />
       ) : null}
 
       <div className="grid gap-7 lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-8">
@@ -278,7 +269,15 @@ export default function OverviewPage() {
 }
 
 /** First-run path. Numbered because the order matters: nothing runs without an agent. */
-function GettingStarted({ canCreateAgent, canStartWork }: { canCreateAgent: boolean; canStartWork: boolean }) {
+function GettingStarted({
+  canCreateAgent,
+  canStartWork,
+  canManageWorkers,
+}: {
+  canCreateAgent: boolean;
+  canStartWork: boolean;
+  canManageWorkers: boolean;
+}) {
   // A step this role cannot take keeps its explanation and loses its button.
   const steps = [
     {
@@ -298,6 +297,16 @@ function GettingStarted({ canCreateAgent, canStartWork }: { canCreateAgent: bool
       allowed: true,
     },
     {
+      icon: Server,
+      title: "Add a worker",
+      body: canManageWorkers
+        ? "A worker runs the agent with a harness, such as OpenCode or Claude Code. Nothing runs until one is online."
+        : `A worker runs the agent with a harness, such as OpenCode or Claude Code. Nothing runs until one is online. Ask ${whoCan("settings:write")} to add one.`,
+      href: "/workers",
+      cta: "Workers",
+      allowed: canManageWorkers,
+    },
+    {
       icon: Play,
       title: "Start work",
       body: "Hand the agent a task and watch the execution stream in live.",
@@ -308,7 +317,7 @@ function GettingStarted({ canCreateAgent, canStartWork }: { canCreateAgent: bool
   ];
   return (
     <Section title="Get your first agent running">
-      <ol className="grid gap-3 md:grid-cols-3">
+      <ol className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {steps.map((step, index) => (
           <li key={step.title} className="flex flex-col gap-3 rounded-xl border bg-card p-4 sm:p-5">
             <span className="tabular text-[13px] text-muted-foreground">Step {index + 1}</span>

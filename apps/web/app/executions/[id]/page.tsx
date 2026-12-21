@@ -4,6 +4,8 @@ export const dynamic = "force-dynamic";
 export const dynamicParams = true;
 
 import { useCan } from "@/components/role-gate";
+import { ConcurrencyNotice, useWorkerReadiness } from "@/components/worker-readiness";
+import { cancelDialogWords, concurrencyRefusal, rerunWithoutWorkerWords } from "@/lib/worker-readiness";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -125,6 +127,9 @@ function ExecutionDetail() {
     afterSeq: fetchedThrough,
   });
   const workers = useWorkers();
+  const readiness = useWorkerReadiness();
+  // The agent's limit refused "Run again"; it stays on the page with the run in the way.
+  const [rerunLimit, setRerunLimit] = useState<{ active: number; maximum: number } | null>(null);
 
   // The stream's snapshot is only sent on connect and at the end; the polled record
   // catches changes in between. Show whichever is newer.
@@ -179,7 +184,12 @@ function ExecutionDetail() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
       router.push(`/executions/${created.id}`);
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onMutate: () => setRerunLimit(null),
+    onError: (error) => {
+      const refusal = concurrencyRefusal(error);
+      if (refusal) setRerunLimit(refusal);
+      else toast.error(errorMessage(error));
+    },
   });
 
   const decideApproval = useMutation({
@@ -293,8 +303,37 @@ function ExecutionDetail() {
 
   const waitedForApproval = events.some((event) => /^approval requested/.test(event.message));
 
+  // A run cancelled while it waited is ended by the platform with no event of its own.
+  // A run a worker took and never started has its own event; this is only for one nobody took.
+  const cancelledWaiting =
+    execution.status === "cancelled" &&
+    !execution.startedAt &&
+    !errorText &&
+    !events.some((event) => /dispatched to harness|worker that took|worker took/.test(event.message));
+
+  /** "Run again" uses the same harness. With no worker online for it, ask before queueing another wait. */
+  async function runAgain() {
+    const check = readiness.check(execution!.harnessKind, execution!.placement);
+    if (check.state === "offline") {
+      const confirmed = await confirm(
+        rerunWithoutWorkerWords(
+          check.harness,
+          { canManageWorkers: readiness.canManageWorkers, ask: readiness.ask },
+          readiness.harnesses,
+        ),
+      );
+      if (!confirmed) return;
+    }
+    rerun.mutate();
+  }
+
   const timeline = (
     <ExecutionTimeline
+      closing={
+        cancelledWaiting
+          ? `Cancelled${execution.finishedAt ? ` ${relativeTime(execution.finishedAt)}` : ""} while it waited for a worker. It never started.`
+          : undefined
+      }
       events={events}
       active={active}
       connected={live.connected}
@@ -345,13 +384,8 @@ function ExecutionDetail() {
               className="text-destructive hover:border-destructive/50 hover:bg-destructive/10"
               loading={cancel.isPending}
               onClick={async () => {
-                const confirmed = await confirm({
-                  title: "Cancel this execution?",
-                  description: "The harness is told to stop. Work already done is not rolled back.",
-                  confirmLabel: "Cancel execution",
-                  cancelLabel: "Keep running",
-                  destructive: true,
-                });
+                // A run that has not started is not "running": the words follow its status.
+                const confirmed = await confirm({ ...cancelDialogWords(execution.status), destructive: true });
                 if (confirmed) cancel.mutate();
               }}
             >
@@ -377,7 +411,7 @@ function ExecutionDetail() {
                 followUp
                 triggerVariant="outline"
               />
-              <Button variant="outline" loading={rerun.isPending} onClick={() => rerun.mutate()}>
+              <Button variant="outline" loading={rerun.isPending} onClick={() => void runAgain()}>
                 <RotateCw /> Run again
               </Button>
             </div>
@@ -385,7 +419,16 @@ function ExecutionDetail() {
         }
       />
 
-      {execution.harnessKind === "mock" ? (
+      {rerunLimit ? (
+        <ConcurrencyNotice agentId={execution.agentId} agentName={execution.agentName} refusal={rerunLimit} />
+      ) : null}
+
+      {cancelledWaiting ? (
+        <Callout tone="neutral" title="Cancelled while it waited">
+          It was cancelled{execution.finishedAt ? ` ${relativeTime(execution.finishedAt)}` : ""} before a worker
+          started it. Nothing was run.
+        </Callout>
+      ) : execution.harnessKind === "mock" ? (
         <Callout tone="neutral" title="Simulated, no model was called">
           This ran on the mock harness. It shows that ORBIT works end to end, not what an agent would do;
           choose another harness to get real work.

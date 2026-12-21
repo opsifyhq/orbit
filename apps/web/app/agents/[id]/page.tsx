@@ -3,6 +3,10 @@
 export const dynamic = "force-dynamic";
 
 import { useCan } from "@/components/role-gate";
+import { useWorkerReadiness } from "@/components/worker-readiness";
+import { agentRunBlockers } from "@/lib/worker-readiness";
+import { whoCan } from "@/lib/role-can";
+import { StatusGlyph } from "@/components/ui/status";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -81,6 +85,7 @@ export default function AgentDetailPage() {
   const canWrite = useCan("agents:write");
   const canRun = useCan("executions:create");
   const canCancel = useCan("executions:cancel");
+  const readiness = useWorkerReadiness();
   const agent = useAgent(agentId);
   const skillList = useSkills();
   const outputs = useOutputs();
@@ -250,6 +255,17 @@ export default function AgentDetailPage() {
   const archived = data.status === "archived";
   const defaultTask = (data.spec as unknown as { runDefaults?: { task?: string } }).runDefaults?.task;
   const yaml = data.definitionYaml || "";
+  // Whether a run started now would be picked up, and what is missing if not (#950 U2).
+  const runState = agentRunBlockers({
+    agentHarness: spec.harness?.type,
+    defaultHarness: readiness.defaultHarness,
+    defaultKnown: readiness.defaultKnown,
+    workers: readiness.workers,
+    harnesses: readiness.harnesses,
+    model: spec.model,
+    placement: spec.harness?.placement,
+  });
+  const runWorkers = readiness.check(runState.harness, spec.harness?.placement);
 
   async function archiveAgent() {
     const confirmed = await confirm({
@@ -297,7 +313,8 @@ export default function AgentDetailPage() {
                 agentId={data.id}
                 agentName={data.name}
                 defaultTask={defaultTask}
-                agentHarness={spec.harness?.type}
+                agentHarness={spec.harness?.type ?? null}
+                agentPlacement={spec.harness?.placement}
               />
             ) : null}
             {data.status === "active" && !runtime.isError && runtime.data && canCancel.allowed ? (
@@ -367,6 +384,51 @@ export default function AgentDetailPage() {
           No harness enforces the saved limit of {spec.resources.maxOutputTokens} tokens across a run.
           To run without a cap, remove it in Agent Studio under Autonomy and limits → Run limits and save a new version.
         </Callout>
+      ) : null}
+
+      {archived || blocked || !readiness.roleKnown ? null : runState.blockers.length ? (
+        <Callout
+          tone="warning"
+          title={
+            runState.blockers.some((blocker) => blocker.code !== "no_harness")
+              ? "This agent cannot run yet"
+              : "A run of this agent has to pick a harness"
+          }
+        >
+          <ul className="space-y-1">
+            {runState.blockers.map((blocker) => (
+              <li key={blocker.code}>
+                {blocker.title}{" "}
+                {blocker.fix === "agent" ? (
+                  canWrite.allowed ? (
+                    <Link href={`/agents/${data.id}/edit`} className="font-medium text-primary underline-offset-4 hover:underline">
+                      Open Agent Studio
+                    </Link>
+                  ) : canWrite.loading ? null : (
+                    `Ask ${whoCan("agents:write")} to change the agent.`
+                  )
+                ) : readiness.canManageWorkers ? (
+                  <Link
+                    href={blocker.fix === "workers" ? "/workers" : "/settings#general"}
+                    className="font-medium text-primary underline-offset-4 hover:underline"
+                  >
+                    {blocker.fix === "workers" ? "Open Workers" : "Set a default harness"}
+                  </Link>
+                ) : blocker.fix === "workers" ? (
+                  `Ask ${readiness.ask} to add a worker.`
+                ) : (
+                  `Ask ${readiness.ask} to set a default harness.`
+                )}
+              </li>
+            ))}
+          </ul>
+        </Callout>
+      ) : runState.ready && runWorkers.state === "online" ? (
+        <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
+          <StatusGlyph shape="solid" tone="success" />
+          Ready to run on {readiness.name(runWorkers.harness)}:{" "}
+          {runWorkers.count === 1 ? "a worker is online." : `${runWorkers.count} workers are online.`}
+        </p>
       ) : null}
 
       {data.status === "draft" && !blocked ? (
@@ -690,7 +752,8 @@ export default function AgentDetailPage() {
                 agentId={data.id}
                 agentName={data.name}
                 defaultTask={defaultTask}
-                agentHarness={spec.harness?.type}
+                agentHarness={spec.harness?.type ?? null}
+                agentPlacement={spec.harness?.placement}
               />
                 )
               }
