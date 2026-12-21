@@ -24428,6 +24428,7 @@
             "items": {
               "type": "object",
               "required": [
+                "agentScope",
                 "workerId",
                 "harnesses",
                 "connectors",
@@ -24439,6 +24440,10 @@
                 "live"
               ],
               "properties": {
+                "agentScope": {
+                  "type": "string",
+                  "description": "Which agents' runs the worker takes: `all` (no worker profile, or a profile for\nevery agent), `selected` (a profile limited to chosen agents; the profile names\nthem) or `none` (its profile is disabled). Told for every worker, also one whose\nprofile the caller cannot see: it names no agent."
+                },
                 "connectors": {
                   "type": "array",
                   "items": {
@@ -29764,6 +29769,7 @@
       "WorkerView": {
         "type": "object",
         "required": [
+          "agentScope",
           "workerId",
           "harnesses",
           "connectors",
@@ -29775,6 +29781,10 @@
           "live"
         ],
         "properties": {
+          "agentScope": {
+            "type": "string",
+            "description": "Which agents' runs the worker takes: `all` (no worker profile, or a profile for\nevery agent), `selected` (a profile limited to chosen agents; the profile names\nthem) or `none` (its profile is disabled). Told for every worker, also one whose\nprofile the caller cannot see: it names no agent."
+          },
           "connectors": {
             "type": "array",
             "items": {

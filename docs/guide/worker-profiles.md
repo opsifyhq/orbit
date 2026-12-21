@@ -78,7 +78,10 @@ The command sets the address the worker calls (`ORBIT_API_URL`):
   When that address is on the machine itself (`localhost`, `127.0.0.1`), a container
   cannot use it, so the command uses `host.docker.internal` with the same port and maps
   that name to the Docker host. That reaches ORBIT on the same Docker host only; for a
-  worker on another machine, put an address that machine can reach.
+  worker on another machine, put an address that machine can reach. With an `https`
+  address the certificate is for the public name, not for `host.docker.internal`, and
+  the worker refuses the connection: put an address the certificate names, or the plain
+  `http` port of the API on that machine. The notes under the command say so.
 - **Kubernetes** uses the address workers use inside the cluster
   (`ORBIT_WORKER_API_URL`).
 

@@ -33,7 +33,8 @@ export function ExecutionRow({
   showAgent?: boolean;
   /**
    * The run has an approval request nobody has answered. A worker keeps such a run
-   * "running", so the list that knows about the request says it here.
+   * "running". The run says it itself (`waitingForApproval`); a list that read the open
+   * requests may say it here as well.
    */
   waitingForApproval?: boolean;
   className?: string;
@@ -42,7 +43,8 @@ export function ExecutionRow({
   const title = showAgent ? executionTitle(execution) : task || "Execution";
   const detail = showAgent ? task || "No task recorded" : titleCase(execution.triggerSource);
   const active = ["queued", "dispatched", "running", "awaiting_approval"].includes(execution.status);
-  const waits = active && (waitingForApproval || execution.status === "awaiting_approval");
+  const waits =
+    active && (waitingForApproval || execution.waitingForApproval || execution.status === "awaiting_approval");
   const status: StatusMeta = waits
     ? { label: "Waiting for approval", tone: "warning", shape: "paused" }
     : executionStatusMeta(execution.status);

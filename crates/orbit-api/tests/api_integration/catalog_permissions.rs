@@ -8853,6 +8853,18 @@ async fn workers_of_hidden_profiles_are_listed_without_their_details() {
         assert!(redacted[key].is_null(), "{key}: {redacted}");
     }
     assert_eq!(redacted["isolation"], json!([]), "{redacted}");
+    // #950: which agents the worker takes is one word, the same for both callers, and
+    // names no agent.
+    let scope = full["agentScope"].as_str().unwrap();
+    assert!(["all", "selected"].contains(&scope), "{full}");
+    assert_eq!(redacted["agentScope"], full["agentScope"], "{redacted}");
+    // Its profile disabled, the worker takes nothing.
+    app.store
+        .set_worker_profile_enabled(app.org_id, fx.profile_id, false)
+        .await
+        .unwrap();
+    let (_, body) = send(&app.router, auth_get("/api/v1/workers", &fx.mallory_token)).await;
+    assert_eq!(find(&body)["agentScope"], "none", "{body}");
 }
 
 /// A verdict is a decision on the team's work, so it needs use access to the team, not

@@ -6753,6 +6753,13 @@ export interface components {
         Page_WorkerView: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: {
+                /**
+                 * @description Which agents' runs the worker takes: `all` (no worker profile, or a profile for
+                 *     every agent), `selected` (a profile limited to chosen agents; the profile names
+                 *     them) or `none` (its profile is disabled). Told for every worker, also one whose
+                 *     profile the caller cannot see: it names no agent.
+                 */
+                agentScope: string;
                 /** @description Broker connector kinds the worker advertised. */
                 connectors: string[];
                 /**
@@ -8681,6 +8688,13 @@ export interface components {
             version: string;
         };
         WorkerView: {
+            /**
+             * @description Which agents' runs the worker takes: `all` (no worker profile, or a profile for
+             *     every agent), `selected` (a profile limited to chosen agents; the profile names
+             *     them) or `none` (its profile is disabled). Told for every worker, also one whose
+             *     profile the caller cannot see: it names no agent.
+             */
+            agentScope: string;
             /** @description Broker connector kinds the worker advertised. */
             connectors: string[];
             /**

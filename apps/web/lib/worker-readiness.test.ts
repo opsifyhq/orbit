@@ -18,6 +18,7 @@ import {
   rerunWithoutWorkerWords,
   workerCheck,
   workerOnlineSentence,
+  workerTakesAgent,
 } from "./worker-readiness.ts";
 
 const worker = (harnesses: string[], live = true, target = "local") => ({ live, harnesses, target });
@@ -263,4 +264,93 @@ test("running again without a worker asks first", () => {
   const words = rerunWithoutWorkerWords("pi", { canManageWorkers: false, ask: "an Owner" });
   assert.equal(words.title, "No Pi worker is online. Run it anyway?");
   assert.match(words.description, /waits in Queued/);
+});
+
+// The rule the API claims with: `claim` in crates/orbit-api/src/handlers/worker_api.rs.
+const setup = (id: string, agentScope: string, agentIds: string[] = [], enabled = true) => ({
+  id,
+  harnessKind: "mock",
+  enabled,
+  target: "local",
+  agentScope,
+  agentIds,
+});
+const fromSetup = (profileId: string | null, agentScope = "selected") => ({ ...worker(["mock"]), profileId, agentScope });
+
+test("a worker from a setup for all agents counts for any agent", () => {
+  const scope = { agentId: "a1", setups: [setup("p1", "all")] };
+  assert.equal(liveWorkerCount([fromSetup("p1", "all")], "mock", "auto", scope), 1);
+  assert.deepEqual(workerCheck([fromSetup("p1", "all")], "mock", "auto", scope), { state: "online", harness: "mock", count: 1 });
+  // Also when this person cannot read the setup: the worker says it itself.
+  assert.equal(liveWorkerCount([fromSetup(null, "all")], "mock", "auto", { agentId: "a1", setups: undefined }), 1);
+});
+
+test("a worker from a setup limited to this agent counts", () => {
+  const scope = { agentId: "a1", setups: [setup("p1", "selected", ["a1", "a2"])] };
+  assert.equal(liveWorkerCount([fromSetup("p1")], "mock", "auto", scope), 1);
+  assert.equal(harnessWorkerNote([fromSetup("p1")], "mock", "auto", scope), "Worker online");
+});
+
+test("a worker from a setup limited to other agents does not count", () => {
+  const setups = [setup("p1", "selected", ["a2"]), setup("p2", "selected", [])];
+  const scope = { agentId: "a1", setups };
+  assert.equal(liveWorkerCount([fromSetup("p1"), fromSetup("p2")], "mock", "auto", scope), 0);
+  assert.deepEqual(workerCheck([fromSetup("p1")], "mock", "auto", scope), { state: "offline", harness: "mock" });
+  // The agent page then says what is missing instead of "ready".
+  const state = agentRunBlockers({
+    agentHarness: "mock",
+    defaultKnown: true,
+    workers: [fromSetup("p1")],
+    harnesses: HARNESSES,
+    scope,
+  });
+  assert.equal(state.ready, false);
+  assert.deepEqual(state.blockers.map((blocker) => blocker.code), ["no_worker"]);
+});
+
+test("a worker from a disabled setup takes nothing", () => {
+  assert.equal(workerTakesAgent(fromSetup("p1", "none"), "a1", [setup("p1", "all", [], false)]), false);
+  assert.equal(workerTakesAgent(fromSetup(null, "none"), "a1", undefined), false);
+});
+
+test("a worker whose setup cannot be read gives not known, never online or offline", () => {
+  // The setups are still loading or could not be read.
+  assert.equal(liveWorkerCount([fromSetup("p1")], "mock", "auto", { agentId: "a1", setups: undefined }), null);
+  // The setup is not in the list this person can read.
+  const scope = { agentId: "a1", setups: [setup("p2", "all")] };
+  assert.equal(liveWorkerCount([fromSetup("p1")], "mock", "auto", scope), null);
+  assert.deepEqual(workerCheck([fromSetup("p1")], "mock", "auto", scope), { state: "unknown" });
+  assert.equal(harnessWorkerNote([fromSetup("p1")], "mock", "auto", scope), null);
+  // The API hid which setup a limited worker has, or says nothing about its agents.
+  assert.equal(liveWorkerCount([fromSetup(null)], "mock", "auto", scope), null);
+  assert.equal(liveWorkerCount([worker(["mock"])], "mock", "auto", scope), null);
+  const state = agentRunBlockers({
+    agentHarness: "mock",
+    defaultKnown: true,
+    workers: [fromSetup("p1")],
+    harnesses: HARNESSES,
+    scope,
+  });
+  assert.equal(state.ready, false);
+  assert.deepEqual(state.blockers, []);
+});
+
+test("one worker known to take the agent is enough beside unknown ones", () => {
+  const scope = { agentId: "a1", setups: [setup("p2", "all"), setup("p3", "selected", ["a2"])] };
+  assert.equal(liveWorkerCount([fromSetup("p1"), fromSetup("p2", "all"), fromSetup("p3")], "mock", "auto", scope), 1);
+});
+
+test("a worker without a setup takes every agent, as the API claims for it", () => {
+  const own = fromSetup(null, "all");
+  assert.equal(workerTakesAgent(own, "a1", undefined), true);
+  assert.equal(liveWorkerCount([own], "mock", "auto", { agentId: "a1", setups: undefined }), 1);
+  assert.equal(liveWorkerCount([own], "mock", "auto", { agentId: "a1", setups: [setup("p1", "selected", ["a2"])] }), 1);
+});
+
+test("without an agent every worker that offers the harness counts, as for a team", () => {
+  const scope = { agentId: null, setups: [setup("p1", "selected", ["a2"])] };
+  assert.equal(liveWorkerCount([fromSetup("p1")], "mock", "auto", scope), 1);
+  assert.equal(liveWorkerCount([fromSetup("p1")], "mock", "auto"), 1);
+  // Harness and placement are still checked before the setup is.
+  assert.equal(liveWorkerCount([fromSetup("p1")], "opencode", "auto", { agentId: "a1", setups: undefined }), 0);
 });

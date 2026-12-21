@@ -25,7 +25,11 @@ import { request } from "@/lib/http";
  */
 export function DemoDataSection() {
   const read = useCan("settings:read");
-  const write = useCan("settings:write");
+  // Removing the demo deletes agents and a connection, so the platform asks for all three.
+  const settings = useCan("settings:write");
+  const agents = useCan("agents:write");
+  const connections = useCan("connections:write");
+  const write = [settings, agents, connections].find((can) => !can.allowed) ?? settings;
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const demo = useQuery({

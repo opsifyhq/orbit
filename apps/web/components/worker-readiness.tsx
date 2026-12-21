@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { StatusGlyph } from "@/components/ui/status";
 import { api } from "@/lib/api";
-import { queryKeys, unwrap, useDefaultHarness, useHarnesses, useWorkers } from "@/lib/queries";
+import { queryKeys, unwrap, useDefaultHarness, useHarnesses, useWorkerProfiles, useWorkers } from "@/lib/queries";
 import { whoCan } from "@/lib/role-can";
 import {
   ACTIVE_EXECUTION_STATUSES,
@@ -31,6 +31,22 @@ import { relativeTime } from "@/lib/utils";
  */
 export function useWorkerReadiness() {
   const workers = useWorkers();
+  // A worker started from a worker setup limited to some agents takes only their runs.
+  const setups = useWorkerProfiles();
+  // A failed read keeps the old list in `data`: then the setups are not known.
+  const knownSetups = setups.isError ? undefined : setups.data;
+  // A worker from a setup made after the list was read: read the list again, once per setup.
+  const asked = useRef(new Set<string>());
+  const refetchSetups = setups.refetch;
+  useEffect(() => {
+    if (!workers.data || !knownSetups) return;
+    const missing = workers.data
+      .map((worker) => worker.profileId)
+      .filter((id): id is string => Boolean(id) && !knownSetups.some((setup) => setup.id === id) && !asked.current.has(id!));
+    if (!missing.length) return;
+    for (const id of missing) asked.current.add(id);
+    void refetchSetups();
+  }, [workers.data, knownSetups, refetchSetups]);
   const harnesses = useHarnesses();
   const { defaultHarness, known: defaultKnown } = useDefaultHarness();
   // Worker setups are changed with the same permission as settings.
@@ -39,6 +55,8 @@ export function useWorkerReadiness() {
   return {
     /** Undefined until the worker list has loaded: "not known", never "no worker". */
     workers: workers.data,
+    /** Undefined until the worker setups have loaded, or when they cannot be read. */
+    setups: knownSetups,
     harnesses: harnesses.data,
     defaultHarness,
     defaultKnown,
@@ -46,14 +64,24 @@ export function useWorkerReadiness() {
     /** True once the role is known, so "ask an Owner" never flashes at an Owner. */
     roleKnown: !canManage.loading,
     ask,
-    check: (harness: string | null | undefined, placement?: string | null): WorkerCheck =>
-      workerCheck(workers.data, harness, placement),
-    note: (harness: string, placement?: string | null) => harnessWorkerNote(workers.data, harness, placement),
+    /**
+     * With `agentId`, only workers whose setup takes that agent's runs count, and the
+     * answer is "unknown" when that cannot be read. Without one (a team), every worker counts.
+     */
+    check: (harness: string | null | undefined, placement?: string | null, agentId?: string | null): WorkerCheck =>
+      workerCheck(workers.data, harness, placement, { agentId, setups: knownSetups }),
+    note: (harness: string, placement?: string | null, agentId?: string | null) =>
+      harnessWorkerNote(workers.data, harness, placement, { agentId, setups: knownSetups }),
     name: (harness: string | null | undefined) => harnessLabel(harness, harnesses.data),
     /** A fresh answer for the moment of submit; undefined when the list cannot be read. */
     refetchWorkers: async () => {
       const fresh = await workers.refetch();
       // A failed read keeps the old list in `data`: that is not a fresh answer.
+      return fresh.isError ? undefined : fresh.data;
+    },
+    /** The same for the worker setups. */
+    refetchSetups: async () => {
+      const fresh = await setups.refetch();
       return fresh.isError ? undefined : fresh.data;
     },
   };

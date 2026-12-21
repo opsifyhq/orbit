@@ -34,7 +34,8 @@ every status into one filter:
 
 The switch has a row of its own and wraps onto more lines on a narrow screen, so every
 option stays visible. A run that has an approval request nobody has answered is marked
-"Waiting for approval" in the list for people who can decide approvals. Such a run keeps
+"Waiting for approval" in the list and on the Overview, for every role that can see the
+run (`waitingForApproval` on the run). Such a run keeps
 the status `running`, so it is listed under **Active**. The right-hand column shows
 when a run was created and how long it took, or "Not started".
 
