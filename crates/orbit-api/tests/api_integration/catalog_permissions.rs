@@ -3505,6 +3505,18 @@ async fn bulk_agents_archive_delete_manage_access_and_partial_failures() {
     assert_eq!(restored.status, "active");
     assert!(restored.archived_at.is_none());
 
+    // The agent tells each caller whether they may manage it, so the interface can hide
+    // what the next request would refuse (#950 U7).
+    for (token, expected) in [(&lead_token, true), (&member_token, false)] {
+        let (status, body) = send(
+            &app.router,
+            auth_get(&format!("/api/v1/agents/{a1}"), token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["canManage"], expected, "{body}");
+    }
+
     // Member cannot manage, outsider cannot view, admin can.
     let (status, body) = send(
         &app.router,

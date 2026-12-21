@@ -3564,6 +3564,12 @@ export interface components {
         };
         AgentDetail: {
             a2aEnabled: boolean;
+            /**
+             * @description Whether the caller may change, pause, archive or delete this agent: its owner, a
+             *     lead of the team that owns it, or an Owner or Admin. The role's permission
+             *     (`agents:write`) is checked apart from this.
+             */
+            canManage: boolean;
             /** Format: date-time */
             createdAt: string;
             /** Format: int32 */
@@ -4474,6 +4480,12 @@ export interface components {
             name: string;
         };
         ConnectionView: {
+            /**
+             * @description Whether the caller may change or delete this connection: its owner, a lead of the
+             *     team that owns it, or an Owner or Admin. The role's permission
+             *     (`connections:write`) is checked apart from this.
+             */
+            canManage: boolean;
             config: unknown;
             connectorName: string;
             connectorSlug: string;
@@ -6030,6 +6042,12 @@ export interface components {
         Page_ConnectionView: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: {
+                /**
+                 * @description Whether the caller may change or delete this connection: its owner, a lead of the
+                 *     team that owns it, or an Owner or Admin. The role's permission
+                 *     (`connections:write`) is checked apart from this.
+                 */
+                canManage: boolean;
                 config: unknown;
                 connectorName: string;
                 connectorSlug: string;
@@ -7562,6 +7580,15 @@ export interface components {
             name: string;
             /** Format: int32 */
             version: number;
+        };
+        /** @description A skill, with what the caller may do with it. */
+        SkillView: components["schemas"]["Skill"] & {
+            /**
+             * @description Whether the caller may change or delete this skill: its owner, a lead of the team
+             *     that owns it, or an Owner or Admin. The role's permission (`agents:write`) is
+             *     checked apart from this.
+             */
+            canManage: boolean;
         };
         /** @description The issue a team run works on. */
         SourceIssue: {
@@ -14655,7 +14682,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Skill"];
+                    "application/json": components["schemas"]["SkillView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

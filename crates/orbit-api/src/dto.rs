@@ -329,6 +329,10 @@ pub struct AgentDetail {
     pub triggers: Vec<Trigger>,
     pub a2a_enabled: bool,
     pub recent_executions: Vec<ExecutionRecord>,
+    /// Whether the caller may change, pause, archive or delete this agent: its owner, a
+    /// lead of the team that owns it, or an Owner or Admin. The role's permission
+    /// (`agents:write`) is checked apart from this.
+    pub can_manage: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -670,13 +674,21 @@ pub struct ConnectionView {
     pub last_check_message: Option<String>,
     pub owner_team_id: Option<Uuid>,
     pub visibility: String,
+    /// Whether the caller may change or delete this connection: its owner, a lead of the
+    /// team that owns it, or an Owner or Admin. The role's permission
+    /// (`connections:write`) is checked apart from this.
+    pub can_manage: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
-impl From<ConnectionWithConnector> for ConnectionView {
-    fn from(row: ConnectionWithConnector) -> Self {
+impl ConnectionView {
+    /// The view of a connection for one caller.
+    pub fn for_caller(row: ConnectionWithConnector, access: &crate::access::AccessScope) -> Self {
+        let can_manage =
+            access.can_manage(row.connection.owner_user_id, row.connection.owner_team_id);
         Self {
+            can_manage,
             id: row.connection.id,
             name: row.connection.name,
             status: row.connection.status,
@@ -693,6 +705,18 @@ impl From<ConnectionWithConnector> for ConnectionView {
             updated_at: row.connection.updated_at,
         }
     }
+}
+
+/// A skill, with what the caller may do with it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillView {
+    #[serde(flatten)]
+    pub skill: orbit_store::Skill,
+    /// Whether the caller may change or delete this skill: its owner, a lead of the team
+    /// that owns it, or an Owner or Admin. The role's permission (`agents:write`) is
+    /// checked apart from this.
+    pub can_manage: bool,
 }
 
 /// One record that uses a connection.

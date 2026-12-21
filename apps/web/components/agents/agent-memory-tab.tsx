@@ -59,12 +59,12 @@ const KIND_VARIANT: Record<MemoryKind, "success" | "info" | "warning" | "seconda
 const MANUAL_KINDS: MemoryKind[] = ["preference", "fact", "state", "summary", "short_term"];
 
 /** Durable memory for one agent: inspect, curate, edit, delete and clear. */
-export function AgentMemoryTab({ agentId }: { agentId: string }) {
+export function AgentMemoryTab({ agentId, canManage }: { agentId: string; canManage?: boolean }) {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   // Reading memory is open to anyone who can see the agent. Changing it needs a role
   // that can edit agents.
-  const canWrite = useCan("agents:write");
+  const canWrite = useCan("agents:write", canManage);
   const queryKey = ["agent-memory", agentId] as const;
   const memory = useQuery({
     queryKey,

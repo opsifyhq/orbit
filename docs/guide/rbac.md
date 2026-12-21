@@ -30,6 +30,11 @@ Only an Owner can build agent teams, manage workers, set up notifications and ch
 settings. An Admin cannot. This is by design. Anyone who can run agents can also run an
 agent team that already exists.
 
+The table is about the role. One agent, skill or connection adds its own rule: only its
+owner, a lead of the team that owns it, an Owner or an Admin can change, pause, archive
+or delete it. An Operator who opens somebody else's agent can read and run it; the
+buttons that change it are not shown, and its edit page says who can.
+
 An Admin can add people and change their roles, but only an Owner can make someone an
 Owner.
 

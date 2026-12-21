@@ -19,14 +19,17 @@ export function A2aPublish({
   kind,
   id,
   enabled: initialEnabled,
+  canManage,
 }: {
   kind: "agent" | "team";
   id: string;
   enabled: boolean;
+  /** The agent's own `canManage`; a team has none. */
+  canManage?: boolean;
 }) {
   const queryClient = useQueryClient();
   // Publishing an agent changes the agent; publishing a team is an installation setting.
-  const canPublish = useCan(kind === "agent" ? "agents:write" : "settings:write");
+  const canPublish = useCan(kind === "agent" ? "agents:write" : "settings:write", canManage);
   const [enabled, setEnabled] = useState(initialEnabled);
   const [cardUrl, setCardUrl] = useState("");
   useEffect(() => setEnabled(initialEnabled), [initialEnabled]);

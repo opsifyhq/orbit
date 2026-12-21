@@ -212,7 +212,7 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
           changes are not overwritten. Copy anything you want to keep, then reload.
         </Callout>
       ) : null}
-      <RoleGate permission="agents:write" action="edit agents">
+      <RoleGate permission="agents:write" canManage={agent.data?.canManage} action="edit this agent">
         <AgentForm
           serverIssues={serverIssues}
           initial={initial}

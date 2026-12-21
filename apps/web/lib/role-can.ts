@@ -30,6 +30,14 @@ export function whoCan(permission: string): string {
   return `${article(roles[0])}${roles.length > 2 ? ", " : " or "}${roles.slice(1, -1).join(", ")}${roles.length > 2 ? " or " : ""}${roles[roles.length - 1]}`;
 }
 
+/**
+ * For a role that may do the action in general, but not to this item: the platform lets
+ * only the item's owner, a lead of the team that owns it, an Owner or an Admin change it.
+ */
+export function ownerOnlySentence(action: string): string {
+  return `Only the owner of this item, a lead of its team, an Owner or an Admin can ${action}.`;
+}
+
 /** "Viewers cannot create agents. Ask an Owner, Admin or Operator." */
 export function cannotSentence(role: string | undefined, permission: string, action: string): string {
   return `${rolePlural(role)} cannot ${action}. Ask ${whoCan(permission)}.`;

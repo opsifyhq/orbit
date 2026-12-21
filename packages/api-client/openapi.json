@@ -10638,7 +10638,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Skill"
+                  "$ref": "#/components/schemas/SkillView"
                 }
               }
             }
@@ -15457,12 +15457,17 @@
           "triggers",
           "a2aEnabled",
           "recentExecutions",
+          "canManage",
           "createdAt",
           "updatedAt"
         ],
         "properties": {
           "a2aEnabled": {
             "type": "boolean"
+          },
+          "canManage": {
+            "type": "boolean",
+            "description": "Whether the caller may change, pause, archive or delete this agent: its owner, a\nlead of the team that owns it, or an Owner or Admin. The role's permission\n(`agents:write`) is checked apart from this."
           },
           "createdAt": {
             "type": "string",
@@ -18145,10 +18150,15 @@
           "scopes",
           "hasCredential",
           "visibility",
+          "canManage",
           "createdAt",
           "updatedAt"
         ],
         "properties": {
+          "canManage": {
+            "type": "boolean",
+            "description": "Whether the caller may change or delete this connection: its owner, a lead of the\nteam that owns it, or an Owner or Admin. The role's permission\n(`connections:write`) is checked apart from this."
+          },
           "config": {},
           "connectorName": {
             "type": "string"
@@ -22566,10 +22576,15 @@
                 "scopes",
                 "hasCredential",
                 "visibility",
+                "canManage",
                 "createdAt",
                 "updatedAt"
               ],
               "properties": {
+                "canManage": {
+                  "type": "boolean",
+                  "description": "Whether the caller may change or delete this connection: its owner, a lead of the\nteam that owns it, or an Owner or Admin. The role's permission\n(`connections:write`) is checked apart from this."
+                },
                 "config": {},
                 "connectorName": {
                   "type": "string"
@@ -26723,6 +26738,26 @@
             "format": "int32"
           }
         }
+      },
+      "SkillView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Skill"
+          },
+          {
+            "type": "object",
+            "required": [
+              "canManage"
+            ],
+            "properties": {
+              "canManage": {
+                "type": "boolean",
+                "description": "Whether the caller may change or delete this skill: its owner, a lead of the team\nthat owns it, or an Owner or Admin. The role's permission (`agents:write`) is\nchecked apart from this."
+              }
+            }
+          }
+        ],
+        "description": "A skill, with what the caller may do with it."
       },
       "SourceIssue": {
         "type": "object",
