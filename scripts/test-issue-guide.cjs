@@ -139,7 +139,7 @@ async function main() {
       await page.getByText(/This connection excludes/).waitFor();
       await field.fill(url);
       if (width === 1280) {
-        await page.getByText(/start a mock worker/).waitFor();
+        await page.getByText(/No worker with the mock harness is running/).waitFor();
         startWorker();
         await until(() => sql("select count(*) from worker_heartbeats") === "1", "worker heartbeat");
       }
