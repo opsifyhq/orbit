@@ -97,6 +97,9 @@ pub async fn delete_demo(
     Extension(auth): Extension<AuthContext>,
 ) -> Result<Json<DemoRemoval>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
+    // The removal deletes agents and a connection, so it needs what deleting them needs.
+    auth.require(Permission::AgentsWrite)?;
+    auth.require(Permission::ConnectionsWrite)?;
     let (record, data) = existing(&state, &auth).await?;
     let mut removal = DemoRemoval {
         removed_agents: Vec::new(),
@@ -121,6 +124,34 @@ pub async fn delete_demo(
             return Err(error);
         }
     }
+    // A run can start between the check and the delete. What was removed before such a
+    // failure is still written to the audit log.
+    let outcome = remove(&state, &auth, &mut record, data, &mut removal).await;
+    audit::record(
+        &state,
+        &auth,
+        "settings.demo.removed",
+        Some("platform_setting"),
+        None,
+        serde_json::json!({
+            "agents": removal.removed_agents.iter().map(|agent| &agent.name).collect::<Vec<_>>(),
+            "connections": removal.removed_connections.iter().map(|c| &c.name).collect::<Vec<_>>(),
+            "keptConnections": removal.kept_connections.iter().map(|c| &c.name).collect::<Vec<_>>(),
+            "complete": outcome.is_ok(),
+        }),
+    )
+    .await;
+    outcome?;
+    Ok(Json(removal))
+}
+
+async fn remove(
+    state: &AppState,
+    auth: &AuthContext,
+    record: &mut DemoRecord,
+    data: DemoData,
+    removal: &mut DemoRemoval,
+) -> Result<(), ApiError> {
     for agent in data.agents {
         state.store.delete_agent(auth.org_id, agent.id).await?;
         record.agent_ids.retain(|id| *id != agent.id);
@@ -155,19 +186,5 @@ pub async fn delete_demo(
     record
         .save(&state.store, auth.org_id, Some(auth.user_id))
         .await?;
-
-    audit::record(
-        &state,
-        &auth,
-        "settings.demo.removed",
-        Some("platform_setting"),
-        None,
-        serde_json::json!({
-            "agents": removal.removed_agents.iter().map(|agent| &agent.name).collect::<Vec<_>>(),
-            "connections": removal.removed_connections.iter().map(|c| &c.name).collect::<Vec<_>>(),
-            "keptConnections": removal.kept_connections.iter().map(|c| &c.name).collect::<Vec<_>>(),
-        }),
-    )
-    .await;
-    Ok(Json(removal))
+    Ok(())
 }

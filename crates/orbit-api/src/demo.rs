@@ -137,7 +137,8 @@ pub async fn seed_rows(store: &Store, org_id: Uuid) -> anyhow::Result<bool> {
         definition(
             RESEARCH_AGENT_NAME,
             "Demo. Answers with a canned summary on the mock harness. It uses no tools, so \
-             it never asks for approval. Give it a model and a real harness to make it useful.",
+             it never asks for approval. Make your own agent for real work: this one goes when \
+             the demo data is removed.",
             "You are a careful research assistant. Summarize sources, separate facts from \
              assumptions, and clearly mark uncertainty.",
             vec![],

@@ -1047,6 +1047,12 @@ async fn start_with_http(
             continue;
         }
         let Some(connection_id) = binding.connection_id else {
+            // A mock binding without a connection is the simulated context of the mock
+            // harness (agent versions saved before the mock connector took calls): it has
+            // no tools, and it must not fail a run.
+            if connector_slug == "mock" {
+                continue;
+            }
             anyhow::bail!(
                 "Connector '{connector_slug}' is bound without a connection; select a connection in Agent Studio"
             );

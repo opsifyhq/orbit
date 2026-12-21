@@ -109,7 +109,8 @@ def main():
         web = port("web", 3000)
         run = request("agents/" + agent["id"] + "/executions",
                       {"task": "Tidy the demo notes", "harness": "mock"},
-                      busy="Earlier demo runs still wait for a decision. Decide them at "
+                      busy="The demo agent is at its limit: earlier demo runs still wait for a decision, or it "
+                           "started 60 runs this hour. Decide them at "
                            f"http://localhost:{web}/approvals and run this command again.")
 
         def waiting():
