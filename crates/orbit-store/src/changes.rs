@@ -377,7 +377,8 @@ impl Store {
         Ok((rows, next, total))
     }
 
-    /// Pending proposals the caller may view.
+    /// Pending proposals the caller may view and that wait for them: their own do not count
+    /// while the organization asks for a different reviewer.
     pub async fn count_pending_change_proposals(
         &self,
         org_id: Uuid,
@@ -389,6 +390,9 @@ impl Store {
             SELECT count(*) FROM change_proposals p
             {VISIBLE_RESOURCE_JOIN}
             WHERE p.org_id = $1 AND p.status = 'pending' AND {VISIBLE_RESOURCE_PREDICATE}
+              AND NOT (p.author_user_id IS NOT DISTINCT FROM $3 AND COALESCE(
+                  (SELECT r.require_different_reviewer FROM change_review_policies r
+                   WHERE r.org_id = $1), true))
             "#
         )))
         .bind(org_id)

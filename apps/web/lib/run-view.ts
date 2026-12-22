@@ -206,3 +206,38 @@ export function teamResultStep<T extends { status: string; output?: unknown; ste
   );
   return done.length ? done[done.length - 1] : null;
 }
+
+/**
+ * Who or what started a run: "ana@example.com", "Schedule", "ana@example.com with the API".
+ * Undefined when it was not recorded.
+ */
+export function startedBy(run: { triggerSource?: string | null; requestedByEmail?: string | null }): string | undefined {
+  const person = run.requestedByEmail?.trim();
+  switch (run.triggerSource) {
+    case "schedule":
+      return "Schedule";
+    case "webhook":
+      return "Webhook";
+    case "connector_event":
+      return "Event from a connection";
+    case "agent_event":
+      return "Another agent";
+    case "api":
+      return person ? `${person} with the API` : "API";
+    default:
+      return person || undefined;
+  }
+}
+
+/** "Create note: approved by ana@example.com". One line per answered request of a run. */
+export function decisionLine(
+  approval: { status: string; requestedAction: unknown; decidedByEmail?: string | null },
+  label: (capability: string) => string,
+): string {
+  const capability = (approval.requestedAction as { capability?: unknown } | null)?.capability;
+  const action = typeof capability === "string" ? label(capability) : "Action";
+  const who = approval.decidedByEmail ? ` by ${approval.decidedByEmail}` : "";
+  if (approval.status === "approved") return `${action}: approved${who}`;
+  if (approval.status === "rejected") return `${action}: rejected${who}`;
+  return `${action}: ended without an answer`;
+}

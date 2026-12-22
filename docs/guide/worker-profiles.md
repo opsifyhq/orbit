@@ -2,8 +2,8 @@
 
 A worker is the program that runs an agent's work. A **worker setup** says what a
 worker runs and where: its harness, its image, where it starts and which agents it may take
-work from. You create a setup once and launch workers from it. Open **Workers** in the
-Infrastructure group of the sidebar (`/workers`). Creating, changing and launching setups
+work from. You create a setup once and launch workers from it. Open **Settings** in
+the sidebar; **Workers** is its first tab (`/workers`). Creating, changing and launching setups
 needs `settings:write`.
 
 Without a worker online for the right harness, a run waits as Queued.
@@ -171,8 +171,8 @@ limit and say so in a note. **Worker CPU/memory belong here, not in the agent de
 A variable set is a named set of environment variables for worker processes (the API calls
 it an env mapping). A value comes from a connection's credential, a stored secret, or a literal value. Literal
 values are write-only: responses expose `hasValue`, never the value, and leaving the field
-blank while editing keeps the stored value. Manage them under **Worker variables** in the
-Infrastructure group of the sidebar (`/environments`; the old `/environment-mappings`
+blank while editing keeps the stored value. Manage them under **Settings → Workers → Worker
+variables** (`/environments`; the old `/environment-mappings`
 address redirects there).
 
 The list works like the other registries: search by name, variable or connection, a filter
@@ -204,7 +204,8 @@ with them in `details`, path `usedBy`); detach it first.
 
 ### Workers page
 
-**Workers** in the Infrastructure group has three parts:
+**Settings → Workers** also leads to [Harnesses](harnesses.md) and
+[Worker variables](#worker-variables). The page itself has three parts:
 
 - **Setups**: one card per setup, with **Launch** (or **Relaunch**), a menu with
   "Start by hand", Export as YAML, enable or disable, and delete (a setup must be

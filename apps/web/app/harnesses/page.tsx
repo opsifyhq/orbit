@@ -9,6 +9,7 @@ import { LoadError } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
+import { WorkerPages } from "@/components/workers/worker-pages";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status, type StatusMeta } from "@/components/ui/status";
@@ -96,6 +97,7 @@ export default function HarnessesPage() {
         title="Harnesses"
         description="A harness is the program a worker uses to drive the model: it reads the agent's instructions, calls the model and uses the tools. A run needs a worker that offers the chosen harness."
       />
+      <WorkerPages />
 
       {readyNames.length ? (
         <Callout tone="info" title={`Ready here: ${readyNames.join(", ")}`}>

@@ -119,8 +119,8 @@ export function RunAgentDialog({
   const keepsHarness =
     Boolean(continues) && !changingHarness && harnessChoice === null && workerState.state !== "offline" && !mustChooseHarness;
   const optionLabel = (name: string, kind: string) => {
-    const note = readiness.note(kind, placement, agentId);
-    return note ? `${name} (${note.toLowerCase()})` : name;
+    const notes = [kind === "mock" ? "for testing" : null, readiness.note(kind, placement, agentId)?.toLowerCase()].filter(Boolean);
+    return notes.length ? `${name} (${notes.join(", ")})` : name;
   };
 
   async function run() {

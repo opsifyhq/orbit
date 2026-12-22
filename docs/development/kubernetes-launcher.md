@@ -141,6 +141,7 @@ The launcher adds `imagePullSecrets` to every pod it creates.
 | `ORBIT_LAUNCHER_JOB_DEADLINE_SECONDS` | `7200` | Job deadline when the API sends no timeout. |
 | `ORBIT_LAUNCHER_DOCKER_RETENTION` | `1h` | How long exited single-execution Docker containers are kept. |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Approval budget added to the Job deadline; set it identically on workers. |
+| `ORBIT_APPROVAL_WAIT_SECONDS` | `900` | How long one approval request stays open. Forwarded to the workers the launcher starts; set it identically on the others. |
 | `ORBIT_WORKER_AUTH_SECRETS` | `orbit-opencode-auth*,orbit-pi-auth*` | Allowlist for `authSecretName`: comma-separated exact names or `prefix*` patterns (empty allows none). Read by both the API (rejects on save) and the launcher (refuses at launch). Helm: `launcher.authSecrets`. |
 | `ORBIT_WORKER_TOOLS` | `utility` | Catalog tools a profile may add: comma-separated slugs and classes (`utility`, `infrastructure`), `all` or `none`. Read by the API (rejects on save) and the launcher (refuses at launch). Helm: `launcher.tools.allowed`. |
 | `ORBIT_LAUNCHER_TOOLS_IMAGE` | unset | The `orbit-worker-tools` image the tools are copied from. A launch that asks for tools fails without it. Helm sets it from `launcher.tools.image` and `launcher.tools.tag`. |

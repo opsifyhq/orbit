@@ -79,7 +79,7 @@ numbers that sit in columns or update in place.
 | `Status`, `StatusGlyph` | `ui/status.tsx` | The orbit glyph. Use `ExecutionStatusBadge` / `AgentStatusBadge` from `ui/status-badge.tsx` |
 | `Segmented` | `ui/segmented.tsx` | One-of-many filter or view switch (radiogroup, arrow keys). Not for navigation between pages |
 | `Tabs` | `ui/tabs.tsx` | Underlined; for sections of one object |
-| `LinkTabs` | `ui/link-tabs.tsx` | Same look as `Tabs`, but each tab is a page (route), so it can be linked, opened in a new tab and kept across reloads; the current one has `aria-current`. Use for page-level sections such as Access (People, Access teams, Roles, Policy) |
+| `LinkTabs` | `ui/link-tabs.tsx` | Tabs that are pages (routes), so each can be linked, opened in a new tab and kept across reloads; the current one has `aria-current`. `underline` looks like `Tabs` and sits under a title (Access, Workers). `pills` is for the pages of a menu entry and is drawn by the shell only (see **Navigation**) |
 | `Input`, `Textarea`, `Select` | `ui/*.tsx` | Share `controlClass`. `Select` is the native element on purpose |
 | `Checkbox`, `CheckboxField` | `ui/checkbox.tsx` | Native checkbox; `CheckboxField` is the titled, fully clickable row |
 | `Switch` | `ui/switch.tsx` | For settings that apply immediately |
@@ -138,6 +138,14 @@ secondary buttons, then a `DropdownMenu` for rare and destructive actions. Body 
 what the value does, not what the control is. Validate on submit and show errors next
 to the field; disable the submit button only while required input is missing, and say
 what is missing beside it.
+
+**Short forms with defaults.** When most people need two answers and the rest has a good
+default (Start work), show the two on one screen and fold the rest under "More options" with
+`Disclosure`. Its `summary` says what the folded choices are (`wrapSummary`, so it is not cut
+off), and a folded choice that stops the action is said outside it.
+
+**Numbers and lists.** A number that links to a list uses the same filter as the list
+(`lib/run-filters.ts` for runs), so both always show the same runs.
 
 **Long editors.** An object with many groups of settings (Agent Studio) shows one
 section at a time. A section nav lists every section with its current value, so it doubles
@@ -257,22 +265,40 @@ that uses React Flow. Rules for it, and for any later canvas:
 
 ## Navigation
 
-Defined once in `components/shell/nav.ts`. Groups follow the operator's questions:
-what is happening (Overview, Executions, Approvals) → what the agents are (Build) → what
-they can reach (Connect) → where they run (Infrastructure) → who may do what (Admin).
-"Start work" is the standing primary action. Build and Connect are open by default;
-Infrastructure and Admin start folded (remembered per browser), and the group that holds
-the current page is always open. The phone tab bar carries four daily
-destinations and "More", which lists every page. `⌘K` / `Ctrl+K` opens the command
-palette (pages, actions, and agents, agent teams, skills, connections, model providers and outputs by name).
+Defined once in `lib/navigation.ts` (icons in `components/shell/nav.ts`). The menu follows what
+people do, not what ORBIT stores, and it has seven entries:
 
-The Admin group holds **Access** (people, access teams, roles and the access policy),
-**Settings** (installation-only: general policies, sign-in, licence), **Logs** (the audit
-log) and **Documentation**. Things about the signed-in person are in the user menu at the bottom of
-the sidebar: **Your account** (`/account`: details, API tokens, sign out) and the theme.
+| Entry | Its pages, as tabs |
+|---|---|
+| Overview | |
+| Executions | Executions, Team runs |
+| Review | Approvals, Changes; only for a role that can decide |
+| Agents | Agents, Agent teams, Skills |
+| Connections | Connections, Model providers, Notifications |
+| Settings | Workers, Access, General, Sign-in, License and installation, Audit log |
+| Documentation | |
 
-Adding a page: add it to `NAV_GROUPS` with `keywords` for the palette. Do not add a
-sixth group without removing one.
+"Start work" is the standing primary action. An entry opens the first of its pages the role can
+use, and pages the role cannot open are left out. Settings opens on General for a role that cannot
+manage workers (`opens` in `NAV_ENTRIES`). The number beside Review is approvals plus
+proposed changes; each tab shows its own. Settings carries a mark when no worker is online.
+
+**Two levels of tabs, two looks.** The pages of an entry are pills *above* the page title; the
+shell draws them (`AreaTabs`), a page never does. The sections of one page are underlined tabs
+*under* its title (`LinkTabs`), as in Access and Workers. A page about one thing (an agent, a run,
+an editor) has a back link and no pills. An editor that takes over a list's own address sets
+`data-full-editor`, which hides them.
+
+The phone bar carries four entries and "More", which opens the same menu. A role without Review
+gets Start work there, or Connections when it cannot start work. `⌘K` / `Ctrl+K` opens the command
+palette: every page by its own name, actions, and agents, agent teams, skills, connections, model
+providers and notifications by name.
+
+Things about the signed-in person are in the user menu at the bottom of the sidebar: **Your
+account** (`/account`: details, API tokens, sign out) and the theme.
+
+Adding a page: add it to an entry in `NAV_ENTRIES` with `keywords` for the palette. It becomes a
+tab, not a menu entry. `lib/navigation.test.ts` fails when a page has no place.
 
 ## Accessibility checklist for a change
 

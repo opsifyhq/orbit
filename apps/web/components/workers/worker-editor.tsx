@@ -472,7 +472,7 @@ export function WorkerEditor({
         }}
       />
 
-      <div className="mb-5 space-y-3">
+      <div data-full-editor className="mb-5 space-y-3">
         <Button type="button" variant="ghost" size="sm" className="-ml-2" onClick={() => void close()}>
           <ChevronLeft /> Workers
         </Button>

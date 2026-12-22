@@ -7,6 +7,7 @@ import { Check, Maximize2, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 
 import { useCan } from "@/components/role-gate";
+import { whoCan } from "@/lib/role-can";
 import { Badge } from "@/components/ui/badge";
 import { Disclosure } from "@/components/ui/disclosure";
 import {
@@ -297,6 +298,7 @@ export function AgentForm({
   const connectors = useConnectors();
   const connections = useConnections();
   const skills = useSkills();
+  const canAddProvider = useCan("providers:write");
 
   const [definition, setDefinition] = useState<AgentDefinition>(() =>
     initial ? structuredClone(initial) : emptyAgentDefinition(),
@@ -1020,10 +1022,16 @@ export function AgentForm({
             {(providers.data ?? []).length === 0 && !providers.isLoading ? (
               <Callout tone="info" title="No model provider is set up">
                 The agent then uses the model its harness is set up with, which is enough for a first run.{" "}
-                <Link href="/models" className="font-medium text-primary underline-offset-4 hover:underline">
-                  Add a model provider
-                </Link>{" "}
-                to choose from a list.
+                {canAddProvider.allowed ? (
+                  <>
+                    <Link href="/models" className="font-medium text-primary underline-offset-4 hover:underline">
+                      Add a model provider
+                    </Link>{" "}
+                    to choose from a list.
+                  </>
+                ) : (
+                  `Ask ${whoCan("providers:write")} to add a model provider if you want to choose from a list.`
+                )}
               </Callout>
             ) : null}
             {management === "platform" && platformRefused ? (
@@ -1181,7 +1189,7 @@ export function AgentForm({
             id="connectors"
             step={4}
             title="Connectors and skills"
-            description="What the agent can reach. ORBIT enforces these lists; without one, only read capabilities are granted."
+            description="What the agent can reach. ORBIT enforces this list, together with the autonomy level and approvals; without one, only read capabilities are granted."
           >
             <div className="space-y-3">
               <h3 className="text-sm font-medium">Connectors</h3>
@@ -1207,6 +1215,11 @@ export function AgentForm({
                   name: string;
                   effect: string;
                 }>;
+                // What the chosen connection says it is meant for. Not a limit, so it is marked, not blocked.
+                const intended = (connections.data ?? []).find((item) => item.id === binding?.connectionId);
+                const beyond = intended?.scopes.length
+                  ? (binding?.capabilities ?? []).filter((id) => !intended.scopes.includes(id))
+                  : [];
                 const matching = (connections.data ?? []).filter(
                   (connection) => connection.connectorSlug === connector.slug,
                 );
@@ -1326,6 +1339,12 @@ export function AgentForm({
                                         >
                                           {selected ? <Check className="h-3.5 w-3.5" /> : null}
                                           {capability.name}
+                                          {beyond.includes(capability.id) ? (
+                                            <span className="text-xs text-warning">
+                                              <span aria-hidden>•</span>
+                                              <span className="sr-only">(not listed on the connection)</span>
+                                            </span>
+                                          ) : null}
                                         </button>
                                       );
                                     })}
@@ -1334,6 +1353,13 @@ export function AgentForm({
                               );
                             })}
                           </div>
+                          {beyond.length && intended ? (
+                            <p className="text-[13px] text-warning">
+                              {beyond.length === 1 ? "1 capability is" : `${beyond.length} capabilities are`} marked: {intended.name} does
+                              not list {beyond.length === 1 ? "it" : "them"}. The agent can still use{" "}
+                              {beyond.length === 1 ? "it" : "them"}, because this list decides.
+                            </p>
+                          ) : null}
                         </div>
                       </div>
                     ) : null}

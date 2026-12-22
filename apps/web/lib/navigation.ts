@@ -1,0 +1,293 @@
+import { hasPermission } from "./access.ts";
+
+/** One page of the app that has a place in the navigation. */
+export interface NavPage {
+  href: string;
+  /** The page's own name: its title, and how search lists it. */
+  label: string;
+  /** A shorter name for its tab, where the entry above already says the rest. */
+  tab?: string;
+  /** Extra words the command palette matches on. */
+  keywords?: string;
+  /**
+   * What the page needs. A role without it cannot use the page at all, so its tab and its
+   * search result are left out. Pages a role can read but not change carry none.
+   */
+  permission?: string;
+  /** Other addresses that belong to this page and do not start with `href`. */
+  also?: string[];
+  /** Pages of its own that show the entry's tabs too (Access: teams, roles, policy). */
+  sections?: string[];
+}
+
+/** One entry of the menu. An entry with more than one page shows them as tabs. */
+export interface NavEntry {
+  id: string;
+  label: string;
+  /** What the entry as a whole needs, on top of what each page needs. */
+  permission?: string;
+  /** Set apart from the daily entries. */
+  secondary?: boolean;
+  /** The page the entry opens for a role that lacks `without`. Everyone else gets the first page. */
+  opens?: { without: string; href: string };
+  pages: NavPage[];
+}
+
+/** An entry as one role sees it. */
+export interface MenuEntry extends NavEntry {
+  /** The page the entry opens. */
+  href: string;
+}
+
+/**
+ * The menu follows what people do, not what ORBIT stores: see what happened, decide what
+ * is waiting, shape the agents, give them access. Everything set up once is in Settings.
+ * A new page joins an entry as a tab; it does not become an entry (#966).
+ */
+export const NAV_ENTRIES: NavEntry[] = [
+  {
+    id: "overview",
+    label: "Overview",
+    pages: [{ href: "/", label: "Overview", keywords: "dashboard home status" }],
+  },
+  {
+    id: "executions",
+    label: "Executions",
+    pages: [
+      { href: "/executions", label: "Executions", keywords: "runs history logs" },
+      { href: "/agent-teams/runs", label: "Team runs", keywords: "executions agent teams history pipeline" },
+      { href: "/schedules", label: "Schedules", keywords: "cron triggers repeat recurring every morning daily next run pause" },
+    ],
+  },
+  {
+    id: "review",
+    label: "Review",
+    // Both queues are decided with this permission. Someone who proposed a change reaches it
+    // from its agent or skill.
+    permission: "approvals:decide",
+    pages: [
+      { href: "/approvals", label: "Approvals", keywords: "review pending human", permission: "approvals:decide" },
+      { href: "/changes", label: "Changes", keywords: "proposals review restore rollback versions diff" },
+    ],
+  },
+  {
+    id: "agents",
+    label: "Agents",
+    pages: [
+      { href: "/agents", label: "Agents", keywords: "definitions agent studio guided setup", also: ["/composer"] },
+      { href: "/agent-teams", label: "Agent teams", keywords: "pipeline orchestration" },
+      { href: "/skills", label: "Skills", keywords: "skill.md packages" },
+    ],
+  },
+  {
+    id: "connections",
+    label: "Connections",
+    pages: [
+      { href: "/connections", label: "Connections", keywords: "connectors integrations github gitlab telegram webhook" },
+      { href: "/models", label: "Model providers", keywords: "models llm openai gateway" },
+      { href: "/outputs", label: "Notifications", keywords: "outputs notify slack mattermost telegram webhook email" },
+    ],
+  },
+  {
+    id: "settings",
+    label: "Settings",
+    secondary: true,
+    // Workers is for whoever sets them up; the others would land on buttons they cannot use.
+    opens: { without: "settings:write", href: "/settings" },
+    pages: [
+      {
+        href: "/workers",
+        label: "Workers",
+        keywords: "setups profiles launches docker kubernetes infrastructure",
+        sections: ["/harnesses", "/environments"],
+      },
+      {
+        href: "/access",
+        label: "Access",
+        keywords: "people members users invite deactivate access teams roles rbac permissions isolation sharing",
+        sections: ["/access/teams", "/access/roles", "/access/policy"],
+      },
+      {
+        href: "/settings",
+        label: "General settings",
+        tab: "General",
+        keywords: "policies default harness auto mode self learning change review demo data",
+        permission: "settings:read",
+      },
+      {
+        href: "/settings/sign-in",
+        label: "Sign-in",
+        keywords: "settings oidc sso single login",
+        // Reading the sign-in settings needs settings:write (GET /settings/oidc).
+        permission: "settings:write",
+      },
+      {
+        href: "/settings/installation",
+        label: "License and installation",
+        keywords: "settings version seats usage platform",
+        permission: "settings:read",
+      },
+      { href: "/logs", label: "Audit log", keywords: "logs audit activity history changes events", permission: "audit:read" },
+    ],
+  },
+  // Always in view (#950 U8).
+  {
+    id: "help",
+    label: "Documentation",
+    secondary: true,
+    pages: [{ href: "/documentation", label: "Documentation", keywords: "docs handbook help guide manual" }],
+  },
+];
+
+/** The pages inside Workers. Each is a page of its own that search finds by name. */
+/** Reached from the user menu. Search finds them by name; the menu does not list them. */
+export const ACCOUNT_PAGES: NavPage[] = [
+  { href: "/account", label: "Your account", keywords: "profile me theme sign out sessions" },
+  { href: "/account#tokens", label: "API tokens", keywords: "account personal access token key mcp" },
+];
+
+export const WORKER_PAGES: NavPage[] = [
+  { href: "/workers", label: "Workers" },
+  { href: "/harnesses", label: "Harnesses", keywords: "adapters opencode pi mock claude" },
+  { href: "/environments", label: "Worker variables", keywords: "env variables environments" },
+];
+
+/** What "Start work" needs: it starts an execution. */
+export const START_WORK_PERMISSION = "executions:create";
+
+export function isActivePath(pathname: string, href: string): boolean {
+  if (href === "/") return pathname === "/";
+  return pathname === href || pathname.startsWith(`${href}/`);
+}
+
+/** The "Start work" composer. "/workers" is a different page. */
+export function isWorkPath(pathname: string): boolean {
+  return isActivePath(pathname, "/work");
+}
+
+/**
+ * The entry and page an address belongs to. The longest address wins, so a team run
+ * (`/agent-teams/runs/…`) is under Executions and a team (`/agent-teams/…`) under Agents.
+ */
+export function locate(pathname: string): { entry: NavEntry; page: NavPage } | undefined {
+  let found: { entry: NavEntry; page: NavPage } | undefined;
+  let longest = -1;
+  for (const entry of NAV_ENTRIES) {
+    for (const page of entry.pages) {
+      for (const href of [page.href, ...(page.also ?? []), ...(page.sections ?? [])]) {
+        if (href.length > longest && isActivePath(pathname, href)) {
+          found = { entry, page };
+          longest = href.length;
+        }
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * The menu a set of permissions can use, with only the pages it can open. Before the
+ * permissions are known (`undefined`) whatever needs one stays out, so it never appears and
+ * then vanishes.
+ */
+export function navEntriesFor(permissions: readonly string[] | undefined): MenuEntry[] {
+  const allowed = (permission?: string) => !permission || hasPermission(permissions, permission);
+  return NAV_ENTRIES.filter((entry) => allowed(entry.permission))
+    .map((entry) => ({ ...entry, pages: entry.pages.filter((page) => allowed(page.permission)) }))
+    .filter((entry) => entry.pages.length > 0)
+    .map((entry) => {
+      const other = entry.opens && !allowed(entry.opens.without) ? entry.opens.href : undefined;
+      const page = entry.pages.find((item) => item.href === other) ?? entry.pages[0];
+      return { ...entry, href: page.href };
+    });
+}
+
+/**
+ * The tabs to show at an address: the pages of its entry, on the pages themselves. A page
+ * about one thing (an agent, a run, an editor) has its own way back and shows none.
+ */
+export function tabsFor(
+  pathname: string,
+  permissions: readonly string[] | undefined,
+): { entry: NavEntry; page: NavPage } | undefined {
+  const here = locate(pathname);
+  if (!here) return undefined;
+  if (pathname !== here.page.href && !here.page.sections?.includes(pathname)) return undefined;
+  const entry = navEntriesFor(permissions).find((item) => item.id === here.entry.id);
+  if (!entry || entry.pages.length < 2) return undefined;
+  return { entry, page: here.page };
+}
+
+/** Every page search can jump to, with the entry it is under when that has another name. */
+export function searchPagesFor(permissions: readonly string[] | undefined): { page: NavPage; under?: string }[] {
+  const menu = navEntriesFor(permissions).flatMap((entry) =>
+    entry.pages.flatMap((page): { page: NavPage; under?: string }[] => {
+      const under = page.label === entry.label ? undefined : entry.label;
+      const inner = page.href === "/workers" ? WORKER_PAGES.slice(1) : [];
+      return [{ page, under }, ...inner.map((item) => ({ page: item, under: entry.label }))];
+    }),
+  );
+  return [...menu, ...ACCOUNT_PAGES.map((page) => ({ page, under: page.href === "/account" ? undefined : "Your account" }))];
+}
+
+/** Pages inside a tab that have a name of their own, for the browser title. */
+const PAGE_TITLES: Record<string, string> = {
+  "/access": "People",
+  "/access/teams": "Access teams",
+  "/access/roles": "Roles",
+  "/access/policy": "Access policy",
+  "/settings/auto-mode": "Auto mode",
+  "/settings/self-learning": "Self-learning",
+};
+
+/** The name of the page at an address, for its title. Undefined outside the navigation. */
+export function pageNameAt(pathname: string): string | undefined {
+  if (isWorkPath(pathname)) return "Start work";
+  // Reached from the user menu, not the menu.
+  if (pathname === "/account") return "Your account";
+  const own = PAGE_TITLES[pathname];
+  if (own) return own;
+  const inner = WORKER_PAGES.find((page) => isActivePath(pathname, page.href));
+  return inner?.label ?? locate(pathname)?.page.label;
+}
+
+/**
+ * The four places in the phone's bottom bar, by entry id; "work" is Start work. The ones
+ * after the fourth step in when a role cannot use an earlier one.
+ */
+const MOBILE_PRIMARY = ["overview", "executions", "review", "agents", "work", "connections"];
+
+export function mobilePrimaryFor(permissions: readonly string[] | undefined): string[] {
+  const usable = new Set(navEntriesFor(permissions).map((entry) => entry.id));
+  if (hasPermission(permissions, START_WORK_PERMISSION)) usable.add("work");
+  // Until the permissions are known, only the usual four are candidates, so a place does
+  // not step in and then step out again.
+  const candidates = permissions ? MOBILE_PRIMARY : MOBILE_PRIMARY.slice(0, 4);
+  return candidates.filter((id) => usable.has(id)).slice(0, 4);
+}
+
+/** What the menu counts, live. */
+export interface NavSignals {
+  pendingApprovals: number;
+  /** Change proposals waiting for review (#86). */
+  pendingChanges: number;
+  runningExecutions: number;
+  queuedExecutions: number;
+  /** Known to be true: the worker list was read and nobody is online. */
+  noWorkerOnline: boolean;
+}
+
+/** Where an entry leads now: Review opens on Changes when only changes wait. */
+export function entryHref(entry: MenuEntry, signals: NavSignals): string {
+  if (entry.id !== "review" || waitingOn(["/approvals"], signals) > 0) return entry.href;
+  const waits = entry.pages.find((page) => waitingOn([page.href], signals) > 0);
+  return waits?.href ?? entry.href;
+}
+
+/** How many things wait for a decision: on one page, or on every page of an entry. */
+export function waitingOn(hrefs: readonly string[], signals: NavSignals): number {
+  return (
+    (hrefs.includes("/approvals") ? signals.pendingApprovals : 0) +
+    (hrefs.includes("/changes") ? signals.pendingChanges : 0)
+  );
+}

@@ -17,7 +17,7 @@ Adding providers needs `providers:write`. Creating and launching worker setups n
 
 ## 1. Add a model provider
 
-Open **Model providers** in the sidebar and choose **New provider**. The **Type** section
+Open **Connections → Model providers** and choose **New provider**. The **Type** section
 offers three types. Pick by where the model is and who holds the key:
 
 | You have | Pick | What to fill in |
@@ -74,7 +74,7 @@ The sign-in files contain secrets. Keep them out of Git, chat and logs.
    Kubernetes Secret. [Harness workers](../development/deployment.md#harness-workers-opencode-and-pi)
    has the commands. The Secret name must match the installation's allowlist (by default
    `orbit-opencode-auth*` and `orbit-pi-auth*`).
-2. Open **Workers** and choose **Advanced setup**. (With a provider ORBIT manages,
+2. Open **Settings → Workers** and choose **Advanced setup**. (With a provider ORBIT manages,
    **Add a worker** is enough: pick the harness and choose **Start worker**.)
 3. In **Runtime**, check the **Name**, pick the **Harness** and the **Target**
    (Kubernetes). For a sign-in Secret, enter its name under **Harness auth secret**.
@@ -130,9 +130,9 @@ see [Agents](agents.md).
 
 ## 5. Run it
 
-1. Choose **Start work** in the sidebar and pick the agent under **Who**.
-2. Describe the task under **What**.
-3. Under **Where**, set **Harness** to the harness of your worker. The page says whether
+1. Choose **Start work** in the sidebar and pick the agent under **Who does the work?**.
+2. Describe the task under **What should be done?**
+3. Open **More options** and, under **Where should it run?**, set **Harness** to the harness of your worker. The page says whether
    a matching worker is online.
 4. Choose **Start work** and follow the timeline.
 

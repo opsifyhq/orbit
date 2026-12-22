@@ -26,6 +26,7 @@ import type {
   ApprovalWithExecution,
   WorkerView,
   Skill,
+  Trigger,
   WorkerProfile,
   WorkerLaunch,
   AgentTeam,
@@ -283,6 +284,11 @@ type ExecutionListParams = {
   limit?: number;
   cursor?: string;
   archived?: boolean;
+  /** Text in the agent's name or the task. */
+  q?: string;
+  since?: string;
+  /** Whether the run waits for a person. */
+  waiting?: boolean;
 };
 
 async function fetchExecutions(params: ExecutionListParams): Promise<ExecutionPage> {
@@ -295,6 +301,9 @@ async function fetchExecutions(params: ExecutionListParams): Promise<ExecutionPa
           status: params.status,
           agentId: params.agentId,
           archived: params.archived,
+          q: params.q,
+          since: params.since,
+          waiting: params.waiting,
         },
       },
     }),
@@ -508,12 +517,12 @@ export function useApiTokens() {
   });
 }
 
-export function useWorkers() {
+export function useWorkers({ refetchInterval = 10_000 }: { refetchInterval?: number } = {}) {
   return useQuery<WorkerView[]>({
     queryKey: queryKeys.workers,
     queryFn: async () =>
       (unwrap(await api.GET("/api/v1/workers", { params: { query: { limit: 500 } } }))).items,
-    refetchInterval: 10_000,
+    refetchInterval,
   });
 }
 
@@ -539,6 +548,15 @@ export function useWorkerProfiles() {
     queryKey: queryKeys.workerProfiles,
     queryFn: async () =>
       (unwrap(await api.GET("/api/v1/worker-profiles", { params: { query: { limit: 500 } } }))).items,
+  });
+}
+
+/** Every schedule and other trigger this person can see. */
+export function useTriggers() {
+  return useQuery<Trigger[]>({
+    queryKey: queryKeys.triggers,
+    queryFn: async () => unwrap(await api.GET("/api/v1/triggers", { params: { query: { limit: 500 } } })).items,
+    refetchInterval: 30_000,
   });
 }
 
@@ -718,15 +736,17 @@ export function useApprovals(
 }
 
 /** Audit log pages, newest first; `fetchNextPage` loads older entries. */
-export function useAuditLogs(filter: { area?: string } = {}) {
+export function useAuditLogs(filter: { area?: string; actor?: string; since?: string } = {}) {
   const area = filter.area || undefined;
+  const actor = filter.actor || undefined;
+  const since = filter.since;
   return useInfiniteQuery({
-    queryKey: ["audit-logs", area ?? "all"] as const,
+    queryKey: ["audit-logs", area ?? "all", actor ?? "", since ?? ""] as const,
     initialPageParam: undefined as number | undefined,
     queryFn: async ({ pageParam }): Promise<AuditLogPage> =>
       unwrap(
         await api.GET("/api/v1/audit-logs", {
-          params: { query: { limit: AUDIT_PAGE_SIZE, before_id: pageParam, area } },
+          params: { query: { limit: AUDIT_PAGE_SIZE, before_id: pageParam, area, actor, since } },
         }),
       ),
     getNextPageParam: (last) => auditNextCursor(last),

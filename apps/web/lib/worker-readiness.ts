@@ -380,26 +380,84 @@ export function agentRunBlockers(input: {
 }
 
 export type ReadinessLine = {
-  id: "agent" | "worker" | "harness" | "provider";
+  id: "worker" | "provider" | "agent" | "run";
   ok: boolean;
+  /** Nothing has to be done here for a first run, and nothing is set up either. */
+  optional?: boolean;
   /** What is true now, as one short sentence. */
   text: string;
 };
 
 /**
- * What a first run still needs on this installation. Lines whose facts are not known
- * (a list that did not load) are left out, never shown as missing.
+ * The one setup checklist (#966): worker, model, agent, first run, in the order a new
+ * installation needs them. The default harness is part of the worker line. Lines whose facts
+ * are not known (a list that did not load) are left out, never shown as missing.
  */
 export function installationReadiness(input: {
   agentCount: number | undefined;
+  /** Whether this person can see any run, of any age. */
+  hasRun: boolean | undefined;
   workers: readonly WorkerLike[] | undefined;
   harnesses: readonly HarnessLike[] | undefined;
   defaultHarness: string | null;
   defaultKnown: boolean;
   providerCount: number | undefined;
-}): { lines: ReadinessLine[]; ready: boolean; summary: string } {
+}): { lines: ReadinessLine[]; complete: boolean } {
   const lines: ReadinessLine[] = [];
-  const names = (kinds: string[]) => listWords(kinds.map((kind) => harnessLabel(kind, input.harnesses)));
+  const label = (kind: string) => harnessLabel(kind, input.harnesses);
+  const online = onlineHarnesses(input.workers);
+  const names = listWords(online.map(label));
+  const fallback = input.defaultHarness;
+
+  if (input.workers) {
+    if (!online.length) {
+      lines.push({ id: "worker", ok: false, text: "No worker is online. Nothing runs until one connects." });
+    } else if (input.defaultKnown && !fallback) {
+      lines.push({
+        id: "worker",
+        ok: false,
+        text: `A worker is online for ${names}, but no default harness is set, so every run has to pick one.`,
+      });
+    } else if (fallback && !online.includes(fallback)) {
+      lines.push({
+        id: "worker",
+        ok: false,
+        text: `A worker is online for ${names}, but the default harness is ${label(fallback)} and no worker is online for that.`,
+      });
+    } else if (fallback) {
+      lines.push({ id: "worker", ok: true, text: `A worker is online for ${names}. The default harness is ${label(fallback)}.` });
+    } else {
+      lines.push({ id: "worker", ok: true, text: `A worker is online for ${names}.` });
+    }
+  }
+
+  const need = providerNeed(fallback, input.harnesses);
+  if (input.providerCount) {
+    lines.push({ id: "provider", ok: true, text: "A model provider is set up." });
+  } else if (fallback && need === "none") {
+    lines.push({
+      id: "provider",
+      ok: true,
+      optional: true,
+      text: `Not needed for a first run: ${label(fallback)} simulates the work and calls no model. Real work needs another harness.`,
+    });
+  } else if (fallback && (need === "harness_only" || need === "optional")) {
+    lines.push({
+      id: "provider",
+      ok: true,
+      optional: true,
+      text: `Not needed in ORBIT: ${label(fallback)} uses its own account on the worker.`,
+    });
+  } else if (fallback && need === "required" && input.providerCount !== undefined) {
+    lines.push({ id: "provider", ok: false, text: `${label(fallback)} needs a model provider, and none is set up.` });
+  } else if (input.defaultKnown && !fallback && input.providerCount !== undefined) {
+    lines.push({
+      id: "provider",
+      ok: true,
+      optional: true,
+      text: "Depends on the harness. A simulated first run on Mock needs no model.",
+    });
+  }
 
   if (input.agentCount !== undefined) {
     lines.push(
@@ -409,62 +467,20 @@ export function installationReadiness(input: {
     );
   }
 
-  const online = onlineHarnesses(input.workers);
-  if (input.workers) {
+  if (input.hasRun !== undefined) {
     lines.push(
-      online.length
-        ? { id: "worker", ok: true, text: `A worker is online for ${names(online)}.` }
-        : { id: "worker", ok: false, text: "No worker is online. Nothing runs until one connects." },
+      input.hasRun
+        ? { id: "run", ok: true, text: "An agent has been given work." }
+        : { id: "run", ok: false, text: "No run yet. Give the agent a task and watch it work." },
     );
   }
 
-  const fallback = input.defaultHarness;
-  if (input.defaultKnown) {
-    if (!fallback) {
-      lines.push({ id: "harness", ok: false, text: "No default harness is set. Every run has to pick one." });
-    } else if (input.workers && !online.includes(fallback)) {
-      lines.push({
-        id: "harness",
-        ok: false,
-        text: `The default harness is ${harnessLabel(fallback, input.harnesses)}, but no ${harnessLabel(fallback, input.harnesses)} worker is online.`,
-      });
-    } else {
-      lines.push({ id: "harness", ok: true, text: `The default harness is ${harnessLabel(fallback, input.harnesses)}.` });
-    }
-  }
-
-  if (fallback && input.harnesses) {
-    const need = providerNeed(fallback, input.harnesses);
-    const name = harnessLabel(fallback, input.harnesses);
-    if (need === "none") {
-      lines.push({ id: "provider", ok: true, text: `No model provider is needed: ${name} simulates a run and calls no model.` });
-    } else if (need === "harness_only") {
-      lines.push({ id: "provider", ok: true, text: `No model provider is needed in ORBIT: ${name} signs in with its own account on the worker.` });
-    } else if (need === "optional") {
-      lines.push({
-        id: "provider",
-        ok: true,
-        text: input.providerCount
-          ? `${name} can use its own account on the worker, or a model provider you added.`
-          : `${name} uses its own account on the worker. A model provider in ORBIT is optional.`,
-      });
-    } else if (need === "required" && input.providerCount !== undefined) {
-      lines.push(
-        input.providerCount > 0
-          ? { id: "provider", ok: true, text: "A model provider is set up." }
-          : { id: "provider", ok: false, text: `${name} needs a model provider, and none is set up.` },
-      );
-    }
-  }
-
-  // Ready is a claim about an agent, a worker and a harness: all three must be known and
-  // met. A list that did not load leaves its line out, and that is not "ready".
+  // Complete is a claim about a worker with its harness, an agent and a run: all must be
+  // known and met. A list that did not load leaves its line out, and that is not complete.
   const known = (id: ReadinessLine["id"]) => lines.some((line) => line.id === id);
-  const ready = known("agent") && known("worker") && known("harness") && lines.every((line) => line.ok);
-  const summary = ready
-    ? `Ready to run: a worker is online for ${names(online)}, and the default harness is ${harnessLabel(fallback, input.harnesses)}.`
-    : "";
-  return { lines, ready, summary };
+  const complete =
+    known("worker") && input.defaultKnown && known("agent") && known("run") && lines.every((line) => line.ok);
+  return { lines, complete };
 }
 
 /**

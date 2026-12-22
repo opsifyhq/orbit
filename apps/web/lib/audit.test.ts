@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   AUDIT_AREAS,
   auditActionLabel,
+  auditCapability,
   auditMetadataText,
   auditNextCursor,
   auditTargetLabel,
@@ -29,6 +30,20 @@ test("a row names its target, falling back to the short id", () => {
     "connection 0b7c6f9e",
   );
   assert.equal(auditTargetLabel({ targetId: id, targetType: "team", metadata: {} }), "access team 0b7c6f9e");
+});
+
+test("a row names what the server looked up", () => {
+  const id = "0b7c6f9e-1d2a-4c55-9a77-1f00aa11bb22";
+  assert.equal(auditTargetLabel({ targetId: id, targetType: "connection", targetName: "Team GitHub", metadata: {} }), "Team GitHub");
+  assert.equal(auditCapability({ metadata: { capability: "issues.create" } }), "issues.create");
+  assert.equal(auditCapability({ metadata: {} }), undefined);
+});
+
+test("a rejected action is not called failed", () => {
+  const label = (error: string) => auditActionLabel("tool.call.failed", (value) => value, "connection", { error });
+  assert.equal(label("capability 'x' requires approval; request rejected"), "Action rejected by a person");
+  assert.match(label("capability 'x' requires approval; request expired"), /nobody answered/);
+  assert.equal(label("connection refused"), "Action failed");
 });
 
 test("approvals read as granted, other actions are humanized", () => {

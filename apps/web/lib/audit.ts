@@ -19,6 +19,7 @@ export const AUDIT_AREAS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "provider", label: "Model providers" },
   { value: "skill", label: "Skills" },
   { value: "trigger", label: "Triggers" },
+  { value: "tool", label: "Agent actions" },
   { value: "output", label: "Notifications" },
   { value: "env_mapping", label: "Worker variables" },
   { value: "tool_policy", label: "Tool policies" },
@@ -53,14 +54,15 @@ function metadataText(metadata: unknown, key: string): string | undefined {
  * Undefined when the entry has no target.
  */
 export function auditTargetLabel(
-  entry: Pick<AuditLogRecord, "targetId" | "metadata"> & { targetType?: string | null },
+  entry: Pick<AuditLogRecord, "targetId" | "metadata"> & { targetType?: string | null; targetName?: string | null },
 ): string | undefined {
   const named =
     metadataText(entry.metadata, "name") ??
     metadataText(entry.metadata, "targetName") ??
     metadataText(entry.metadata, "title") ??
     metadataText(entry.metadata, "slug") ??
-    metadataText(entry.metadata, "email");
+    metadataText(entry.metadata, "email") ??
+    (entry.targetName?.trim() || undefined);
   if (named) return named;
   if (!entry.targetId) return undefined;
   const short = entry.targetId.slice(0, 8);
@@ -68,11 +70,22 @@ export function auditTargetLabel(
   return kind ? `${kind} ${short}` : short;
 }
 
+/** The action an agent asked for ("issues.create"), on rows that record one. */
+export function auditCapability(entry: Pick<AuditLogRecord, "metadata">): string | undefined {
+  return metadataText(entry.metadata, "capability") ?? metadataText(entry.metadata, "tool");
+}
+
 /** Actions whose plain reading would be clumsy ("Approval approved") or ambiguous ("Team created"). */
 const ACTION_LABELS: Record<string, string> = {
   "approval.approved": "Approval granted",
   "approval.rejected": "Approval rejected",
   "approval.expired": "Approval expired",
+  "approval.requested": "Approval requested",
+  "tool.call.executed": "Action done",
+  "tool.call.failed": "Action failed",
+  "tool.call.denied": "Action refused by policy",
+  "tool.call.approval_requested": "Action waits for approval",
+  "tool.call.approved": "Action approved",
   "env_mapping.created": "Variable set created",
   "env_mapping.updated": "Variable set updated",
   "env_mapping.deleted": "Variable set deleted",
@@ -124,7 +137,14 @@ export function auditActionLabel(
   action: string,
   humanize: (value: string) => string,
   targetType?: string | null,
+  metadata?: unknown,
 ): string {
+  // A person said no, or nobody answered: the worker records the call as failed, and it did
+  // not fail.
+  if (action === "tool.call.failed") {
+    const ended = /requires approval; request (rejected|expired)/.exec(metadataText(metadata, "error") ?? "")?.[1];
+    if (ended) return ended === "rejected" ? "Action rejected by a person" : "Action not done: nobody answered in time";
+  }
   if (targetType === "team" && LEGACY_ACCESS_TEAM_ACTIONS[action]) {
     return LEGACY_ACCESS_TEAM_ACTIONS[action];
   }

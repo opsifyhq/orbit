@@ -73,7 +73,7 @@ export function EnvironmentFields({
                         id={`wp-env-${index}-var`}
                         value={mapping.envVar}
                         onChange={(e) => patchMapping(index, { envVar: e.target.value })}
-                        placeholder="GITLAB_TOKEN"
+                        placeholder="For example: GITLAB_TOKEN"
                         autoCapitalize="characters"
                         spellCheck={false}
                         className="font-mono text-base md:text-[13px]"

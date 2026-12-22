@@ -236,6 +236,33 @@ impl Store {
         Ok(result.rows_affected())
     }
 
+    /// Announce approvals that wait to the outputs that ask for it (`approval_requested`).
+    /// Idempotent per output/approval. Without a cursor: only waiting requests are read,
+    /// and one that was asked before the output was switched on is not announced.
+    pub async fn enqueue_approval_deliveries(&self) -> StoreResult<u64> {
+        let result = sqlx::query(
+            r#"
+            INSERT INTO output_deliveries (id, org_id, output_id, approval_id)
+            SELECT gen_random_uuid(), o.org_id, o.id, p.id
+            FROM approvals p
+            JOIN executions e ON e.id = p.execution_id
+            LEFT JOIN team_runs t ON t.id = e.team_run_id
+            JOIN outputs o
+              ON o.org_id = p.org_id
+             AND CASE WHEN o.team_id IS NOT NULL THEN o.team_id = t.team_id
+                      ELSE cardinality(o.agent_ids) = 0 OR e.agent_id = ANY(o.agent_ids) END
+            WHERE p.status = 'pending'
+              AND (p.expires_at IS NULL OR p.expires_at > now())
+              AND p.created_at >= o.enqueue_from
+              AND o.enabled AND 'approval_requested' = ANY(o.events)
+            ON CONFLICT (output_id, approval_id) WHERE approval_id IS NOT NULL DO NOTHING
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     /// Enqueue team-run outputs. Same cursor semantics as [`Self::enqueue_output_deliveries`].
     pub async fn enqueue_team_output_deliveries(&self) -> StoreResult<u64> {
         let mut tx = self.pool.begin().await?;
@@ -303,7 +330,7 @@ impl Store {
                 LIMIT $1
                 FOR UPDATE SKIP LOCKED
             )
-            RETURNING id, org_id, output_id, execution_id, team_run_id, attempts, claim_token, parts_sent
+            RETURNING id, org_id, output_id, execution_id, team_run_id, approval_id, attempts, claim_token, parts_sent
             "#,
         )
         .bind(limit)
@@ -368,11 +395,13 @@ impl Store {
     ) -> StoreResult<Vec<OutputDelivery>> {
         Ok(sqlx::query_as::<_, OutputDelivery>(
             r#"
-            SELECT d.id, d.output_id, d.execution_id, d.team_run_id, d.status, d.attempts,
+            SELECT d.id, d.output_id, COALESCE(d.execution_id, p.execution_id) AS execution_id, d.team_run_id,
+                   d.approval_id, d.status, d.attempts,
                    d.response_status, d.last_error, d.next_attempt_at, d.created_at, d.updated_at,
                    COALESCE(e.input->>'task', t.input->>'task') AS task, e.agent_name
             FROM output_deliveries d
-            LEFT JOIN executions e ON e.id = d.execution_id
+            LEFT JOIN approvals p ON p.id = d.approval_id
+            LEFT JOIN executions e ON e.id = COALESCE(d.execution_id, p.execution_id)
             LEFT JOIN team_runs t ON t.id = d.team_run_id
             WHERE d.org_id = $1 AND d.output_id = $2
             ORDER BY d.created_at DESC, d.id DESC
@@ -394,19 +423,21 @@ impl Store {
     pub async fn latest_output_deliveries(&self, org_id: Uuid) -> StoreResult<Vec<OutputDelivery>> {
         Ok(sqlx::query_as::<_, OutputDelivery>(
             r#"
-            SELECT d.id, d.output_id, d.execution_id, d.team_run_id, d.status, d.attempts,
+            SELECT d.id, d.output_id, COALESCE(d.execution_id, p.execution_id) AS execution_id, d.team_run_id,
+                   d.approval_id, d.status, d.attempts,
                    d.response_status, d.last_error, d.next_attempt_at, d.created_at, d.updated_at,
                    COALESCE(e.input->>'task', t.input->>'task') AS task, e.agent_name
             FROM outputs o
             JOIN LATERAL (
-                SELECT id, output_id, execution_id, team_run_id, status, attempts,
+                SELECT id, output_id, execution_id, team_run_id, approval_id, status, attempts,
                        response_status, last_error, next_attempt_at, created_at, updated_at
                 FROM output_deliveries d
                 WHERE d.org_id = $1 AND d.output_id = o.id
                 ORDER BY d.created_at DESC, d.id DESC
                 LIMIT 1
             ) d ON true
-            LEFT JOIN executions e ON e.id = d.execution_id
+            LEFT JOIN approvals p ON p.id = d.approval_id
+            LEFT JOIN executions e ON e.id = COALESCE(d.execution_id, p.execution_id)
             LEFT JOIN team_runs t ON t.id = d.team_run_id
             WHERE o.org_id = $1
             "#,

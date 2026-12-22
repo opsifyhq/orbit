@@ -10,7 +10,9 @@ use orbit_contracts::{
 use orbit_domain::ValidationIssue;
 use orbit_security::OutboundPolicy;
 use orbit_store::outputs::DeliveryOutcome;
-use orbit_store::{ExecutionRecord, Output, OutputDeliveryJob, Store, StoreError, TeamRun};
+use orbit_store::{
+    Approval, ExecutionRecord, Output, OutputDeliveryJob, Store, StoreError, TeamRun,
+};
 use uuid::Uuid;
 
 /// Default Bot API host. Override with `ORBIT_TELEGRAM_API_BASE_URL` only for an explicit
@@ -62,7 +64,7 @@ pub async fn deliver(
     execution: Option<&ExecutionRecord>,
     team_run: Option<&TeamRun>,
 ) -> Result<(), ApiError> {
-    send(state, output, text, execution, team_run, None, None)
+    send(state, output, text, execution, team_run, None, None, None)
         .await
         .map_err(|error| {
             ApiError::new(
@@ -76,12 +78,14 @@ pub async fn deliver(
 /// POST one notification. When `delivery_id` is set it is sent as `Idempotency-Key` and
 /// `X-Orbit-Delivery-Id` (and `deliveryId` in generic webhook bodies) so receivers can
 /// de-duplicate the at-least-once delivery. Telegram/Slack/Mattermost ignore the headers.
+#[allow(clippy::too_many_arguments)]
 pub async fn send(
     state: &AppState,
     output: &Output,
     text: &str,
     execution: Option<&ExecutionRecord>,
     team_run: Option<&TeamRun>,
+    approval: Option<&Approval>,
     delivery_id: Option<Uuid>,
     progress: Option<TelegramProgress<'_>>,
 ) -> Result<(), SendError> {
@@ -210,8 +214,9 @@ pub async fn send(
     );
     let payload = if kind == OutputKind::Webhook {
         serde_json::json!({
-            "event": execution
-                .map(|e| format!("execution.{}", e.status))
+            "event": approval
+                .map(|_| "approval.requested".to_string())
+                .or_else(|| execution.map(|e| format!("execution.{}", e.status)))
                 .or_else(|| team_run.map(|run| format!("team_run.{}", run.status)))
                 .unwrap_or_else(|| "test".into()),
             "deliveryId": delivery_id,
@@ -223,6 +228,10 @@ pub async fn send(
             "teamRun": team_run.map(|run| serde_json::json!({
                 "id": run.id, "teamId": run.team_id, "status": run.status,
                 "output": run.output, "error": run.error,
+            })),
+            // What it wants to do, not with what: the arguments stay in ORBIT.
+            "approval": approval.map(|a| serde_json::json!({
+                "id": a.id, "action": approval_action(a), "expiresAt": a.expires_at,
             })),
         })
     } else {
@@ -417,6 +426,9 @@ pub async fn deliver_pending(state: &AppState) {
     if let Err(error) = state.store.enqueue_team_output_deliveries().await {
         tracing::error!(%error, "team output delivery enqueue failed");
     }
+    if let Err(error) = state.store.enqueue_approval_deliveries().await {
+        tracing::error!(%error, "approval notification enqueue failed");
+    }
     for _ in 0..MAX_DELIVERIES_PER_TICK {
         let job = match state.store.claim_output_deliveries(1, DELIVERY_LEASE).await {
             Ok(mut jobs) => match jobs.pop() {
@@ -468,7 +480,27 @@ async fn attempt_delivery(state: &AppState, job: &OutputDeliveryJob) -> AttemptR
         Err(StoreError::NotFound(_)) => return skipped("output was deleted"),
         Err(error) => return retry(error),
     };
-    let execution = match job.execution_id {
+    let approval = match job.approval_id {
+        Some(id) => match state.store.get_approval(job.org_id, id).await {
+            // Answered, or out of time, before this was sent: nobody has to act on it.
+            Ok(approval)
+                if approval.status != "pending"
+                    || approval
+                        .expires_at
+                        .is_some_and(|at| at <= chrono::Utc::now()) =>
+            {
+                return skipped("the approval was no longer waiting")
+            }
+            Ok(approval) => Some(approval),
+            Err(StoreError::NotFound(_)) => return skipped("approval was deleted"),
+            Err(error) => return retry(error),
+        },
+        None => None,
+    };
+    let execution = match job
+        .execution_id
+        .or(approval.as_ref().map(|approval| approval.execution_id))
+    {
         Some(id) => match state.store.get_execution_by_id_any_org(id).await {
             Ok(execution) => Some(execution),
             Err(StoreError::NotFound(_)) => return skipped("execution was deleted"),
@@ -486,7 +518,10 @@ async fn attempt_delivery(state: &AppState, job: &OutputDeliveryJob) -> AttemptR
     };
     let text = execution
         .as_ref()
-        .map(summary)
+        .map(|execution| match &approval {
+            Some(approval) => approval_summary(execution, approval),
+            None => summary(execution),
+        })
         .or_else(|| team_run.as_ref().map(team_summary))
         .unwrap_or_else(|| "ORBIT run finished".into());
     let text = with_note(text, output.template.as_deref());
@@ -502,6 +537,7 @@ async fn attempt_delivery(state: &AppState, job: &OutputDeliveryJob) -> AttemptR
         &text,
         execution.as_ref(),
         team_run.as_ref(),
+        approval.as_ref(),
         Some(job.id),
         Some(progress),
     )
@@ -526,6 +562,37 @@ pub(crate) fn with_note(text: String, note: Option<&str>) -> String {
         Some(note) => format!("{text}\n\n{note}"),
         None => text,
     }
+}
+
+/// What a request wants to do, as its capability is named ("issues.create").
+fn approval_action(approval: &Approval) -> &str {
+    let action = &approval.requested_action;
+    ["capability", "tool"]
+        .iter()
+        .find_map(|key| action.get(*key).and_then(|value| value.as_str()))
+        .unwrap_or("an action")
+}
+
+/// Says that a run waits. The arguments are left out: a chat channel is not the place to
+/// judge them, and the decision is made in ORBIT.
+fn approval_summary(execution: &ExecutionRecord, approval: &Approval) -> String {
+    let task: String = execution
+        .input
+        .get("task")
+        .and_then(|v| v.as_str())
+        .unwrap_or("task")
+        .chars()
+        .take(500)
+        .collect();
+    let until = approval.expires_at.map_or_else(String::new, |at| {
+        format!("\nIt waits until {}.", at.format("%Y-%m-%d %H:%M UTC"))
+    });
+    format!(
+        "{} waits for approval — {}\nIt wants to use: {}{until}\nOpen Review in ORBIT to approve or reject it.",
+        execution.agent_name,
+        task,
+        approval_action(approval),
+    )
 }
 
 fn team_summary(run: &TeamRun) -> String {

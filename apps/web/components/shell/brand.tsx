@@ -49,7 +49,6 @@ export function BrandLockup({ className }: { className?: string }) {
         <span
           className="tabular text-xs font-medium leading-none text-ink-muted"
           title={version ? `ORBIT version ${version}` : undefined}
-          aria-label={version ? `Version ${version}` : undefined}
         >
           {version ? `v${version}` : "\u00a0"}
         </span>

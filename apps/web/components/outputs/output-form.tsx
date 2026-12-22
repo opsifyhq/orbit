@@ -21,6 +21,8 @@ import {
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  EVENT_LABEL,
+  FINISHED_EVENTS,
   OUTPUT_EVENTS,
   OUTPUT_KINDS,
   canSendToEveryAgent,
@@ -131,7 +133,7 @@ function draftFrom(output?: OutputView, initial?: { agentId?: string; teamId?: s
     scope: teamId ? "team" : agentIds.length || !output ? "agent" : "all",
     agentIds,
     teamId,
-    events: output?.events ?? [...OUTPUT_EVENTS],
+    events: output?.events ?? [...FINISHED_EVENTS],
     template: output?.template ?? "",
     enabled: output?.enabled ?? true,
   };
@@ -550,7 +552,7 @@ export function OutputForm({
                 <Input
                   id="output-name"
                   value={draft.name}
-                  placeholder="Engineering alerts"
+                  placeholder="For example: Engineering alerts"
                   onChange={(event) => set("name", event.target.value)}
                 />
               </Field>
@@ -595,7 +597,7 @@ export function OutputForm({
                         id="output-chat-id"
                         inputMode="numeric"
                         value={draft.chatId}
-                        placeholder="-1001234567890"
+                        placeholder="For example: -1001234567890"
                         onChange={(event) => set("chatId", event.target.value)}
                       />
                     </Field>
@@ -609,7 +611,7 @@ export function OutputForm({
                         id="output-thread-id"
                         inputMode="numeric"
                         value={draft.messageThreadId}
-                        placeholder="42"
+                        placeholder="For example: 42"
                         onChange={(event) => set("messageThreadId", event.target.value)}
                       />
                     </Field>
@@ -637,7 +639,7 @@ export function OutputForm({
                       <Input
                         id="output-s3-bucket"
                         value={draft.s3Bucket}
-                        placeholder="orbit-runs"
+                        placeholder="For example: orbit-runs"
                         onChange={(event) => set("s3Bucket", event.target.value)}
                       />
                     </Field>
@@ -651,7 +653,7 @@ export function OutputForm({
                         id="output-s3-endpoint"
                         className="font-mono"
                         value={draft.s3Endpoint}
-                        placeholder="https://s3.example.com"
+                        placeholder="For example: https://s3.example.com"
                         onChange={(event) => set("s3Endpoint", event.target.value)}
                       />
                     </Field>
@@ -659,7 +661,7 @@ export function OutputForm({
                       <Input
                         id="output-s3-region"
                         value={draft.s3Region}
-                        placeholder="us-east-1"
+                        placeholder="For example: us-east-1"
                         onChange={(event) => set("s3Region", event.target.value)}
                       />
                     </Field>
@@ -674,7 +676,7 @@ export function OutputForm({
                         id="output-s3-prefix"
                         className="font-mono"
                         value={draft.s3KeyPrefix}
-                        placeholder="orbit/runs/"
+                        placeholder="For example: orbit/runs/"
                         onChange={(event) => set("s3KeyPrefix", event.target.value)}
                       />
                     </Field>
@@ -732,7 +734,7 @@ export function OutputForm({
                       <Input
                         id="output-smtp-host"
                         value={draft.smtpHost}
-                        placeholder="mail.example.local"
+                        placeholder="For example: mail.example.local"
                         onChange={(event) => set("smtpHost", event.target.value)}
                       />
                     </Field>
@@ -741,7 +743,7 @@ export function OutputForm({
                         id="output-smtp-port"
                         inputMode="numeric"
                         value={draft.smtpPort}
-                        placeholder="587"
+                        placeholder="For example: 587"
                         onChange={(event) => set("smtpPort", event.target.value)}
                       />
                     </Field>
@@ -761,7 +763,7 @@ export function OutputForm({
                         id="output-smtp-from"
                         type="email"
                         value={draft.smtpFrom}
-                        placeholder="orbit@example.local"
+                        placeholder="For example: orbit@example.local"
                         onChange={(event) => set("smtpFrom", event.target.value)}
                       />
                     </Field>
@@ -769,7 +771,7 @@ export function OutputForm({
                       <Input
                         id="output-smtp-to"
                         value={draft.smtpTo}
-                        placeholder="ops@example.local"
+                        placeholder="For example: ops@example.local"
                         onChange={(event) => set("smtpTo", event.target.value)}
                       />
                     </Field>
@@ -933,11 +935,11 @@ export function OutputForm({
               ) : null}
               <fieldset className="space-y-2">
                 <legend className="text-[13px] font-medium">Send when a run</legend>
-                <div className="choice-grid choice-grid-3">
+                <div className="choice-grid">
                   {OUTPUT_EVENTS.map((event) => (
                     <CheckboxField
                       key={event}
-                      title={titleCase(event)}
+                      title={EVENT_LABEL[event]}
                       checked={draft.events.includes(event)}
                       onChange={(changed) =>
                         set(
@@ -948,6 +950,12 @@ export function OutputForm({
                     />
                   ))}
                 </div>
+                {draft.events.includes("approval_requested") ? (
+                  <p className="text-[13px] text-muted-foreground">
+                    The message names the agent, its task and the action, not the details. Approving or rejecting
+                    is done in ORBIT, under Review.
+                  </p>
+                ) : null}
               </fieldset>
             </>,
           )}
@@ -961,7 +969,7 @@ export function OutputForm({
                   id="output-template"
                   className="min-h-20"
                   value={draft.template}
-                  placeholder="@release-team please review"
+                  placeholder="For example: @release-team please review"
                   onChange={(event) => set("template", event.target.value)}
                 />
               </Field>

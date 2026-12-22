@@ -21,9 +21,9 @@
 #   - section ids select the icon and whether a section starts folded
 #     (apps/web/components/docs/doc-nav.tsx), so keep the ids when you rename a title.
 #
-# Within Use ORBIT and Administer ORBIT the sections follow the app's own sidebar (Build,
-# Connect, Infrastructure, Admin), so a page usually sits where the matching screen lives.
-# Exceptions: Worker variables is documented in worker-profiles.md, the Changes screen in
+# The sections are the handbook's own order, not the app's menu (apps/web/lib/navigation.ts):
+# Build is behind Agents there, Connect behind Connections, and Workers and Access behind
+# Settings. Worker variables is documented in worker-profiles.md, the Changes screen in
 # guide/change-review.md (Build), and tool policies have no screen of their own. Files stay
 # where they are; this file only decides grouping, order and the short label shown in the
 # sidebar (`title`, defaulting to the page's first heading).
@@ -52,8 +52,7 @@ sections:
         title: From the demo to a real run
 
   # ---------------------------------------------------------------- Use ORBIT
-  # The app sidebar's first group (Overview, Executions, Approvals, Changes) has no label, and
-  # Start work is its button, so these pages share one section.
+  # What people do every day: start work, follow it, decide what waits.
   - id: work
     title: "Use ORBIT: Run work"
     pages:

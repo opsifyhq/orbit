@@ -18,15 +18,11 @@ import { useConfirm } from "@/components/ui/confirm";
 import { ScheduleEditor, type ScheduleValue } from "@/components/schedule-editor";
 import { GuidedComposer } from "@/components/composer/guided-composer";
 import { Badge } from "@/components/ui/badge";
-import {
-  SectionCard,
-  SectionPills,
-  SectionRail,
-  sectionNeighbours,
-  type NavSection,
-} from "@/components/ui/section-nav";
+import { WhoPicker } from "@/components/work/who-picker";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { Card, CardContent } from "@/components/ui/card";
+import { Disclosure } from "@/components/ui/disclosure";
 import { LoadError } from "@/components/ui/load-error";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -51,6 +47,7 @@ import {
   useWorkers,
 } from "@/lib/queries";
 import { api } from "@/lib/api";
+import { eventsLabel, kindLabel } from "@/lib/output-meta";
 import { issueSources, showsRepositoryField } from "@/lib/code-host";
 import { useCodeHost } from "@/lib/use-code-host";
 import { queuedWithoutWorkerMessage, startWorkerFor } from "@/lib/start-worker";
@@ -76,14 +73,9 @@ type When = "manual" | "schedule";
 type SectionId = "who" | "what" | "when" | "where" | "then";
 
 const SECTION_ORDER: SectionId[] = ["who", "what", "when", "where", "then"];
+/** Folded under "More options": each has a default that suits most work. */
+const OPTION_IDS: readonly SectionId[] = ["when", "where", "then"];
 const SECTION_TITLES: Record<SectionId, string> = {
-  who: "Who",
-  what: "What",
-  when: "When",
-  where: "Where",
-  then: "Then",
-};
-const SECTION_QUESTIONS: Record<SectionId, string> = {
   who: "Who does the work?",
   what: "What should be done?",
   when: "When should it start, and does it repeat?",
@@ -97,38 +89,26 @@ interface Issue {
   message: string;
 }
 
-function FormSection({
-  id,
-  active,
-  go,
-  children,
-}: {
-  id: SectionId;
-  active: SectionId;
-  go: (id: SectionId) => void;
-  children: ReactNode;
-}) {
+/** One question of the form. The id is what `#who` … `#then` in the address lead to. */
+function FormSection({ id, children }: { id: SectionId; children: ReactNode }) {
+  const Heading = OPTION_IDS.includes(id) ? "h3" : "h2";
   return (
-    <SectionCard
-      id={id}
-      active={active}
-      title={SECTION_TITLES[id]}
-      description={SECTION_QUESTIONS[id]}
-      onGo={go}
-      {...sectionNeighbours(SECTION_ORDER, SECTION_TITLES, id)}
-    >
+    <section id={`section-${id}`} aria-labelledby={`section-${id}-title`} className="scroll-mt-20 space-y-4">
+      <Heading id={`section-${id}-title`} className="text-[15px] font-semibold leading-6">
+        {SECTION_TITLES[id]}
+      </Heading>
       {children}
-    </SectionCard>
+    </section>
   );
 }
 
 /**
- * Start work: the same one-section-at-a-time layout as Agent Studio and Team Studio.
- * The section rail doubles as the summary, problems show per section, and the start
- * button stays in view.
+ * Start work: who and what on one screen (#966). When, where and what follows have defaults
+ * and sit under "More options", which says what they are set to; a choice there that stops
+ * the work is said outside it.
  */
 const WORK_DESCRIPTION =
-  "Who does it, what they do, when it starts, where it runs and what happens after. Run it once now, or put it on a schedule.";
+  "Choose who does it and say what should be done. More options has the schedule, the place it runs and what happens after.";
 
 /** A role that cannot start an execution reads why, and never fills in the form (#950 U7). */
 export default function WorkPage() {
@@ -160,6 +140,8 @@ function WorkComposer() {
   const [task, setTask] = useState("");
   const [repository, setRepository] = useState("");
 
+  const [optionsOpen, setOptionsOpen] = useState(false);
+
   // What is typed here survives leaving the page: the draft is kept in this browser tab as
   // it changes and put back on return, whether the detour was Agent Studio, a notification
   // or any other page. It is cleared once the work has started.
@@ -167,6 +149,7 @@ function WorkComposer() {
   const started = useRef(false);
   useEffect(() => {
     const raw = sessionStorage.getItem(WORK_DRAFT_KEY);
+    let draftTeam = false;
     sessionStorage.removeItem("orbit.work.creating");
     if (raw) {
       try {
@@ -177,6 +160,7 @@ function WorkComposer() {
         if (typeof draft.harness === "string") setHarness(draft.harness);
         if (draft.whoType === "agent" || draft.whoType === "team") setWhoType(draft.whoType);
         if (typeof draft.who === "string") setWho(draft.who);
+        draftTeam = draft.whoType === "team";
         if (typeof draft.name === "string") setName(draft.name);
         if (typeof draft.task === "string") setTask(draft.task);
         if (typeof draft.repository === "string") setRepository(draft.repository);
@@ -195,6 +179,14 @@ function WorkComposer() {
     } else if (createdTeam) {
       setWhoType("team");
       setWho(createdTeam);
+    }
+    // From Schedules: this one is to repeat. The choice is under More options, so show it.
+    if (params.get("when") === "schedule") {
+      setWhen("schedule");
+      setWhoType("agent");
+      // A schedule is for one agent: a team kept in the draft is not one.
+      if (draftTeam) setWho("");
+      setOptionsOpen(true);
     }
     setRestored(true);
   }, []);
@@ -551,53 +543,46 @@ function WorkComposer() {
   if (!scheduled && needsHarness)
     issues.push({ section: "where", message: `Choose a harness: ${selectedAgent?.name} has none and no default is set.` });
   const [showIssues, setShowIssues] = useState(false);
-  const issueCount = (id: SectionId) => (showIssues ? issues.filter((issue) => issue.section === id).length : 0);
+  /** Problems in a folded section: they are said outside it, also before Start is pressed. */
+  const optionIssues = issues.filter((issue) => OPTION_IDS.includes(issue.section));
 
   // ------------------------------------------------------------------ sections
-  // One section on screen at a time; the URL hash remembers which.
-  const [active, setActive] = useState<SectionId>("who");
-  const [focusRequest, setFocusRequest] = useState(0);
+  const [target, setTarget] = useState<{ id: SectionId; count: number } | null>(null);
   useEffect(() => {
     const sync = () => {
       const fromHash = window.location.hash.replace(/^#/, "");
-      if (isSectionId(fromHash)) setActive(fromHash);
+      if (!isSectionId(fromHash) || fromHash === "who") return;
+      if (OPTION_IDS.includes(fromHash)) setOptionsOpen(true);
+      setTarget((current) => ({ id: fromHash, count: (current?.count ?? 0) + 1 }));
     };
     sync();
     window.addEventListener("hashchange", sync);
     return () => window.removeEventListener("hashchange", sync);
   }, []);
   useEffect(() => {
-    if (!focusRequest) return;
-    const node = document.getElementById(`section-${active}`);
+    if (!target) return;
+    const node = document.getElementById(`section-${target.id}`);
     node?.scrollIntoView({ block: "start" });
     node
       ?.querySelector<HTMLElement>("[role=radio][aria-checked=true], input:not([type=hidden]), textarea, select")
       ?.focus({ preventScroll: true });
-  }, [focusRequest, active]);
+  }, [target]);
   function go(id: SectionId) {
-    setActive(id);
-    setFocusRequest((count) => count + 1);
+    if (OPTION_IDS.includes(id)) setOptionsOpen(true);
+    setTarget((current) => ({ id, count: (current?.count ?? 0) + 1 }));
     window.history.replaceState(null, "", `#${id}`);
   }
 
   // ------------------------------------------------------------------ summaries
   const whoName = (whoType === "agent" ? selectedAgent?.name : selectedTeam?.name) ?? null;
   const scheduleSummary = useMemo(() => describeSchedule(schedule.cron, schedule.timezone), [schedule]);
-  const summary: Record<SectionId, { value: string; missing?: boolean }> = {
-    who: { value: whoName ?? "Not chosen", missing: !whoName },
-    what: { value: name.trim() || task.trim() || "No task yet", missing: !task.trim() },
-    when: { value: scheduled ? scheduleSummary : "Now, started by you" },
-    where: {
-      value: scheduled
-        ? `Any free worker${scheduleHarness ? `, ${brandName(scheduleHarness)}` : ""}`
-        : `${where === "auto" ? "Anywhere" : titleCase(where)}${harness ? `, ${brandName(harness)}` : ""}`,
-    },
-    then: {
-      value: visibleOutputs.length
-        ? plural(visibleOutputs.length, "notification")
-        : "No notifications",
-    },
-  };
+  const optionsSummary = [
+    scheduled ? scheduleSummary : "Now, once",
+    scheduled
+      ? `any free worker${scheduleHarness ? ` with ${brandName(scheduleHarness)}` : ""}`
+      : `${where === "auto" ? "anywhere" : `on ${where === "local" ? "this host" : titleCase(where)}`}${harness ? ` with ${brandName(harness)}` : ""}`,
+    visibleOutputs.length ? plural(visibleOutputs.length, "notification") : "no notifications",
+  ].join(", ");
 
   const sectionIssues = (id: SectionId) =>
     showIssues && issues.some((issue) => issue.section === id) ? (
@@ -617,17 +602,6 @@ function WorkComposer() {
   const actionHint = scheduled
     ? "Adds the schedule to the agent as a new version. Nothing runs until it next fires."
     : "Starts an execution and opens its live timeline.";
-
-  const navSections: NavSection<SectionId>[] = SECTION_ORDER.map((id) => ({
-    id,
-    title: SECTION_TITLES[id],
-    value: summary[id].value,
-    missing: summary[id].missing,
-    problems: issueCount(id),
-  }));
-  const sectionNav = (
-    <SectionRail label="Work sections" sections={navSections} active={active} onGo={go} wrapValues />
-  );
 
   return (
     <div className="space-y-6 pb-28 lg:pb-0">
@@ -667,29 +641,10 @@ function WorkComposer() {
         </div>
       ) : null}
 
-      {/* Phones and tablets: the sections as a scrollable row of steps. */}
-      <SectionPills label="Work sections" sections={navSections} active={active} onGo={go} />
-
-      <div className="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
-        <aside className="hidden lg:sticky lg:top-6 lg:block">
-          {sectionNav}
-          <div className="mt-4 space-y-2 border-t pt-4">
-            {showIssues && issues.length ? (
-              <p className="text-[13px] text-destructive" role="status">
-                {issues.length} {issues.length === 1 ? "issue needs" : "issues need"} fixing.
-              </p>
-            ) : null}
-            <Button size="lg" className="w-full" loading={creating} onClick={() => void createWork()}>
-              {actionIcon} {actionLabel}
-            </Button>
-            <p className="text-[13px] text-muted-foreground" aria-live="polite">
-              {actionHint}
-            </p>
-          </div>
-        </aside>
-
-        <div className="min-w-0 max-w-3xl space-y-5">
-          <FormSection id="who" active={active} go={go}>
+      <div className="max-w-3xl space-y-5">
+        <Card>
+          <CardContent className="space-y-7 pt-5">
+          <FormSection id="who">
             {sectionIssues("who")}
             <Segmented
               label="Executor type"
@@ -741,18 +696,19 @@ function WorkComposer() {
               ) : agents.isError ? (
                 <LoadError title="Agents could not be loaded" query={agents} />
               ) : agentOptions.length ? (
-                <div role="radiogroup" aria-label="Agent" className="choice-grid">
-                  {agentOptions.map((agent) => (
-                    <ChoiceCard
-                      key={agent.id}
-                      selected={who === agent.id}
-                      onSelect={() => setWho(agent.id)}
-                      title={agent.name}
-                      description={`${agent.harness ? `${brandName(agent.harness)} by default` : "Any harness"}, ${autonomyName(agent.autonomyLevel).toLowerCase()}`}
-                      trailing={agent.status === "draft" ? <Badge variant="secondary">Draft</Badge> : undefined}
-                    />
-                  ))}
-                </div>
+                <WhoPicker
+                  key="agent"
+                  label="Agent"
+                  plural="agents"
+                  value={who}
+                  onChange={setWho}
+                  options={agentOptions.map((agent) => ({
+                    id: agent.id,
+                    name: agent.name,
+                    detail: `${agent.harness ? `${brandName(agent.harness)} by default` : "Any harness"}, ${autonomyName(agent.autonomyLevel).toLowerCase()}`,
+                    trailing: agent.status === "draft" ? <Badge variant="secondary">Draft</Badge> : undefined,
+                  }))}
+                />
               ) : (
                 <p className="text-sm text-muted-foreground">
                   There are no agents to run yet.
@@ -775,17 +731,18 @@ function WorkComposer() {
             ) : teams.isError ? (
               <LoadError title="Agent teams could not be loaded" query={teams} />
             ) : (teams.data ?? []).length ? (
-              <div role="radiogroup" aria-label="Agent team" className="choice-grid">
-                {(teams.data ?? []).map((team) => (
-                  <ChoiceCard
-                    key={team.id}
-                    selected={who === team.id}
-                    onSelect={() => setWho(team.id)}
-                    title={team.name}
-                    description={`${titleCase(team.definition.mode ?? "pipeline")}, ${team.definition.steps?.length ?? 0} agents`}
-                  />
-                ))}
-              </div>
+              <WhoPicker
+                key="team"
+                label="Agent team"
+                plural="agent teams"
+                value={who}
+                onChange={setWho}
+                options={(teams.data ?? []).map((team) => ({
+                  id: team.id,
+                  name: team.name,
+                  detail: `${titleCase(team.definition.mode ?? "pipeline")}, ${plural(team.definition.steps?.length ?? 0, "agent")}`,
+                }))}
+              />
             ) : (
               <p className="text-sm text-muted-foreground">
                 There are no agent teams yet.
@@ -802,7 +759,7 @@ function WorkComposer() {
             )}
           </FormSection>
 
-          <FormSection id="what" active={active} go={go}>
+          <FormSection id="what">
             {sectionIssues("what")}
             <Field
               label="Task"
@@ -820,11 +777,11 @@ function WorkComposer() {
             {scheduled ? null : (
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Name" optional htmlFor="work-name" hint="Shown in the executions list instead of the agent name.">
-                  <Input id="work-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="Evaluate article X" />
+                  <Input id="work-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="For example: Evaluate article X" />
                 </Field>
                 {showRepository ? (
                   <Field label="Repository" optional htmlFor="work-repo" hint="Checked out into the workspace when the agent has a GitHub or GitLab connector that allows it.">
-                    <Input id="work-repo" className="font-mono" value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="owner/repo" />
+                    <Input id="work-repo" className="font-mono" value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="For example: owner/repo" />
                   </Field>
                 ) : null}
               </div>
@@ -836,11 +793,41 @@ function WorkComposer() {
                 “Check out repository” in Agent Studio first, or clear the field.
               </Callout>
             ) : null}
-
           </FormSection>
+          </CardContent>
+        </Card>
 
-          <FormSection id="when" active={active} go={go}>
-            {sectionIssues("when")}
+        {/* Said here, not only inside the folded part: these stop the work. */}
+        {optionIssues.length ? (
+          <Callout
+            tone={showIssues ? "danger" : "warning"}
+            title={scheduled ? "The schedule cannot be created yet" : "The work cannot start yet"}
+            action={
+              <Button type="button" size="sm" variant="outline" onClick={() => go(optionIssues[0].section)}>
+                {optionIssues[0].section === "when" ? "Change when" : "Change where"}
+              </Button>
+            }
+          >
+            {optionIssues.map((issue) => (
+              <p key={issue.message}>{issue.message}</p>
+            ))}
+          </Callout>
+        ) : !scheduled && who && checkHarness && liveForHarness === 0 ? (
+          <Callout tone="warning" title={noWorkerTitle(checkHarness, harnesses.data)}>
+            {noWorkerSentence({ canManageWorkers: canChangeSettings.allowed, ask: readiness.ask, startsOne: whoType === "agent" })}
+          </Callout>
+        ) : null}
+
+        <Disclosure
+          className="bg-card"
+          title="More options"
+          summary={optionsSummary}
+          wrapSummary
+          open={optionsOpen}
+          onOpenChange={setOptionsOpen}
+        >
+          <div className="space-y-7">
+          <FormSection id="when">
             <div role="radiogroup" aria-label="When" className="choice-grid">
               <ChoiceCard
                 selected={when === "manual"}
@@ -898,8 +885,7 @@ function WorkComposer() {
             ) : null}
           </FormSection>
 
-          <FormSection id="where" active={active} go={go}>
-            {sectionIssues("where")}
+          <FormSection id="where">
             {scheduled ? (
               <Callout tone="info" title="Scheduled runs go to any free worker">
                 Each run uses {selectedAgent ? `${selectedAgent.name}'s` : "the agent's"} own harness
@@ -977,10 +963,6 @@ function WorkComposer() {
                     </p>
                   ) : harnessProfiles.length ? (
                     <div className="space-y-1.5">
-                      <p className="text-[13px] text-muted-foreground">
-                        <span className="font-medium text-foreground">{noWorkerTitle(checkHarness, harnesses.data)}.</span>{" "}
-                        {noWorkerSentence({ canManageWorkers: canChangeSettings.allowed, ask: readiness.ask, startsOne: whoType === "agent" })}
-                      </p>
                       <p className="text-[13px] font-medium">Worker setups for {brandName(checkHarness)}</p>
                       <ul className="divide-y rounded-lg border bg-card">
                         {harnessProfiles.map((p) => (
@@ -1015,8 +997,7 @@ function WorkComposer() {
             )}
           </FormSection>
 
-          <FormSection id="then" active={active} go={go}>
-            {sectionIssues("then")}
+          <FormSection id="then">
             <p className="text-[13px] text-muted-foreground">
               {scheduled
                 ? "Each scheduled run stops when its task is done; the schedule fires again at its next time."
@@ -1050,7 +1031,7 @@ function WorkComposer() {
                     <li key={output.id} className="flex items-center justify-between gap-3 py-1.5">
                       <span className="truncate font-medium">{output.name}</span>
                       <span className="shrink-0 text-muted-foreground">
-                        {titleCase(output.kind)} on {output.events.join(", ")}
+                        {kindLabel(output.kind)}: {eventsLabel(output.events).toLowerCase()}
                       </span>
                     </li>
                   ))}
@@ -1068,18 +1049,20 @@ function WorkComposer() {
               )}
             </div>
           </FormSection>
-        </div>
-      </div>
+          </div>
+        </Disclosure>
 
-      {/* Phones and tablets: the action stays within thumb reach. */}
-      <div className="fixed inset-x-0 bottom-14 z-30 border-t bg-background/95 p-3 backdrop-blur lg:hidden">
-        <div className="flex items-center justify-between gap-3">
-          <p className="min-w-0 truncate text-[13px] text-muted-foreground">
-            {[whoName, scheduled ? scheduleSummary : "Now"].filter(Boolean).join(" · ")}
-          </p>
-          <Button size="lg" className="shrink-0" loading={creating} onClick={() => void createWork()}>
-            {actionIcon} {actionLabel}
-          </Button>
+        {/* The action stays in view: above the menu bar on a phone, at the foot of the form otherwise. */}
+        <div className="fixed inset-x-0 bottom-14 z-30 border-t bg-background p-3 lg:sticky lg:inset-x-auto lg:bottom-0 lg:px-0">
+          <div className="flex items-center justify-between gap-3">
+            <p className="min-w-0 text-[13px] text-muted-foreground" aria-live="polite">
+              <span className="line-clamp-2 lg:hidden">{[whoName, scheduled ? scheduleSummary : "Now"].filter(Boolean).join(", ")}</span>
+              <span className="hidden lg:inline">{actionHint}</span>
+            </p>
+            <Button size="lg" className="shrink-0" loading={creating} onClick={() => void createWork()}>
+              {actionIcon} {actionLabel}
+            </Button>
+          </div>
         </div>
       </div>
 

@@ -9,6 +9,7 @@ import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { Checkbox } from "@/components/ui/checkbox";
 import { ChoiceCard } from "@/components/ui/choice-card";
 import { Disclosure } from "@/components/ui/disclosure";
 import { Field } from "@/components/ui/field";
@@ -27,6 +28,7 @@ import {
   finishAgentDraft,
   grantedCapabilities,
   startingPoint,
+  suggestedSchedule,
   switchStartingPoint,
   type GuidedAnswers,
   type StartingPointId,
@@ -153,6 +155,14 @@ export function GuidedComposer({
     });
   }, [point, connections.data, connectors.data]);
 
+  // "Every morning" in the description may be a schedule: offer it. The person turns it on,
+  // because the words can also be about the work itself.
+  const [keepSchedule, setKeepSchedule] = useState(false);
+  const offeredSchedule = useMemo(
+    () => (resource === "agent" && !point?.schedule ? suggestedSchedule(answers.purpose) : null),
+    [resource, point, answers.purpose],
+  );
+
   function chooseProvider(nextId: string) {
     setProviderId(nextId);
     const provider = apiProviders.find((item) => item.id === nextId);
@@ -228,6 +238,7 @@ export function GuidedComposer({
               point,
               timezone: browserTimeZone(),
               binding: chosenBinding(),
+              schedule: keepSchedule ? offeredSchedule : null,
             })
           : data.rendered,
       );
@@ -457,6 +468,23 @@ export function GuidedComposer({
                   <Field label="What should a good result look like?" htmlFor="gc-outputs" optional hint={example("outputs")}>
                     <Textarea id="gc-outputs" className="min-h-[76px]" value={answers.outputs} onChange={answer("outputs")} />
                   </Field>
+                  {offeredSchedule ? (
+                    <label className="flex items-start gap-3 rounded-lg border bg-muted/20 p-3 sm:col-span-2">
+                      <Checkbox
+                        className="mt-0.5"
+                        checked={keepSchedule}
+                        onChange={(event) => setKeepSchedule(event.target.checked)}
+                      />
+                      <span className="min-w-0 text-[13px]">
+                        <span className="block text-sm font-medium">
+                          Run it on a schedule: {cronDescription(offeredSchedule.cron, browserTimeZone())}
+                        </span>
+                        <span className="block text-muted-foreground">
+                          Because you wrote “{offeredSchedule.words}”. It starts only once the agent is active, and you can change the time later.
+                        </span>
+                      </span>
+                    </label>
+                  ) : null}
                   {point?.connection ? (
                     <Field
                       label="Connection"

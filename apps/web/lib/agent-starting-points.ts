@@ -211,6 +211,65 @@ export function answersTyped(answers: GuidedAnswers, point: StartingPoint | null
   });
 }
 
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+
+/** "at 8", "at 7:30", "at 5 pm" right after or before the words that say how often. */
+const AT_TIME = String.raw`(?:\s*,?\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?![\d:]))?`;
+const HOW_OFTEN = new RegExp(
+  String.raw`\b(?:(?:every|each)\s+(weekday morning|workday morning|working day|weekday|workday|work day|morning|afternoon|evening|night|day|hour|week|month|${WEEKDAYS.join("|")})(?:\s+(?:morning|afternoon|evening))?|(daily|nightly|hourly|weekly|monthly))\b${AT_TIME}`,
+  "gi",
+);
+
+export type SuggestedSchedule = { cron: string; words: string };
+
+/**
+ * The schedule a description asks for in its own words: "every morning", "each Monday at
+ * 8". Only an offer: the person sees it and can leave it out. `null` when it names none.
+ */
+export function suggestedSchedule(description: string): SuggestedSchedule | null {
+  const flat = description.replace(/\s+/g, " ").trim();
+  // "daily" says how often at the end of a phrase; in "the weekly sales numbers" it says
+  // which numbers.
+  const match = [...flat.matchAll(HOW_OFTEN)].find(
+    (found) => !found[2] || Boolean(found[3]) || /^\s*([.,;:!?]|$)/.test(flat.slice(found.index + found[0].length)),
+  );
+  if (!match) return null;
+  const words = match[0].trim();
+  const often = (match[1] ?? match[2]).toLowerCase();
+  if (often === "hour" || often === "hourly") return { cron: "0 * * * *", words };
+
+  let hour = /evening/i.test(words) ? 18 : /afternoon/i.test(words) ? 14 : /night/i.test(words) ? 22 : 9;
+  let minute = 0;
+  if (match[3]) {
+    const half = match[5]?.toLowerCase();
+    const given = Number(match[3]);
+    const read = half === "pm" && given < 12 ? given + 12 : half === "am" && given === 12 ? 0 : given;
+    // "at 45" is not a time: keep the usual hour.
+    if (read < 24 && Number(match[4] ?? 0) < 60) {
+      hour = read;
+      minute = Number(match[4] ?? 0);
+    }
+  }
+  const at = `${minute} ${hour}`;
+  const day = WEEKDAYS.indexOf(often);
+  if (day >= 0) return { cron: `${at} * * ${day}`, words };
+  if (often.startsWith("w") && often !== "week" && often !== "weekly") return { cron: `${at} * * 1-5`, words };
+  if (often === "week" || often === "weekly") return { cron: `${at} * * 1`, words };
+  if (often === "month" || often === "monthly") return { cron: `${at} 1 * *`, words };
+  return { cron: `${at} * * *`, words };
+}
+
+/** The description without the words that say how often: they are the schedule, not the job. */
+function withoutSchedule(description: string): string {
+  const often = suggestedSchedule(description);
+  if (!often) return description;
+  const flat = description.replace(/\s+/g, " ").trim();
+  const at = flat.indexOf(often.words);
+  const before = flat.slice(0, at).replace(/[\s,]+$/, "");
+  const after = flat.slice(at + often.words.length).replace(/^[\s,]+/, "");
+  return [before, after].filter(Boolean).join(" ").replace(/\s+([.!?;:])/g, "$1");
+}
+
 const LEAD_INS = [
   /^(please|kindly)\s+/i,
   /^(i|we)\s+(want|need|would like|wish)\s+(to have\s+|to\s+)?/i,
@@ -229,7 +288,7 @@ const CLAUSE_BREAK = /,\s|\s(?:and|so that|so|when|then|but|because|while)\s/i;
  * becomes "Watch the queue for stuck jobs".
  */
 export function deriveAgentName(description: string, max = 60): string {
-  let text = description.replace(/\s+/g, " ").trim();
+  let text = withoutSchedule(description).replace(/\s+/g, " ").trim();
   text = text.split(/[.!?;:\n]/)[0]?.trim() ?? "";
   for (let pass = 0; pass < 3; pass += 1) {
     for (const pattern of LEAD_INS) text = text.replace(pattern, "");
@@ -297,6 +356,8 @@ export function finishAgentDraft(
     point: StartingPoint | null;
     timezone?: string;
     binding?: DraftBinding | null;
+    /** The schedule the description asked for, when the person kept it. */
+    schedule?: SuggestedSchedule | null;
   },
 ): Json {
   const next = structuredClone(rendered);
@@ -332,6 +393,16 @@ export function finishAgentDraft(
         ]
       : [];
     spec.connectors = options.binding ? [options.binding] : [];
+  }
+  if (options.schedule && !point?.schedule) {
+    spec.triggers = [
+      {
+        type: "schedule",
+        cron: options.schedule.cron,
+        ...(options.timezone ? { timezone: options.timezone } : {}),
+        task: answers.purpose.trim(),
+      },
+    ];
   }
 
   spec.instructions = instructions;

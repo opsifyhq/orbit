@@ -527,6 +527,20 @@ pub struct ExecutionRecord {
     #[sqlx(default)]
     #[serde(default)]
     pub waiting_for_approval: bool,
+    /// An action the run asked for was refused, rejected or not answered in time. Set when
+    /// the run ends; the run itself can still have succeeded.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub action_not_done: bool,
+    /// The number of the agent version it ran with. Set by the executions list and one
+    /// execution read through the API.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<i32>,
+    /// Who started it, when a person or their API token did. Set as `agent_version`.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_by_email: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
@@ -558,6 +572,19 @@ pub struct AuditLogRecord {
     pub request_id: Option<String>,
     pub ip_address: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// The name of the connection the entry is about, or of the agent of its run. Absent
+    /// when it no longer exists, or when the entry already carries a name.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
+    /// The agent of the run the entry belongs to.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
+    /// The run the entry belongs to, while it exists.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -609,6 +636,18 @@ pub struct ApprovalWithExecution {
     pub agent_name: String,
     pub agent_id: Uuid,
     pub execution_status: String,
+    /// What the run was asked to do, so requests of one agent can be told apart.
+    #[sqlx(default)]
+    pub task: Option<String>,
+    /// The agent version the run uses.
+    #[sqlx(default)]
+    pub agent_version: Option<i32>,
+    /// How the run started: `manual`, `schedule`, `api` and so on.
+    #[sqlx(default)]
+    pub trigger_source: Option<String>,
+    /// Who started the run, when a person or their API token did.
+    #[sqlx(default)]
+    pub requested_by_email: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -620,7 +659,14 @@ pub struct DashboardSummary {
     pub draft_agents: i64,
     pub executions_24h: i64,
     pub failed_executions_24h: i64,
+    /// Runs a worker is busy with. Runs that wait in the queue or for a person are not in it.
     pub running_executions: i64,
+    /// Runs no worker has taken yet.
+    #[serde(default)]
+    pub queued_executions: i64,
+    /// Runs paused until a person decides an action.
+    #[serde(default)]
+    pub waiting_executions: i64,
     pub total_connections: i64,
     pub enabled_triggers: i64,
     pub recent_executions: Vec<ExecutionRecord>,
@@ -1052,6 +1098,8 @@ pub struct OutputDeliveryJob {
     pub output_id: Uuid,
     pub execution_id: Option<Uuid>,
     pub team_run_id: Option<Uuid>,
+    /// Set when the delivery announces an approval that waits.
+    pub approval_id: Option<Uuid>,
     pub attempts: i32,
     pub claim_token: Uuid,
     /// Multi-part messages (Telegram) already accepted by the destination on previous
@@ -1067,6 +1115,8 @@ pub struct OutputDelivery {
     pub output_id: Uuid,
     pub execution_id: Option<Uuid>,
     pub team_run_id: Option<Uuid>,
+    /// Set when it announced an approval; `execution_id` is then the run that asked.
+    pub approval_id: Option<Uuid>,
     pub status: String,
     pub attempts: i32,
     pub response_status: Option<i32>,

@@ -10,7 +10,7 @@ import { LicenceNote } from "@/components/access/teams/licence-note";
 import { isDefaultTeam, useTeamAccess } from "@/components/access/teams/use-team-access";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { useConfirm } from "@/components/ui/confirm";
 import {
@@ -138,9 +138,7 @@ export default function AccessTeamsPage() {
           ))}
         </Card>
       ) : teams.isError ? (
-        <Callout tone="danger" title="Could not load access teams">
-          {errorMessage(teams.error)}
-        </Callout>
+        <LoadError title="Access teams could not be loaded" query={teams} />
       ) : !teams.data?.length ? (
         <EmptyState
           icon={<Users />}
@@ -262,7 +260,7 @@ function NewAccessTeamDialog({ onClose }: { onClose: () => void }) {
             <Input
               id="team-name"
               value={name}
-              placeholder="Platform engineering"
+              placeholder="For example: Platform engineering"
               autoFocus
               onChange={(event) => {
                 setName(event.target.value);

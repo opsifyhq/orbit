@@ -56,9 +56,13 @@ Without one the draft has no binding, and the review says so.
 
 ## Review and create
 
+When the description says how often ("every morning", "each Monday at 8"), Guided setup offers
+that schedule under the first question. Tick the box to add it. The time zone is your
+browser's, and the schedule only fires once the agent is active.
+
 The review shows the draft: its name, its description, the instructions as formatted text
 (**Edit text** to change them) and, for an agent, **What it can do** in plain sentences.
-The name comes from what you described.
+The name comes from what you described, without the words that say how often.
 
 - For an agent, choose **Create agent**. That is the only Create: the agent is saved as a
   draft and its page opens, saying what it can do now and offering **Run it**.

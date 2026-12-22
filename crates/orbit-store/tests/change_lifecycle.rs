@@ -260,6 +260,26 @@ async fn stale_approvals_change_nothing_and_decisions_happen_once() {
 
     // Deleting the skill removes its proposals.
     store.create_change_proposal(&new(2)).await.unwrap();
+
+    // The author's own proposal does not wait for the author, unless the organization lets
+    // people approve their own (#966).
+    use orbit_store::access::ResourceAccess;
+    let waiting = |who: uuid::Uuid| {
+        let store = &store;
+        async move {
+            store
+                .count_pending_change_proposals(org, Some(&ResourceAccess::new(who, true, vec![])))
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(waiting(user).await, 0);
+    assert_eq!(waiting(uuid::Uuid::now_v7()).await, 1);
+    store
+        .set_change_review_policy(org, "all", false, user)
+        .await
+        .unwrap();
+    assert_eq!(waiting(user).await, 1);
     store.delete_skill(org, skill.id).await.unwrap();
     assert!(store.get_change_proposal(org, stale.id).await.is_err());
 }

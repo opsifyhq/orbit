@@ -3999,7 +3999,18 @@ export interface components {
             /** Format: uuid */
             agentId: string;
             agentName: string;
+            /**
+             * Format: int32
+             * @description The agent version the run uses.
+             */
+            agentVersion?: number | null;
             executionStatus: string;
+            /** @description Who started the run, when a person or their API token did. */
+            requestedByEmail?: string | null;
+            /** @description What the run was asked to do, so requests of one agent can be told apart. */
+            task?: string | null;
+            /** @description How the run started: `manual`, `schedule`, `api` and so on. */
+            triggerSource?: string | null;
         };
         ApprovalsSettings: {
             /**
@@ -4107,8 +4118,15 @@ export interface components {
             /** Format: uuid */
             actorId?: string | null;
             actorType: string;
+            /** @description The agent of the run the entry belongs to. */
+            agentName?: string | null;
             /** Format: date-time */
             createdAt: string;
+            /**
+             * Format: uuid
+             * @description The run the entry belongs to, while it exists.
+             */
+            executionId?: string | null;
             /** Format: int64 */
             id: number;
             ipAddress?: string | null;
@@ -4118,6 +4136,11 @@ export interface components {
             requestId?: string | null;
             /** Format: uuid */
             targetId?: string | null;
+            /**
+             * @description The name of the connection the entry is about, or of the agent of its run. Absent
+             *     when it no longer exists, or when the entry already carries a name.
+             */
+            targetName?: string | null;
             targetType?: string | null;
         };
         AutoModeDecisionView: {
@@ -4862,13 +4885,26 @@ export interface components {
              * @description Pending change proposals on agents and skills the caller can see (#86).
              */
             pendingChanges?: number;
+            /**
+             * Format: int64
+             * @description Runs no worker has taken yet.
+             */
+            queuedExecutions?: number;
             recentExecutions: components["schemas"]["ExecutionRecord"][];
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Runs a worker is busy with. Runs that wait in the queue or for a person are not in it.
+             */
             runningExecutions: number;
             /** Format: int64 */
             totalAgents: number;
             /** Format: int64 */
             totalConnections: number;
+            /**
+             * Format: int64
+             * @description Runs paused until a person decides an action.
+             */
+            waitingExecutions?: number;
         };
         DecideChangeRequest: {
             /** @description Shown with the decision. */
@@ -5097,9 +5133,20 @@ export interface components {
             total: number;
         };
         ExecutionRecord: {
+            /**
+             * @description An action the run asked for was refused, rejected or not answered in time. Set when
+             *     the run ends; the run itself can still have succeeded.
+             */
+            actionNotDone?: boolean;
             /** Format: uuid */
             agentId: string;
             agentName: string;
+            /**
+             * Format: int32
+             * @description The number of the agent version it ran with. Set by the executions list and one
+             *     execution read through the API.
+             */
+            agentVersion?: number | null;
             /** Format: uuid */
             agentVersionId: string;
             /** Format: date-time */
@@ -5124,6 +5171,8 @@ export interface components {
             placement: string;
             /** Format: uuid */
             requestedBy?: string | null;
+            /** @description Who started it, when a person or their API token did. Set as `agent_version`. */
+            requestedByEmail?: string | null;
             /**
              * @description What a worker must have declared to claim this run, as `host:guarantee`
              *     entries: the worker-owed part of the run's completion policy (ADR 0020, #703).
@@ -5785,6 +5834,8 @@ export interface components {
         /** @description One delivery of an output: whether the message arrived, and why not. */
         OutputDeliveryView: {
             agentName?: string | null;
+            /** @description It announced an action that waited for approval, not a finished run. */
+            approval: boolean;
             /** Format: int32 */
             attempts: number;
             /** Format: date-time */
@@ -6032,7 +6083,18 @@ export interface components {
                 /** Format: uuid */
                 agentId: string;
                 agentName: string;
+                /**
+                 * Format: int32
+                 * @description The agent version the run uses.
+                 */
+                agentVersion?: number | null;
                 executionStatus: string;
+                /** @description Who started the run, when a person or their API token did. */
+                requestedByEmail?: string | null;
+                /** @description What the run was asked to do, so requests of one agent can be told apart. */
+                task?: string | null;
+                /** @description How the run started: `manual`, `schedule`, `api` and so on. */
+                triggerSource?: string | null;
             })[];
             /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
             nextCursor?: string | null;
@@ -6213,6 +6275,8 @@ export interface components {
             /** @description Items on this page, in the endpoint's documented order. */
             items: {
                 agentName?: string | null;
+                /** @description It announced an action that waited for approval, not a finished run. */
+                approval: boolean;
                 /** Format: int32 */
                 attempts: number;
                 /** Format: date-time */
@@ -10274,6 +10338,14 @@ export interface operations {
                 status?: string;
                 agentId?: string;
                 archived?: boolean;
+                /** @description Text in the agent's name, the run's own name or the task, whatever the case. */
+                q?: string;
+                /** @description Only runs created at or after this time. */
+                since?: string;
+                /** @description Only runs created before this time. */
+                until?: string;
+                /** @description `true`: only runs that wait for a person to decide an action. `false`: only the others. */
+                waiting?: boolean;
             };
             header?: never;
             path: {
@@ -11192,6 +11264,12 @@ export interface operations {
                 action?: string;
                 /** @description Action family: the part before the first dot, for example `agent` or `team_run`. */
                 area?: string;
+                /** @description Part of the email address of the person who acted. */
+                actor?: string;
+                /** @description Only entries recorded at or after this time. */
+                since?: string;
+                /** @description Only entries recorded before this time. */
+                until?: string;
             };
             header?: never;
             path?: never;
@@ -11978,6 +12056,14 @@ export interface operations {
                 status?: string;
                 agentId?: string;
                 archived?: boolean;
+                /** @description Text in the agent's name, the run's own name or the task, whatever the case. */
+                q?: string;
+                /** @description Only runs created at or after this time. */
+                since?: string;
+                /** @description Only runs created before this time. */
+                until?: string;
+                /** @description `true`: only runs that wait for a person to decide an action. `false`: only the others. */
+                waiting?: boolean;
             };
             header?: never;
             path?: never;

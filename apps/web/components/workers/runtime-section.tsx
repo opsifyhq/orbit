@@ -31,7 +31,7 @@ function harnessOptions(harnesses: HarnessView[] | undefined, current: string): 
           kind: harness.kind,
           label:
             harness.implementationStatus === "available"
-              ? brandName(harness.kind)
+              ? `${brandName(harness.kind)}${harness.kind === "mock" ? " (for testing)" : ""}`
               : `${brandName(harness.kind)} (${harness.implementationStatus})`,
         }))
     : FALLBACK_HARNESSES.map((kind) => ({ kind, label: brandName(kind) }));
@@ -169,7 +169,7 @@ export function ImageFields({ form }: { form: WorkerFormApi }) {
             value={values.image}
             spellCheck={false}
             autoCapitalize="none"
-            placeholder="ghcr.io/acme/orbit-worker"
+            placeholder="For example: ghcr.io/acme/orbit-worker"
             onChange={(event) => set({ image: event.target.value })}
           />
         </Field>

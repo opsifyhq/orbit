@@ -16,19 +16,22 @@ everything and prints a link. Open the link. This stack has no sign-in.
 
 ## 2. Look at the Overview (2 minutes)
 
-**Overview** is the first entry in the sidebar. **What a run still needs** lists what is
-missing before a run can do work: a worker online, a default harness, a model. Each line
-has a button that fixes it or a link to the page that does.
+**Overview** is the first entry in the sidebar. **Get your first agent running** is a
+checklist in the order you need it: worker, model, agent, first run. Each open line has a
+button or link that does it, or says who can. The list disappears when everything is in
+place and comes back when no worker is online.
 
-If a line says no worker is online, choose **Add a worker** on that line. It opens
-**Workers**. Choose **Add a worker** there, pick the mock harness under **Harness** and
-choose **Start worker**. When ORBIT cannot start workers itself, the button is **Create
-and show the command** and you run the command yourself. See
-[Workers](worker-profiles.md#add-a-worker).
+1. **Worker.** The quick start brings one online. If the line says no worker is online,
+   choose **Add a worker**. The dialog opens. Pick the mock harness under **Harness** and
+   choose **Start worker**. When ORBIT cannot start workers itself, the button is **Create
+   and show the command** and you run the command yourself. If the line asks for a default
+   harness, choose **Use Mock**. See [Workers](worker-profiles.md#add-a-worker).
+2. **Model.** The mock harness simulates the work and calls no model, so the line says you
+   need none for a first run.
 
 ## 3. Create an agent (5 minutes)
 
-1. Open **Agents** and choose **New agent**. **Guided setup** opens.
+1. Choose **New agent** on the checklist or under **Agents**. **Guided setup** opens.
 2. Under **Start from**, choose **Read-only assistant**. The answers below are filled in.
    Change the first answer to say what you want it to do.
 3. Choose **Draft without AI**. ORBIT builds a draft from your answers. No model is
@@ -55,7 +58,8 @@ The run page opens. From top to bottom it shows:
 
 - The status. **Queued** means no worker has taken the run yet. **Running** means a
   worker has it. **Succeeded**, **Failed** or **Cancelled** is the end.
-- A notice **Simulated, no model was called**, because this ran on the mock harness.
+- A notice **Simulated, no model was called**, because this ran on the mock harness. While
+  the run waits, it says that it will be simulated.
 - **Output**: what the agent returned.
 - **Timeline**: what happened, in order.
 - **Technical details**, closed. Ids and worker details are here when someone asks for

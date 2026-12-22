@@ -523,7 +523,7 @@ function ConnectionRow({
             </p>
           ) : null}
           <p className="mt-0.5 line-clamp-1 text-[13px] text-muted-foreground">
-            {connection.scopes.length ? connection.scopes.map(scopeLabel).join(", ") : "No capabilities allowed yet"}
+            {connection.scopes.length ? connection.scopes.map(scopeLabel).join(", ") : "No capabilities listed"}
           </p>
           <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
             <span className="sm:hidden">{connection.connectorName}</span>

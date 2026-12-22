@@ -13,7 +13,7 @@ test("a refused permission reads as a sentence, never as a code", () => {
   assert.equal(
     permissionMessage("missing permission settings:write"),
     // The same permission gates agent teams, workers, notifications and variable sets.
-    "Your role cannot do this. Ask an Owner.",
+    "Your role cannot change agent teams, workers, notifications, worker variables or settings. Ask an Owner.",
   );
   for (const permission of Object.keys(PERMISSION_LABELS)) {
     const sentence = permissionMessage(`missing permission ${permission}`);

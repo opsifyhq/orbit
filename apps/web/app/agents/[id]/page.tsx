@@ -32,6 +32,7 @@ import { AgentMemoryTab } from "@/components/agents/agent-memory-tab";
 import { approvalModeLabel } from "@/components/agents/approval-mode";
 import { exportResource } from "@/components/export-resource-button";
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
+import { PendingChanges } from "@/components/changes/pending-changes";
 import { VersionHistory } from "@/components/changes/version-history";
 import { LinkedOutputs } from "@/components/outputs/linked-outputs";
 import { SelfLearningProposals } from "@/components/self-learning-proposals";
@@ -297,6 +298,16 @@ export default function AgentDetailPage() {
   });
   const canRunNow = !archived && !blocked && canRun.allowed;
 
+  async function pauseAgent() {
+    const confirmed = await confirm({
+      title: `Pause ${data.name}?`,
+      description:
+        "Its schedules are skipped and a 24/7 runtime stops until you resume it. Runs that are already queued or running go on: cancel those on their own page. It can still be run by hand or in an agent team.",
+      confirmLabel: "Pause agent",
+    });
+    if (confirmed) lifecycle.mutate("pause");
+  }
+
   async function archiveAgent() {
     const confirmed = await confirm({
       title: `Archive ${data.name}?`,
@@ -360,7 +371,7 @@ export default function AgentDetailPage() {
               </Button>
             ) : null}
             {!canWrite.allowed ? null : data.status === "active" ? (
-              <Button variant="outline" onClick={() => lifecycle.mutate("pause")} loading={lifecycle.isPending}>
+              <Button variant="outline" onClick={() => void pauseAgent()} loading={lifecycle.isPending}>
                 <Pause /> Pause
               </Button>
             ) : data.status === "paused" ? (
@@ -402,6 +413,8 @@ export default function AgentDetailPage() {
           </>
         }
       />
+
+      <PendingChanges resource="agent" id={agentId} />
 
       {justCreated ? (
         <Callout
@@ -456,6 +469,13 @@ export default function AgentDetailPage() {
         </Callout>
       ) : null}
 
+      {data.status === "paused" ? (
+        <Callout tone="warning" title="This agent is paused">
+          Its schedules are skipped and it does not run 24/7. A run that was already queued or running goes on, and
+          {canRun.allowed ? " you can still run it by hand or in an agent team." : " it can still be run by hand or in an agent team."}
+        </Callout>
+      ) : null}
+
       {archived || blocked || !readiness.roleKnown ? null : runState.blockers.length ? (
         <Callout
           tone="warning"
@@ -479,7 +499,7 @@ export default function AgentDetailPage() {
                   )
                 ) : readiness.canManageWorkers ? (
                   <Link
-                    href={blocker.fix === "workers" ? "/workers" : "/settings#general"}
+                    href={blocker.fix === "workers" ? "/workers" : "/settings"}
                     className="font-medium text-primary underline-offset-4 hover:underline"
                   >
                     {blocker.fix === "workers" ? "Open Workers" : "Set a default harness"}
@@ -493,7 +513,7 @@ export default function AgentDetailPage() {
             ))}
           </ul>
         </Callout>
-      ) : runState.ready && runWorkers.state === "online" ? (
+      ) : data.status !== "paused" && runState.ready && runWorkers.state === "online" ? (
         <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
           <StatusGlyph shape="solid" tone="success" />
           Ready to run on {readiness.name(runWorkers.harness)}:{" "}
@@ -663,11 +683,13 @@ export default function AgentDetailPage() {
                             ) : null}
                           </span>
                           <span className="text-[13px] text-muted-foreground">
-                            {trigger.enabled
+                            {trigger.enabled && data.status !== "active"
+                              ? `Skipped while ${data.status}`
+                              : trigger.enabled
                               ? trigger.nextRunAt
                                 ? `Next ${formatDateTime(trigger.nextRunAt)}`
                                 : "Enabled"
-                              : "Disabled"}
+                              : "Paused"}
                           </span>
                         </li>
                       ))}

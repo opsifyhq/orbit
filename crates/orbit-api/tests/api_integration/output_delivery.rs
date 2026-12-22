@@ -25,6 +25,7 @@ pub(super) async fn delivery_app() -> Option<TestApp> {
 pub(super) struct Hook {
     url: String,
     hits: Arc<StdMutex<Vec<HeaderMap>>>,
+    bodies: Arc<StdMutex<Vec<String>>>,
     pub(super) status: Arc<AtomicU16>,
     delay_ms: Arc<AtomicU64>,
 }
@@ -39,10 +40,12 @@ pub(super) async fn start_hook() -> Hook {
     let hook = Hook {
         url: String::new(),
         hits: Arc::new(StdMutex::new(Vec::new())),
+        bodies: Arc::new(StdMutex::new(Vec::new())),
         status: Arc::new(AtomicU16::new(200)),
         delay_ms: Arc::new(AtomicU64::new(0)),
     };
-    async fn handle(State(hook): State<Hook>, headers: HeaderMap) -> StatusCode {
+    async fn handle(State(hook): State<Hook>, headers: HeaderMap, body: String) -> StatusCode {
+        hook.bodies.lock().unwrap().push(body);
         hook.hits.lock().unwrap().push(headers);
         let delay = hook.delay_ms.load(Ordering::SeqCst);
         if delay > 0 {
@@ -65,6 +68,7 @@ async fn start_s3_hook() -> Hook {
     let hook = Hook {
         url: String::new(),
         hits: Arc::new(StdMutex::new(Vec::new())),
+        bodies: Arc::new(StdMutex::new(Vec::new())),
         status: Arc::new(AtomicU16::new(200)),
         delay_ms: Arc::new(AtomicU64::new(0)),
     };
@@ -1112,4 +1116,80 @@ async fn output_webhook_urls_are_validated_on_create_and_update() {
     assert!(body["error"]["details"]
         .as_array()
         .is_some_and(|details| details.iter().any(|detail| detail["path"] == "webhookUrl")));
+}
+
+/// An output that asks for it announces an approval that waits: once, without the
+/// arguments, and not one that was answered before it was sent (#966).
+#[tokio::test]
+async fn a_waiting_approval_is_announced_once_and_only_when_asked_for() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    let finished_only = make_output(&app, &hook, "webhook").await;
+    let announces = make_output(&app, &hook, "webhook").await;
+    sqlx::query("UPDATE outputs SET events = ARRAY['approval_requested'] WHERE id = $1")
+        .bind(announces.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+
+    let path = format!("/api/v1/agents/{}/executions", app.agent_id);
+    let (status, body) = send(&app.router, post(&path, json!({ "task": "ask first" }))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+    let ask = || async {
+        app.store
+            .create_approval(
+                app.org_id,
+                run,
+                json!({ "capability": "issues.create", "arguments": { "title": "private words" } }),
+                Some(chrono::Utc::now() + chrono::Duration::seconds(600)),
+            )
+            .await
+            .unwrap()
+    };
+    let approval = ask().await;
+    deliver_until(&app, announces.id, 1).await;
+    deliver_pending(&app.state).await;
+    let sent = rows(&app, announces.id).await;
+    assert_eq!(sent.len(), 1, "announced once");
+    assert_eq!(sent[0].0, "succeeded");
+    assert!(rows(&app, finished_only.id).await.is_empty());
+    let bodies = hook.bodies.lock().unwrap().clone();
+    let message: Value = serde_json::from_str(bodies.last().unwrap()).unwrap();
+    assert_eq!(message["event"], "approval.requested");
+    assert_eq!(message["approval"]["id"], approval.id.to_string());
+    assert_eq!(message["approval"]["action"], "issues.create");
+    assert!(message["text"].as_str().unwrap().contains("ask first"));
+    assert!(!bodies.last().unwrap().contains("private words"));
+
+    // The history says what it was about.
+    let history = format!("/api/v1/outputs/{}/deliveries", announces.id);
+    let (_, body) = send(&app.router, get(&history)).await;
+    assert_eq!(body["items"][0]["approval"], true);
+    assert_eq!(body["items"][0]["executionId"], run.to_string());
+
+    // Answered before it was sent: nobody has to act, so nothing is sent.
+    let answered = ask().await;
+    app.store.enqueue_approval_deliveries().await.unwrap();
+    let owner = owner_user(&app).await;
+    app.store
+        .decide_approval(app.org_id, answered.id, "rejected", owner.id, None)
+        .await
+        .unwrap();
+    let before = hook.count();
+    for _ in 0..20 {
+        deliver_pending(&app.state).await;
+        if rows(&app, announces.id)
+            .await
+            .iter()
+            .any(|row| row.0 == "skipped")
+        {
+            break;
+        }
+    }
+    assert_eq!(rows(&app, announces.id).await[1].0, "skipped");
+    assert_eq!(hook.count(), before);
 }

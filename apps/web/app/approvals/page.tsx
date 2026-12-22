@@ -211,7 +211,7 @@ function ApprovalsQueue() {
           ) : null}
           <ul className="space-y-3">
             {cards.map(({ approval, decision }) => (
-              <li key={approval.id} id={`approval-${approval.id}`} className="scroll-mt-24">
+              <li key={approval.id} id={`approval-${approval.id}`} className="scroll-mt-24 scroll-mb-24">
                 <ApprovalCard
                   approval={approval}
                   pending={approval.id in deciding}
@@ -238,7 +238,7 @@ function ApprovalsQueue() {
           <EmptyState
             icon={<ShieldCheck />}
             title="Nothing is waiting for you"
-            description="An agent that prepares writes for approval pauses here before it changes, posts or sends anything outside ORBIT."
+            description="An agent that prepares writes for approval pauses here before it changes, posts or sends anything outside ORBIT. A notification can tell you when one waits: choose “Waits for approval” under Notifications."
           />
         )}
       </Section>

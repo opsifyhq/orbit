@@ -27,6 +27,7 @@ import { ProfilesSection } from "./profiles-section";
 import { isActive } from "./shared";
 import { useWorkerActions } from "./use-worker-actions";
 import { WorkerEditor, type EditorTarget } from "./worker-editor";
+import { WorkerPages } from "./worker-pages";
 import { unresolvedFailures, workersSummary } from "./workers-summary";
 
 /** The Workers page: live workers, profiles and launches, plus the profile editor. */
@@ -78,6 +79,18 @@ export function WorkersView() {
         : undefined,
     });
   }, [searchParams]);
+
+  // `?add=1` opens Add a worker directly, from the setup checklist. The dialog reads the
+  // setups and workers once when it opens, so wait for both.
+  const addLinked = useRef(false);
+  const listsRead = !profiles.isLoading && !liveWorkers.isLoading;
+  useEffect(() => {
+    if (searchParams.get("add") !== "1" || addLinked.current || !listsRead) return;
+    addLinked.current = true;
+    // Consume the link so a reload or Back does not reopen the dialog.
+    window.history.replaceState(null, "", window.location.pathname);
+    setAdding(true);
+  }, [searchParams, listsRead]);
 
   // `?edit=<profile>&attach=<mapping>` opens that profile with the mapping ticked, at the
   // section where it is attached. Used by the Environments page.
@@ -179,6 +192,7 @@ export function WorkersView() {
           ) : undefined
         }
       />
+      <WorkerPages />
 
       {launcher === false ? (
         <Callout tone="info" title="ORBIT cannot start workers on this installation">

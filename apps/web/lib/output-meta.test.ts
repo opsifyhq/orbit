@@ -32,6 +32,12 @@ test("eventsLabel reads as a sentence in a fixed order", () => {
   assert.equal(eventsLabel(["failed", "succeeded", "cancelled"]), "Every finished run");
   assert.equal(eventsLabel(["failed"]), "Failed");
   assert.equal(eventsLabel(["cancelled", "failed"]), "Failed or cancelled");
+  assert.equal(eventsLabel(["approval_requested"]), "Waits for approval");
+  assert.equal(eventsLabel(["approval_requested", "failed"]), "Failed or waits for approval");
+  assert.equal(
+    eventsLabel(["approval_requested", "failed", "succeeded", "cancelled"]),
+    "Every finished run, and when one waits for approval",
+  );
   assert.equal(eventsLabel([]), "Never: no events chosen");
 });
 

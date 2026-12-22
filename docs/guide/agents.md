@@ -2,7 +2,7 @@
 
 An agent is a named helper that you set up once and then give tasks. It holds the
 instructions, the model, the outside services it may reach and how far it may go without
-asking. Open **Agents** in the Build group of the sidebar (`/agents`). You need
+asking. Open **Agents** in the sidebar (`/agents`). You need
 `agents:write` to create or change an agent, and use access to run one.
 
 ORBIT keeps every saved version of an agent. A worker does the actual work; the agent
@@ -69,7 +69,8 @@ The agent's page then says what the agent can do now and offers **Run it**.
   **Save changes**. Each save
   that changes the definition creates a new version. The **Versions** tab compares and
   restores versions.
-- **Pause** stops its schedules. **Archive agent** retires it and keeps its history.
+- **Pause** skips its schedules and stops a 24/7 runtime. Runs already queued or running go
+  on, and it can still be run by hand or in an agent team. **Archive agent** retires it and keeps its history.
 
 If a run does not start or a write is refused, see [Troubleshooting](troubleshooting.md).
 
@@ -207,8 +208,9 @@ new run summaries are capped around 4 KB.
 ### Lifecycle
 
 A new agent is a **Draft**. Draft → Active ⇄ Paused → Archived. A Draft can be run by hand;
-its triggers only fire once it is Active. Use **Pause** and **Resume** on the agent page to
-stop and restart triggers. **Archive agent** stops triggers and means the agent can no
+its triggers only fire once it is Active. Use **Pause** and **Resume** on the agent page:
+while an agent is paused its schedules are skipped and a 24/7 runtime stops. Runs already
+queued or running go on, and it can still be run by hand or in an agent team. **Archive agent** stops triggers and means the agent can no
 longer run or be edited; its versions and execution history are kept. **Restore agent**
 (also offered in the Archived filter of the Agents list) activates an archived agent again.
 **Delete permanently** is offered only for archived agents. The confirmation lists what goes

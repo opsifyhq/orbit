@@ -14,6 +14,7 @@ export function Disclosure({
   open: controlledOpen,
   onOpenChange,
   defaultOpen,
+  wrapSummary = false,
   children,
   className,
 }: {
@@ -23,6 +24,8 @@ export function Disclosure({
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   defaultOpen?: boolean;
+  /** Let the summary run over several lines: for choices that must be read without opening. */
+  wrapSummary?: boolean;
   children: ReactNode;
   className?: string;
 }) {
@@ -51,7 +54,7 @@ export function Disclosure({
         <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
           <span className="text-sm font-medium">{title}</span>
           {summary ? (
-            <span className="min-w-0 truncate text-[13px] text-muted-foreground">{summary}</span>
+            <span className={cn("min-w-0 text-[13px] text-muted-foreground", !wrapSummary && "truncate")}>{summary}</span>
           ) : null}
         </span>
       </button>

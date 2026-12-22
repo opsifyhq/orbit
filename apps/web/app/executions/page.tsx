@@ -2,7 +2,7 @@
 
 export const dynamic = "force-dynamic";
 
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Activity, CalendarClock, ChevronDown, ChevronRight, Play, Workflow } from "lucide-react";
@@ -14,39 +14,17 @@ import { LoadError } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
+import { SearchField } from "@/components/ui/resource-list";
 import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ExecutionListHeader, ExecutionRow } from "@/components/executions/execution-row";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { APPROVALS_PAGE_LIMIT, useAgentTeams, useAllAgents, useApprovals, usePagedExecutions, useTeamRuns } from "@/lib/queries";
+import { PERIODS, periodParam, periodSince, runFilter, runFilterOptions } from "@/lib/run-filters";
 import { plural } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
-/**
- * Filters are the groups people ask about, not raw statuses: every status belongs to
- * exactly one, so nothing (dispatched, timed out, rejected) is unreachable, and the
- * Overview tiles link to the same sets they count.
- */
-const STATUSES = [
-  { value: "all", label: "All", statuses: undefined },
-  { value: "active", label: "Active", statuses: "queued,dispatched,running" },
-  { value: "awaiting_approval", label: "Waiting for approval", statuses: "awaiting_approval" },
-  { value: "succeeded", label: "Succeeded", statuses: "succeeded" },
-  { value: "failed", label: "Failed", statuses: "failed,timed_out" },
-  { value: "cancelled", label: "Cancelled", statuses: "cancelled,rejected" },
-] as const;
-
-type StatusFilter = (typeof STATUSES)[number]["value"];
-
-/** Links from before the groups existed keep working. */
-const LEGACY_STATUS: Record<string, StatusFilter> = {
-  running: "active",
-  queued: "active",
-  dispatched: "active",
-  timed_out: "failed",
-  rejected: "cancelled",
-};
 type ArchiveFilter = "active" | "archived" | "all";
 
 export default function ExecutionsPage() {
@@ -77,11 +55,13 @@ function Executions() {
 
   // Filters live in the URL so a filtered view can be linked, bookmarked and
   // survives the back button after opening an execution.
-  const rawStatus = searchParams.get("status") ?? "all";
-  const statusParam = LEGACY_STATUS[rawStatus] ?? rawStatus;
-  const status: StatusFilter = STATUSES.some((item) => item.value === statusParam)
-    ? (statusParam as StatusFilter)
-    : "all";
+  const group = runFilter(searchParams.get("status"));
+  const status = group.value;
+  const period = periodParam(searchParams.get("period"));
+  // Fixed while the period is chosen, so the pages of one list belong together.
+  const since = useMemo(() => periodSince(period), [period]);
+  const q = searchParams.get("q") ?? "";
+  const [search, setSearch] = useState(q);
   const archiveParam = searchParams.get("view");
   const archived: ArchiveFilter =
     archiveParam === "archived" || archiveParam === "all" ? archiveParam : "active";
@@ -121,8 +101,24 @@ function Executions() {
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }
 
+  // The server does the filtering; avoid a request for every keystroke.
+  const pushSearch = useRef(setParam);
+  pushSearch.current = setParam;
+  useEffect(() => {
+    if (search.trim() === q) return;
+    const timer = window.setTimeout(() => pushSearch.current("q", search.trim(), ""), 250);
+    return () => window.clearTimeout(timer);
+  }, [search, q]);
+
+  function clearFilters() {
+    setSearch("");
+    router.replace(pathname, { scroll: false });
+  }
+
   const paged = usePagedExecutions({
-    status: STATUSES.find((item) => item.value === status)?.statuses,
+    ...group.query,
+    q: q || undefined,
+    since,
     limit: 50,
     agentId: agentId || undefined,
     archived: archived === "all" ? undefined : archived === "archived",
@@ -194,7 +190,7 @@ function Executions() {
     );
   }, [teamRuns.data, teams.data]);
 
-  const filtered = status !== "all" || archived !== "active" || Boolean(agentId);
+  const filtered = status !== "all" || archived !== "active" || Boolean(agentId || q || period);
   const shown = paged.items.length;
   const total = paged.total;
 
@@ -221,9 +217,12 @@ function Executions() {
           className="flex-wrap self-start"
           value={status}
           onChange={(value) => setParam("status", value, "all")}
-          options={STATUSES.map(({ value, label }) => ({ value, label }))}
+          options={runFilterOptions(status).map(({ value, label }) => ({ value, label }))}
         />
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="w-full sm:w-72">
+            <SearchField value={search} onChange={setSearch} placeholder="Agent, name or task" label="Filter executions by text" />
+          </div>
           <label className="flex min-w-0 items-center gap-2 text-[13px] text-muted-foreground">
             Agent
             <Select
@@ -235,6 +234,16 @@ function Executions() {
               {agentOptions.map((agent) => (
                 <option key={agent.id} value={agent.id}>
                   {agent.name}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <label className="flex shrink-0 items-center gap-2 text-[13px] text-muted-foreground">
+            Period
+            <Select className="w-auto" value={period} onChange={(event) => setParam("period", event.target.value, "")}>
+              {PERIODS.map((item) => (
+                <option key={item.value} value={item.value}>
+                  {item.label}
                 </option>
               ))}
             </Select>
@@ -254,20 +263,6 @@ function Executions() {
         </div>
       </div>
 
-      {status === "awaiting_approval" && waitingIds.size > 0 && !shown && !executions.isLoading ? (
-        <Callout
-          tone="info"
-          title={`${plural(waitingIds.size, "run")} ${waitingIds.size === 1 ? "is" : "are"} waiting for approval`}
-          action={
-            <Button asChild size="sm" variant="outline">
-              <Link href="/approvals">Open Approvals</Link>
-            </Button>
-          }
-        >
-          A run that waits for a person stays under Active, marked &quot;Waiting for approval&quot;.
-        </Callout>
-      ) : null}
-
       {executions.isLoading ? (
         <ListSkeleton />
       ) : executions.isError ? (
@@ -284,56 +279,50 @@ function Executions() {
               }
               const open = isGroupOpen(key, group.kind);
               const latest = group.items[0];
+              const runId = key.slice("team:".length);
+              const info = group.kind === "team" ? teamRunInfo.get(runId) : undefined;
+              const countText = plural(group.items.length, group.kind === "team" ? "step" : "run");
               return (
                 <div key={key} className="border-b last:border-b-0">
-                  <button
-                    type="button"
-                    onClick={() => toggleGroup(key, group.kind)}
-                    aria-expanded={open}
-                    className="flex w-full items-center gap-2 border-b bg-subtle px-4 py-2 text-left text-[13px] hover:bg-muted/50 sm:px-5"
-                  >
-                    {open ? (
-                      <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    ) : (
-                      <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-                    )}
+                  {/* The link to the team run is beside the fold button, not inside it. */}
+                  <div className="relative flex min-h-11 items-center gap-2 border-b bg-subtle px-4 text-[13px] hover:bg-muted sm:px-5">
+                    <button
+                      type="button"
+                      onClick={() => toggleGroup(key, group.kind)}
+                      aria-expanded={open}
+                      aria-label={`${group.kind === "team" ? `Steps of ${info?.team ?? "the agent team run"}` : `Scheduled runs of ${latest.agentName}`}, ${countText}`}
+                      className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
+                    >
+                      {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                    </button>
                     {group.kind === "team" ? (
-                      (() => {
-                        const runId = key.slice("team:".length);
-                        const info = teamRunInfo.get(runId);
-                        return (
-                          <>
-                            <Workflow className="h-4 w-4 shrink-0 text-muted-foreground" />
-                            <Link
-                              href={`/agent-teams/runs/${runId}`}
-                              className="shrink-0 font-medium text-primary underline-offset-4 hover:underline"
-                              onClick={(event) => event.stopPropagation()}
-                            >
-                              {info?.team ?? "Agent team run"}
-                            </Link>
-                            {info?.task ? (
-                              <span className="min-w-0 truncate text-muted-foreground">{info.task}</span>
-                            ) : (
-                              <span className="font-mono text-xs text-muted-foreground">{runId.slice(0, 8)}</span>
-                            )}
-                            {info ? (
-                              <ExecutionStatusBadge status={info.status} hideLabel className="h-4 w-4 shrink-0" />
-                            ) : null}
-                          </>
-                        );
-                      })()
+                      <>
+                        <Workflow className="h-4 w-4 shrink-0 text-muted-foreground" />
+                        <Link
+                          href={`/agent-teams/runs/${runId}`}
+                          className="relative z-10 inline-flex min-h-8 max-w-[60%] shrink-0 items-center font-medium text-primary underline-offset-4 hover:underline"
+                        >
+                          <span className="truncate">{info?.team ?? "Agent team run"}</span>
+                        </Link>
+                        {info?.task ? (
+                          <span className="min-w-0 truncate text-muted-foreground">{info.task}</span>
+                        ) : (
+                          <span className="font-mono text-xs text-muted-foreground">{runId.slice(0, 8)}</span>
+                        )}
+                        {info ? <ExecutionStatusBadge status={info.status} hideLabel className="h-4 w-4 shrink-0" /> : null}
+                      </>
                     ) : (
                       <>
                         <CalendarClock className="h-4 w-4 shrink-0 text-muted-foreground" />
-                        <span className="font-medium">Scheduled runs</span>
-                        <span className="truncate text-muted-foreground">{latest.agentName}</span>
-                        <ExecutionStatusBadge status={latest.status} hideLabel className="h-4 w-4" />
+                        <span className="shrink-0 font-medium">Scheduled runs</span>
+                        <span className="min-w-0 truncate text-muted-foreground">{latest.agentName}</span>
+                        <ExecutionStatusBadge status={latest.status} hideLabel className="h-4 w-4 shrink-0" />
                       </>
                     )}
-                    <span className="ml-auto shrink-0 text-muted-foreground">
-                      {plural(group.items.length, group.kind === "team" ? "step" : "run")}
+                    <span aria-hidden className="ml-auto shrink-0 text-muted-foreground">
+                      {countText}
                     </span>
-                  </button>
+                  </div>
                   {open
                     ? group.items.map((execution) => (
                         <ExecutionRow key={execution.id} execution={execution} waitingForApproval={waitingIds.has(execution.id)} />
@@ -367,16 +356,14 @@ function Executions() {
           title={filtered ? "No executions match these filters" : "No executions yet"}
           description={
             filtered
-              ? agentId
-                ? "Nothing matches this agent and status in the selected view."
-                : "Nothing has this status in the selected view."
+              ? "Try another status, period or word, or clear the filters."
               : canStartWork.allowed || canStartWork.loading
                 ? "Start work with an agent or add a trigger. Each execution appears here with a live timeline."
                 : "Each execution appears here with a live timeline."
           }
           action={
             filtered ? (
-              <Button variant="outline" onClick={() => router.replace(pathname, { scroll: false })}>
+              <Button variant="outline" onClick={clearFilters}>
                 Clear filters
               </Button>
             ) : canStartWork.allowed ? (

@@ -462,7 +462,7 @@ export function SkillForm({
                     const name = event.target.value;
                     setDraft((current) => ({ ...current, name, slug: slugTouched ? current.slug : slugify(name) }));
                   }}
-                  placeholder="Release notes writer"
+                  placeholder="For example: Release notes writer"
                 />
               </Field>
               <Field
@@ -484,7 +484,7 @@ export function SkillForm({
                     setSlugTouched(true);
                     set("slug", event.target.value);
                   }}
-                  placeholder="release-notes-writer"
+                  placeholder="For example: release-notes-writer"
                   spellCheck={false}
                   autoComplete="off"
                 />
@@ -575,7 +575,7 @@ export function SkillForm({
                   spellCheck={false}
                   value={draft.extra}
                   onChange={(event) => set("extra", event.target.value)}
-                  placeholder={"license: MIT\nallowed-tools: Bash Read"}
+                  placeholder={"For example:\nlicense: MIT\nallowed-tools: Bash Read"}
                 />
               </Field>
             </Disclosure>
@@ -639,7 +639,7 @@ export function SkillForm({
                           className="font-mono"
                           value={current.path}
                           onChange={(event) => setFile(selectedFile, { path: event.target.value })}
-                          placeholder="scripts/run.sh"
+                          placeholder="For example: scripts/run.sh"
                           spellCheck={false}
                           autoComplete="off"
                         />

@@ -18,9 +18,9 @@ flows 15–19.
 
 | Step | Expected |
 |---|---|
-| Open `/` | Overview renders; one status strip with four figures (running, executions 24 h, failed 24 h, agents); recent executions or empty state |
+| Open `/` | Overview renders; one status strip with six figures (running, queued, waiting for approval, executions 24 h, failed 24 h, agents), each opening a list with the same number; the setup checklist (worker, model, agent, first run) while something is missing; recent executions or empty state |
 | Check seeded agents | The “Agents” list shows the demo agents with their status |
-| Resize to 390×844 | Bottom tab bar appears (Overview, Executions, Approvals, Agents, More); **More** lists every page; no horizontal scrolling |
+| Resize to 390×844 | Bottom tab bar appears (Overview, Executions, Review, Agents, More); **More** lists every page; no horizontal scrolling |
 | Press `⌘K` / `Ctrl+K` | Command palette opens; typing an agent or page name and Enter navigates |
 | Click an agent | Agent detail opens without a page error |
 
@@ -52,7 +52,7 @@ Then:
 11. Timeline streams events (dispatch, harness session, logs, output).
 12. Output is shown first once the run finishes (Text/JSON switch); Details shows tokens and
     duration; the agent link works; **Run again** queues the same task.
-13. Open **Executions** → the run appears; filter by `Succeeded` and `Running`. The filter is in
+13. Open **Executions** → the run appears; filter by `Succeeded` and `Running`, by part of the task and by period. The filter is in
     the URL (`?status=succeeded`) and survives opening a row and going back.
 14. The agent’s **Executions** tab lists only that agent’s runs.
 
@@ -108,7 +108,7 @@ Then:
    `posts.search` (Capabilities groups them as Read only / Change data / Act outside ORBIT,
    each with **Allow all**), Advanced config `{"query":"#orbit"}`. Create with no name or an
    invalid URL jumps to Account and lists the problem.
-7. The connection page shows the allowed capabilities by group and **Credential: Stored,
+7. The connection page shows what agents may do, by group and **Credential: Stored,
    encrypted**; no secret in the network payload. Edit keeps the stored credential when the
    field is left empty. **Test**, then remove the connection from the ⋯ menu.
 
@@ -260,10 +260,10 @@ approvals UI is still being finished.
 
 | Step | Expected |
 |---|---|
-| `/settings` → Sign-in | Says whether OIDC sign-in is active; save issuer/client/scopes; reload shows stored values; a restart of the API (in OIDC mode) applies them |
+| Settings → Sign-in (`/settings/sign-in`) | Says whether OIDC sign-in is active; save issuer/client/scopes; reload shows stored values; a restart of the API (in OIDC mode) applies them |
 | Theme (account menu at the bottom of the sidebar, or `⌘K` → “theme”) | Light / Dark / System; switches instantly; persists across reloads; no flash on load |
-| `/settings` tabs | General, Sign-in, License and installation; the open tab is in the URL hash (`#general`, `#sign-in`, `#installation`) |
-| Old Settings links | `/settings#account` and `/settings#tokens` open `/account`; `/settings#members` opens `/access`; `#policies` opens General, `#auto-mode`/`#self-learning` open their pages, and `#audit` opens `/logs` |
+| Settings tabs | Workers, Access, General, Sign-in, License and installation, Audit log; each is a page with its own address, and a role sees only the ones it can open. The menu entry opens Workers for an Owner and General for Admin, Operator and Viewer |
+| Old Settings links | `/settings#account` and `/settings#tokens` open `/account`; `/settings#members` opens `/access`; `#sign-in` and `#installation` open their pages, `#policies` opens General, `#auto-mode`/`#self-learning` open their pages, and `#audit` opens `/logs` |
 | User menu → **Your account** | `/account` shows account details, your API tokens (create, copy once, revoke) and **Sign out** |
 | Execution detail | Timeline with **Story / Everything** and **Follow**; type chips, tool/action text and effect filters with URL state (`?events=tools&tool=github_issues_list`), hidden count and clear, expandable `tool × N` groups (errors/approvals expanded); filters keep applying to live events and do not reorder them; Details rail with trigger, harness, duration, tokens and IDs; Input and Output each switch between Text and JSON and can be copied |
 
@@ -292,7 +292,7 @@ licence messages instead.
 
 | Step | Expected |
 |---|---|
-| Sidebar → Admin | **Access**, **Settings**, **Logs**, **Documentation**; Access has tabs People, Access teams, Roles, Policy |
+| Sidebar → Settings → Access | Access has tabs People, Access teams, Roles, Policy |
 | `/access` (People) | Everyone in the organization with org role, access teams and team role, status and seat usage; search filters by name or email |
 | People as an Admin or Operator | Read-only: no Add person, no role menus, no Deactivate |
 | **Add person** (owner) | Email, optional display name, org role, optional access teams; the person appears as Active and counts a seat; a known email is refused |

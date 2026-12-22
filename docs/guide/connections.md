@@ -3,9 +3,9 @@
 **Connections** is where you authorise external services for your agents. A **connector** is a
 kind of service ORBIT knows about (GitHub, GitLab, Kubernetes and so on) and the
 capabilities it offers. A **connection** is one account you have authorised for a
-connector: a name, a credential and the capabilities you allow. Agents use a connection
-only for the capabilities you allow, and ORBIT enforces that in the platform, not in the
-prompt. Open **Connections** in the Connect group of the sidebar (`/connections`).
+connector: a name, a credential and the capabilities it is meant for. What an agent may do
+through it is set on the agent: its own allowed capabilities, its autonomy level and
+approvals. ORBIT enforces those in the platform, not in the prompt. Open **Connections** in the sidebar (`/connections`).
 
 ## Which connectors work today
 
@@ -31,6 +31,13 @@ Connections for GitHub, GitLab and Kubernetes also feed the CLI tokens described
 [CLI tools](cli-tools.md).
 
 ## Capabilities and effects
+
+The capabilities on a connection say what it is **meant for**. They are information, not a
+limit ([ADR 0009](../decisions/0009-agent-teams-and-connector-capabilities.md)): an agent that has a capability on its
+own list can use it through this connection even when the connection does not list it. The
+agent form marks such a capability, so you see the difference before you save. To limit what
+can happen, leave the capability off the agent, choose a lower autonomy level, or use a
+credential that cannot do more.
 
 Every capability has an effect, shown on the connection form:
 

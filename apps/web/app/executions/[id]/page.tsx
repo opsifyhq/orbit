@@ -62,7 +62,7 @@ import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
 import { guaranteeWait } from "@/lib/readiness";
-import { runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval } from "@/lib/run-view";
+import { runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
 
 /** Reasons the runtime stopped a worker container; the run's outcome is unknown. */
 const WORKER_TERMINATION_CODES = ["worker_oom", "worker_evicted", "worker_exited", "worker_lost"];
@@ -165,6 +165,13 @@ function ExecutionDetail() {
   const pendingApproval = waitingOnPerson
     ? pendingApprovals.data?.find((approval) => approval.executionId === executionId)
     : undefined;
+  // Who decided what this run asked for, for the Details card.
+  const ended = Boolean(execution) && isTerminalStatus(execution!.status);
+  const decidedApprovals = useApprovals("decided", {
+    enabled: canDecide.allowed && events.some((event) => /^approval /.test(event.message)),
+    executionId,
+    refetchInterval: ended ? false : 5_000,
+  });
   // The run a follow-up continues. The API records no parent run. Two things can still
   // say it: runs of this agent that share the harness session, and the address the
   // follow-up dialog opened this page with.
@@ -551,9 +558,18 @@ function ExecutionDetail() {
           started it. Nothing was run.
         </Callout>
       ) : execution.harnessKind === "mock" ? (
-        <Callout tone="neutral" title="Simulated, no model was called">
-          This ran on the mock harness. It shows that ORBIT works end to end, not what an agent would do;
-          choose another harness to get real work.
+        <Callout
+          tone="neutral"
+          title={
+            execution.finishedAt
+              ? "Simulated, no model was called"
+              : execution.startedAt
+                ? "Simulated, no model is called"
+                : "This run will be simulated: no model will be called"
+          }
+        >
+          {execution.finishedAt ? "This ran" : execution.startedAt ? "This runs" : "It is set to run"} on the mock harness. It
+          shows that ORBIT works end to end, not what an agent would do; choose another harness to get real work.
         </Callout>
       ) : null}
 
@@ -753,7 +769,25 @@ function ExecutionDetail() {
             <CardContent>
               <DescriptionList
                 items={[
-                  { label: "Trigger", value: titleCase(execution.triggerSource) },
+                  { label: "Started by", value: startedBy(execution) ?? titleCase(execution.triggerSource) },
+                  Boolean(execution.agentVersion) && {
+                    label: "Agent version",
+                    value: (
+                      <Link href={`/agents/${execution.agentId}#versions`} className="underline-offset-4 hover:underline">
+                        Version {execution.agentVersion}
+                      </Link>
+                    ),
+                  },
+                  Boolean(decidedApprovals.data?.length) && {
+                    label: "Decisions",
+                    value: (
+                      <ul className="space-y-1">
+                        {decidedApprovals.data?.map((approval) => (
+                          <li key={approval.id}>{decisionLine(approval, capabilityLabel)}</li>
+                        ))}
+                      </ul>
+                    ),
+                  },
                   { label: "Harness", value: brandName(execution.harnessKind) },
                   model && { label: "Model", value: model, mono: true },
                   {

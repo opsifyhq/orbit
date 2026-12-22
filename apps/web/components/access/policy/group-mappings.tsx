@@ -38,7 +38,7 @@ type OidcSettings = components["schemas"]["OidcSettings"];
 /** Same key as the Settings sign-in form, so a save here refreshes it (and the reverse). */
 const oidcQueryKey = ["settings", "oidc"] as const;
 
-const SIGN_IN_SETTINGS = "/settings#sign-in";
+const SIGN_IN_SETTINGS = "/settings/sign-in";
 
 type RoleRow = { key: number; group: string; role: string };
 type TeamRow = { key: number; group: string; team: string; role: TeamRole };
@@ -312,7 +312,7 @@ function MappingsEditor({ loaded, mode }: { loaded: OidcSettings; mode: string |
               aria-label={`Group, role mapping ${index + 1}`}
               className="font-mono"
               value={row.group}
-              placeholder="orbit-operators"
+              placeholder="For example: orbit-operators"
               onChange={(event) =>
                 setRoleRows((rows) => rows.map((item) => (item.key === row.key ? { ...item, group: event.target.value } : item)))
               }
@@ -369,7 +369,7 @@ function MappingsEditor({ loaded, mode }: { loaded: OidcSettings; mode: string |
                 aria-label={`Group, access team mapping ${index + 1}`}
                 className="font-mono"
                 value={row.group}
-                placeholder="platform-engineers"
+                placeholder="For example: platform-engineers"
                 disabled={!trusted}
                 onChange={(event) =>
                   setTeamRows((rows) => rows.map((item) => (item.key === row.key ? { ...item, group: event.target.value } : item)))
@@ -442,7 +442,7 @@ function MappingsEditor({ loaded, mode }: { loaded: OidcSettings; mode: string |
           <Input
             className="font-mono"
             value={roleClaim}
-            placeholder="groups"
+            placeholder="For example: groups"
             disabled={!trusted}
             onChange={(event) => setRoleClaim(event.target.value)}
           />

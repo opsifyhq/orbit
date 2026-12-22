@@ -92,7 +92,7 @@ async fn require_profile_manage(
 /// A profile may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a profile would
 /// send the worker, with its token, to another host or identity. The launcher refuses the
 /// same names (`RESERVED_WORKER_ENV` in `services/launcher`); keep the two lists equal.
-const RESERVED_WORKER_ENV: [&str; 12] = [
+const RESERVED_WORKER_ENV: [&str; 13] = [
     "ORBIT_API_URL",
     "ORBIT_WORKER_TOKEN",
     "ORBIT_WORKER_ID",
@@ -102,6 +102,7 @@ const RESERVED_WORKER_ENV: [&str; 12] = [
     "ORBIT_EXECUTION_DRIVER",
     "ORBIT_SINGLE_EXECUTION_ID",
     orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+    orbit_contracts::APPROVAL_WAIT_ENV,
     "ORBIT_WORKSPACE_ROOT",
     "ORBIT_TOOLS_VOLUME",
     "HOME",
@@ -1697,6 +1698,7 @@ mod profile_env_tests {
             "ORBIT_WORKER_ID",
             "ORBIT_SINGLE_EXECUTION_ID",
             orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+            orbit_contracts::APPROVAL_WAIT_ENV,
             "HOME",
         ] {
             let error = merge_profile_env(None, &json!({ name: "http://elsewhere.example.test" }))

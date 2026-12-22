@@ -14,6 +14,8 @@ import {
   teamResultStep,
   timelineControlsShown,
   waitingForApproval,
+  decisionLine,
+  startedBy,
 } from "./run-view.ts";
 
 test("a short run has no timeline controls, a long or filtered one does", () => {
@@ -111,4 +113,20 @@ test("a run id from the address must look like one", () => {
   assert.equal(runIdParam("0190f3a0-1111-7222-8333-444455556666"), "0190f3a0-1111-7222-8333-444455556666");
   assert.equal(runIdParam("../agents"), null);
   assert.equal(runIdParam(null), null);
+});
+
+test("a run says who or what started it", () => {
+  assert.equal(startedBy({ triggerSource: "manual", requestedByEmail: "ana@example.com" }), "ana@example.com");
+  assert.equal(startedBy({ triggerSource: "schedule", requestedByEmail: "ana@example.com" }), "Schedule");
+  assert.equal(startedBy({ triggerSource: "api", requestedByEmail: "ana@example.com" }), "ana@example.com with the API");
+  assert.equal(startedBy({ triggerSource: "api" }), "API");
+  assert.equal(startedBy({ triggerSource: "manual", requestedByEmail: null }), undefined);
+});
+
+test("a decision names the action and who took it", () => {
+  const line = (status: string, decidedByEmail: string | null) =>
+    decisionLine({ status, requestedAction: { capability: "notes.create" }, decidedByEmail }, () => "Create note");
+  assert.equal(line("approved", "ana@example.com"), "Create note: approved by ana@example.com");
+  assert.equal(line("rejected", null), "Create note: rejected");
+  assert.equal(line("expired", null), "Create note: ended without an answer");
 });
