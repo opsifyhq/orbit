@@ -50,7 +50,7 @@ RUN case "$CARGO_PROFILE" in \
       *) echo "unsupported CARGO_PROFILE: $CARGO_PROFILE (use release or dev)" >&2; exit 1 ;; \
     esac
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS harness
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS harness
 RUN apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates curl \
