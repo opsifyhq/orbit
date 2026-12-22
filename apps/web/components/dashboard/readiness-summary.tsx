@@ -96,7 +96,7 @@ export function ReadinessSummary({ agentCount }: { agentCount: number | undefine
               Use {readiness.name(proposed)}
             </Button>
           ) : null}
-          <Link href="/settings#general" className={linkClass}>
+          <Link href="/settings" className={linkClass}>
             {proposed ? "Choose another" : "Choose a default"}
           </Link>
         </span>

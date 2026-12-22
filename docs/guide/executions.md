@@ -3,7 +3,7 @@
 Executions is the record of every time an agent ran: what it was asked, what happened
 while it ran, and what it returned. Use the list to find a run and the execution page to
 follow it live, read its output, cancel it or run it again. Agent team runs have their own
-pages. You need `executions:read` to see runs, `executions:create` to run again and
+tab, **Team runs**. You need `executions:read` to see runs, `executions:create` to run again and
 `executions:cancel` to cancel.
 
 ## Find an execution
@@ -172,7 +172,7 @@ remain expanded by default and can be collapsed.
 
 ## Team runs
 
-**Agent teams → Team runs** (`/agent-teams/runs`) lists team runs with a filter field
+**Executions → Team runs** (`/agent-teams/runs`) lists team runs with a filter field
 (task, team or status) and a **Show runs** switch: Active, Archived or All. A team run
 page leads with the team's **Result**: the output of the run, as the last step returned
 it. While the run is going it shows "Result so far" from the last step that finished, and

@@ -59,7 +59,7 @@ function ChangesList() {
                 <Link href="/settings" className="font-medium text-foreground underline underline-offset-2">
                   Settings
                 </Link>
-                , on the General tab under Change review.
+                , under Change review.
               </>
             )
             : mode === "api_tokens"

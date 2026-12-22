@@ -37,7 +37,7 @@ The agent's own limit on concurrent runs does not make a run wait. See the note 
 1. Read the notice on the execution page. It names the harness, the placement and the
    tools the run needs.
 2. Open **Workers**. **Live workers** lists each online worker with its harnesses and
-   tools. The **Harnesses** page names under **Ready here** the harnesses an online worker
+   tools. **Settings → Workers → Harnesses** names under **Ready here** the harnesses an online worker
    offers; with no worker online it lists what ORBIT supports and says so.
 3. No worker for the harness: launch a worker setup for it, or create one with **Add a
    worker** (**Advanced setup** opens the full form). See [Get a worker for a real harness](first-real-run.md#3-get-a-worker-for-a-real-harness).
@@ -141,8 +141,8 @@ show as **Withdrawn**.
 2. When the run has finished, choose **Run again** on the execution page and decide the
    new request in time. A step of an agent team run cannot be run again on its own: start
    a new team run.
-3. To hear about requests sooner, keep **Approvals** open. The sidebar shows how many
-   requests wait.
+3. To hear about requests sooner, keep **Approvals** open. **Review** in the sidebar
+   shows how many requests and proposed changes wait.
 
 Who may decide, and how to require a second person, is in
 [Approvals](approvals.md#who-can-decide).

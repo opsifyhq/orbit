@@ -2,7 +2,7 @@
 
 An agent is a named helper that you set up once and then give tasks. It holds the
 instructions, the model, the outside services it may reach and how far it may go without
-asking. Open **Agents** in the Build group of the sidebar (`/agents`). You need
+asking. Open **Agents** in the sidebar (`/agents`). You need
 `agents:write` to create or change an agent, and use access to run one.
 
 ORBIT keeps every saved version of an agent. A worker does the actual work; the agent

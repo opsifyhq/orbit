@@ -24,13 +24,14 @@ import {
 import { DialogOverlay, DialogPortal, useRestoreFocus } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { AgentStatusBadge } from "@/components/ui/status-badge";
-import { START_WORK_PERMISSION, navGroupsFor } from "@/components/shell/nav";
+import { PAGE_ICONS } from "@/components/shell/nav";
 import { hasPermission } from "@/lib/access";
 import { api } from "@/lib/api";
 import { listOutputs } from "@/lib/outputs";
 import { useAllAgents, useMe, unwrap } from "@/lib/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { listAgentTeams } from "@/lib/teams";
+import { START_WORK_PERMISSION, searchPagesFor } from "@/lib/navigation";
 import { confirmNavigation } from "@/lib/navigation-guard";
 import { useTheme } from "@/lib/theme";
 import { cn } from "@/lib/utils";
@@ -140,17 +141,15 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
         ? [{ id: "act-agent", group: "Actions", label: "New agent", keywords: "create add guided setup agent studio", icon: Plus, run: go("/agents/new") }]
         : []),
     ];
-    const pages: Command[] = navGroupsFor(permissions).flatMap((group) =>
-      group.items.map((item) => ({
-        id: `nav-${item.href}`,
-        group: "Go to",
-        label: item.label,
-        hint: group.label ?? undefined,
-        keywords: item.keywords,
-        icon: item.icon,
-        run: go(item.href),
-      })),
-    );
+    const pages: Command[] = searchPagesFor(permissions).map(({ page, under }) => ({
+      id: `nav-${page.href}`,
+      group: "Go to",
+      label: page.label,
+      hint: under,
+      keywords: `${under ?? ""} ${page.keywords ?? ""}`,
+      icon: PAGE_ICONS[page.href],
+      run: go(page.href),
+    }));
     const agentCommands: Command[] = (agents.data?.items ?? []).map((agent) => ({
       id: `agent-${agent.id}`,
       group: "Agents",

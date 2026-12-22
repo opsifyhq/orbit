@@ -38,7 +38,7 @@ type OidcSettings = components["schemas"]["OidcSettings"];
 /** Same key as the Settings sign-in form, so a save here refreshes it (and the reverse). */
 const oidcQueryKey = ["settings", "oidc"] as const;
 
-const SIGN_IN_SETTINGS = "/settings#sign-in";
+const SIGN_IN_SETTINGS = "/settings/sign-in";
 
 type RoleRow = { key: number; group: string; role: string };
 type TeamRow = { key: number; group: string; team: string; role: TeamRole };

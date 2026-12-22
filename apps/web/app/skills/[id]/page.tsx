@@ -9,6 +9,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Bot, ChevronRight, Download, Ellipsis, FileText, Pencil, Trash2, Workflow } from "lucide-react";
 import { toast } from "sonner";
 
+import { PendingChanges } from "@/components/changes/pending-changes";
 import { VersionHistory } from "@/components/changes/version-history";
 import { exportResource } from "@/components/export-resource-button";
 import { Badge } from "@/components/ui/badge";
@@ -173,6 +174,8 @@ export default function SkillPage() {
           </>
         }
       />
+
+      <PendingChanges resource="skill" id={data.id} />
 
       {!description ? (
         <Callout tone="warning" title="No description" action={canWrite.allowed ? <Button asChild size="sm" variant="outline"><Link href={`/skills/${data.id}/edit`}>Add one</Link></Button> : undefined}>

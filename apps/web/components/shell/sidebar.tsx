@@ -1,83 +1,50 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Play, Search } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { Play, Search } from "lucide-react";
 
 import { BrandLockup } from "@/components/shell/brand";
 import { useCommandPalette } from "@/components/shell/command-palette";
-import { START_WORK_PERMISSION, isActivePath, isWorkPath, navGroupsFor, type NavItem } from "@/components/shell/nav";
+import { ENTRY_ICONS } from "@/components/shell/nav";
+import { NavSignal } from "@/components/shell/nav-signal";
 import { UserMenu } from "@/components/shell/user-menu";
 import { Kbd } from "@/components/ui/kbd";
-import { StatusGlyph } from "@/components/ui/status";
 import { hasPermission } from "@/lib/access";
+import {
+  START_WORK_PERMISSION,
+  isWorkPath,
+  locate,
+  navEntriesFor,
+  type NavEntry,
+  type NavSignals,
+} from "@/lib/navigation";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
-export interface NavSignals {
-  pendingApprovals: number;
-  /** Change proposals waiting for review (#86). */
-  pendingChanges: number;
-  runningExecutions: number;
-}
-
-/** Live counts beside the two destinations where something may be waiting. */
-export function NavSignal({ href, signals }: { href: string; signals: NavSignals }) {
-  if (href === "/approvals" && signals.pendingApprovals > 0) {
-    return (
-      <span
-        className="tabular min-w-5 rounded-full bg-warning px-1.5 text-center text-xs font-semibold leading-5 text-ink"
-        aria-label={`${signals.pendingApprovals} waiting`}
-      >
-        {signals.pendingApprovals > 99 ? "99+" : signals.pendingApprovals}
-      </span>
-    );
-  }
-  if (href === "/changes" && signals.pendingChanges > 0) {
-    return (
-      <span
-        className="tabular min-w-5 rounded-full bg-warning px-1.5 text-center text-xs font-semibold leading-5 text-ink"
-        aria-label={`${signals.pendingChanges} waiting for review`}
-      >
-        {signals.pendingChanges > 99 ? "99+" : signals.pendingChanges}
-      </span>
-    );
-  }
-  if (href === "/executions" && signals.runningExecutions > 0) {
-    return (
-      <span
-        className="tabular inline-flex items-center gap-1.5 text-xs font-medium text-info"
-        aria-label={`${signals.runningExecutions} running`}
-      >
-        <StatusGlyph shape="orbiting" tone="info" />
-        {signals.runningExecutions}
-      </span>
-    );
-  }
-  return null;
-}
-
 export function NavLink({
-  item,
+  entry,
   active,
   signals,
   onNavigate,
   size = "default",
 }: {
-  item: NavItem;
+  entry: NavEntry;
   active: boolean;
   signals: NavSignals;
   onNavigate?: () => void;
   size?: "default" | "lg";
 }) {
+  const Icon = ENTRY_ICONS[entry.id];
   return (
     <Link
-      href={item.href}
+      // The entry opens the first of its pages this role can use.
+      href={entry.pages[0].href}
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
       className={cn(
         "group relative flex items-center gap-2.5 rounded-md px-2.5 text-sm font-medium transition-colors",
-        size === "lg" ? "h-11 text-[15px]" : "h-[34px]",
+        size === "lg" ? "h-11 text-[15px]" : "h-9",
         active
           ? "bg-ink-raised text-ink-foreground"
           : "text-ink-muted hover:bg-ink-raised/60 hover:text-ink-foreground",
@@ -86,52 +53,63 @@ export function NavLink({
       {active ? (
         <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-ink-accent" aria-hidden />
       ) : null}
-      <item.icon
+      <Icon
         className={cn("h-4 w-4 shrink-0", active ? "text-ink-accent" : "text-ink-muted group-hover:text-ink-foreground")}
       />
-      <span className="min-w-0 flex-1 truncate">{item.label}</span>
-      <NavSignal href={item.href} signals={signals} />
+      <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+      <NavSignal entry={entry} signals={signals} />
     </Link>
   );
 }
 
-const COLLAPSE_KEY = "orbit.nav.collapsed";
-const DEFAULT_COLLAPSED: Record<string, boolean> = { infrastructure: true, admin: true };
+/** The menu: the daily entries, then a line, then Settings and Documentation. */
+export function NavList({
+  entries,
+  current,
+  signals,
+  size,
+  onNavigate,
+}: {
+  entries: NavEntry[];
+  /** Id of the entry the open page is under. */
+  current: string | undefined;
+  signals: NavSignals;
+  size?: "default" | "lg";
+  onNavigate?: () => void;
+}) {
+  return (
+    <ul className="space-y-0.5">
+      {entries.map((entry, index) => (
+        <li
+          key={entry.id}
+          className={cn(entry.secondary && !entries[index - 1]?.secondary && "mt-3 border-t border-ink-border pt-3")}
+        >
+          <NavLink
+            entry={entry}
+            active={entry.id === current}
+            signals={signals}
+            size={size}
+            onNavigate={onNavigate}
+          />
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function Sidebar({ pathname, signals }: { pathname: string; signals: NavSignals }) {
   const palette = useCommandPalette();
   // Only what this role can use: no entry leads to a page that refuses it.
   const permissions = useMe().data?.permissions;
-  const groups = navGroupsFor(permissions);
+  const entries = navEntriesFor(permissions);
+  const current = locate(pathname)?.entry.id;
   const canStartWork = hasPermission(permissions, START_WORK_PERMISSION);
-  // Setup pages are visited rarely: they start folded so the daily ones stand out.
-  // The choice is remembered per browser.
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(DEFAULT_COLLAPSED);
-  useEffect(() => {
-    try {
-      const stored = window.localStorage.getItem(COLLAPSE_KEY);
-      if (stored) setCollapsed({ ...DEFAULT_COLLAPSED, ...JSON.parse(stored) });
-    } catch {
-      // Unreadable preference: keep the defaults.
-    }
-  }, []);
   // Keep the current page's entry in view when the window is short.
   const navRef = useRef<HTMLElement>(null);
   useEffect(() => {
     navRef.current?.querySelector('[aria-current="page"]')?.scrollIntoView({ block: "nearest" });
   }, [pathname]);
 
-  function toggleGroup(id: string) {
-    setCollapsed((current) => {
-      const next = { ...current, [id]: !current[id] };
-      try {
-        window.localStorage.setItem(COLLAPSE_KEY, JSON.stringify(next));
-      } catch {
-        // Not persisted; still applies for this visit.
-      }
-      return next;
-    });
-  }
   return (
     <aside
       data-ink
@@ -165,35 +143,7 @@ export function Sidebar({ pathname, signals }: { pathname: string; signals: NavS
       </div>
 
       <nav ref={navRef} aria-label="Main" className="nav-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-4">
-        {groups.map((group) => {
-          const hasActive = group.items.some((item) => isActivePath(pathname, item.href));
-          // A group holding the current page is always shown, whatever was collapsed.
-          const open = !group.label || hasActive || !collapsed[group.id];
-          return (
-            <div key={group.id} className="mt-3 first:mt-1">
-              {group.label ? (
-                <button
-                  type="button"
-                  aria-expanded={open}
-                  onClick={() => toggleGroup(group.id)}
-                  className="flex h-7 w-full items-center justify-between rounded-md px-2.5 text-xs font-medium text-ink-muted transition-colors hover:text-ink-foreground"
-                >
-                  {group.label}
-                  <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", !open && "-rotate-90")} />
-                </button>
-              ) : null}
-              {open ? (
-                <ul className="space-y-0.5">
-                  {group.items.map((item) => (
-                    <li key={item.href}>
-                      <NavLink item={item} active={isActivePath(pathname, item.href)} signals={signals} />
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-          );
-        })}
+        <NavList entries={entries} current={current} signals={signals} />
       </nav>
 
       <div className="shrink-0 border-t border-ink-border p-2">

@@ -7,7 +7,7 @@ export default function AutoModeSettingsPage() {
       title="Auto mode"
       description="Optional control-plane decision model for tool calls in the default-ask band. It can never weaken platform deny rules or explicit tool policies."
       permission="settings:read"
-      back={{ href: "/settings#general", label: "General settings" }}
+      back={{ href: "/settings", label: "General settings" }}
     >
       <AutoModeSection />
     </SettingsDetailPage>

@@ -1,7 +1,7 @@
 # People
 
-**People** lists everyone in the organization. Open **Access** in the Admin group of the
-sidebar; People is its first tab (`/access`). The other tabs are
+**People** lists everyone in the organization. Open **Settings → Access**; People is
+its first tab (`/access`). The other tabs are
 [Access teams](access-teams.md) (`/access/teams`), **Roles** (`/access/roles`, see
 [roles](rbac.md)) and **Policy** (`/access/policy`, see [Access policy](#access-policy)).
 
@@ -90,7 +90,7 @@ Open a person (`/access/people/{id}`) to see:
 
 ## Access policy
 
-**Access → Policy** (`/access/policy`) holds the organization-wide access rules. Changing
+**Settings → Access → Policy** (`/access/policy`) holds the organization-wide access rules. Changing
 them needs `settings:write`; strict team isolation and the sign-in trust fields need an
 Owner ([details](../development/rbac.md)).
 

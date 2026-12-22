@@ -508,12 +508,12 @@ export function useApiTokens() {
   });
 }
 
-export function useWorkers() {
+export function useWorkers({ refetchInterval = 10_000 }: { refetchInterval?: number } = {}) {
   return useQuery<WorkerView[]>({
     queryKey: queryKeys.workers,
     queryFn: async () =>
       (unwrap(await api.GET("/api/v1/workers", { params: { query: { limit: 500 } } }))).items,
-    refetchInterval: 10_000,
+    refetchInterval,
   });
 }
 

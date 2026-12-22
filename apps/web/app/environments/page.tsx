@@ -12,6 +12,7 @@ import { LoadError } from "@/components/ui/load-error";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
+import { WorkerPages } from "@/components/workers/worker-pages";
 import {
   ListCard,
   ListCount,
@@ -115,6 +116,7 @@ export default function EnvironmentsPage() {
           ) : undefined
         }
       />
+      <WorkerPages />
 
       {/* With nothing to filter, the empty state stands alone. */}
       {noEnvironments ? null : (

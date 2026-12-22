@@ -32,6 +32,7 @@ import { AgentMemoryTab } from "@/components/agents/agent-memory-tab";
 import { approvalModeLabel } from "@/components/agents/approval-mode";
 import { exportResource } from "@/components/export-resource-button";
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
+import { PendingChanges } from "@/components/changes/pending-changes";
 import { VersionHistory } from "@/components/changes/version-history";
 import { LinkedOutputs } from "@/components/outputs/linked-outputs";
 import { SelfLearningProposals } from "@/components/self-learning-proposals";
@@ -403,6 +404,8 @@ export default function AgentDetailPage() {
         }
       />
 
+      <PendingChanges resource="agent" id={agentId} />
+
       {justCreated ? (
         <Callout
           tone="info"
@@ -479,7 +482,7 @@ export default function AgentDetailPage() {
                   )
                 ) : readiness.canManageWorkers ? (
                   <Link
-                    href={blocker.fix === "workers" ? "/workers" : "/settings#general"}
+                    href={blocker.fix === "workers" ? "/workers" : "/settings"}
                     className="font-medium text-primary underline-offset-4 hover:underline"
                   >
                     {blocker.fix === "workers" ? "Open Workers" : "Set a default harness"}

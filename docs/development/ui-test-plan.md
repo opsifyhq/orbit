@@ -260,10 +260,10 @@ approvals UI is still being finished.
 
 | Step | Expected |
 |---|---|
-| `/settings` → Sign-in | Says whether OIDC sign-in is active; save issuer/client/scopes; reload shows stored values; a restart of the API (in OIDC mode) applies them |
+| Settings → Sign-in (`/settings/sign-in`) | Says whether OIDC sign-in is active; save issuer/client/scopes; reload shows stored values; a restart of the API (in OIDC mode) applies them |
 | Theme (account menu at the bottom of the sidebar, or `⌘K` → “theme”) | Light / Dark / System; switches instantly; persists across reloads; no flash on load |
-| `/settings` tabs | General, Sign-in, License and installation; the open tab is in the URL hash (`#general`, `#sign-in`, `#installation`) |
-| Old Settings links | `/settings#account` and `/settings#tokens` open `/account`; `/settings#members` opens `/access`; `#policies` opens General, `#auto-mode`/`#self-learning` open their pages, and `#audit` opens `/logs` |
+| Settings tabs | Workers, Access, General, Sign-in, License and installation, Audit log; each is a page with its own address, and a role sees only the ones it can open |
+| Old Settings links | `/settings#account` and `/settings#tokens` open `/account`; `/settings#members` opens `/access`; `#sign-in` and `#installation` open their pages, `#policies` opens General, `#auto-mode`/`#self-learning` open their pages, and `#audit` opens `/logs` |
 | User menu → **Your account** | `/account` shows account details, your API tokens (create, copy once, revoke) and **Sign out** |
 | Execution detail | Timeline with **Story / Everything** and **Follow**; type chips, tool/action text and effect filters with URL state (`?events=tools&tool=github_issues_list`), hidden count and clear, expandable `tool × N` groups (errors/approvals expanded); filters keep applying to live events and do not reorder them; Details rail with trigger, harness, duration, tokens and IDs; Input and Output each switch between Text and JSON and can be copied |
 
@@ -292,7 +292,7 @@ licence messages instead.
 
 | Step | Expected |
 |---|---|
-| Sidebar → Admin | **Access**, **Settings**, **Logs**, **Documentation**; Access has tabs People, Access teams, Roles, Policy |
+| Sidebar → Settings → Access | Access has tabs People, Access teams, Roles, Policy |
 | `/access` (People) | Everyone in the organization with org role, access teams and team role, status and seat usage; search filters by name or email |
 | People as an Admin or Operator | Read-only: no Add person, no role menus, no Deactivate |
 | **Add person** (owner) | Email, optional display name, org role, optional access teams; the person appears as Active and counts a seat; a known email is refused |

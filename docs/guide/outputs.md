@@ -2,7 +2,7 @@
 
 A notification tells people when a run has ended. ORBIT sends a short message with the
 result to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook of your own. Open
-**Notifications** in the Connect group of the sidebar (`/outputs`). Creating, changing and
+**Connections** in the sidebar and choose the **Notifications** tab (`/outputs`). Creating, changing and
 testing notifications needs `settings:write`.
 
 A notification only reports. Nobody can approve or steer a run by answering it. The API
@@ -51,7 +51,7 @@ The rest of this page is reference: each destination in detail, the API and how 
 works.
 
 Notifications deliver an execution result after it reaches a terminal state. Manage them under
-**Notifications** in the sidebar (or via the API below).
+**Connections → Notifications** (or via the API below).
 
 ### UI
 

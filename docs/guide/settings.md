@@ -1,20 +1,22 @@
 # Settings
 
 Settings is where you configure this installation: general policies, how people sign in,
-and the license. Open **Settings** in the Admin group of the sidebar. The page has tabs;
-the selected tab is kept in the address (`#general`, `#sign-in`, `#installation`) so you
-can link to it. Changing anything in Settings needs the `settings:write` permission, which
+and the license. Open **Settings** in the sidebar. It holds everything that is set
+up once, as tabs: **Workers** ([workers](worker-profiles.md)), **Access**
+([people](people.md)), **General** (`/settings`), **Sign-in** (`/settings/sign-in`),
+**License and installation** (`/settings/installation`) and **Audit log** (`/logs`). You see
+the tabs your role can open. A warning mark beside **Settings** means no worker is online, so
+nothing can run. Changing General or Sign-in needs the `settings:write` permission, which
 only owners and custom roles that include it have ([roles](rbac.md)).
 
 Two larger policy editors have their own pages, linked from **General**:
-[Auto mode](/settings/auto-mode) and [Self-learning](/settings/self-learning). The audit
-log is a separate **Audit log** page (`/logs`) in the Admin group. Old links still work:
-`#policies` opens General, and `#auto-mode`, `#self-learning` and `#audit` redirect to
-their pages.
+[Auto mode](/settings/auto-mode) and [Self-learning](/settings/self-learning). Old links
+still work: `#sign-in`, `#installation`, `#auto-mode`, `#self-learning` and `#audit` open
+their pages, and `#policies` opens General.
 
 Other things that used to live here have moved:
 
-- **People, roles, access teams and the access policy** are under **Access**
+- **People, roles, access teams and the access policy** are under **Settings → Access**
   ([People](people.md), [Access teams](access-teams.md), [roles](rbac.md)).
 - **Your own account and API tokens** are under **Your account** in the user menu
   ([below](#your-account)).
@@ -44,7 +46,7 @@ saved settings. A saved issuer left empty keeps the environment's settings. See
 [Single sign-on](../development/oidc.md) and
 [group to team sync](../development/oidc-team-sync.md). OIDC role mappings accept only the
 built-in roles; the group mappings themselves are edited under
-[Access → Policy](people.md#access-policy).
+[Settings → Access → Policy](people.md#access-policy).
 
 ## General
 
@@ -124,8 +126,7 @@ no demo data is left. Over the API: `GET` and `DELETE /api/v1/settings/demo`.
 
 ## Audit log
 
-The audit log is the **Audit log** page (`/logs`, in the Admin group of the sidebar), formerly
-the Audit log tab in Settings. The **Audit log** section lists who changed what in this
+The audit log is the **Audit log** page (**Settings → Audit log**, `/logs`). The **Audit log** section lists who changed what in this
 organization, newest first: changes to
 agents, connections, roles, tokens and more. It needs `audit:read`, which Owner and Admin
 have. Each row names the changed item (the name recorded with the change, or the start of

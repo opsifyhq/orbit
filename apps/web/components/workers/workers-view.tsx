@@ -27,6 +27,7 @@ import { ProfilesSection } from "./profiles-section";
 import { isActive } from "./shared";
 import { useWorkerActions } from "./use-worker-actions";
 import { WorkerEditor, type EditorTarget } from "./worker-editor";
+import { WorkerPages } from "./worker-pages";
 import { unresolvedFailures, workersSummary } from "./workers-summary";
 
 /** The Workers page: live workers, profiles and launches, plus the profile editor. */
@@ -179,6 +180,7 @@ export function WorkersView() {
           ) : undefined
         }
       />
+      <WorkerPages />
 
       {launcher === false ? (
         <Callout tone="info" title="ORBIT cannot start workers on this installation">

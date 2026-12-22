@@ -74,8 +74,8 @@ curl -X POST "$API/api/v1/roles" \
 - Names of built-in roles are reserved.
 - Permissions are validated against the catalogue above and every change is audited.
 - Assign the role to a user by name: `PATCH /api/v1/users/{id} {"role":"Release manager"}`.
-  The web app has the same controls under **Access → Roles** (custom roles) and
-  **Access → People** (assigning a role).
+  The web app has the same controls under **Settings → Access → Roles** (custom roles) and
+  **Settings → Access → People** (assigning a role).
 
 At authentication time ORBIT resolves the stored role name:
 

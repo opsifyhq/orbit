@@ -79,7 +79,7 @@ decided (409).
 
 ## Decide in the queue
 
-To decide, open **Approvals** in the sidebar. **Waiting for a decision** lists each request
+To decide, open **Review** in the sidebar; **Approvals** is its first tab. **Waiting for a decision** lists each request
 with the agent, the call (for example "Comment on issue #12"), its arguments and when it
 expires. The arguments are shown in full up to 64 KiB. A longer call shows only its
 start and its end, with an "Arguments truncated" warning that gives the full size; approving
