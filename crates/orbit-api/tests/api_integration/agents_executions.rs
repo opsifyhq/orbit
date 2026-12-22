@@ -429,6 +429,119 @@ async fn invalid_text_harnesses_and_archived_triggers_are_refused() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
+/// A worker for the mock harness that has just reported. Returns its token id.
+async fn online_worker(app: &TestApp, worker_id: &str) -> Uuid {
+    let harnesses = ["mock".to_string()];
+    let issued = orbit_security::issue_worker_token();
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            None,
+            worker_id,
+            &issued.prefix,
+            &issued.hash,
+            &harnesses,
+        )
+        .await
+        .unwrap();
+    let worker_id = format!("{worker_id}-{}", app.org_id);
+    assert!(app
+        .store
+        .upsert_worker_heartbeat(app.org_id, token.id, &worker_id, &harnesses, "local", None)
+        .await
+        .unwrap());
+    token.id
+}
+
+/// ADR 0032: a run that no online worker can take does not keep its agent from starting
+/// another. They may not pile up, and once workers come online the agent still runs only
+/// as many at a time as its limit allows.
+#[tokio::test]
+async fn a_run_without_a_worker_does_not_block_its_agent() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let agent = bound_agent(&app, owner.id, None, None).await;
+    let path = format!("/api/v1/agents/{agent}/executions");
+    let start = || {
+        send(
+            &app.router,
+            auth_post(&path, "test-token", json!({ "task": "t" })),
+        )
+    };
+
+    for _ in 0..orbit_domain::MAX_RUNS_WITHOUT_WORKER {
+        let (status, body) = start().await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    }
+    let (status, body) = start().await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("no online worker can take them"),
+        "{message}"
+    );
+
+    // A worker comes online: what waits can be taken, so it counts again.
+    let token = online_worker(&app, "late-worker").await;
+    let load = app.store.agent_load(app.org_id, agent, 60).await.unwrap();
+    assert_eq!((load.active, load.without_worker), (10, 0));
+    let (status, body) = start().await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert!(body.to_string().contains("maxConcurrentExecutions is 1"));
+
+    // Many claims at once still give the agent one run at a time, every time.
+    let harnesses = ["mock".to_string()];
+    let agents = [agent];
+    for _ in 0..3 {
+        let claims = (0..8).map(|index| {
+            let (store, org, harnesses, agents) =
+                (app.store.clone(), app.org_id, &harnesses, &agents);
+            async move {
+                store
+                    .claim_next_queued(
+                        org,
+                        &format!("w{index}"),
+                        harnesses,
+                        "local",
+                        agents,
+                        None,
+                        None,
+                    )
+                    .await
+                    .unwrap()
+            }
+        });
+        let taken: Vec<_> = futures::future::join_all(claims)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(taken.len(), 1);
+        // A launch for one execution keeps to the limit too.
+        let waiting: Uuid = sqlx::query_scalar(
+            "SELECT id FROM executions WHERE agent_id = $1 AND status = 'queued' LIMIT 1",
+        )
+        .bind(agent)
+        .fetch_one(&raw_pool().await)
+        .await
+        .unwrap();
+        assert!(matches!(
+            app.store
+                .claim_execution_for_launch(waiting, "launched", token)
+                .await,
+            Err(orbit_store::StoreError::Conflict(_))
+        ));
+        sqlx::query("UPDATE executions SET status = 'succeeded' WHERE id = $1")
+            .bind(taken[0].id)
+            .execute(&raw_pool().await)
+            .await
+            .unwrap();
+    }
+}
+
 /// #433: the concurrency limit and the hourly quota are counted and inserted under one
 /// per-agent lock, so a burst of parallel requests cannot all pass the count.
 #[tokio::test]
@@ -464,6 +577,9 @@ async fn parallel_requests_respect_agent_concurrency_and_quota() {
         futures::future::join_all(requests).await
     }
 
+    // With a worker online a queued run counts against the limit.
+    online_worker(&app, "burst-worker").await;
+
     // maxConcurrentExecutions: 1 (the default definition).
     let single = bound_agent(&app, owner.id, None, None).await;
     let statuses = burst(&app, single, 20).await;
@@ -481,9 +597,10 @@ async fn parallel_requests_respect_agent_concurrency_and_quota() {
     );
     assert_eq!(
         app.store
-            .count_active_executions_for_agent(app.org_id, single)
+            .agent_load(app.org_id, single, 60)
             .await
-            .unwrap(),
+            .unwrap()
+            .active,
         1
     );
 
@@ -1613,6 +1730,12 @@ async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
         FireOutcome::Started(_)
     ));
     assert_eq!(streak().await.unwrap(), 0);
+    // No worker took that run, so the next tick waits for it instead of adding one.
+    assert_eq!(
+        fire_trigger(&app.state, t.clone()).await.unwrap(),
+        FireOutcome::Skipped("previous_run_queued")
+    );
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, 1);
     let user = owner_user(&app).await;
     let team = store
         .create_agent_team(
@@ -1659,7 +1782,7 @@ async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
             .unwrap()
             .0
             .len(),
-        2
+        3
     );
 }
 
@@ -1671,6 +1794,8 @@ async fn occurrence_recovery_reuses_runs_and_drains_a_crashed_batch() {
     };
     let store = &app.store;
     let org = app.org_id;
+    // Online, so the runs that wait count against the agent's limit.
+    online_worker(&app, "recovery-worker").await;
     let user = owner_user(&app).await;
     let team = store
         .create_agent_team(

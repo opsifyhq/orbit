@@ -56,6 +56,10 @@ has N active execution(s); maxConcurrentExecutions is M". At the **Runs per hour
 is "agent execution quota reached (N/hour)". A schedule skips that tick. Wait for a run
 to end, or raise the limit.
 
+A run that no online worker can take does not count, so it does not keep the agent from
+starting another. At most 10 such runs may wait per agent. When a worker comes online they
+start in order, never more at a time than **Concurrent runs** allows.
+
 ## The model key is refused
 
 **What you see.** After **Test connection**, the provider shows **Test failed** with

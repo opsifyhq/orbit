@@ -369,14 +369,16 @@ impl Store {
 
 impl Store {
     /// Claim a queued execution for a launch and bind it to the launch's worker token in a
-    /// single statement. `None` when the execution is no longer queued.
+    /// single statement. `None` when the execution is no longer queued; a conflict when its
+    /// agent already runs as many executions as it may (ADR 0032).
     pub async fn claim_execution_for_launch(
         &self,
         execution_id: Uuid,
         worker_id: &str,
         worker_token_id: Uuid,
     ) -> StoreResult<Option<crate::models::ExecutionRecord>> {
-        Ok(sqlx::query_as::<_, crate::models::ExecutionRecord>(
+        let mut tx = self.begin().await?;
+        let claimed = sqlx::query_as::<_, crate::models::ExecutionRecord>(
             r#"
             UPDATE executions
             SET status = 'dispatched', worker_id = $2, worker_token_id = $3,
@@ -390,8 +392,17 @@ impl Store {
         .bind(execution_id)
         .bind(worker_id)
         .bind(worker_token_id)
-        .fetch_optional(&self.pool)
-        .await?)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(claimed) = &claimed {
+            if !Self::claim_is_within_agent_limit(&mut tx, claimed).await? {
+                return Err(StoreError::Conflict(
+                    "the agent already runs as many executions as its limit allows".into(),
+                ));
+            }
+        }
+        tx.commit().await?;
+        Ok(claimed)
     }
 
     pub async fn archive_worker_launch(

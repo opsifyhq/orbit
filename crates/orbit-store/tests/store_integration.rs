@@ -35,6 +35,13 @@ async fn seed_org(store: &Store) -> (uuid::Uuid, uuid::Uuid) {
     (org.id, user.id)
 }
 
+/// An agent that may have several runs with a worker at a time.
+fn busy_definition(name: &str) -> AgentDefinition {
+    let mut definition = definition(name);
+    definition.spec.resources.max_concurrent_executions = 5;
+    definition
+}
+
 fn definition(name: &str) -> AgentDefinition {
     AgentDefinition {
         api_version: orbit_domain::AGENT_API_VERSION.into(),
@@ -1055,7 +1062,7 @@ async fn launch_claimed_executions_are_not_reaped_before_the_first_heartbeat() {
     };
     let (org, user) = seed_org(&store).await;
     let (agent, version) = store
-        .create_agent(org, Some(user), &definition("Launch Reaper Agent"))
+        .create_agent(org, Some(user), &busy_definition("Launch Reaper Agent"))
         .await
         .unwrap();
     let make_execution = || {
@@ -6444,7 +6451,7 @@ async fn lease_renewal_does_not_hide_a_run_that_never_starts() {
     };
     let (org, user) = seed_org(&store).await;
     let (agent, version) = store
-        .create_agent(org, Some(user), &definition("Hung Start Agent"))
+        .create_agent(org, Some(user), &busy_definition("Hung Start Agent"))
         .await
         .unwrap();
     let token = worker_token(&store, org, "hung-start").await;
@@ -6532,7 +6539,7 @@ async fn active_executions_for_worker_covers_every_in_flight_state() {
     };
     let (org, user) = seed_org(&store).await;
     let (agent, version) = store
-        .create_agent(org, Some(user), &definition("Terminated Agent"))
+        .create_agent(org, Some(user), &busy_definition("Terminated Agent"))
         .await
         .unwrap();
     let token = worker_token(&store, org, "terminated").await;
@@ -6596,7 +6603,7 @@ async fn execution_leases_only_touch_listed_active_executions() {
     };
     let (org, user) = seed_org(&store).await;
     let (agent, version) = store
-        .create_agent(org, Some(user), &definition("Lease Touch Agent"))
+        .create_agent(org, Some(user), &busy_definition("Lease Touch Agent"))
         .await
         .unwrap();
     let token = worker_token(&store, org, "lease-touch").await;
@@ -6667,7 +6674,7 @@ async fn expired_execution_leases_are_reaped_only_when_the_worker_is_alive() {
     };
     let (org, user) = seed_org(&store).await;
     let (agent, version) = store
-        .create_agent(org, Some(user), &definition("Lease Reaper Agent"))
+        .create_agent(org, Some(user), &busy_definition("Lease Reaper Agent"))
         .await
         .unwrap();
     let live_token = worker_token(&store, org, "lease-live").await;

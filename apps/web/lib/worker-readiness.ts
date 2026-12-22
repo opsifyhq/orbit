@@ -288,6 +288,16 @@ export function concurrencyRefusal(error: unknown): { active: number; maximum: n
 /** The statuses that count against an agent's limit, as the executions list filter takes them. */
 export const ACTIVE_EXECUTION_STATUSES = "queued,dispatched,running,awaiting_approval";
 
+/**
+ * The runs that are in the way: those a worker has come first, because a queued run may be
+ * one that no worker can take, and that one does not count.
+ */
+export function runsInTheWay<T extends { status: string }>(runs: readonly T[], active: number): T[] {
+  return [...runs]
+    .sort((a, b) => Number(a.status === "queued") - Number(b.status === "queued"))
+    .slice(0, Math.min(active, 5));
+}
+
 /** The refusal as a sentence a person can act on. */
 export function concurrencyRefusalSentence(
   agentName: string,
@@ -299,7 +309,7 @@ export function concurrencyRefusalSentence(
       : `${agentName} runs at most ${refusal.maximum} executions at a time`;
   const inTheWay =
     refusal.active === 1 ? "one has not finished yet" : `${refusal.active} have not finished yet`;
-  return `${limit}, and ${inTheWay}. A run that is waiting for a worker counts too. Wait for it to finish or cancel it, then try again.`;
+  return `${limit}, and ${inTheWay}. Wait for it to finish or cancel it, then try again.`;
 }
 
 /** How the blocking run is described in its link: "Waiting for a worker", "Running". */
