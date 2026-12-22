@@ -224,8 +224,9 @@ export default function ConnectionPage() {
           <CardHeader>
             <CardTitle>What agents may do</CardTitle>
             <p className="text-[13px] text-muted-foreground">
-              ORBIT refuses anything else an agent tries through this connection. An agent also needs the capability on
-              its own list; its autonomy level and approvals decide the rest.
+              {data.scopes.length
+                ? "ORBIT refuses anything else an agent tries through this connection. An agent also needs the capability on its own list; its autonomy level and approvals decide the rest."
+                : "This connection sets no limit of its own. Each agent's own list, its autonomy level and approvals decide."}
             </p>
           </CardHeader>
           <CardContent className="space-y-5">
@@ -264,7 +265,7 @@ export default function ConnectionPage() {
               })
             ) : (
               <p className="text-[13px] text-muted-foreground">
-                No limit chosen. Each agent can use everything on its own list through this connection.
+                No limit chosen.
                 {canWrite.allowed ? (
                   <>
                     {" "}
@@ -276,7 +277,7 @@ export default function ConnectionPage() {
                 ) : null}
               </p>
             )}
-            {capabilities.length ? (
+            {capabilities.length && data.scopes.length ? (
               <p className="text-xs text-muted-foreground">
                 {data.scopes.length} of {capabilities.length} capabilities of {data.connectorName} allowed.
               </p>
