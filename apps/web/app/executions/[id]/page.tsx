@@ -62,7 +62,7 @@ import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
 import { guaranteeWait } from "@/lib/readiness";
-import { runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval } from "@/lib/run-view";
+import { runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, startedBy } from "@/lib/run-view";
 
 /** Reasons the runtime stopped a worker container; the run's outcome is unknown. */
 const WORKER_TERMINATION_CODES = ["worker_oom", "worker_evicted", "worker_exited", "worker_lost"];
@@ -551,9 +551,18 @@ function ExecutionDetail() {
           started it. Nothing was run.
         </Callout>
       ) : execution.harnessKind === "mock" ? (
-        <Callout tone="neutral" title="Simulated, no model was called">
-          This ran on the mock harness. It shows that ORBIT works end to end, not what an agent would do;
-          choose another harness to get real work.
+        <Callout
+          tone="neutral"
+          title={
+            execution.finishedAt
+              ? "Simulated, no model was called"
+              : execution.startedAt
+                ? "Simulated, no model is called"
+                : "This run will be simulated: no model will be called"
+          }
+        >
+          {execution.finishedAt ? "This ran" : execution.startedAt ? "This runs" : "It is set to run"} on the mock harness. It
+          shows that ORBIT works end to end, not what an agent would do; choose another harness to get real work.
         </Callout>
       ) : null}
 
@@ -753,7 +762,15 @@ function ExecutionDetail() {
             <CardContent>
               <DescriptionList
                 items={[
-                  { label: "Trigger", value: titleCase(execution.triggerSource) },
+                  { label: "Started by", value: startedBy(execution) ?? titleCase(execution.triggerSource) },
+                  Boolean(execution.agentVersion) && {
+                    label: "Agent version",
+                    value: (
+                      <Link href={`/agents/${execution.agentId}#versions`} className="underline-offset-4 hover:underline">
+                        Version {execution.agentVersion}
+                      </Link>
+                    ),
+                  },
                   { label: "Harness", value: brandName(execution.harnessKind) },
                   model && { label: "Model", value: model, mono: true },
                   {

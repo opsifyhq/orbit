@@ -4,6 +4,7 @@ import { BookOpen } from "lucide-react";
 
 import { DocNav } from "@/components/docs/doc-nav";
 import { DocReader } from "@/components/docs/doc-reader";
+import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { Callout } from "@/components/ui/callout";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -15,6 +16,7 @@ import { errorMessage } from "@orbit/api-client";
 export function DocView({ slug }: { slug: string }) {
   const index = useDocsIndex();
   const page = useDocPage(slug);
+  useResourceTitle(page.data?.title, "Documentation");
 
   return (
     <div className="space-y-6">

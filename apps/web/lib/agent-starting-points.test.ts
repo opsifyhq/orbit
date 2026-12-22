@@ -10,6 +10,7 @@ import {
   describeAgent,
   exampleFor,
   finishAgentDraft,
+  suggestedSchedule,
   grantedCapabilities,
   isGenericDraftName,
   startingPoint,
@@ -176,4 +177,37 @@ test("only an answer the person typed counts as typed", () => {
     answersTyped({ ...switchStartingPoint(BLANK_ANSWERS, null, point), examples: "Short and calm" }, point),
     true,
   );
+});
+
+test("a schedule in the description is offered, and is not the name", () => {
+  const cron = (text: string) => suggestedSchedule(text)?.cron;
+  assert.equal(cron("Every morning, read the inbox and summarise it."), "0 9 * * *");
+  assert.equal(cron("Summarise open issues every weekday morning at 7:30."), "30 7 * * 1-5");
+  assert.equal(cron("Write the report each Monday at 5 pm"), "0 17 * * 1");
+  assert.equal(cron("Check the queue hourly"), "0 * * * *");
+  assert.equal(cron("Send the digest weekly."), "0 9 * * 1");
+  assert.equal(cron("Summarise the weekly sales numbers"), undefined);
+  assert.equal(cron("Send the daily report every Friday"), "0 9 * * 5");
+  assert.equal(cron("Send a summary every evening"), "0 18 * * *");
+  assert.equal(cron("Tidy up on the first, every month"), "0 9 1 * *");
+  assert.equal(cron("Every day at 45 people ask this"), "0 9 * * *");
+  assert.equal(cron("Read every issue that is new"), undefined);
+  assert.equal(cron("Answer questions about everyday life"), undefined);
+
+  assert.equal(deriveAgentName("Every morning, read the inbox and summarise it."), "Read the inbox");
+  assert.equal(deriveAgentName("Summarise open issues every weekday morning at 7:30."), "Summarise open issues");
+  assert.equal(deriveAgentName("Every morning"), "New agent");
+});
+
+test("a kept schedule becomes a trigger with the description as its task", () => {
+  const purpose = "Every morning, read the inbox.";
+  const draft = (schedule: ReturnType<typeof suggestedSchedule>) =>
+    (finishAgentDraft(
+      { metadata: { name: "Operations agent" }, spec: { triggers: [] } },
+      { answers: { purpose, audience: "" }, point: null, timezone: "Europe/Amsterdam", schedule },
+    ).spec as { triggers: unknown[] }).triggers;
+  assert.deepEqual(draft(suggestedSchedule(purpose)), [
+    { type: "schedule", cron: "0 9 * * *", timezone: "Europe/Amsterdam", task: purpose },
+  ]);
+  assert.deepEqual(draft(null), []);
 });

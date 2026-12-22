@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { BUILTIN_ROLE_PERMISSIONS } from "./access.ts";
 import {
   NAV_ENTRIES,
+  entryHref,
   locate,
   mobilePrimaryFor,
   navEntriesFor,
@@ -98,7 +99,7 @@ test("every top-level page of the app has a place in the menu, or a reason not t
 test("search finds every page by its own name", () => {
   const found = searchPagesFor(owner).map(({ page }) => page.label);
   for (const name of [
-    "Overview", "Executions", "Team runs", "Approvals", "Changes", "Agents", "Agent teams", "Skills", "Connections",
+    "Overview", "Executions", "Team runs", "Schedules", "Your account", "API tokens", "Approvals", "Changes", "Agents", "Agent teams", "Skills", "Connections",
     "Model providers", "Notifications", "Workers", "Harnesses", "Worker variables", "Access", "General settings",
     "Sign-in", "License and installation", "Audit log", "Documentation",
   ]) assert.equal(found.filter((label) => label === name).length, 1, name);
@@ -108,6 +109,12 @@ test("search finds every page by its own name", () => {
 test("page names keep the page's own name", () => {
   assert.equal(pageNameAt("/harnesses"), "Harnesses");
   assert.equal(pageNameAt("/environments/abc"), "Worker variables");
+  assert.equal(pageNameAt("/access"), "People");
+  assert.equal(pageNameAt("/access/teams"), "Access teams");
+  assert.equal(pageNameAt("/access/roles"), "Roles");
+  assert.equal(pageNameAt("/settings/auto-mode"), "Auto mode");
+  assert.equal(pageNameAt("/settings/self-learning"), "Self-learning");
+  assert.equal(pageNameAt("/schedules"), "Schedules");
   assert.equal(pageNameAt("/work/github"), "Start work");
   assert.equal(pageNameAt("/account"), "Your account");
   assert.equal(pageNameAt("/nowhere"), undefined);
@@ -121,10 +128,19 @@ test("the phone bar always holds four places", () => {
 });
 
 test("Review counts both queues and each tab its own", () => {
-  const signals = { pendingApprovals: 2, pendingChanges: 3, runningExecutions: 5, noWorkerOnline: false };
+  const signals = { pendingApprovals: 2, pendingChanges: 3, runningExecutions: 5, queuedExecutions: 1, noWorkerOnline: false };
   assert.equal(waitingOn(["/approvals", "/changes"], signals), 5);
   assert.equal(waitingOn(["/changes"], signals), 3);
   assert.equal(waitingOn(["/executions"], signals), 0);
+});
+
+test("Review opens where something waits", () => {
+  const review = navEntriesFor(owner).find((entry) => entry.id === "review")!;
+  const at = (pendingApprovals: number, pendingChanges: number) =>
+    entryHref(review, { pendingApprovals, pendingChanges, runningExecutions: 0, queuedExecutions: 0, noWorkerOnline: false });
+  assert.equal(at(0, 0), "/approvals");
+  assert.equal(at(1, 2), "/approvals");
+  assert.equal(at(0, 2), "/changes");
 });
 
 test("old settings links lead to a page that exists", () => {

@@ -14,6 +14,7 @@ import { DialogOverlay, DialogPortal, useRestoreFocus } from "@/components/ui/di
 import { hasPermission } from "@/lib/access";
 import {
   START_WORK_PERMISSION,
+  entryHref,
   isWorkPath,
   locate,
   mobilePrimaryFor,
@@ -32,8 +33,9 @@ export function MobileHeader() {
       data-ink
       className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-ink-border bg-ink px-3 text-ink-foreground lg:hidden"
     >
-      <Link href="/" aria-label="ORBIT overview" className="flex h-9 items-center rounded-md px-1">
+      <Link href="/" className="flex h-9 items-center rounded-md px-1">
         <BrandLockup />
+        <span className="sr-only">, to Overview</span>
       </Link>
       <span className="flex-1" />
       <button
@@ -93,7 +95,7 @@ export function MobileTabBar({ pathname, signals }: { pathname: string; signals:
           return (
             <Link
               key={id}
-              href={entry?.href ?? "/work"}
+              href={entry ? entryHref(entry, signals) : "/work"}
               aria-current={active ? "page" : undefined}
               className={tabClass(active)}
             >

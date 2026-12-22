@@ -56,6 +56,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     pages: [
       { href: "/executions", label: "Executions", keywords: "runs history logs" },
       { href: "/agent-teams/runs", label: "Team runs", keywords: "executions agent teams history pipeline" },
+      { href: "/schedules", label: "Schedules", keywords: "cron triggers repeat recurring every morning daily next run pause" },
     ],
   },
   {
@@ -139,6 +140,12 @@ export const NAV_ENTRIES: NavEntry[] = [
 ];
 
 /** The pages inside Workers. Each is a page of its own that search finds by name. */
+/** Reached from the user menu. Search finds them by name; the menu does not list them. */
+export const ACCOUNT_PAGES: NavPage[] = [
+  { href: "/account", label: "Your account", keywords: "profile me theme sign out sessions" },
+  { href: "/account#tokens", label: "API tokens", keywords: "account personal access token key mcp" },
+];
+
 export const WORKER_PAGES: NavPage[] = [
   { href: "/workers", label: "Workers" },
   { href: "/harnesses", label: "Harnesses", keywords: "adapters opencode pi mock claude" },
@@ -213,20 +220,33 @@ export function tabsFor(
 
 /** Every page search can jump to, with the entry it is under when that has another name. */
 export function searchPagesFor(permissions: readonly string[] | undefined): { page: NavPage; under?: string }[] {
-  return navEntriesFor(permissions).flatMap((entry) =>
-    entry.pages.flatMap((page) => {
+  const menu = navEntriesFor(permissions).flatMap((entry) =>
+    entry.pages.flatMap((page): { page: NavPage; under?: string }[] => {
       const under = page.label === entry.label ? undefined : entry.label;
       const inner = page.href === "/workers" ? WORKER_PAGES.slice(1) : [];
       return [{ page, under }, ...inner.map((item) => ({ page: item, under: entry.label }))];
     }),
   );
+  return [...menu, ...ACCOUNT_PAGES.map((page) => ({ page, under: page.href === "/account" ? undefined : "Your account" }))];
 }
+
+/** Pages inside a tab that have a name of their own, for the browser title. */
+const PAGE_TITLES: Record<string, string> = {
+  "/access": "People",
+  "/access/teams": "Access teams",
+  "/access/roles": "Roles",
+  "/access/policy": "Access policy",
+  "/settings/auto-mode": "Auto mode",
+  "/settings/self-learning": "Self-learning",
+};
 
 /** The name of the page at an address, for its title. Undefined outside the navigation. */
 export function pageNameAt(pathname: string): string | undefined {
   if (isWorkPath(pathname)) return "Start work";
   // Reached from the user menu, not the menu.
   if (pathname === "/account") return "Your account";
+  const own = PAGE_TITLES[pathname];
+  if (own) return own;
   const inner = WORKER_PAGES.find((page) => isActivePath(pathname, page.href));
   return inner?.label ?? locate(pathname)?.page.label;
 }
@@ -252,8 +272,16 @@ export interface NavSignals {
   /** Change proposals waiting for review (#86). */
   pendingChanges: number;
   runningExecutions: number;
+  queuedExecutions: number;
   /** Known to be true: the worker list was read and nobody is online. */
   noWorkerOnline: boolean;
+}
+
+/** Where an entry leads now: Review opens on Changes when only changes wait. */
+export function entryHref(entry: MenuEntry, signals: NavSignals): string {
+  if (entry.id !== "review" || waitingOn(["/approvals"], signals) > 0) return entry.href;
+  const waits = entry.pages.find((page) => waitingOn([page.href], signals) > 0);
+  return waits?.href ?? entry.href;
 }
 
 /** How many things wait for a decision: on one page, or on every page of an entry. */

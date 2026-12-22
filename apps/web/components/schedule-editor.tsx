@@ -336,7 +336,7 @@ export function ScheduleEditor({
               className="font-mono sm:max-w-xs"
               value={value.cron}
               onChange={(event) => onChange({ ...value, cron: event.target.value })}
-              placeholder="0 9 * * 1-5"
+              placeholder="For example: 0 9 * * 1-5"
               spellCheck={false}
               autoComplete="off"
             />

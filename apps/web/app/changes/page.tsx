@@ -14,6 +14,7 @@ import { ListCard, ListRow, ListSkeleton, ROW_LINK } from "@/components/ui/resou
 import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
 import { REVIEW_MODE_LABEL, STATUS_LABEL, STATUS_VARIANT, useChangeProposals, useChangeReview } from "@/lib/changes";
+import { useMe } from "@/lib/queries";
 import type { ChangeProposal } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
 
@@ -38,6 +39,7 @@ function ChangesList() {
     resourceId,
   });
   const mode = review.data?.mode ?? "off";
+  const myId = useMe().data?.user.id;
 
   return (
     <div className="space-y-6">
@@ -93,7 +95,7 @@ function ChangesList() {
       ) : proposals.data?.items.length ? (
         <ListCard columns={["Change", "Status", "Author", "Proposed"]} selectable={false}>
           {proposals.data.items.map((proposal) => (
-            <ProposalRow key={proposal.id} proposal={proposal} />
+            <ProposalRow key={proposal.id} proposal={proposal} mine={Boolean(myId) && proposal.authorUserId === myId} />
           ))}
         </ListCard>
       ) : (
@@ -111,7 +113,7 @@ function ChangesList() {
   );
 }
 
-function ProposalRow({ proposal }: { proposal: ChangeProposal }) {
+function ProposalRow({ proposal, mine }: { proposal: ChangeProposal; mine: boolean }) {
   const what = proposal.kind === "restore" ? `Restore version ${proposal.restoreFrom}` : "Edit";
   return (
     <ListRow
@@ -130,6 +132,7 @@ function ProposalRow({ proposal }: { proposal: ChangeProposal }) {
       details={
         <span className="truncate text-muted-foreground">
           {proposal.authorEmail ?? "Unknown"}
+          {mine ? " (you)" : ""}
           {proposal.authorType === "api_token" ? " (API token)" : ""}
         </span>
       }

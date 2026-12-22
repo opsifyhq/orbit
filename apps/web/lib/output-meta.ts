@@ -4,7 +4,18 @@ import type { OutputDelivery, OutputInput, OutputView } from "./outputs";
 
 export type OutputKind = OutputView["kind"];
 
-export const OUTPUT_EVENTS = ["succeeded", "failed", "cancelled"] as const;
+/** How a run can end. A notification that names no events sends for these. */
+export const FINISHED_EVENTS = ["succeeded", "failed", "cancelled"] as const;
+
+/** Everything a notification can be sent for. */
+export const OUTPUT_EVENTS = [...FINISHED_EVENTS, "approval_requested"] as const;
+
+export const EVENT_LABEL: Record<(typeof OUTPUT_EVENTS)[number], string> = {
+  succeeded: "Succeeded",
+  failed: "Failed",
+  cancelled: "Cancelled",
+  approval_requested: "Waits for approval",
+};
 
 export const OUTPUT_KINDS: Array<{ kind: OutputKind; label: string; description: string }> = [
   { kind: "slack", label: "Slack", description: "Post to a channel through a Slack incoming webhook." },
@@ -19,11 +30,15 @@ export function kindLabel(kind: OutputKind): string {
   return OUTPUT_KINDS.find((item) => item.kind === kind)?.label ?? kind;
 }
 
-/** "succeeded, failed" → "Succeeded or failed". */
+/** "succeeded, failed" → "Succeeded or failed"; read after "when a run". */
 export function eventsLabel(events: string[]): string {
-  const ordered = OUTPUT_EVENTS.filter((event) => events.includes(event));
-  if (!ordered.length) return "Never: no events chosen";
-  if (ordered.length === OUTPUT_EVENTS.length) return "Every finished run";
+  const announces = events.includes("approval_requested");
+  const finished: string[] = FINISHED_EVENTS.filter((event) => events.includes(event));
+  if (!finished.length && !announces) return "Never: no events chosen";
+  if (finished.length === FINISHED_EVENTS.length) {
+    return announces ? "Every finished run, and when one waits for approval" : "Every finished run";
+  }
+  const ordered = announces ? [...finished, "waits for approval"] : finished;
   const text = ordered.length === 1 ? ordered[0] : `${ordered.slice(0, -1).join(", ")} or ${ordered[ordered.length - 1]}`;
   return text.charAt(0).toUpperCase() + text.slice(1);
 }

@@ -4,6 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Callout } from "@/components/ui/callout";
 import { actionRows, approvalArguments, truncationNotice } from "@/lib/approval-arguments";
 import { brandName, effectLabel, effectTone } from "@/lib/presentation";
+import { startedBy } from "@/lib/run-view";
 import { titleCase } from "@/lib/utils";
 import type { ApprovalWithExecution } from "@/lib/types";
 
@@ -25,6 +26,8 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
   const notice = truncationNotice(shown);
   const rows = actionRows(action.capability, args, Boolean(action.proposal && typeof action.proposal === "object"));
   const tone = effectTone(action.effect);
+  const starter = startedBy(approval);
+  const task = approval.task?.trim();
   return (
     <div className="space-y-3 rounded-lg border bg-subtle p-3 text-[13px]">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
@@ -33,7 +36,13 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
         </Badge>
         <span>
           <span className="text-muted-foreground">Agent</span> {approval.agentName}
+          {approval.agentVersion ? `, version ${approval.agentVersion}` : ""}
         </span>
+        {starter ? (
+          <span className="min-w-0 break-words">
+            <span className="text-muted-foreground">Started by</span> {starter}
+          </span>
+        ) : null}
         {action.connectionName ? (
           <span>
             <span className="text-muted-foreground">Connection</span> {action.connectionName}
@@ -45,6 +54,12 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
           </span>
         ) : null}
       </div>
+      {task ? (
+        <div>
+          <p className="text-muted-foreground">Task of the run</p>
+          <p className="line-clamp-3 break-words" title={task}>{task}</p>
+        </div>
+      ) : null}
       {rows.length ? (
         <dl className="grid gap-x-4 gap-y-1.5 sm:grid-cols-[6rem_minmax(0,1fr)]">
           {rows.map(([label, value]) => (

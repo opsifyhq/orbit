@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 
 import { LearnMore, ListSkeleton } from "@/components/settings/shared";
 import { Button } from "@/components/ui/button";
@@ -8,17 +9,20 @@ import { Callout } from "@/components/ui/callout";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
-import { Section } from "@/components/ui/section";
+import { Input } from "@/components/ui/input";
+import { LoadError } from "@/components/ui/load-error";
 import { Select } from "@/components/ui/select";
 import {
   AUDIT_AREAS,
   auditActionLabel,
+  auditCapability,
   auditMetadataText,
   auditTargetLabel,
   auditTargetTypeLabel,
 } from "@/lib/audit";
 import { humanizeIdentifier } from "@/lib/presentation";
 import { useAuditLogs } from "@/lib/queries";
+import { PERIODS, periodParam, periodSince, type Period } from "@/lib/run-filters";
 import type { AuditLogRecord } from "@/lib/types";
 import { formatDateTime, titleCase } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
@@ -26,25 +30,25 @@ import { errorMessage } from "@orbit/api-client";
 /** Who changed what in this organization, newest first, filterable by kind of change. */
 export function AuditTab() {
   const [area, setArea] = useState("");
-  const audit = useAuditLogs({ area });
+  const [person, setPerson] = useState("");
+  const [actor, setActor] = useState("");
+  const [period, setPeriod] = useState<Period>("");
+  const since = useMemo(() => periodSince(period), [period]);
+  // The server does the filtering; avoid a request for every keystroke.
+  useEffect(() => {
+    const timer = window.setTimeout(() => setActor(person.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [person]);
+  const filtered = Boolean(area || actor || period);
+  const audit = useAuditLogs({ area, actor, since });
   const entries = audit.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
-    <Section
-      title="Audit log"
-      description={
-        <>
-          Who changed what in this organization, newest first. Every entry is a recorded
-          audit action; open Details for the full target, request id, IP and metadata.{" "}
-          <LearnMore doc="guide/settings#audit-log" />
-        </>
-      }
-    >
-      <div className="mb-3">
+    <div>
+      <div className="mb-4 grid gap-3 sm:grid-cols-3">
         <Field label="Show" htmlFor="audit-area">
           <Select
             id="audit-area"
-            className="sm:max-w-xs"
             value={area}
             onChange={(event) => setArea(event.target.value)}
           >
@@ -56,13 +60,29 @@ export function AuditTab() {
             ))}
           </Select>
         </Field>
+        <Field label="Person" htmlFor="audit-person">
+          <Input
+            id="audit-person"
+            type="search"
+            value={person}
+            onChange={(event) => setPerson(event.target.value)}
+            placeholder="Part of an email address"
+          />
+        </Field>
+        <Field label="Period" htmlFor="audit-period">
+          <Select id="audit-period" value={period} onChange={(event) => setPeriod(periodParam(event.target.value))}>
+            {PERIODS.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
       </div>
       {audit.isLoading ? (
         <ListSkeleton rows={5} />
       ) : audit.isError && !entries.length ? (
-        <Callout tone="danger" title="Could not load the audit log">
-          {errorMessage(audit.error)}
-        </Callout>
+        <LoadError title="The audit log could not be loaded" query={audit} />
       ) : entries.length ? (
         <>
           <Card className="overflow-hidden">
@@ -90,33 +110,51 @@ export function AuditTab() {
         </>
       ) : (
         <EmptyState
-          title={area ? "No activity of this kind" : "No activity yet"}
+          title={filtered ? "No activity matches these filters" : "No activity yet"}
           description={
-            area
-              ? "Choose another kind of activity, or All activity."
+            filtered
+              ? "Choose another kind of activity, person or period."
               : "Changes to agents, connections, people, roles and tokens appear here."
           }
         />
       )}
-    </Section>
+      <p className="mt-3 text-[13px] text-muted-foreground">
+        <LearnMore doc="guide/settings#audit-log" />
+      </p>
+    </div>
   );
 }
 
 function AuditRow({ entry }: { entry: AuditLogRecord }) {
   const target = auditTargetLabel(entry);
   const metadata = auditMetadataText(entry.metadata);
+  const capability = auditCapability(entry);
   return (
     <div className="border-b px-4 py-3 last:border-b-0 sm:px-5">
       <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4">
         <div className="min-w-0">
           <p className="break-words text-sm font-medium" title={entry.action}>
-            {auditActionLabel(entry.action, humanizeIdentifier, entry.targetType)}
+            {auditActionLabel(entry.action, humanizeIdentifier, entry.targetType, entry.metadata)}
             {target ? <span className="font-normal text-muted-foreground">: {target}</span> : null}
           </p>
           <p className="break-words text-[13px] text-muted-foreground">
             By {entry.actorEmail ?? titleCase(entry.actorType)}
             {entry.targetType ? `, on ${auditTargetTypeLabel(entry.targetType)}` : ""}
+            {capability ? (
+              <>
+                , action <span className="font-mono text-xs">{capability}</span>
+              </>
+            ) : null}
+            {entry.agentName && entry.agentName !== target ? `, agent ${entry.agentName}` : ""}
           </p>
+          {entry.executionId ? (
+            <Link
+              href={`/executions/${entry.executionId}`}
+              className="inline-flex min-h-6 items-center text-[13px] font-medium text-primary underline-offset-4 hover:underline"
+            >
+              Open the run
+            </Link>
+          ) : null}
         </div>
         <time dateTime={entry.createdAt} className="shrink-0 text-[13px] text-muted-foreground">
           {formatDateTime(entry.createdAt)}

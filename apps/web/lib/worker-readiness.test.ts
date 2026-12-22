@@ -141,55 +141,51 @@ test("a model ORBIT manages needs a provider, a model and a harness that takes i
   assert.equal(agentRunBlockers({ ...base, agentHarness: "mock", model: { management: "platform" } }).ready, true);
 });
 
-test("a new installation lists what a first run still needs", () => {
-  const fresh = installationReadiness({
-    agentCount: 0,
-    workers: [],
-    harnesses: HARNESSES,
-    defaultHarness: null,
-    defaultKnown: true,
-    providerCount: 0,
-  });
-  assert.equal(fresh.ready, false);
+const placed = {
+  agentCount: 1,
+  hasRun: true,
+  workers: [worker(["mock", "opencode"])],
+  harnesses: HARNESSES,
+  defaultHarness: "mock" as string | null,
+  defaultKnown: true,
+  providerCount: 0,
+};
+
+test("a new installation lists worker, model, agent and first run in that order", () => {
+  const fresh = installationReadiness({ ...placed, agentCount: 0, hasRun: false, workers: [], defaultHarness: null });
+  assert.equal(fresh.complete, false);
   assert.deepEqual(fresh.lines.map((line) => [line.id, line.ok]), [
-    ["agent", false],
     ["worker", false],
-    ["harness", false],
+    ["provider", true],
+    ["agent", false],
+    ["run", false],
   ]);
+  assert.match(fresh.lines[1].text, /Mock needs no model/);
 });
 
-test("demo data without a worker for the default is not ready", () => {
-  const demo = installationReadiness({
-    agentCount: 4,
-    workers: [worker(["mock"])],
-    harnesses: HARNESSES,
-    defaultHarness: "opencode",
-    defaultKnown: true,
-    providerCount: 0,
-  });
-  assert.equal(demo.ready, false);
-  const line = demo.lines.find((item) => item.id === "harness");
-  assert.equal(line?.text, "The default harness is OpenCode, but no OpenCode worker is online.");
-  assert.equal(demo.lines.find((item) => item.id === "worker")?.text, "A worker is online for Mock.");
+test("the default harness is part of the worker line", () => {
+  const other = installationReadiness({ ...placed, workers: [worker(["mock"])], defaultHarness: "opencode" });
+  assert.equal(other.complete, false);
+  assert.match(other.lines[0].text, /default harness is OpenCode and no worker is online for that/);
+  const none = installationReadiness({ ...placed, defaultHarness: null });
+  assert.equal(none.lines[0].ok, false);
+  assert.match(none.lines[0].text, /no default harness is set/);
 });
 
-test("everything in place collapses to one line", () => {
-  const ready = installationReadiness({
-    agentCount: 1,
-    workers: [worker(["mock", "opencode"])],
-    harnesses: HARNESSES,
-    defaultHarness: "mock",
-    defaultKnown: true,
-    providerCount: 0,
-  });
-  assert.equal(ready.ready, true);
-  assert.equal(ready.summary, "Ready to run: a worker is online for Mock and OpenCode, and the default harness is Mock.");
-  assert.match(ready.lines.find((line) => line.id === "provider")?.text ?? "", /^No model provider is needed/);
+test("the checklist is complete with everything in place, and not without a worker", () => {
+  const ready = installationReadiness(placed);
+  assert.equal(ready.complete, true);
+  const model = ready.lines.find((line) => line.id === "provider");
+  assert.equal(model?.optional, true);
+  assert.match(model?.text ?? "", /calls no model/);
+  assert.equal(installationReadiness({ ...placed, workers: [] }).complete, false);
+  assert.equal(installationReadiness({ ...placed, hasRun: false }).complete, false);
 });
 
 test("lists that did not load are left out, not shown as missing", () => {
   const partial = installationReadiness({
     agentCount: undefined,
+    hasRun: undefined,
     workers: undefined,
     harnesses: undefined,
     defaultHarness: null,
@@ -197,18 +193,13 @@ test("lists that did not load are left out, not shown as missing", () => {
     providerCount: undefined,
   });
   assert.deepEqual(partial.lines, []);
-  assert.equal(partial.ready, false);
+  assert.equal(partial.complete, false);
 });
 
-test("ready is never claimed on facts that are not known", () => {
-  const base = { agentCount: 2, harnesses: HARNESSES, providerCount: 0 };
-  // The default harness is still loading, or its request failed.
-  const noDefault = installationReadiness({ ...base, workers: [worker(["mock"])], defaultHarness: null, defaultKnown: false });
-  assert.equal(noDefault.ready, false);
-  assert.equal(noDefault.summary, "");
-  // The worker list did not load.
-  const noWorkers = installationReadiness({ ...base, workers: undefined, defaultHarness: "mock", defaultKnown: true });
-  assert.equal(noWorkers.ready, false);
+test("complete is never claimed on facts that are not known", () => {
+  assert.equal(installationReadiness({ ...placed, defaultHarness: null, defaultKnown: false }).complete, false);
+  const noWorkers = installationReadiness({ ...placed, workers: undefined });
+  assert.equal(noWorkers.complete, false);
   assert.ok(!noWorkers.lines.some((line) => line.id === "worker"));
 });
 

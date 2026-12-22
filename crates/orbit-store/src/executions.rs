@@ -497,7 +497,8 @@ impl Store {
                 action_not_done = EXISTS (
                     SELECT 1 FROM approvals p WHERE p.execution_id = executions.id
                       AND (p.status = 'rejected'
-                           OR (p.status = 'expired' AND p.decided_at >= p.expires_at)))
+                           OR (p.status = 'expired' AND p.decided_at >= p.expires_at)
+                           OR (p.status = 'pending' AND p.expires_at <= now())))
                   OR EXISTS (
                     SELECT 1 FROM execution_events ev WHERE ev.execution_id = executions.id
                       AND ev.kind = 'tool_call' AND ev.data->>'decision' = 'deny')

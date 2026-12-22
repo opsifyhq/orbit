@@ -283,8 +283,8 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
             <DialogPrimitive.Title className="sr-only">Search and commands</DialogPrimitive.Title>
             <div className="flex items-center gap-2.5 border-b px-4">
               <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
+              {/* The dialog focuses this field itself, after it has noted what to return to. */}
               <input
-                autoFocus
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={onKeyDown}

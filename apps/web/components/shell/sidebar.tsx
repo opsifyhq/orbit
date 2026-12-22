@@ -13,6 +13,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { hasPermission } from "@/lib/access";
 import {
   START_WORK_PERMISSION,
+  entryHref,
   isWorkPath,
   locate,
   navEntriesFor,
@@ -38,7 +39,7 @@ export function NavLink({
   const Icon = ENTRY_ICONS[entry.id];
   return (
     <Link
-      href={entry.href}
+      href={entryHref(entry, signals)}
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
       className={cn(
@@ -115,8 +116,9 @@ export function Sidebar({ pathname, signals }: { pathname: string; signals: NavS
       className="fixed inset-y-0 left-0 z-40 hidden w-[15.5rem] flex-col border-r border-ink-border bg-ink text-ink-foreground lg:flex"
     >
       <div className="flex h-14 shrink-0 items-center px-4">
-        <Link href="/" className="rounded-md" aria-label="ORBIT overview">
+        <Link href="/" className="rounded-md">
           <BrandLockup />
+          <span className="sr-only">, to Overview</span>
         </Link>
       </div>
 

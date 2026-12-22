@@ -153,7 +153,7 @@ export function RunTeamDialog({
                   className="font-mono"
                   value={repository}
                   onChange={(event) => setRepository(event.target.value)}
-                  placeholder="owner/repo"
+                  placeholder="For example: owner/repo"
                 />
               </Field>
             ) : null}
@@ -165,6 +165,7 @@ export function RunTeamDialog({
                   .map((item) => (
                     <option key={item.kind} value={item.kind}>
                       {item.name}
+                      {item.kind === "mock" ? " (for testing)" : ""}
                     </option>
                   ))}
               </Select>

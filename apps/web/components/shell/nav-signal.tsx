@@ -1,5 +1,6 @@
 import { StatusGlyph } from "@/components/ui/status";
 import { waitingOn, type NavEntry, type NavSignals } from "@/lib/navigation";
+import { runCountsText } from "@/lib/run-filters";
 
 /** How many things wait for a decision. Nothing at zero. */
 export function WaitingCount({ count }: { count: number }) {
@@ -16,12 +17,23 @@ export function WaitingCount({ count }: { count: number }) {
 export function NavSignal({ entry, signals }: { entry: NavEntry; signals: NavSignals }) {
   const waiting = waitingOn(entry.pages.map((page) => page.href), signals);
   if (waiting > 0) return <WaitingCount count={waiting} />;
-  if (entry.id === "executions" && signals.runningExecutions > 0) {
+  const runs = { running: signals.runningExecutions, queued: signals.queuedExecutions };
+  if (entry.id === "executions" && runs.running + runs.queued > 0) {
     return (
-      <span className="tabular inline-flex items-center gap-1.5 text-xs font-medium text-info">
-        <StatusGlyph shape="orbiting" tone="info" />
-        <span aria-hidden>{signals.runningExecutions}</span>
-        <span className="sr-only">{signals.runningExecutions} running</span>
+      <span className="tabular inline-flex items-center gap-2.5 text-xs font-medium" title={runCountsText(runs)}>
+        {runs.running > 0 ? (
+          <span aria-hidden className="inline-flex items-center gap-1.5 text-info">
+            <StatusGlyph shape="orbiting" tone="info" />
+            {runs.running}
+          </span>
+        ) : null}
+        {runs.queued > 0 ? (
+          <span aria-hidden className="inline-flex items-center gap-1.5 text-ink-muted">
+            <StatusGlyph shape="dashed" tone="neutral" />
+            {runs.queued}
+          </span>
+        ) : null}
+        <span className="sr-only">{runCountsText(runs)}</span>
       </span>
     );
   }

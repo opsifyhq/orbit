@@ -18,6 +18,7 @@ import { PeopleList } from "@/components/access/people/people-list";
 import { usePersonActions } from "@/components/access/people/person-actions";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { LoadError } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { HEADER_PRIMARY } from "@/components/ui/page-header";
 import { ListCount, ListSkeleton, ListToolbar, SearchField } from "@/components/ui/resource-list";
@@ -154,9 +155,7 @@ export default function PeoplePage() {
       {users.isLoading ? (
         <ListSkeleton rows={4} />
       ) : users.isError ? (
-        <Callout tone="danger" title="Could not load people">
-          {errorMessage(users.error)}
-        </Callout>
+        <LoadError title="People could not be loaded" query={users} />
       ) : shown.length === 0 ? (
         needle || inFilter === 0 ? (
           <EmptyState

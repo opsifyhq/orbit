@@ -242,7 +242,7 @@ function AutoModeEditor({
                   id="auto-mode-model"
                   value={draft.model ?? ""}
                   onChange={(event) => update("model", event.target.value || null)}
-                  placeholder="gpt-4.1-mini or system-one"
+                  placeholder="For example: gpt-4.1-mini or system-one"
                 />
               )}
             </Field>

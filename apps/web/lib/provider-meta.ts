@@ -418,7 +418,7 @@ export function explainTestError(error?: string | null): { message: string; chec
   if (/\(blocked\)/.test(raw)) {
     return {
       message: "ORBIT's outbound policy does not allow this address.",
-      check: "Ask an administrator to allow the host, or use another base URL.",
+      check: "Whoever installed ORBIT can allow the host in its outbound policy. Or use another base URL.",
     };
   }
   if (/\(not_listed\)/.test(raw)) {

@@ -221,9 +221,10 @@ export default function ConnectionPage() {
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start [&>*]:min-w-0">
         <Card>
           <CardHeader>
-            <CardTitle>Allowed capabilities</CardTitle>
+            <CardTitle>Intended capabilities</CardTitle>
             <p className="text-[13px] text-muted-foreground">
-              Agents can do only this through the connection; ORBIT refuses everything else.
+              What this connection is meant for. It is a note for the people who set up agents, not a limit: what an
+              agent may do is its own capability list, its autonomy level and approvals, and ORBIT enforces those.
             </p>
           </CardHeader>
           <CardContent className="space-y-5">
@@ -239,7 +240,7 @@ export default function ConnectionPage() {
                 return (
                   <div key={group} className="space-y-2">
                     <p className="text-[13px] font-medium first-letter:uppercase">
-                      {connectors.isSuccess ? EFFECT_NAME[group] : "Allowed"}{" "}
+                      {connectors.isSuccess ? EFFECT_NAME[group] : "Listed"}{" "}
                       <span className="tabular font-normal text-muted-foreground">{scopes.length}</span>
                     </p>
                     <ul className="flex flex-wrap gap-1.5">
@@ -262,7 +263,7 @@ export default function ConnectionPage() {
               })
             ) : (
               <p className="text-[13px] text-muted-foreground">
-                Nothing allowed yet, so agents cannot use this connection.
+                Nothing listed yet. Agents can still use this connection for the capabilities on their own list.
                 {canWrite.allowed ? (
                   <>
                     {" "}
@@ -276,7 +277,7 @@ export default function ConnectionPage() {
             )}
             {capabilities.length ? (
               <p className="text-xs text-muted-foreground">
-                {data.scopes.length} of {capabilities.length} capabilities of {data.connectorName} allowed.
+                {data.scopes.length} of {capabilities.length} capabilities of {data.connectorName} listed.
               </p>
             ) : null}
           </CardContent>

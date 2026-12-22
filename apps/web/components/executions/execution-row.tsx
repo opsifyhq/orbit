@@ -48,6 +48,8 @@ export function ExecutionRow({
   const status: StatusMeta = waits
     ? { label: "Waiting for approval", tone: "warning", shape: "paused" }
     : executionStatusMeta(execution.status);
+  // The run ended well or not; either way something it asked for did not happen.
+  const notDone = !active && execution.actionNotDone;
 
   return (
     // The row is its own size container: the status column appears when the row is wide
@@ -70,6 +72,7 @@ export function ExecutionRow({
           <p className="truncate text-sm font-medium">{title}</p>
           <p className="truncate text-[13px] text-muted-foreground">
             <span className="[@container(min-width:32rem)]:hidden">{status.label} · </span>
+            {notDone ? <span className="font-medium text-warning">An action was not done · </span> : null}
             {detail}
           </p>
         </div>

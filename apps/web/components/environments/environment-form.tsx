@@ -261,7 +261,7 @@ export function EnvironmentForm({
             "What this set of variables is for. Worker setups list it by name.",
             <>
               <Field label="Name" htmlFor="env-name">
-                <Input id="env-name" value={name} placeholder="GitLab and notifications" onChange={(event) => setName(event.target.value)} />
+                <Input id="env-name" value={name} placeholder="For example: GitLab and notifications" onChange={(event) => setName(event.target.value)} />
               </Field>
               <Field label="Description" htmlFor="env-description" optional>
                 <Input
@@ -298,7 +298,7 @@ export function EnvironmentForm({
                           <Input
                             id={`env-${index}-var`}
                             value={row.envVar}
-                            placeholder="GITLAB_TOKEN"
+                            placeholder="For example: GITLAB_TOKEN"
                             autoCapitalize="characters"
                             spellCheck={false}
                             className="font-mono text-base md:text-[13px]"

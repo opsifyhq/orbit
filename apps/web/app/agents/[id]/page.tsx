@@ -298,6 +298,16 @@ export default function AgentDetailPage() {
   });
   const canRunNow = !archived && !blocked && canRun.allowed;
 
+  async function pauseAgent() {
+    const confirmed = await confirm({
+      title: `Pause ${data.name}?`,
+      description:
+        "Its schedules are skipped and a 24/7 runtime stops until you resume it. Runs that are already queued or running go on: cancel those on their own page. It can still be run by hand or in an agent team.",
+      confirmLabel: "Pause agent",
+    });
+    if (confirmed) lifecycle.mutate("pause");
+  }
+
   async function archiveAgent() {
     const confirmed = await confirm({
       title: `Archive ${data.name}?`,
@@ -361,7 +371,7 @@ export default function AgentDetailPage() {
               </Button>
             ) : null}
             {!canWrite.allowed ? null : data.status === "active" ? (
-              <Button variant="outline" onClick={() => lifecycle.mutate("pause")} loading={lifecycle.isPending}>
+              <Button variant="outline" onClick={() => void pauseAgent()} loading={lifecycle.isPending}>
                 <Pause /> Pause
               </Button>
             ) : data.status === "paused" ? (
@@ -459,6 +469,13 @@ export default function AgentDetailPage() {
         </Callout>
       ) : null}
 
+      {data.status === "paused" ? (
+        <Callout tone="warning" title="This agent is paused">
+          Its schedules are skipped and it does not run 24/7. A run that was already queued or running goes on, and
+          {canRun.allowed ? " you can still run it by hand or in an agent team." : " it can still be run by hand or in an agent team."}
+        </Callout>
+      ) : null}
+
       {archived || blocked || !readiness.roleKnown ? null : runState.blockers.length ? (
         <Callout
           tone="warning"
@@ -496,7 +513,7 @@ export default function AgentDetailPage() {
             ))}
           </ul>
         </Callout>
-      ) : runState.ready && runWorkers.state === "online" ? (
+      ) : data.status !== "paused" && runState.ready && runWorkers.state === "online" ? (
         <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
           <StatusGlyph shape="solid" tone="success" />
           Ready to run on {readiness.name(runWorkers.harness)}:{" "}
@@ -666,11 +683,13 @@ export default function AgentDetailPage() {
                             ) : null}
                           </span>
                           <span className="text-[13px] text-muted-foreground">
-                            {trigger.enabled
+                            {trigger.enabled && data.status !== "active"
+                              ? `Skipped while ${data.status}`
+                              : trigger.enabled
                               ? trigger.nextRunAt
                                 ? `Next ${formatDateTime(trigger.nextRunAt)}`
                                 : "Enabled"
-                              : "Disabled"}
+                              : "Paused"}
                           </span>
                         </li>
                       ))}

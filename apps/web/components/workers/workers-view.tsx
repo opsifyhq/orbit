@@ -80,6 +80,18 @@ export function WorkersView() {
     });
   }, [searchParams]);
 
+  // `?add=1` opens Add a worker directly, from the setup checklist. The dialog reads the
+  // setups and workers once when it opens, so wait for both.
+  const addLinked = useRef(false);
+  const listsRead = !profiles.isLoading && !liveWorkers.isLoading;
+  useEffect(() => {
+    if (searchParams.get("add") !== "1" || addLinked.current || !listsRead) return;
+    addLinked.current = true;
+    // Consume the link so a reload or Back does not reopen the dialog.
+    window.history.replaceState(null, "", window.location.pathname);
+    setAdding(true);
+  }, [searchParams, listsRead]);
+
   // `?edit=<profile>&attach=<mapping>` opens that profile with the mapping ticked, at the
   // section where it is attached. Used by the Environments page.
   const [deepLinked, setDeepLinked] = useState(false);

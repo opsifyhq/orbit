@@ -14,6 +14,7 @@ import {
   teamResultStep,
   timelineControlsShown,
   waitingForApproval,
+  startedBy,
 } from "./run-view.ts";
 
 test("a short run has no timeline controls, a long or filtered one does", () => {
@@ -111,4 +112,12 @@ test("a run id from the address must look like one", () => {
   assert.equal(runIdParam("0190f3a0-1111-7222-8333-444455556666"), "0190f3a0-1111-7222-8333-444455556666");
   assert.equal(runIdParam("../agents"), null);
   assert.equal(runIdParam(null), null);
+});
+
+test("a run says who or what started it", () => {
+  assert.equal(startedBy({ triggerSource: "manual", requestedByEmail: "ana@example.com" }), "ana@example.com");
+  assert.equal(startedBy({ triggerSource: "schedule", requestedByEmail: "ana@example.com" }), "Schedule");
+  assert.equal(startedBy({ triggerSource: "api", requestedByEmail: "ana@example.com" }), "ana@example.com with the API");
+  assert.equal(startedBy({ triggerSource: "api" }), "API");
+  assert.equal(startedBy({ triggerSource: "manual", requestedByEmail: null }), undefined);
 });

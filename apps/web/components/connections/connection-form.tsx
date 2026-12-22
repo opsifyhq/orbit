@@ -674,7 +674,7 @@ export function ConnectionForm({
                   <Input
                     id="connection-namespaces"
                     value={namespaceText}
-                    placeholder="orbit, monitoring"
+                    placeholder="For example: orbit, monitoring"
                     onChange={(event) => setNamespaceText(event.target.value)}
                   />
                 </Field>
@@ -786,7 +786,7 @@ export function ConnectionForm({
             id="capabilities"
             active={active}
             go={go}
-            description="What agents may do through this connection. ORBIT refuses everything else, whatever an agent is told."
+            description="What this connection is meant for. The agent form marks anything beyond it. It is not a limit: ORBIT enforces each agent's own capability list, its autonomy level and approvals."
           >
             {sectionIssues("capabilities")}
             {capabilities.length ? (

@@ -206,3 +206,25 @@ export function teamResultStep<T extends { status: string; output?: unknown; ste
   );
   return done.length ? done[done.length - 1] : null;
 }
+
+/**
+ * Who or what started a run: "ana@example.com", "Schedule", "ana@example.com with the API".
+ * Undefined when it was not recorded.
+ */
+export function startedBy(run: { triggerSource?: string | null; requestedByEmail?: string | null }): string | undefined {
+  const person = run.requestedByEmail?.trim();
+  switch (run.triggerSource) {
+    case "schedule":
+      return "Schedule";
+    case "webhook":
+      return "Webhook";
+    case "connector_event":
+      return "Event from a connection";
+    case "agent_event":
+      return "Another agent";
+    case "api":
+      return person ? `${person} with the API` : "API";
+    default:
+      return person || undefined;
+  }
+}
