@@ -542,7 +542,7 @@ export function ConnectionForm({
               error={showIssues && !name.trim() ? "Enter a name." : undefined}
               hint="Shown when choosing a connection for an agent or team."
             >
-              <Input id="connection-name" value={name} placeholder={`Team ${connector?.name ?? "GitHub"}`} onChange={(event) => setName(event.target.value)} />
+              <Input id="connection-name" value={name} placeholder={`For example: Team ${connector?.name ?? "GitHub"}`} onChange={(event) => setName(event.target.value)} />
             </Field>
             {usesUrl ? (
               <Field
