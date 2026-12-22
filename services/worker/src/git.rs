@@ -1180,7 +1180,10 @@ mod tests {
             let error = repository_url(&unlisted, "acme/app", &listed)
                 .await
                 .unwrap_err();
-            assert!(error.to_string().contains("list of allowed hosts"), "{error}");
+            assert!(
+                error.to_string().contains("list of allowed hosts"),
+                "{error}"
+            );
         }
         // A listed internal host on a subpath passes and keeps the path.
         let internal = test_connection(
