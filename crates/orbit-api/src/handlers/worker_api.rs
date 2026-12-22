@@ -1292,9 +1292,22 @@ pub(super) async fn limit_to_connections(
     Ok(())
 }
 
+/// The capabilities a connector offers, with their effects.
+pub(super) async fn connector_catalog(
+    store: &orbit_store::Store,
+    org_id: Uuid,
+    slug: &str,
+) -> Result<serde_json::Value, ApiError> {
+    Ok(store
+        .get_connector_by_slug(org_id, slug)
+        .await?
+        .map(|connector| connector.capabilities)
+        .unwrap_or_default())
+}
+
 /// Whether a connection's list lets agents only read. Its credential then stays out of
 /// `gh` and `glab`, which could write with it past the broker (ADR 0031).
-fn allows_only_reading(allowed: &[String], catalog: &serde_json::Value) -> bool {
+pub(super) fn allows_only_reading(allowed: &[String], catalog: &serde_json::Value) -> bool {
     !allowed.is_empty()
         && allowed
             .iter()
@@ -1394,11 +1407,7 @@ async fn resolve_team_env(
             };
             require_principal_can_use_connection(access, &row.connection)?;
             if !row.connection.scopes.is_empty() {
-                let catalog = store
-                    .get_connector_by_slug(org_id, &row.connector_slug)
-                    .await?
-                    .map(|connector| connector.capabilities)
-                    .unwrap_or_default();
+                let catalog = connector_catalog(store, org_id, &row.connector_slug).await?;
                 if allows_only_reading(&row.connection.scopes, &catalog) {
                     tracing::info!(%connection_id, "connection allows only reading; its token is not given to the command-line tools");
                     continue;

@@ -1274,6 +1274,20 @@ async fn github_preview_distinguishes_broker_and_cli_for_agent_and_team() {
             assert_eq!(row["createPr"], "deny");
         }
     }
+    // A connection that only reads keeps its credential from `gh`, whatever the worker
+    // setup allows (ADR 0031), and offers no writes.
+    sqlx::query("UPDATE connections SET scopes = '{issues.get}' WHERE id = $1")
+        .bind(conn.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    for body in [json!({"agentId":agent.id}), json!({"teamId":team.id})] {
+        let (status, result) = send(&app.router, post("/api/v1/github-preview", body)).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result[0]["directCli"], false, "{result}");
+        assert_eq!(result[0]["readIssue"], "allow", "{result}");
+        assert_eq!(result[0]["push"], "deny", "{result}");
+    }
 }
 
 #[tokio::test]

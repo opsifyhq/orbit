@@ -548,6 +548,23 @@ async fn github_proposals_require_review_and_single_use() {
         send(&app.router, approve(id, "yes")).await.0,
         StatusCode::CONFLICT
     );
+    // The connection's list is read again at the decision and when the worker carries it
+    // out (ADR 0031): a limit set in between refuses the change.
+    let allow = |scopes: &'static [&'static str]| {
+        let pool = store.pool().clone();
+        async move {
+            sqlx::query("UPDATE connections SET scopes = $2 WHERE id = $1")
+                .bind(connection)
+                .bind(scopes)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    allow(&["issues.get"]).await;
+    let (status, body) = send(&app.router, approve(id, &p.review_comment())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    allow(&["issues.get", "repo.push"]).await;
     let (status, body) = send(&app.router, approve(id, &p.review_comment())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let consume = |id: &str, digest: &str| {
@@ -558,6 +575,12 @@ async fn github_proposals_require_review_and_single_use() {
             Some(json!({"executionId":execution,"digest":digest})),
         )
     };
+    allow(&["issues.get"]).await;
+    assert_eq!(
+        send(&app.router, consume(id, &p.digest())).await.0,
+        StatusCode::CONFLICT
+    );
+    allow(&["issues.get", "repo.push"]).await;
     assert_eq!(
         send(&app.router, consume(id, "wrong")).await.0,
         StatusCode::CONFLICT
