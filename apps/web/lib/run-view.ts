@@ -142,11 +142,28 @@ export function runIdParam(value: string | null | undefined): string | null {
   return value && UUID.test(value) ? value : null;
 }
 
+/** The run a follow-up says it continues, as the API keeps it with the run. */
+export function continuedRunId(run: { input?: unknown }): string | null {
+  const input = run.input as { continues?: unknown } | null | undefined;
+  return typeof input?.continues === "string" ? runIdParam(input.continues) : null;
+}
+
+/** The first run that says it continues this one. */
+export function runContinuing<T extends { id: string; input?: unknown; createdAt: string }>(
+  id: string,
+  others: readonly T[],
+): T | null {
+  return (
+    others
+      .filter((other) => continuedRunId(other) === id)
+      .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0] ?? null
+  );
+}
+
 /**
  * The runs before and after this one in the same harness session. A follow-up resumes the
- * session of the run it continues, so two runs that share one belong together. The API
- * records no parent run, so this is all that links them; a harness that starts a new
- * session for a follow-up leaves nothing to find.
+ * session of the run it continues, so two runs that share one belong together. This links
+ * runs from before the API kept `input.continues`.
  */
 export function sessionNeighbours<T extends { id: string; sessionRef?: string | null; createdAt: string }>(
   run: { id: string; sessionRef?: string | null; createdAt: string },

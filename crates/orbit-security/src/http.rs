@@ -132,12 +132,15 @@ pub enum OutboundError {
     #[error("outbound host could not be resolved (dns)")]
     Dns,
     #[error(
-        "outbound address is not permitted (loopback, link-local, metadata or reserved range); \
-         see ORBIT_OUTBOUND_ALLOWED_HOSTS"
+        "ORBIT is not allowed to connect to this address (a loopback, link-local, metadata or \
+         reserved address). The person who runs this ORBIT installation may be able to allow it."
     )]
     Blocked,
     /// Allowlist mode only: the host is neither listed by name nor inside a listed range.
-    #[error("outbound host is not listed in ORBIT_OUTBOUND_ALLOWED_HOSTS (ORBIT_OUTBOUND_MODE=allowlist)")]
+    #[error(
+        "ORBIT is not allowed to connect to this host: it is not on this installation's list of \
+         allowed hosts. The person who runs this ORBIT installation can add it."
+    )]
     NotListed,
 }
 

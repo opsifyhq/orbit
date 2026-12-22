@@ -542,6 +542,33 @@ async fn a_run_without_a_worker_does_not_block_its_agent() {
     }
 }
 
+/// A follow-up keeps which run it continues, and may only name a run of the same agent.
+#[tokio::test]
+async fn a_follow_up_keeps_the_run_it_continues() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let agent = bound_agent(&app, owner.id, None, None).await;
+    let other = bound_agent(&app, owner.id, None, None).await;
+    let start = |agent: Uuid, body: Value| {
+        let router = app.router.clone();
+        async move {
+            let path = format!("/api/v1/agents/{agent}/executions");
+            send(&router, auth_post(&path, "test-token", body)).await
+        }
+    };
+    let (_, first) = start(agent, json!({ "task": "first" })).await;
+    let (status, next) = start(agent, json!({ "task": "next", "continues": first["id"] })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{next}");
+    assert_eq!(next["input"]["continues"], first["id"]);
+    assert!(first["input"].get("continues").is_none());
+    for (agent, earlier) in [(other, first["id"].clone()), (agent, json!(Uuid::now_v7()))] {
+        let (status, body) = start(agent, json!({ "task": "x", "continues": earlier })).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+}
+
 /// #433: the concurrency limit and the hourly quota are counted and inserted under one
 /// per-agent lock, so a burst of parallel requests cannot all pass the count.
 #[tokio::test]

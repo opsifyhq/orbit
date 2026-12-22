@@ -3,12 +3,14 @@ import { test } from "node:test";
 
 import { ADDRESS_REFUSED, explainOutputIssue, explainSendTestError, outputFieldOfPath } from "./output-errors.ts";
 
-const NOT_LISTED = "outbound host is not listed in ORBIT_OUTBOUND_ALLOWED_HOSTS (ORBIT_OUTBOUND_MODE=allowlist)";
+const NOT_LISTED =
+  "ORBIT is not allowed to connect to this host: it is not on this installation's list of allowed hosts. The person who runs this ORBIT installation can add it.";
+const OLDER_SERVER = "outbound host is not listed in ORBIT_OUTBOUND_ALLOWED_HOSTS (ORBIT_OUTBOUND_MODE=allowlist)";
 const BLOCKED =
-  "outbound address is not permitted (loopback, link-local, metadata or reserved range); see ORBIT_OUTBOUND_ALLOWED_HOSTS";
+  "ORBIT is not allowed to connect to this address (a loopback, link-local, metadata or reserved address). The person who runs this ORBIT installation may be able to allow it.";
 
 test("a refused address is explained without a setting name", () => {
-  for (const raw of [NOT_LISTED, BLOCKED]) {
+  for (const raw of [NOT_LISTED, BLOCKED, OLDER_SERVER]) {
     const problem = explainOutputIssue("webhookUrl", raw);
     assert.equal(problem.message, ADDRESS_REFUSED);
     assert.equal(problem.refused, true);

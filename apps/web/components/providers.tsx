@@ -6,6 +6,7 @@ import { Toaster } from "sonner";
 import { PwaRegister } from "@/components/pwa-register";
 import { ConfirmProvider } from "@/components/ui/confirm";
 import { isPermanentClientError } from "@/lib/http";
+import "@/lib/lasting-errors";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [client] = useState(

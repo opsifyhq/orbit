@@ -764,8 +764,8 @@ fn implicit_endpoint_issues(
                 orbit_domain::ValidationIssue::new(
                     field.as_str(),
                     format!(
-                        "set {field}: its default {default} is not in ORBIT_OUTBOUND_ALLOWED_HOSTS \
-                         (ORBIT_OUTBOUND_MODE=allowlist)"
+                        "set {field}: its default {default} is not on this installation's list of \
+                         allowed hosts"
                     ),
                 )
             })

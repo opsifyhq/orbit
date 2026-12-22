@@ -62,7 +62,7 @@ import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
 import { guaranteeWait } from "@/lib/readiness";
-import { runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
+import { continuedRunId, runContinuing, runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
 
 /** Reasons the runtime stopped a worker container; the run's outcome is unknown. */
 const WORKER_TERMINATION_CODES = ["worker_oom", "worker_evicted", "worker_exited", "worker_lost"];
@@ -172,11 +172,10 @@ function ExecutionDetail() {
     executionId,
     refetchInterval: ended ? false : 5_000,
   });
-  // The run a follow-up continues. The API records no parent run. Two things can still
-  // say it: runs of this agent that share the harness session, and the address the
-  // follow-up dialog opened this page with.
+  // The run a follow-up continues: what the run itself says, or, for older runs, a shared
+  // harness session or the address the follow-up dialog opened this page with.
   const fromParam = runIdParam(useSearchParams().get("from"));
-  const sessionAgentId = execution?.sessionRef && !execution.teamRunId ? execution.agentId : undefined;
+  const sessionAgentId = execution && !execution.teamRunId ? execution.agentId : undefined;
   const sessionRuns = useQuery({
     queryKey: queryKeys.executions({ agentId: sessionAgentId, limit: 50, purpose: "session" }),
     queryFn: async () =>
@@ -187,8 +186,8 @@ function ExecutionDetail() {
   const neighbours = execution
     ? sessionNeighbours(execution, sessionRuns.data ?? [])
     : { previous: null, next: null };
-  const continuesId = neighbours.previous?.id ?? (fromParam && fromParam !== executionId ? fromParam : null);
-  const followedById = neighbours.next?.id ?? null;
+  const continuesId = (execution && continuedRunId(execution)) ?? neighbours.previous?.id ?? (fromParam && fromParam !== executionId ? fromParam : null);
+  const followedById = runContinuing(executionId, sessionRuns.data ?? [])?.id ?? neighbours.next?.id ?? null;
   // What was refused or failed and needs the person: it stays until dismissed or retried.
   const [problem, setProblem] = useState<{ title: string; message: string } | null>(null);
   // The approval decided on this page a moment ago. The run still reads "waiting" until

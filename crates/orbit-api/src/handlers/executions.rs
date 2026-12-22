@@ -418,7 +418,22 @@ pub async fn execute_agent(
         }
     }
 
-    let input = serde_json::json!({
+    if let Some(earlier) = body.continues {
+        let same_agent = match state.store.get_execution(auth.org_id, earlier).await {
+            Ok(earlier) => earlier.agent_id == agent_id,
+            Err(orbit_store::StoreError::NotFound(_)) => false,
+            Err(error) => return Err(error.into()),
+        };
+        if !same_agent {
+            return Err(ApiError::validation(vec![
+                orbit_domain::ValidationIssue::new(
+                    "continues",
+                    "this is not an earlier execution of this agent",
+                ),
+            ]));
+        }
+    }
+    let mut input = serde_json::json!({
         "task": task,
         "name": body.name,
         "payload": body.payload,
@@ -430,6 +445,9 @@ pub async fn execute_agent(
         },
         "agentVersion": version.version,
     });
+    if let Some(earlier) = body.continues {
+        input["continues"] = serde_json::json!(earlier);
+    }
 
     // maxConcurrentExecutions and the hourly quota are checked under the agent's lock
     // together with the insert, so parallel requests cannot all pass the count (#433).

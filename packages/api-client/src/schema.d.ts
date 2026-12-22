@@ -4632,6 +4632,12 @@ export interface components {
             scopes?: string[];
         };
         CreateExecutionRequest: {
+            /**
+             * Format: uuid
+             * @description The earlier execution of this agent that this one follows up on. Kept with the run
+             *     as `input.continues`, so the two stay linked whatever session the harness uses.
+             */
+            continues?: string | null;
             /** @description Harness for this execution. `harnessOverride` is accepted as a legacy alias. */
             harness?: string | null;
             harnessOverride?: string | null;
