@@ -16,6 +16,7 @@ import {
   blockingRunState,
   concurrencyRefusalSentence,
   runsInTheWay,
+  type StartRefusal,
   harnessLabel,
   harnessWorkerNote,
   noWorkerSentence,
@@ -142,7 +143,7 @@ export function ConcurrencyNotice({
 }: {
   agentId: string;
   agentName: string;
-  refusal: { active: number; maximum: number };
+  refusal: StartRefusal;
   className?: string;
 }) {
   const canCancel = useCan("executions:cancel");
@@ -157,7 +158,7 @@ export function ConcurrencyNotice({
       ).items,
     refetchInterval: 10_000,
   });
-  const runs = runsInTheWay(blocking.data ?? [], refusal.active);
+  const runs = runsInTheWay(blocking.data ?? [], refusal);
   // The refusal can land below the fold of a dialog or a long form: bring it into view.
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {

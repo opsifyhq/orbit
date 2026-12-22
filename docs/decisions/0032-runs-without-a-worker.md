@@ -32,6 +32,7 @@ decides on those with information the count does not have.
 ## Consequences
 
 - With a worker online nothing changes: a start over the limit is refused, not queued.
+- While a launched worker is still starting, it is not online yet, so runs may wait for it.
 - Runs that waited start one after another, oldest first.
 - During a rolling upgrade, an API replica from before this change can still hand out more
   than the limit.

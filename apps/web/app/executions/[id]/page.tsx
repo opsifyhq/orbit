@@ -5,7 +5,7 @@ export const dynamicParams = true;
 
 import { useCan } from "@/components/role-gate";
 import { ConcurrencyNotice, useWorkerReadiness } from "@/components/worker-readiness";
-import { cancelDialogWords, concurrencyRefusal, rerunWithoutWorkerWords } from "@/lib/worker-readiness";
+import { cancelDialogWords, concurrencyRefusal, rerunWithoutWorkerWords, type StartRefusal } from "@/lib/worker-readiness";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -133,7 +133,7 @@ function ExecutionDetail() {
   const workers = useWorkers();
   const readiness = useWorkerReadiness();
   // The agent's limit refused "Run again"; it stays on the page with the run in the way.
-  const [rerunLimit, setRerunLimit] = useState<{ active: number; maximum: number } | null>(null);
+  const [rerunLimit, setRerunLimit] = useState<StartRefusal | null>(null);
 
   // The stream's snapshot is only sent on connect and at the end; the polled record
   // catches changes in between. Show whichever is newer.

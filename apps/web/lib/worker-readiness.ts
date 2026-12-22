@@ -277,10 +277,19 @@ export function providerNeed(harness: string | null | undefined, harnesses: read
  * The limit that refuses a run while another of the agent's runs is still active. The API
  * answers 429 `rate_limited` for this and for the hourly quota, so the message decides.
  */
-export function concurrencyRefusal(error: unknown): { active: number; maximum: number } | null {
+export interface StartRefusal {
+  active: number;
+  maximum: number;
+  /** The agent's runs that no online worker can take have reached their own limit. */
+  waiting?: boolean;
+}
+
+export function concurrencyRefusal(error: unknown): StartRefusal | null {
   if (!error || typeof error !== "object") return null;
   const { status, message } = error as { status?: unknown; message?: unknown };
   if (status !== 429 || typeof message !== "string") return null;
+  const waiting = message.match(/^(\d+) executions of this agent are already waiting/);
+  if (waiting) return { active: Number(waiting[1]), maximum: Number(waiting[1]), waiting: true };
   const match = message.match(/already has (\d+) active execution\(s\); maxConcurrentExecutions is (\d+)/);
   return match ? { active: Number(match[1]), maximum: Number(match[2]) } : null;
 }
@@ -292,17 +301,21 @@ export const ACTIVE_EXECUTION_STATUSES = "queued,dispatched,running,awaiting_app
  * The runs that are in the way: those a worker has come first, because a queued run may be
  * one that no worker can take, and that one does not count.
  */
-export function runsInTheWay<T extends { status: string }>(runs: readonly T[], active: number): T[] {
-  return [...runs]
+export function runsInTheWay<T extends { status: string }>(runs: readonly T[], refusal: StartRefusal): T[] {
+  const relevant = refusal.waiting ? runs.filter((run) => run.status === "queued") : [...runs];
+  return relevant
     .sort((a, b) => Number(a.status === "queued") - Number(b.status === "queued"))
-    .slice(0, Math.min(active, 5));
+    .slice(0, Math.min(refusal.active, 5));
 }
 
 /** The refusal as a sentence a person can act on. */
 export function concurrencyRefusalSentence(
   agentName: string,
-  refusal: { active: number; maximum: number },
+  refusal: StartRefusal,
 ): string {
+  if (refusal.waiting) {
+    return `${refusal.active} runs of ${agentName} already wait, and no online worker can take them. Start a worker for them or cancel some, then try again.`;
+  }
   const limit =
     refusal.maximum === 1
       ? `${agentName} runs one execution at a time`

@@ -28,7 +28,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
       <Toaster
         position="bottom-right"
         offset={20}
-        mobileOffset={{ bottom: 76 }}
+        // Above the bottom bar and the save bar of a long form: an error stays until it is closed.
+        mobileOffset={{ bottom: 132 }}
         toastOptions={{
           classNames: {
             toast:
