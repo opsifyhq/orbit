@@ -107,6 +107,8 @@ spec:
               value: {{ .Values.worker.pollIntervalMs | quote }}
             - name: ORBIT_MAX_APPROVAL_WAIT_SECONDS
               value: {{ .Values.maxApprovalWaitSeconds | quote }}
+            - name: ORBIT_APPROVAL_WAIT_SECONDS
+              value: {{ .Values.approvalWaitSeconds | quote }}
             {{- if eq .Values.outbound.mode "allowlist" }}
             {{- include "orbit.outboundEnv" . | nindent 12 }}
             {{- end }}

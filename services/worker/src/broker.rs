@@ -2929,7 +2929,10 @@ async fn request_approval_action(
 
     // Cumulative approval time is capped: once the budget is used up no further pause is
     // granted and the call is denied; further waiting then counts toward the run timeout.
-    let Some(wait_seconds) = approval_wait_seconds(state.pause.remaining_budget()) else {
+    let Some(wait_seconds) = approval_wait_seconds(
+        orbit_contracts::approval_wait_seconds(),
+        state.pause.remaining_budget(),
+    ) else {
         record_event(
             state,
             "tool_call",
@@ -2979,14 +2982,24 @@ async fn request_approval_action(
     // turn into an execution timeout.
     let decided = {
         let _paused = state.pause.pause();
-        // Only reconnect the GET. Never retry a write or create a new approval.
-        crate::retry::RetryPolicy::lifecycle()
-            .run("approval wait", || {
-                state
-                    .client
-                    .await_approval(state.execution.id, approval.id, wait_seconds)
-            })
-            .await?
+        // One read waits 15 minutes at most; a request that stays open longer is read
+        // again. The API ends the request at its own deadline, so this ends as well.
+        let give_up = tokio::time::Instant::now() + Duration::from_secs(wait_seconds + 60);
+        loop {
+            // Only reconnect the GET. Never retry a write or create a new approval.
+            let read = crate::retry::RetryPolicy::lifecycle()
+                .run("approval wait", || {
+                    state.client.await_approval(
+                        state.execution.id,
+                        approval.id,
+                        wait_seconds.min(crate::client::APPROVAL_POLL_SECONDS),
+                    )
+                })
+                .await?;
+            if read.status != "pending" || tokio::time::Instant::now() >= give_up {
+                break read;
+            }
+        }
     };
     if is_remembered_denial(&decided.status) {
         state
@@ -3026,18 +3039,16 @@ async fn request_approval_action(
     Ok(decided)
 }
 
-/// How long an approval request stays open. It no longer has to fit inside the
-/// execution timeout, because the run's clock is paused while it waits.
-const APPROVAL_WAIT_SECONDS: u64 = 900;
-
-/// Seconds to wait for one approval: the per-request window, capped by the remaining
-/// approval budget. `None` when the budget is used up (a budgetless clock never is).
-fn approval_wait_seconds(remaining_budget: Option<Duration>) -> Option<u64> {
+/// Seconds to wait for one approval: the per-request window (`window`, from
+/// `ORBIT_APPROVAL_WAIT_SECONDS`), capped by the remaining approval budget. It does not
+/// have to fit inside the execution timeout: the run's clock is paused while it waits.
+/// `None` when the budget is used up (a budgetless clock never is).
+fn approval_wait_seconds(window: u64, remaining_budget: Option<Duration>) -> Option<u64> {
     match remaining_budget {
-        None => Some(APPROVAL_WAIT_SECONDS),
+        None => Some(window),
         Some(remaining) => match remaining.as_secs() {
             0 => None,
-            seconds => Some(seconds.min(APPROVAL_WAIT_SECONDS)),
+            seconds => Some(seconds.min(window)),
         },
     }
 }
@@ -3329,24 +3340,24 @@ mod tests {
     #[test]
     fn approval_wait_is_capped_by_the_remaining_budget() {
         // No budget: the per-request window applies.
-        assert_eq!(approval_wait_seconds(None), Some(APPROVAL_WAIT_SECONDS));
+        assert_eq!(approval_wait_seconds(900, None), Some(900));
         // Plenty left: still the per-request window.
         assert_eq!(
-            approval_wait_seconds(Some(Duration::from_secs(3600))),
-            Some(APPROVAL_WAIT_SECONDS)
+            approval_wait_seconds(900, Some(Duration::from_secs(3600))),
+            Some(900)
         );
         // Less than a window left: capped.
         assert_eq!(
-            approval_wait_seconds(Some(Duration::from_secs(120))),
+            approval_wait_seconds(900, Some(Duration::from_secs(120))),
             Some(120)
         );
     }
 
     #[test]
     fn exhausted_budget_denies_further_pauses() {
-        assert_eq!(approval_wait_seconds(Some(Duration::ZERO)), None);
+        assert_eq!(approval_wait_seconds(900, Some(Duration::ZERO)), None);
         assert_eq!(
-            approval_wait_seconds(Some(Duration::from_millis(900))),
+            approval_wait_seconds(900, Some(Duration::from_millis(900))),
             None
         );
         let clock = orbit_contracts::PauseClock::with_budget(Duration::from_millis(50));
@@ -3354,7 +3365,7 @@ mod tests {
             let _paused = clock.pause();
             std::thread::sleep(Duration::from_millis(80));
         }
-        assert_eq!(approval_wait_seconds(clock.remaining_budget()), None);
+        assert_eq!(approval_wait_seconds(900, clock.remaining_budget()), None);
     }
 
     #[test]
@@ -4551,6 +4562,9 @@ mod tests {
             updated_at: now,
             archived_at: None,
             waiting_for_approval: false,
+            action_not_done: false,
+            agent_version: None,
+            requested_by_email: None,
             last_execution_heartbeat_at: None,
             execution_lease_until: None,
             worker_boot_id: None,

@@ -54,6 +54,14 @@ pub struct ExecutionListQuery {
     pub status: Option<String>,
     pub agent_id: Option<Uuid>,
     pub archived: Option<bool>,
+    /// Text in the agent's name or the task, whatever the case.
+    pub q: Option<String>,
+    /// Only runs created at or after this time.
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+    /// Only runs created before this time.
+    pub until: Option<chrono::DateTime<chrono::Utc>>,
+    /// `true`: only runs that wait for a person to decide an action. `false`: only the others.
+    pub waiting: Option<bool>,
 }
 
 /// Team access overview query. `type` is a shareable resource key from
@@ -203,6 +211,12 @@ pub struct AuditListQuery {
     pub action: Option<String>,
     /// Action family: the part before the first dot, for example `agent` or `team_run`.
     pub area: Option<String>,
+    /// Part of the email address of the person who acted.
+    pub actor: Option<String>,
+    /// Only entries recorded at or after this time.
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+    /// Only entries recorded before this time.
+    pub until: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 // ------------------------------------------------------------------- agents

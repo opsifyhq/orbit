@@ -2324,6 +2324,7 @@ async fn delivery_parts_resume_and_pruning_keep_live_rows() {
         output_id: output.id,
         execution_id: Some(execution.id),
         team_run_id: None,
+        approval_id: None,
         attempts: 1,
         claim_token,
         parts_sent: 0,
@@ -2372,6 +2373,7 @@ async fn delivery_parts_resume_and_pruning_keep_live_rows() {
         output_id: job.output_id,
         execution_id: job.execution_id,
         team_run_id: job.team_run_id,
+        approval_id: None,
         attempts: 2,
         claim_token: resumed_token,
         parts_sent,
@@ -3519,6 +3521,27 @@ async fn expired_approvals_cannot_be_decided() {
     .unwrap()
     .unwrap();
     assert_eq!(result.status, "expired");
+
+    // One read that ends before the deadline leaves the request open: a request may stay
+    // open longer than a worker's single read waits (#966).
+    let patient = store
+        .create_approval(
+            org,
+            execution.id,
+            serde_json::json!({}),
+            Some(chrono::Utc::now() + chrono::Duration::seconds(300)),
+        )
+        .await
+        .unwrap();
+    let result = store
+        .await_approval(org, patient.id, std::time::Duration::from_millis(50))
+        .await
+        .unwrap();
+    assert_eq!(result.status, "pending");
+    store
+        .decide_approval(org, patient.id, "rejected", user, None)
+        .await
+        .unwrap();
 
     // A live approval is still decidable, and pending ones are counted.
     let live = store
@@ -13186,4 +13209,188 @@ async fn a_run_records_its_completion_comment_once() {
         .team_run_outcome_comment_posted(uuid::Uuid::now_v7())
         .await
         .unwrap());
+}
+
+/// A schedule a person paused stays paused when its agent or team is saved again; one that
+/// repeated failures switched off is tried again (#966).
+#[tokio::test]
+async fn a_schedule_a_person_paused_survives_a_save() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let schedule = TriggerSpec::Schedule {
+        cron: "0 8 * * *".into(),
+        timezone: None,
+        task: Some("report".into()),
+    };
+    let mut spec = definition("Paused Schedule");
+    spec.spec.triggers = vec![schedule.clone()];
+    let (agent, _) = store.create_agent(org, Some(user), &spec).await.unwrap();
+    let team = store
+        .create_agent_team(org, "Paused team", "", &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    // A save needs a change; the schedule itself stays the same.
+    let save = |note: &'static str| {
+        let mut next = spec.clone();
+        next.spec.instructions.system = note.into();
+        let (store, schedule) = (&store, &schedule);
+        async move {
+            store
+                .add_agent_version(org, agent.id, Some(user), &next)
+                .await
+                .unwrap();
+            store
+                .sync_team_triggers(
+                    org,
+                    team.id,
+                    std::slice::from_ref(schedule),
+                    Some(user),
+                    None,
+                    "org",
+                )
+                .await
+                .unwrap();
+        }
+    };
+    save("first").await;
+    let triggers = store.list_triggers(org, None, None).await.unwrap();
+    assert_eq!(triggers.len(), 2);
+    for trigger in &triggers {
+        store
+            .set_trigger_enabled(org, trigger.id, false)
+            .await
+            .unwrap();
+    }
+    save("second").await;
+    let after = store.list_triggers(org, None, None).await.unwrap();
+    assert!(after.iter().all(|trigger| !trigger.enabled), "{after:?}");
+
+    sqlx::query("UPDATE triggers SET paused_by_person = false WHERE org_id = $1")
+        .bind(org)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    save("third").await;
+    let after = store.list_triggers(org, None, None).await.unwrap();
+    assert!(after.iter().all(|trigger| trigger.enabled), "{after:?}");
+}
+
+/// A row names the agent and run it is about, and the log narrows by person and period.
+#[tokio::test]
+async fn audit_rows_name_their_run_and_filter_by_person_and_period() {
+    use orbit_store::audit::AuditFilter;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Audited Agent"))
+        .await
+        .unwrap();
+    let execution = store
+        .create_execution(NewExecution {
+            org_id: org,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: HarnessKind::Mock,
+            trigger_source: TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: serde_json::json!({ "task": "audited" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 3600,
+            requested_by: Some(user),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    for (actor, email, action, kind, target, metadata) in [
+        (
+            "worker",
+            None,
+            "tool.call.executed",
+            "connection",
+            None,
+            serde_json::json!({ "capability": "x", "executionId": execution.id }),
+        ),
+        (
+            "worker",
+            None,
+            "tool.call.failed",
+            "connection",
+            None,
+            serde_json::json!({ "executionId": "not an id" }),
+        ),
+        (
+            "user",
+            Some("Ada.Person@test.local"),
+            "execution.requested",
+            "execution",
+            Some(execution.id),
+            serde_json::json!({}),
+        ),
+    ] {
+        store
+            .append_audit_log(
+                org,
+                actor,
+                None,
+                email,
+                action,
+                Some(kind),
+                target,
+                metadata,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let page = |filter: AuditFilter<'static>| {
+        let store = &store;
+        async move {
+            let (rows, _) = store
+                .list_audit_log_page(org, 10, None, &filter)
+                .await
+                .unwrap();
+            let total = store.count_audit_logs(org, &filter).await.unwrap();
+            assert_eq!(rows.len() as i64, total);
+            rows
+        }
+    };
+    let named = page(AuditFilter {
+        area: Some("tool"),
+        ..Default::default()
+    })
+    .await;
+    // Newest first: the malformed one names no run and does not break the page.
+    assert_eq!(named[0].execution_id, None);
+    assert_eq!(named[1].execution_id, Some(execution.id));
+    assert_eq!(named[1].agent_name.as_deref(), Some("Audited Agent"));
+    let by_person = page(AuditFilter {
+        actor: Some("ada.person"),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(by_person.len(), 1);
+    assert_eq!(by_person[0].execution_id, Some(execution.id));
+    let later = Some(chrono::Utc::now() + chrono::Duration::minutes(5));
+    assert!(page(AuditFilter {
+        since: later,
+        ..Default::default()
+    })
+    .await
+    .is_empty());
+    assert!(!page(AuditFilter {
+        until: later,
+        ..Default::default()
+    })
+    .await
+    .is_empty());
 }

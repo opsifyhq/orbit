@@ -2297,7 +2297,7 @@ pub async fn await_approval(
 pub async fn audit(
     State(state): State<AppState>,
     auth: WorkerAuth,
-    crate::extract::ApiJson(body): crate::extract::ApiJson<AuditRequest>,
+    crate::extract::ApiJson(mut body): crate::extract::ApiJson<AuditRequest>,
 ) -> Result<StatusCode, ApiError> {
     ensure_execution(&state, &auth, body.execution_id).await?;
     if !orbit_contracts::WORKER_AUDIT_ACTIONS.contains(&body.action.as_str()) {
@@ -2305,6 +2305,11 @@ pub async fn audit(
             path: "action".into(),
             message: format!("unknown worker audit action '{}'", body.action),
         }]));
+    }
+    // The entry names its run, so the audit log can say which agent acted and link to it.
+    // Set here, over whatever the worker sent.
+    if let Some(metadata) = body.metadata.as_object_mut() {
+        metadata.insert("executionId".into(), serde_json::json!(body.execution_id));
     }
     state
         .store

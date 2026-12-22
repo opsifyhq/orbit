@@ -2738,6 +2738,44 @@
             }
           },
           {
+            "name": "q",
+            "in": "query",
+            "description": "Text in the agent's name or the task, whatever the case.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only runs created at or after this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Only runs created before this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "waiting",
+            "in": "query",
+            "description": "`true`: only runs that wait for a person to decide an action. `false`: only the others.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "agent_id",
             "in": "path",
             "required": true,
@@ -4469,6 +4507,35 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "Part of the email address of the person who acted.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only entries recorded at or after this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Only entries recorded before this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
           }
         ],
         "responses": {
@@ -5845,6 +5912,44 @@
           {
             "name": "archived",
             "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Text in the agent's name or the task, whatever the case.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only runs created at or after this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Only runs created before this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "waiting",
+            "in": "query",
+            "description": "`true`: only runs that wait for a person to decide an action. `false`: only the others.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -16704,8 +16809,37 @@
               "agentName": {
                 "type": "string"
               },
+              "agentVersion": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "The agent version the run uses."
+              },
               "executionStatus": {
                 "type": "string"
+              },
+              "requestedByEmail": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Who started the run, when a person or their API token did."
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "What the run was asked to do, so requests of one agent can be told apart."
+              },
+              "triggerSource": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "How the run started: `manual`, `schedule`, `api` and so on."
               }
             }
           }
@@ -16951,9 +17085,24 @@
           "actorType": {
             "type": "string"
           },
+          "agentName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent of the run the entry belongs to."
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "executionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The run the entry belongs to, while it exists."
           },
           "id": {
             "type": "integer",
@@ -16982,6 +17131,13 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "targetName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the connection the entry is about, or of the agent of its run. Absent\nwhen it no longer exists, or when the entry already carries a name."
           },
           "targetType": {
             "type": [
@@ -19134,6 +19290,11 @@
             "format": "int64",
             "description": "Pending change proposals on agents and skills the caller can see (#86)."
           },
+          "queuedExecutions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Runs no worker has taken yet."
+          },
           "recentExecutions": {
             "type": "array",
             "items": {
@@ -19142,7 +19303,8 @@
           },
           "runningExecutions": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "Runs a worker is busy with. Runs that wait in the queue or for a person are not in it."
           },
           "totalAgents": {
             "type": "integer",
@@ -19151,6 +19313,11 @@
           "totalConnections": {
             "type": "integer",
             "format": "int64"
+          },
+          "waitingExecutions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Runs paused until a person decides an action."
           }
         }
       },
@@ -19905,12 +20072,24 @@
           "updatedAt"
         ],
         "properties": {
+          "actionNotDone": {
+            "type": "boolean",
+            "description": "An action the run asked for was refused, rejected or not answered in time. Set when\nthe run ends; the run itself can still have succeeded."
+          },
           "agentId": {
             "type": "string",
             "format": "uuid"
           },
           "agentName": {
             "type": "string"
+          },
+          "agentVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The number of the agent version it ran with. Set by the executions list and one\nexecution read through the API."
           },
           "agentVersionId": {
             "type": "string",
@@ -19977,6 +20156,13 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "requestedByEmail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who started it, when a person or their API token did. Set as `agent_version`."
           },
           "requiredGuarantees": {
             "type": "array",
@@ -21853,6 +22039,7 @@
           "id",
           "status",
           "attempts",
+          "approval",
           "createdAt",
           "updatedAt"
         ],
@@ -21862,6 +22049,10 @@
               "string",
               "null"
             ]
+          },
+          "approval": {
+            "type": "boolean",
+            "description": "It announced an action that waited for approval, not a finished run."
           },
           "attempts": {
             "type": "integer",
@@ -22535,8 +22726,37 @@
                     "agentName": {
                       "type": "string"
                     },
+                    "agentVersion": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "int32",
+                      "description": "The agent version the run uses."
+                    },
                     "executionStatus": {
                       "type": "string"
+                    },
+                    "requestedByEmail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Who started the run, when a person or their API token did."
+                    },
+                    "task": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "What the run was asked to do, so requests of one agent can be told apart."
+                    },
+                    "triggerSource": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "How the run started: `manual`, `schedule`, `api` and so on."
                     }
                   }
                 }
@@ -22981,6 +23201,7 @@
                 "id",
                 "status",
                 "attempts",
+                "approval",
                 "createdAt",
                 "updatedAt"
               ],
@@ -22990,6 +23211,10 @@
                     "string",
                     "null"
                   ]
+                },
+                "approval": {
+                  "type": "boolean",
+                  "description": "It announced an action that waited for approval, not a finished run."
                 },
                 "attempts": {
                   "type": "integer",

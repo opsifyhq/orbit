@@ -110,6 +110,8 @@ pub struct OutputDeliveryView {
     /// The run it reports on, only when the caller may see it.
     pub execution_id: Option<Uuid>,
     pub team_run_id: Option<Uuid>,
+    /// It announced an action that waited for approval, not a finished run.
+    pub approval: bool,
     pub task: Option<String>,
     pub agent_name: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
@@ -120,6 +122,7 @@ impl OutputDeliveryView {
     fn from_delivery(delivery: OutputDelivery, with_run: bool) -> Self {
         Self {
             id: delivery.id,
+            approval: delivery.approval_id.is_some(),
             next_attempt_at: (delivery.status == "pending").then_some(delivery.next_attempt_at),
             status: delivery.status,
             attempts: delivery.attempts,
@@ -225,7 +228,7 @@ fn validated(
         return Err(ApiError::validation(issues));
     };
     let mut events = if body.events.is_empty() {
-        OutputEvent::ALL
+        OutputEvent::FINISHED
             .iter()
             .map(|event| (*event).to_string())
             .collect()

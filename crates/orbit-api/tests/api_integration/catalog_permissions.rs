@@ -1669,7 +1669,9 @@ async fn dashboard_summary_hides_other_teams_agents_and_executions() {
     assert_eq!(summary["totalAgents"], 1);
     assert_eq!(summary["activeAgents"], 1);
     assert_eq!(summary["executions24h"], 1);
-    assert_eq!(summary["runningExecutions"], 1);
+    // Seeded, never picked up: it is queued, not running.
+    assert_eq!(summary["queuedExecutions"], 1);
+    assert_eq!(summary["runningExecutions"], 0);
     assert_eq!(summary["pendingApprovals"], 1);
     assert_eq!(usage_total(&body), 1);
 

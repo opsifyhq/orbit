@@ -2403,3 +2403,180 @@ async fn an_overlong_idempotency_key_is_refused() {
         "validation_error",
     );
 }
+
+/// The Overview, the menu and the executions list count the same runs: running, queued and
+/// waiting apart; and the list narrows by text and period (#966).
+#[tokio::test]
+async fn counts_and_filters_of_runs_agree() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut value = definition();
+    value["spec"]["resources"]["maxConcurrentExecutions"] = json!(3);
+    let definition: orbit_domain::AgentDefinition = serde_json::from_value(value).unwrap();
+    let owner = owner_user(&app).await;
+    let (agent, _) = app
+        .store
+        .create_agent(app.org_id, Some(owner.id), &definition)
+        .await
+        .unwrap();
+    app.store
+        .set_agent_status(app.org_id, agent.id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    let path = format!("/api/v1/agents/{}/executions", agent.id);
+    let mut runs = Vec::new();
+    for task in ["count queued", "count running", "count 100% waiting"] {
+        let (status, body) = send(&app.router, post(&path, json!({ "task": task }))).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        runs.push(Uuid::parse_str(body["id"].as_str().unwrap()).unwrap());
+    }
+    for id in &runs[1..] {
+        app.store.claim_execution(*id, "test-worker").await.unwrap();
+        app.store.mark_execution_running(*id, None).await.unwrap();
+    }
+    let approval = app
+        .store
+        .create_approval(
+            app.org_id,
+            runs[2],
+            json!({ "capability": "x" }),
+            Some(chrono::Utc::now() + chrono::Duration::seconds(600)),
+        )
+        .await
+        .unwrap();
+
+    let (_, body) = send(&app.router, get("/api/v1/dashboard/summary")).await;
+    let summary = body["summary"].clone();
+    for (count, query) in [
+        ("queuedExecutions", "status=queued"),
+        (
+            "runningExecutions",
+            "status=dispatched,running&waiting=false",
+        ),
+        ("waitingExecutions", "waiting=true"),
+    ] {
+        let (status, list) = send(
+            &app.router,
+            get(&format!("/api/v1/executions?archived=false&{query}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(summary[count], 1, "{count}: {summary}");
+        assert_eq!(list["total"], summary[count], "{count}");
+    }
+
+    let total = |query: String| {
+        let router = app.router.clone();
+        async move {
+            let (status, list) = send(&router, get(&format!("/api/v1/executions?{query}"))).await;
+            assert_eq!(status, StatusCode::OK, "{list}");
+            list["total"].as_i64().unwrap()
+        }
+    };
+    assert_eq!(total("q=COUNT".into()).await, 3);
+    // `%` is a character, not a wildcard.
+    assert_eq!(total("q=100%25".into()).await, 1);
+    assert_eq!(total("q=0%25w".into()).await, 0);
+    let soon = (chrono::Utc::now() + chrono::Duration::minutes(5))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    assert_eq!(total(format!("q=count&since={soon}")).await, 0);
+    assert_eq!(total(format!("q=count&until={soon}")).await, 3);
+
+    // The request says what the run was asked, by whom, and with which version.
+    let (_, body) = send(&app.router, get("/api/v1/approvals?status=pending")).await;
+    let row = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == approval.id.to_string())
+        .unwrap();
+    assert_eq!(row["task"], "count 100% waiting");
+    assert_eq!(row["agentVersion"], 1);
+    assert!(row["requestedByEmail"].as_str().unwrap().contains('@'));
+
+    // Rejected, and the run ends well all the same: it says an action was not done.
+    app.store
+        .decide_approval(app.org_id, approval.id, "rejected", owner.id, None)
+        .await
+        .unwrap();
+    for id in &runs[1..] {
+        app.store
+            .finish_execution(
+                *id,
+                orbit_domain::ExecutionStatus::Succeeded,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    for (id, expected) in [(runs[1], false), (runs[2], true)] {
+        let (_, run) = send(&app.router, get(&format!("/api/v1/executions/{id}"))).await;
+        assert_eq!(run["status"], "succeeded");
+        assert_eq!(run["actionNotDone"], expected, "{run}");
+        assert_eq!(run["agentVersion"], 1);
+    }
+
+    // Refused by policy, or left unanswered past its time, reads the same; a request that
+    // was withdrawn because the run ended does not.
+    for (case, expected) in [
+        ("refused", true),
+        ("unanswered", true),
+        ("withdrawn", false),
+    ] {
+        let (status, body) = send(&app.router, post(&path, json!({ "task": case }))).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+        app.store.claim_execution(id, "test-worker").await.unwrap();
+        app.store.mark_execution_running(id, None).await.unwrap();
+        if case == "refused" {
+            app.store
+                .append_execution_event(
+                    app.org_id,
+                    id,
+                    "tool_call",
+                    orbit_domain::LogLevel::Warn,
+                    "denied",
+                    &json!({ "decision": "deny" }),
+                )
+                .await
+                .unwrap();
+        } else {
+            let seconds = if case == "unanswered" { -5 } else { 600 };
+            app.store
+                .create_approval(
+                    app.org_id,
+                    id,
+                    json!({ "capability": "x" }),
+                    Some(chrono::Utc::now() + chrono::Duration::seconds(seconds)),
+                )
+                .await
+                .unwrap();
+        }
+        app.store
+            .finish_execution(
+                id,
+                orbit_domain::ExecutionStatus::Succeeded,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let (_, run) = send(&app.router, get(&format!("/api/v1/executions/{id}"))).await;
+        assert_eq!(run["actionNotDone"], expected, "{case}: {run}");
+    }
+
+    // A paused agent can still be run by hand; only its schedules are skipped.
+    app.store
+        .set_agent_status(app.org_id, agent.id, orbit_domain::AgentStatus::Paused)
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, post(&path, json!({ "task": "by hand" }))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+}

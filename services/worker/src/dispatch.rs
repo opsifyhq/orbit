@@ -118,6 +118,10 @@ pub async fn run(
             orbit_contracts::MAX_APPROVAL_WAIT_ENV,
             orbit_contracts::max_approval_wait_seconds().to_string(),
         ),
+        (
+            orbit_contracts::APPROVAL_WAIT_ENV,
+            orbit_contracts::approval_wait_seconds().to_string(),
+        ),
         ("ORBIT_WORKSPACE_ROOT", "/tmp/orbit-workspaces".into()),
         ("ORBIT_MCP_BROKER_BIN", "/usr/local/bin/orbit-worker".into()),
         (

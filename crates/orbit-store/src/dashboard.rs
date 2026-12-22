@@ -48,27 +48,40 @@ impl Store {
             .fetch_one(&self.pool)
             .await?;
 
-        let (executions_24h, failed_executions_24h, running_executions): (i64, i64, i64) =
-            sqlx::query_as(sqlx::AssertSqlSafe(format!(
-                r#"
+        let (
+            executions_24h,
+            failed_executions_24h,
+            running_executions,
+            queued_executions,
+            waiting_executions,
+        ): (i64, i64, i64, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"
                 SELECT
                     COUNT(*) FILTER (WHERE e.created_at > now() - interval '24 hours'),
                     COUNT(*) FILTER (WHERE e.created_at > now() - interval '24 hours'
                                       AND e.status IN ('failed', 'timed_out')),
-                    COUNT(*) FILTER (WHERE e.status IN ('queued', 'dispatched', 'running'))
+                    COUNT(*) FILTER (WHERE e.status IN ('dispatched', 'running') AND NOT w.waits),
+                    COUNT(*) FILTER (WHERE e.status = 'queued'),
+                    COUNT(*) FILTER (WHERE e.status = 'awaiting_approval'
+                                      OR (e.status IN ('dispatched', 'running') AND w.waits))
                 FROM executions e JOIN agents a ON a.id = e.agent_id
+                CROSS JOIN LATERAL (
+                    SELECT e.status IN ('dispatched', 'running') AND EXISTS (
+                        SELECT 1 FROM approvals p
+                        WHERE p.execution_id = e.id AND p.status = 'pending') AS waits
+                ) w
                 WHERE e.org_id = $1 AND {agent_ok}
                   AND (e.created_at > now() - interval '24 hours'
-                       OR e.status IN ('queued', 'dispatched', 'running'))
+                       OR e.status IN ('queued', 'dispatched', 'running', 'awaiting_approval'))
                 "#
-            )))
-            .bind(org_id)
-            .bind(privileged)
-            .bind(user_id)
-            .bind(&team_ids)
-            .bind(isolation)
-            .fetch_one(&self.pool)
-            .await?;
+        )))
+        .bind(org_id)
+        .bind(privileged)
+        .bind(user_id)
+        .bind(&team_ids)
+        .bind(isolation)
+        .fetch_one(&self.pool)
+        .await?;
 
         let connection_ok = visible("c");
         let total_connections: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -146,6 +159,8 @@ impl Store {
             executions_24h,
             failed_executions_24h,
             running_executions,
+            queued_executions,
+            waiting_executions,
             total_connections,
             enabled_triggers,
             recent_executions,

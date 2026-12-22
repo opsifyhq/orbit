@@ -45,22 +45,31 @@ impl OutputKind {
     }
 }
 
-/// Terminal execution statuses an output may subscribe to.
+/// What an output may subscribe to: how a run ended, or an action that waits for a person.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutputEvent {
     Succeeded,
     Failed,
     Cancelled,
+    /// An action of a run waits for a person's decision (#966). The message says so and
+    /// points at ORBIT; it carries no arguments and cannot be answered from the destination.
+    ApprovalRequested,
 }
 
 impl OutputEvent {
-    pub const ALL: &'static [&'static str] = &["succeeded", "failed", "cancelled"];
+    pub const ALL: &'static [&'static str] =
+        &["succeeded", "failed", "cancelled", "approval_requested"];
+
+    /// The events of an output that names none: every finished run. Announcing approvals
+    /// is always chosen, so an output from before it existed does not start doing so.
+    pub const FINISHED: &'static [&'static str] = &["succeeded", "failed", "cancelled"];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Succeeded => "succeeded",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
+            Self::ApprovalRequested => "approval_requested",
         }
     }
 
@@ -69,6 +78,7 @@ impl OutputEvent {
             "succeeded" => Some(Self::Succeeded),
             "failed" => Some(Self::Failed),
             "cancelled" => Some(Self::Cancelled),
+            "approval_requested" => Some(Self::ApprovalRequested),
             _ => None,
         }
     }
@@ -258,6 +268,7 @@ mod tests {
             );
         }
         assert_eq!(OutputEvent::parse("started"), None);
+        assert!(!OutputEvent::FINISHED.contains(&"approval_requested"));
     }
 
     #[test]

@@ -23,6 +23,23 @@ pub(crate) async fn expire_pending_approvals(
     Ok(())
 }
 
+/// Narrowing of the executions list. Every field is optional and all are ANDed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExecutionFilter<'a> {
+    /// One status or a comma-separated set.
+    pub status: Option<&'a str>,
+    pub agent_id: Option<Uuid>,
+    pub archived: Option<bool>,
+    /// Literal, case-insensitive text in the agent's name or the task.
+    pub q: Option<&'a str>,
+    /// Created at or after.
+    pub since: Option<DateTime<Utc>>,
+    /// Created before.
+    pub until: Option<DateTime<Utc>>,
+    /// Whether the run waits for a person to decide an action.
+    pub waiting: Option<bool>,
+}
+
 /// Optional, presentation-driven narrowing of the event list. All fields are ANDed;
 /// text fields are literal case-insensitive substrings (no SQL wildcard injection).
 #[derive(Debug, Clone, Default)]
@@ -74,7 +91,8 @@ pub struct NewExecution<'a> {
 }
 
 /// `total` for [`Store::list_executions`]. `$1` org, `$2` comma-separated statuses,
-/// `$3` agent, `$4` archived filter, `$5..$8` the access binds. For the default list
+/// `$3` agent, `$4` archived filter, `$5..$8` the access binds, `$9` text, `$10` and `$11`
+/// the period, `$12` whether it waits for a person. For the default list
 /// (`$4 = false`) the partial index `executions_unarchived_idx` (migration 0067) answers
 /// it with an index-only scan, so the cost follows the retention window rather than
 /// all history. `archived = true` or unset still counts every matching row (#209).
@@ -90,6 +108,12 @@ pub const LIST_EXECUTIONS_TOTAL_SQL: &str = r#"
                 THEN a.owner_team_id = ANY($7)
                 ELSE a.visibility = 'org'
                      OR (a.visibility = 'team' AND a.owner_team_id = ANY($7)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $6 AND lm.role = 'lead') END)
+      AND ($9::text IS NULL OR position(lower($9) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'task', ''))) > 0)
+      AND ($10::timestamptz IS NULL OR e.created_at >= $10)
+      AND ($11::timestamptz IS NULL OR e.created_at < $11)
+      AND ($12::boolean IS NULL OR $12 = (e.status = 'awaiting_approval' OR (
+           e.status IN ('dispatched', 'running') AND EXISTS (
+               SELECT 1 FROM approvals p WHERE p.execution_id = e.id AND p.status = 'pending'))))
 "#;
 
 /// The retention job's archive step (`$1` cutoff), across all organizations. The partial
@@ -221,7 +245,9 @@ impl Store {
     ) -> StoreResult<ExecutionRecord> {
         sqlx::query_as::<_, ExecutionRecord>(
             "SELECT e.*, EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = e.id \
-             AND p.status = 'pending') AS waiting_for_approval \
+             AND p.status = 'pending') AS waiting_for_approval, \
+             (SELECT v.version FROM agent_versions v WHERE v.id = e.agent_version_id) AS agent_version, \
+             (SELECT u.email FROM users u WHERE u.id = e.requested_by) AS requested_by_email \
              FROM executions e WHERE e.org_id = $1 AND e.id = $2",
         )
         .bind(org_id)
@@ -260,6 +286,39 @@ impl Store {
         archived: Option<bool>,
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<(Vec<ExecutionRecord>, Option<String>, i64)> {
+        self.list_executions_matching(
+            org_id,
+            limit,
+            cursor,
+            &ExecutionFilter {
+                status,
+                agent_id,
+                archived,
+                ..Default::default()
+            },
+            access,
+        )
+        .await
+    }
+
+    /// [`Self::list_executions`] with every filter of the executions list.
+    pub async fn list_executions_matching(
+        &self,
+        org_id: Uuid,
+        limit: i64,
+        cursor: Option<&str>,
+        filter: &ExecutionFilter<'_>,
+        access: Option<&crate::access::ResourceAccess>,
+    ) -> StoreResult<(Vec<ExecutionRecord>, Option<String>, i64)> {
+        let ExecutionFilter {
+            status,
+            agent_id,
+            archived,
+            q,
+            since,
+            until,
+            waiting,
+        } = *filter;
         let (cursor_ts, cursor_id) = match cursor {
             Some(raw) => match decode_cursor(raw)? {
                 Some((ts, id)) => (Some(ts), Some(id)),
@@ -271,7 +330,9 @@ impl Store {
         let rows = sqlx::query_as::<_, ExecutionRecord>(
             r#"
             SELECT e.*, EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = e.id
-                                AND p.status = 'pending') AS waiting_for_approval
+                                AND p.status = 'pending') AS waiting_for_approval,
+                   (SELECT v.version FROM agent_versions v WHERE v.id = e.agent_version_id) AS agent_version,
+                   (SELECT u.email FROM users u WHERE u.id = e.requested_by) AS requested_by_email
             FROM executions e
             JOIN agents a ON a.id = e.agent_id
             WHERE e.org_id = $1
@@ -284,6 +345,12 @@ impl Store {
                         THEN a.owner_team_id = ANY($10)
                         ELSE a.visibility = 'org'
                              OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $9 AND lm.role = 'lead') END)
+              AND ($12::text IS NULL OR position(lower($12) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'task', ''))) > 0)
+              AND ($13::timestamptz IS NULL OR e.created_at >= $13)
+              AND ($14::timestamptz IS NULL OR e.created_at < $14)
+              AND ($15::boolean IS NULL OR $15 = (e.status = 'awaiting_approval' OR (
+                   e.status IN ('dispatched', 'running') AND EXISTS (
+                       SELECT 1 FROM approvals p WHERE p.execution_id = e.id AND p.status = 'pending'))))
             ORDER BY e.created_at DESC, e.id DESC
             LIMIT $7
             "#,
@@ -299,6 +366,10 @@ impl Store {
         .bind(user_id)
         .bind(&team_ids)
         .bind(isolation)
+        .bind(q)
+        .bind(since)
+        .bind(until)
+        .bind(waiting)
         .fetch_all(&self.pool)
         .await?;
 
@@ -311,6 +382,10 @@ impl Store {
             .bind(user_id)
             .bind(&team_ids)
             .bind(isolation)
+            .bind(q)
+            .bind(since)
+            .bind(until)
+            .bind(waiting)
             .fetch_one(&self.pool)
             .await?;
 
@@ -417,7 +492,15 @@ impl Store {
                 session_ref = COALESCE($6, session_ref),
                 finished_at = now(),
                 updated_at = now(),
-                execution_lease_until = NULL
+                execution_lease_until = NULL,
+                -- An unanswered request counts; one withdrawn because the run ended does not.
+                action_not_done = EXISTS (
+                    SELECT 1 FROM approvals p WHERE p.execution_id = executions.id
+                      AND (p.status = 'rejected'
+                           OR (p.status = 'expired' AND p.decided_at >= p.expires_at)))
+                  OR EXISTS (
+                    SELECT 1 FROM execution_events ev WHERE ev.execution_id = executions.id
+                      AND ev.kind = 'tool_call' AND ev.data->>'decision' = 'deny')
             WHERE id = $1
               AND status = ANY($7)
             RETURNING *

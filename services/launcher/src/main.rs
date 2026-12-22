@@ -462,7 +462,7 @@ fn docker_secret_env(
 /// send the worker, with its token, to another host or identity. `ORBIT_LOG_FORMAT` is
 /// not here: Kubernetes workers get it only from profile env, and it changes log format.
 /// The API refuses the same names when a profile is saved (`merge_profile_env`).
-const RESERVED_WORKER_ENV: [&str; 12] = [
+const RESERVED_WORKER_ENV: [&str; 13] = [
     "ORBIT_API_URL",
     "ORBIT_WORKER_TOKEN",
     "ORBIT_WORKER_ID",
@@ -472,6 +472,7 @@ const RESERVED_WORKER_ENV: [&str; 12] = [
     "ORBIT_EXECUTION_DRIVER",
     "ORBIT_SINGLE_EXECUTION_ID",
     orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+    orbit_contracts::APPROVAL_WAIT_ENV,
     "ORBIT_WORKSPACE_ROOT",
     "ORBIT_TOOLS_VOLUME",
     "HOME",
@@ -558,6 +559,12 @@ fn docker_env_args(
             "{}={}",
             orbit_contracts::MAX_APPROVAL_WAIT_ENV,
             orbit_contracts::max_approval_wait_seconds()
+        ));
+        args.push("--env".into());
+        args.push(format!(
+            "{}={}",
+            orbit_contracts::APPROVAL_WAIT_ENV,
+            orbit_contracts::approval_wait_seconds()
         ));
     }
     for (key, value) in outbound_env {
@@ -1073,6 +1080,10 @@ fn kubernetes_env(
         env.push(json!({
             "name": orbit_contracts::MAX_APPROVAL_WAIT_ENV,
             "value": orbit_contracts::max_approval_wait_seconds().to_string()
+        }));
+        env.push(json!({
+            "name": orbit_contracts::APPROVAL_WAIT_ENV,
+            "value": orbit_contracts::approval_wait_seconds().to_string()
         }));
     }
     for (key, value) in outbound_env {
@@ -1907,6 +1918,7 @@ mod credential_tests {
             "ORBIT_WORKER_ID",
             "ORBIT_SINGLE_EXECUTION_ID",
             orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+            orbit_contracts::APPROVAL_WAIT_ENV,
             "ORBIT_TOOLS_VOLUME",
             "HOME",
         ] {
