@@ -18,7 +18,8 @@ calls a notification an output.
    is shown while you type it, with **Hide** next to the field for when someone is
    looking on; after you save, it is not shown again. Tokens and passwords stay masked.
 3. **Trigger**: choose **Every agent**, several agents or **One agent team**, and which
-   results send a message: succeeded, failed, cancelled.
+   results send a message: succeeded, failed, cancelled. **Waits for approval** sends one
+   when an action needs a decision ([Approvals](approvals.md#hear-about-it-elsewhere)).
 4. **Message**: add an optional note. The section shows an example of the message.
 5. Choose **Create notification**.
 6. On the notification's page, choose **Send test** and check that the message arrives.
@@ -200,7 +201,8 @@ curl -X POST "$API/api/v1/outputs" \
   creating or changing it needs `settings:write` and the owner or admin role: in practice an
   Owner, because the built-in Admin lacks `settings:write`.
 - `teamId` fires once when the team run finishes, not per child execution.
-- `events`: `succeeded`, `failed`, `cancelled` (default: all three)
+- `events`: `succeeded`, `failed`, `cancelled` (default: these three) and
+  `approval_requested`
 - `webhookUrl`: write-only for webhook kinds; encrypted at rest and never returned
 - `botToken`: write-only for Telegram; encrypted at rest, never returned, logged or published
   in an event. On `PATCH`, omit it to keep the stored token; changing the kind requires a new
@@ -216,10 +218,11 @@ For Slack/Mattermost use an **incoming webhook URL**. The body is `{"text": "...
 The text is `<agent> <status> — <task>` (or `Agent team run <status> — <task>`), then up to
 3,000 characters of the output or error, then the note after a blank line.
 
-For `webhook`, ORBIT POSTs JSON with `event` (`execution.<status>`, `team_run.<status>` or
-`test`), `deliveryId`, `text`, an `execution` object (`id`, `agentName`, `status`, `output`,
+For `webhook`, ORBIT POSTs JSON with `event` (`execution.<status>`, `team_run.<status>`,
+`approval.requested` or `test`), `deliveryId`, `text`, an `execution` object (`id`, `agentName`, `status`, `output`,
 `error`) and, for a team run, a `teamRun` object (`id`, `teamId`, `status`, `output`,
-`error`).
+`error`). For a waiting approval, an `approval` object has its `id`, `action` and `expiresAt`;
+the arguments stay in ORBIT.
 
 Telegram:
 

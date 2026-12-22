@@ -129,7 +129,8 @@ and both buttons are disabled. The execution timeline shows "Nobody decided in t
 and then "Not done: ..." with "It needed approval and nobody decided in time." Deciding
 through the API answers `409` with "approval expired".
 
-**Why.** A request waits for a decision for up to 15 minutes. After that it expires and
+**Why.** A request waits for a decision for 15 minutes, unless this installation sets another
+time. After that it expires and
 counts like a rejection: the action is refused, and the agent cannot ask for the same
 action again in that run. A request also ends when its run ends or is cancelled. Those
 show as **Withdrawn**.

@@ -31,7 +31,7 @@ The request stays open for 15 minutes. The agent's time limit is 30 minutes, and
 clock is paused while you decide.
 
 What is real and what is not: the approval is real. The worker's tool broker checks the
-connection's allowed capabilities and the agent's autonomy level, asks the platform for
+agent's allowed capabilities and its autonomy level, asks the platform for
 the approval and waits for your decision, exactly as it does for GitHub or GitLab. Only
 the two ends are stand-ins. The agent's steps are scripted, and the notes are a list the
 worker keeps in memory. A note you approved is there for the next run, and it is gone
@@ -68,7 +68,9 @@ approval unless a rule or the approval mode asks. Native harness tools such as `
 
 While a request is open the worker waits on it and the run's timeout clock is paused for
 that wait (the run normally remains `running`; `awaiting_approval` is kept for older and
-imported runs). A request stays open for up to 15 minutes. A request that nobody answers
+imported runs). A request stays open for 15 minutes unless
+whoever runs this installation set another time (`ORBIT_APPROVAL_WAIT_SECONDS`, see
+[Deployment](../development/deployment.md)). A request that nobody answers
 expires and counts like a rejection: the action is refused, and the agent cannot ask for
 the same action again in that run (what to do then is in
 [An approval expired](troubleshooting.md#an-approval-expired)). A run can only wait a limited total time for approvals;
@@ -77,10 +79,18 @@ toward the run's timeout. A run can have at most 50 pending requests. When a run
 cancelled, its pending requests are expired in the same transaction and can no longer be
 decided (409).
 
+### Hear about it elsewhere
+
+A [notification](outputs.md) can announce a request the moment it is made: choose **Waits
+for approval** under its events. The message names the agent and links to the request. It
+cannot be answered there: deciding stays in ORBIT, where the full action is shown and your
+role is checked.
+
 ## Decide in the queue
 
-To decide, open **Review** in the sidebar; **Approvals** is its first tab. **Waiting for a decision** lists each request
-with the agent, the call (for example "Comment on issue #12"), its arguments and when it
+To decide, open **Review** in the sidebar; **Approvals** is its first tab. **Review** opens on
+**Changes** instead when only changes wait. **Waiting for a decision** lists each request
+with the agent and its version, the task it was given, who or what started the run, the call (for example "Comment on issue #12"), its arguments and when it
 expires. The arguments are shown in full up to 64 KiB. A longer call shows only its
 start and its end, with an "Arguments truncated" warning that gives the full size; approving
 it allows the whole call, so reject it if you need to see the rest. The card names where the

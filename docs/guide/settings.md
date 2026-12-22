@@ -127,12 +127,15 @@ no demo data is left. Over the API: `GET` and `DELETE /api/v1/settings/demo`.
 
 ## Audit log
 
-The audit log is the **Audit log** page (**Settings → Audit log**, `/logs`). The **Audit log** section lists who changed what in this
+The audit log is the **Audit log** page (**Settings → Audit log**, `/logs`). It lists who changed what in this
 organization, newest first: changes to
-agents, connections, roles, tokens and more. It needs `audit:read`, which Owner and Admin
-have. Each row names the changed item (the name recorded with the change, or the start of
-its id); **Details** shows the action, the full target id, the request id and the recorded
-metadata. **Show** limits the list to one kind of activity, and **Load older activity**
+agents, connections, roles, tokens and more, and what agents did outside ORBIT. It needs `audit:read`, which Owner and Admin
+have. Each row names the changed item (the name recorded with the change, else its current
+name, else the start of its id). A row about an agent's action also names the agent, the action
+and the connection, and **Open the run** leads to the run. An action a person rejected, or
+nobody answered, says so and is not called failed. **Details** shows the action, the full target id, the request id and the recorded
+metadata. **Show** limits the list to one kind of activity, **Person** to part of an email address and
+**Period** to a time; **Load older activity**
 pages back 25 entries at a time. The **Access teams** filter shows access-team changes
 (`access_team.created`, `access_team.updated`, `access_team.deleted`,
 `access_team.member_changed`); entries written before this change keep the `team.*` action,

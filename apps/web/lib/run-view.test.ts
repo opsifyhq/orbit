@@ -14,6 +14,7 @@ import {
   teamResultStep,
   timelineControlsShown,
   waitingForApproval,
+  decisionLine,
   startedBy,
 } from "./run-view.ts";
 
@@ -120,4 +121,12 @@ test("a run says who or what started it", () => {
   assert.equal(startedBy({ triggerSource: "api", requestedByEmail: "ana@example.com" }), "ana@example.com with the API");
   assert.equal(startedBy({ triggerSource: "api" }), "API");
   assert.equal(startedBy({ triggerSource: "manual", requestedByEmail: null }), undefined);
+});
+
+test("a decision names the action and who took it", () => {
+  const line = (status: string, decidedByEmail: string | null) =>
+    decisionLine({ status, requestedAction: { capability: "notes.create" }, decidedByEmail }, () => "Create note");
+  assert.equal(line("approved", "ana@example.com"), "Create note: approved by ana@example.com");
+  assert.equal(line("rejected", null), "Create note: rejected");
+  assert.equal(line("expired", null), "Create note: ended without an answer");
 });

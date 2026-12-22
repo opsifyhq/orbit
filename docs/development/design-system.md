@@ -139,6 +139,14 @@ what the value does, not what the control is. Validate on submit and show errors
 to the field; disable the submit button only while required input is missing, and say
 what is missing beside it.
 
+**Short forms with defaults.** When most people need two answers and the rest has a good
+default (Start work), show the two on one screen and fold the rest under "More options" with
+`Disclosure`. Its `summary` says what the folded choices are (`wrapSummary`, so it is not cut
+off), and a folded choice that stops the action is said outside it.
+
+**Numbers and lists.** A number that links to a list uses the same filter as the list
+(`lib/run-filters.ts` for runs), so both always show the same runs.
+
 **Long editors.** An object with many groups of settings (Agent Studio) shows one
 section at a time. A section nav lists every section with its current value, so it doubles
 as the summary, and marks sections with errors; Save stays in view under it. Each section

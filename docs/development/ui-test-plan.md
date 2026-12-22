@@ -18,9 +18,9 @@ flows 15–19.
 
 | Step | Expected |
 |---|---|
-| Open `/` | Overview renders; one status strip with four figures (running, executions 24 h, failed 24 h, agents); recent executions or empty state |
+| Open `/` | Overview renders; one status strip with six figures (running, queued, waiting for approval, executions 24 h, failed 24 h, agents), each opening a list with the same number; the setup checklist (worker, model, agent, first run) while something is missing; recent executions or empty state |
 | Check seeded agents | The “Agents” list shows the demo agents with their status |
-| Resize to 390×844 | Bottom tab bar appears (Overview, Executions, Approvals, Agents, More); **More** lists every page; no horizontal scrolling |
+| Resize to 390×844 | Bottom tab bar appears (Overview, Executions, Review, Agents, More); **More** lists every page; no horizontal scrolling |
 | Press `⌘K` / `Ctrl+K` | Command palette opens; typing an agent or page name and Enter navigates |
 | Click an agent | Agent detail opens without a page error |
 
@@ -52,7 +52,7 @@ Then:
 11. Timeline streams events (dispatch, harness session, logs, output).
 12. Output is shown first once the run finishes (Text/JSON switch); Details shows tokens and
     duration; the agent link works; **Run again** queues the same task.
-13. Open **Executions** → the run appears; filter by `Succeeded` and `Running`. The filter is in
+13. Open **Executions** → the run appears; filter by `Succeeded` and `Running`, by part of the task and by period. The filter is in
     the URL (`?status=succeeded`) and survives opening a row and going back.
 14. The agent’s **Executions** tab lists only that agent’s runs.
 

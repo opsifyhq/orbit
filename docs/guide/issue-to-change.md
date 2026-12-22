@@ -142,7 +142,7 @@ that ORBIT resolved, the branch, the base and the changed files with their diffs
 them, tick **I read the whole change** and choose **Approve**. Choose **Reject** to refuse:
 the agent is told, and it cannot ask for the same action again in that run.
 
-A request waits for up to 15 minutes. After that it expires and counts as a rejection;
+A request waits for 15 minutes, unless this installation sets another time. After that it expires and counts as a rejection;
 see [An approval expired](troubleshooting.md#an-approval-expired). How to review a change
 in detail, including changes too large to show, is in
 [Review a GitHub change](approvals.md#review-a-github-change) and

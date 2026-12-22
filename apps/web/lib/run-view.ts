@@ -228,3 +228,16 @@ export function startedBy(run: { triggerSource?: string | null; requestedByEmail
       return person || undefined;
   }
 }
+
+/** "Create note: approved by ana@example.com". One line per answered request of a run. */
+export function decisionLine(
+  approval: { status: string; requestedAction: unknown; decidedByEmail?: string | null },
+  label: (capability: string) => string,
+): string {
+  const capability = (approval.requestedAction as { capability?: unknown } | null)?.capability;
+  const action = typeof capability === "string" ? label(capability) : "Action";
+  const who = approval.decidedByEmail ? ` by ${approval.decidedByEmail}` : "";
+  if (approval.status === "approved") return `${action}: approved${who}`;
+  if (approval.status === "rejected") return `${action}: rejected${who}`;
+  return `${action}: ended without an answer`;
+}
