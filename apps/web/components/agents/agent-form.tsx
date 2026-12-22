@@ -1,5 +1,6 @@
 "use client";
 
+import { refusedCapabilities } from "@/lib/connection-usage-meta";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode, useEffect } from "react";
 import Link from "next/link";
@@ -1215,11 +1216,9 @@ export function AgentForm({
                   name: string;
                   effect: string;
                 }>;
-                // What the chosen connection says it is meant for. Not a limit, so it is marked, not blocked.
+                // What the chosen connection does not allow is marked, not blocked: it may be widened later.
                 const intended = (connections.data ?? []).find((item) => item.id === binding?.connectionId);
-                const beyond = intended?.scopes.length
-                  ? (binding?.capabilities ?? []).filter((id) => !intended.scopes.includes(id))
-                  : [];
+                const beyond = refusedCapabilities(binding?.capabilities ?? [], intended?.scopes ?? []);
                 const matching = (connections.data ?? []).filter(
                   (connection) => connection.connectorSlug === connector.slug,
                 );
@@ -1342,7 +1341,7 @@ export function AgentForm({
                                           {beyond.includes(capability.id) ? (
                                             <span className="text-xs text-warning">
                                               <span aria-hidden>•</span>
-                                              <span className="sr-only">(not listed on the connection)</span>
+                                              <span className="sr-only">(the connection does not allow it)</span>
                                             </span>
                                           ) : null}
                                         </button>
@@ -1356,8 +1355,8 @@ export function AgentForm({
                           {beyond.length && intended ? (
                             <p className="text-[13px] text-warning">
                               {beyond.length === 1 ? "1 capability is" : `${beyond.length} capabilities are`} marked: {intended.name} does
-                              not list {beyond.length === 1 ? "it" : "them"}. The agent can still use{" "}
-                              {beyond.length === 1 ? "it" : "them"}, because this list decides.
+                              not allow {beyond.length === 1 ? "it" : "them"}, so this agent cannot use{" "}
+                              {beyond.length === 1 ? "it" : "them"}. Change the limit on the connection first.
                             </p>
                           ) : null}
                         </div>

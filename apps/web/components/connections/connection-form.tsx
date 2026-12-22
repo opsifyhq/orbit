@@ -42,7 +42,9 @@ import {
   type ConfigSchema,
   type ConnectionInput,
 } from "@/lib/connections";
-import { effectLabel, effectTone, humanizeIdentifier } from "@/lib/presentation";
+import { useConnectionUsage } from "@/lib/connection-usage";
+import { limitedAgents } from "@/lib/connection-usage-meta";
+import { capabilityLabel, effectLabel, effectTone, humanizeIdentifier } from "@/lib/presentation";
 import { tallyEffects, tallySummary } from "@/lib/connection-list";
 import type { ConnectionView } from "@/lib/types";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
@@ -321,6 +323,11 @@ export function ConnectionForm({
       issues.push({ section: "account", message: `Enter ${schema.properties?.[key]?.title ?? humanizeIdentifier(key)}.` });
     }
   }
+  // A connection made before limits existed may have none; one made or limited here keeps one.
+  const noLimitYet = editing && !connection?.scopes.length;
+  if (capabilities.length && !scopes.length && !noLimitYet) {
+    issues.push({ section: "capabilities", message: "Allow at least one capability." });
+  }
   if (!parsedConfig) issues.push({ section: "advanced", message: "The configuration must be a JSON object." });
   const storedAuthMode = authModeOf(connection?.config as Record<string, unknown> | undefined);
   const credentialIssue = kubernetesAuthMode
@@ -428,8 +435,12 @@ export function ConnectionForm({
       missing: !name.trim(),
     },
     capabilities: {
-      value: capabilities.length ? `${scopes.length} of ${capabilities.length} allowed` : "None to choose",
-      missing: capabilities.length > 0 && scopes.length === 0,
+      value: !capabilities.length
+        ? "None to choose"
+        : !scopes.length && noLimitYet
+          ? "No limit"
+          : `${scopes.length} of ${capabilities.length} allowed`,
+      missing: capabilities.length > 0 && scopes.length === 0 && !noLimitYet,
     },
     advanced: { value: configKeys ? `${configKeys} config ${configKeys === 1 ? "key" : "keys"}` : "Defaults" },
     sharing: { value: editing ? "Who can see and use it" : "Saved with the connection" },
@@ -786,7 +797,7 @@ export function ConnectionForm({
             id="capabilities"
             active={active}
             go={go}
-            description="What this connection is meant for. The agent form marks anything beyond it. It is not a limit: ORBIT enforces each agent's own capability list, its autonomy level and approvals."
+            description="What agents may do through this connection. An agent also needs the capability on its own list; its autonomy level and approvals decide the rest."
           >
             {sectionIssues("capabilities")}
             {capabilities.length ? (
@@ -833,10 +844,18 @@ export function ConnectionForm({
                   );
                 })}
                 {scopes.length === 0 ? (
-                  <Callout tone="warning" title="Nothing allowed yet">
-                    Agents cannot use this connection until at least one capability is allowed.
-                  </Callout>
+                  noLimitYet ? (
+                    <Callout tone="warning" title="No limit chosen">
+                      Each agent can use everything on its own list through this connection. Choose what to allow to
+                      set a limit; after that you can change it, not remove it.
+                    </Callout>
+                  ) : (
+                    <Callout tone="warning" title="Nothing allowed yet">
+                      Allow at least one capability to save this connection.
+                    </Callout>
+                  )
                 ) : null}
+                {connection ? <LimitedAgents connectionId={connection.id} allowed={scopes} names={capabilities} /> : null}
               </div>
             ) : (
               <p className="text-[13px] text-muted-foreground">This service has no capabilities to choose.</p>
@@ -892,5 +911,33 @@ export function ConnectionForm({
       </div>
     </div>
     </SectionOrderContext.Provider>
+  );
+}
+
+/** Which agents get less than they ask for with this list, before it is saved. */
+function LimitedAgents({
+  connectionId,
+  allowed,
+  names,
+}: {
+  connectionId: string;
+  allowed: string[];
+  names: { id: string; name: string }[];
+}) {
+  const used = useConnectionUsage().usersOf(connectionId);
+  const limited = limitedAgents(used.users, allowed);
+  if (!limited.length) return null;
+  return (
+    <Callout tone="warning" title={limited.length === 1 ? "1 agent asks for more than this" : `${limited.length} agents ask for more than this`}>
+      <ul className="space-y-1">
+        {limited.map(({ user, refused }) => (
+          <li key={user.id}>
+            <span className="font-medium">{user.name}</span> cannot use:{" "}
+            {refused.map((id) => names.find((item) => item.id === id)?.name ?? capabilityLabel(id)).join(", ")}
+          </li>
+        ))}
+      </ul>
+      {used.hidden ? <p className="mt-1">{used.hidden} more users of this connection are not shown to you.</p> : null}
+    </Callout>
   );
 }

@@ -118,6 +118,15 @@ pub struct GrantedCapability {
     pub effect: CapabilityEffect,
 }
 
+/// Keep only what a connection lets agents use (ADR 0031): an agent's own list can ask
+/// for less than its connection allows, never for more. A connection without a list has
+/// no limit of its own, so the agent's list stands.
+pub fn limit_to_connection(capabilities: &mut Vec<String>, allowed: &[String]) {
+    if !allowed.is_empty() {
+        capabilities.retain(|capability| allowed.contains(capability));
+    }
+}
+
 /// Evaluate a capability invocation against autonomy, approval mode and allowlist.
 ///
 /// `granted` is derived from the agent definition's connector bindings and the
@@ -808,6 +817,27 @@ mod team_strictness_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_connection_limits_and_never_adds() {
+        let limit = |own: &[&str], allowed: &[&str]| {
+            let mut own: Vec<String> = own.iter().map(|id| id.to_string()).collect();
+            let allowed: Vec<String> = allowed.iter().map(|id| id.to_string()).collect();
+            limit_to_connection(&mut own, &allowed);
+            own
+        };
+        assert_eq!(
+            limit(&["notes.list", "notes.create"], &["notes.list"]),
+            ["notes.list"]
+        );
+        assert_eq!(
+            limit(&["notes.list"], &["notes.list", "notes.create"]),
+            ["notes.list"]
+        );
+        assert!(limit(&["notes.create"], &["notes.list"]).is_empty());
+        // No list on the connection: no limit of its own.
+        assert_eq!(limit(&["notes.create"], &[]), ["notes.create"]);
     }
 
     #[test]

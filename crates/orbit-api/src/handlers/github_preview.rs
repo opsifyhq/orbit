@@ -1,6 +1,6 @@
 //! Read-only estimates. Never lease credentials. Of a connection's configuration only
 //! its repository or project allowlist is shown, which is not a secret.
-use super::worker_api::{merge_connections, resolve_grants};
+use super::worker_api::{limit_to_connections, merge_connections, resolve_grants};
 use crate::{
     access::AccessScope, error::ApiError, extract::ApiJson, preflight, state::AppState, team_runs,
 };
@@ -110,8 +110,10 @@ pub async fn preview(
                     agent.owner_team_id,
                     &agent.visibility,
                 )?;
-                let spec = super::parse_spec(&state.store.get_current_version(org, &agent).await?)?;
+                let mut spec =
+                    super::parse_spec(&state.store.get_current_version(org, &agent).await?)?;
                 preflight::require_spec_references_use(&state, org, &access, &spec).await?;
+                limit_to_connections(&state, org, &mut spec).await?;
                 (agent, spec)
             }
         };
@@ -193,7 +195,7 @@ pub(crate) async fn team_step_spec(
     )?;
     let mut spec = super::parse_spec(&state.store.get_current_version(org, &agent).await?)?;
     preflight::require_spec_references_use(state, org, access, &spec).await?;
-    merge_connections(state, org, def.connection_ids.clone(), &mut spec).await;
+    merge_connections(state, org, def.connection_ids.clone(), &mut spec).await?;
     let fixed =
         team_runs::effective_team_autonomy(state, org, def, agent_id, &spec, def.mode == "native")
             .await?;

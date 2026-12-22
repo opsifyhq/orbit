@@ -280,3 +280,5 @@ sections:
         title: 0029 Typed artifacts
       - path: decisions/0030-interface-vocabulary.md
         title: 0030 Interface vocabulary
+      - path: decisions/0031-connection-limits.md
+        title: 0031 Connection limits

@@ -33,3 +33,4 @@ new decision; do not edit an accepted one, supersede it.
 - [0028 — Completion is decided from records and kept](0028-completion-decisions.md) (proposed)
 - [0029 — Typed artifacts, stored once with where they came from](0029-typed-artifacts.md) (proposed)
 - [0030 — One vocabulary for the interface and the handbook](0030-interface-vocabulary.md)
+- [0031 — A connection limits what agents do through it](0031-connection-limits.md)

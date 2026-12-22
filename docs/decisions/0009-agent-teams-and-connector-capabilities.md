@@ -58,7 +58,8 @@ issues, so a coding agent could not complete a repository loop.
 - Agent Teams do not own connections; each step uses its agent's binding. See
   `docs/architecture/agent-teams.md` for the operator flow.
 - Connection `scopes` remain informational. Enforcement uses the agent binding,
-  autonomy level and approvals.
+  autonomy level and approvals. *Replaced by
+  [ADR 0031](0031-connection-limits.md): the list is a limit.*
 - GitHub is the reference connector. Its coding loop adds:
   - issues: list/get/comment/create/update (labels, state, assignees)
   - pulls: list/get/create
