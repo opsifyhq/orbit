@@ -10338,7 +10338,7 @@ export interface operations {
                 status?: string;
                 agentId?: string;
                 archived?: boolean;
-                /** @description Text in the agent's name or the task, whatever the case. */
+                /** @description Text in the agent's name, the run's own name or the task, whatever the case. */
                 q?: string;
                 /** @description Only runs created at or after this time. */
                 since?: string;
@@ -12056,7 +12056,7 @@ export interface operations {
                 status?: string;
                 agentId?: string;
                 archived?: boolean;
-                /** @description Text in the agent's name or the task, whatever the case. */
+                /** @description Text in the agent's name, the run's own name or the task, whatever the case. */
                 q?: string;
                 /** @description Only runs created at or after this time. */
                 since?: string;

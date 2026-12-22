@@ -108,7 +108,7 @@ Then:
    `posts.search` (Capabilities groups them as Read only / Change data / Act outside ORBIT,
    each with **Allow all**), Advanced config `{"query":"#orbit"}`. Create with no name or an
    invalid URL jumps to Account and lists the problem.
-7. The connection page shows the allowed capabilities by group and **Credential: Stored,
+7. The connection page shows what agents may do, by group and **Credential: Stored,
    encrypted**; no secret in the network payload. Edit keeps the stored credential when the
    field is left empty. **Test**, then remove the connection from the ⋯ menu.
 

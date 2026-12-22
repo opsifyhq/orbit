@@ -575,7 +575,7 @@ export function SkillForm({
                   spellCheck={false}
                   value={draft.extra}
                   onChange={(event) => set("extra", event.target.value)}
-                  placeholder={"license: MIT\nallowed-tools: Bash Read"}
+                  placeholder={"For example:\nlicense: MIT\nallowed-tools: Bash Read"}
                 />
               </Field>
             </Disclosure>

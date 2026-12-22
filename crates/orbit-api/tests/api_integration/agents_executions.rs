@@ -2427,7 +2427,14 @@ async fn counts_and_filters_of_runs_agree() {
     let path = format!("/api/v1/agents/{}/executions", agent.id);
     let mut runs = Vec::new();
     for task in ["count queued", "count running", "count 100% waiting"] {
-        let (status, body) = send(&app.router, post(&path, json!({ "task": task }))).await;
+        let (status, body) = send(
+            &app.router,
+            post(
+                &path,
+                json!({ "task": task, "name": format!("Named {task}") }),
+            ),
+        )
+        .await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         runs.push(Uuid::parse_str(body["id"].as_str().unwrap()).unwrap());
     }
@@ -2475,6 +2482,7 @@ async fn counts_and_filters_of_runs_agree() {
         }
     };
     assert_eq!(total("q=COUNT".into()).await, 3);
+    assert_eq!(total("q=named%20count%20running".into()).await, 1);
     // `%` is a character, not a wildcard.
     assert_eq!(total("q=100%25".into()).await, 1);
     assert_eq!(total("q=0%25w".into()).await, 0);
@@ -2495,6 +2503,42 @@ async fn counts_and_filters_of_runs_agree() {
     assert_eq!(row["task"], "count 100% waiting");
     assert_eq!(row["agentVersion"], 1);
     assert!(row["requestedByEmail"].as_str().unwrap().contains('@'));
+
+    // A role that decides but may not see people gets the same card without the name.
+    let decider = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("decider-{}@example.test", Uuid::now_v7()),
+            "Decider",
+            orbit_domain::UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Decider {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["agents:read", "executions:read", "approvals:decide"].map(String::from),
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, decider.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, decider.id, "decider").await;
+    for path in [
+        "/api/v1/approvals?status=pending".to_string(),
+        format!("/api/v1/executions?q=count&agentId={}", agent.id),
+    ] {
+        let (status, body) = send(&app.router, auth_get(&path, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for row in body["items"].as_array().unwrap() {
+            assert!(row["requestedByEmail"].is_null(), "{path}: {row}");
+        }
+    }
 
     // Rejected, and the run ends well all the same: it says an action was not done.
     app.store

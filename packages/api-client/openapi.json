@@ -2740,7 +2740,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Text in the agent's name or the task, whatever the case.",
+            "description": "Text in the agent's name, the run's own name or the task, whatever the case.",
             "required": false,
             "schema": {
               "type": "string"
@@ -5920,7 +5920,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "Text in the agent's name or the task, whatever the case.",
+            "description": "Text in the agent's name, the run's own name or the task, whatever the case.",
             "required": false,
             "schema": {
               "type": "string"

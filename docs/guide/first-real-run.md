@@ -130,9 +130,9 @@ see [Agents](agents.md).
 
 ## 5. Run it
 
-1. Choose **Start work** in the sidebar and pick the agent under **Who**.
-2. Describe the task under **What**.
-3. Under **Where**, set **Harness** to the harness of your worker. The page says whether
+1. Choose **Start work** in the sidebar and pick the agent under **Who does the work?**.
+2. Describe the task under **What should be done?**
+3. Open **More options** and, under **Where should it run?**, set **Harness** to the harness of your worker. The page says whether
    a matching worker is online.
 4. Choose **Start work** and follow the timeline.
 

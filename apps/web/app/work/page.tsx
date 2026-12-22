@@ -149,6 +149,7 @@ function WorkComposer() {
   const started = useRef(false);
   useEffect(() => {
     const raw = sessionStorage.getItem(WORK_DRAFT_KEY);
+    let draftTeam = false;
     sessionStorage.removeItem("orbit.work.creating");
     if (raw) {
       try {
@@ -159,6 +160,7 @@ function WorkComposer() {
         if (typeof draft.harness === "string") setHarness(draft.harness);
         if (draft.whoType === "agent" || draft.whoType === "team") setWhoType(draft.whoType);
         if (typeof draft.who === "string") setWho(draft.who);
+        draftTeam = draft.whoType === "team";
         if (typeof draft.name === "string") setName(draft.name);
         if (typeof draft.task === "string") setTask(draft.task);
         if (typeof draft.repository === "string") setRepository(draft.repository);
@@ -182,6 +184,8 @@ function WorkComposer() {
     if (params.get("when") === "schedule") {
       setWhen("schedule");
       setWhoType("agent");
+      // A schedule is for one agent: a team kept in the draft is not one.
+      if (draftTeam) setWho("");
       setOptionsOpen(true);
     }
     setRestored(true);

@@ -57,7 +57,7 @@ Without one the draft has no binding, and the review says so.
 ## Review and create
 
 When the description says how often ("every morning", "each Monday at 8"), Guided setup offers
-that schedule under the first question. Clear the box to leave it out. The time zone is your
+that schedule under the first question. Tick the box to add it. The time zone is your
 browser's, and the schedule only fires once the agent is active.
 
 The review shows the draft: its name, its description, the instructions as formatted text

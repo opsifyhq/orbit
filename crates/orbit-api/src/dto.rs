@@ -54,7 +54,7 @@ pub struct ExecutionListQuery {
     pub status: Option<String>,
     pub agent_id: Option<Uuid>,
     pub archived: Option<bool>,
-    /// Text in the agent's name or the task, whatever the case.
+    /// Text in the agent's name, the run's own name or the task, whatever the case.
     pub q: Option<String>,
     /// Only runs created at or after this time.
     pub since: Option<chrono::DateTime<chrono::Utc>>,

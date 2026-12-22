@@ -58,8 +58,8 @@ Notifications deliver an execution result after it reaches a terminal state. Man
 
 Agent and Agent Team detail pages show their linked notifications, an **Add notification** link that
 opens the **New notification** form with that agent/team preselected, and **Link existing** to attach an
-already configured notification. The Work wizard's **Then**
-section ([Start work](start-work.md)) lists the enabled notifications that apply to the selected
+already configured notification. On **Start work**, **More options → What happens
+after?** ([Start work](start-work.md)) lists the enabled notifications that apply to the selected
 agent or team before the run is created.
 
 **Notifications** lists every notification with whether it will send: **On**, **Failing** (its last

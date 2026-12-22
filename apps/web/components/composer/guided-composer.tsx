@@ -155,8 +155,9 @@ export function GuidedComposer({
     });
   }, [point, connections.data, connectors.data]);
 
-  // "Every morning" in the description is a schedule: offer it, and let the person leave it out.
-  const [keepSchedule, setKeepSchedule] = useState(true);
+  // "Every morning" in the description may be a schedule: offer it. The person turns it on,
+  // because the words can also be about the work itself.
+  const [keepSchedule, setKeepSchedule] = useState(false);
   const offeredSchedule = useMemo(
     () => (resource === "agent" && !point?.schedule ? suggestedSchedule(answers.purpose) : null),
     [resource, point, answers.purpose],

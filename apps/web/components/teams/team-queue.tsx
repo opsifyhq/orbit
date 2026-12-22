@@ -332,7 +332,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
               spellCheck={false}
               value={text}
               onChange={(event) => setText(event.target.value)}
-              placeholder={"acme/app#12|acme/app\nacme/app#13"}
+              placeholder={"For example:\nacme/app#12|acme/app\nacme/app#13"}
             />
           </Field>
           <Button

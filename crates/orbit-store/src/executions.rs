@@ -30,7 +30,7 @@ pub struct ExecutionFilter<'a> {
     pub status: Option<&'a str>,
     pub agent_id: Option<Uuid>,
     pub archived: Option<bool>,
-    /// Literal, case-insensitive text in the agent's name or the task.
+    /// Literal, case-insensitive text in the agent's name, the run's own name or the task.
     pub q: Option<&'a str>,
     /// Created at or after.
     pub since: Option<DateTime<Utc>>,
@@ -108,7 +108,7 @@ pub const LIST_EXECUTIONS_TOTAL_SQL: &str = r#"
                 THEN a.owner_team_id = ANY($7)
                 ELSE a.visibility = 'org'
                      OR (a.visibility = 'team' AND a.owner_team_id = ANY($7)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $6 AND lm.role = 'lead') END)
-      AND ($9::text IS NULL OR position(lower($9) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'task', ''))) > 0)
+      AND ($9::text IS NULL OR position(lower($9) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', ''))) > 0)
       AND ($10::timestamptz IS NULL OR e.created_at >= $10)
       AND ($11::timestamptz IS NULL OR e.created_at < $11)
       AND ($12::boolean IS NULL OR $12 = (e.status = 'awaiting_approval' OR (
@@ -345,7 +345,7 @@ impl Store {
                         THEN a.owner_team_id = ANY($10)
                         ELSE a.visibility = 'org'
                              OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $9 AND lm.role = 'lead') END)
-              AND ($12::text IS NULL OR position(lower($12) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'task', ''))) > 0)
+              AND ($12::text IS NULL OR position(lower($12) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', ''))) > 0)
               AND ($13::timestamptz IS NULL OR e.created_at >= $13)
               AND ($14::timestamptz IS NULL OR e.created_at < $14)
               AND ($15::boolean IS NULL OR $15 = (e.status = 'awaiting_approval' OR (
