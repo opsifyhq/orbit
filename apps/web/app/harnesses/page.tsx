@@ -19,6 +19,14 @@ import { HARNESS_NAMES } from "@/lib/harness-names";
 import { humanizeIdentifier } from "@/lib/presentation";
 import { cn, plural, relativeTime } from "@/lib/utils";
 
+/** What each harness is, for someone who has not used it. The API's own text is technical. */
+const PLAIN: Record<string, string> = {
+  mock: "Simulates a run, for testing. It does no real work.",
+  opencode: "The OpenCode coding agent. It can use a model provider you set up in ORBIT, or its own.",
+  pi: "The Pi coding agent.",
+  claude_code: "The Claude Code coding agent. It uses its own login or API key, not a model provider from ORBIT.",
+};
+
 /** The health the API reports, as a glyph and a word. Unrecognised values stay neutral. */
 function healthMeta(status: string): StatusMeta {
   const value = status.toLowerCase();
@@ -137,7 +145,7 @@ export default function HarnessesPage() {
                     {workers.data ? <Status meta={state} /> : null}
                   </div>
                   <p className="mt-2 text-sm text-muted-foreground">
-                    {harness.kind === "mock" ? "Simulates a run, for testing. It does no real work." : harness.description}
+                    {PLAIN[harness.kind] ?? harness.description}
                   </p>
                   {harness.descriptor?.docsUrl ? (
                     <a
@@ -154,6 +162,9 @@ export default function HarnessesPage() {
                     <summary className="cursor-pointer text-[13px] font-medium text-muted-foreground hover:text-foreground">
                       Technical details<span className="sr-only"> of {harness.name}</span>
                     </summary>
+                    {PLAIN[harness.kind] ? (
+                      <p className="mt-3 break-words text-[13px] text-muted-foreground">{harness.description}</p>
+                    ) : null}
                     <ul
                       aria-label={`${harness.name} capabilities`}
                       className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 min-[420px]:grid-cols-2"
