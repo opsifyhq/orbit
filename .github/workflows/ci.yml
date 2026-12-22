@@ -277,7 +277,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: TruffleHog
-        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
         with:
           path: ./
           # Fail only on verified (live) secrets; unverified matches are ignored.
@@ -843,7 +843,7 @@ jobs:
           chmod +x orbit-worker-linux-${{ matrix.arch }}
 
       - name: Upload to release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: orbit-worker-linux-${{ matrix.arch }}
           generate_release_notes: true
@@ -875,6 +875,6 @@ jobs:
           helm package deploy/helm/orbit --destination dist
 
       - name: Attach chart to release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           files: dist/*.tgz
