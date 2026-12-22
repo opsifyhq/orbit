@@ -28,7 +28,15 @@ export interface NavEntry {
   permission?: string;
   /** Set apart from the daily entries. */
   secondary?: boolean;
+  /** The page the entry opens for a role that lacks `without`. Everyone else gets the first page. */
+  opens?: { without: string; href: string };
   pages: NavPage[];
+}
+
+/** An entry as one role sees it. */
+export interface MenuEntry extends NavEntry {
+  /** The page the entry opens. */
+  href: string;
 }
 
 /**
@@ -83,6 +91,8 @@ export const NAV_ENTRIES: NavEntry[] = [
     id: "settings",
     label: "Settings",
     secondary: true,
+    // Workers is for whoever sets them up; the others would land on buttons they cannot use.
+    opens: { without: "settings:write", href: "/settings" },
     pages: [
       {
         href: "/workers",
@@ -173,11 +183,16 @@ export function locate(pathname: string): { entry: NavEntry; page: NavPage } | u
  * permissions are known (`undefined`) whatever needs one stays out, so it never appears and
  * then vanishes.
  */
-export function navEntriesFor(permissions: readonly string[] | undefined): NavEntry[] {
+export function navEntriesFor(permissions: readonly string[] | undefined): MenuEntry[] {
   const allowed = (permission?: string) => !permission || hasPermission(permissions, permission);
   return NAV_ENTRIES.filter((entry) => allowed(entry.permission))
     .map((entry) => ({ ...entry, pages: entry.pages.filter((page) => allowed(page.permission)) }))
-    .filter((entry) => entry.pages.length > 0);
+    .filter((entry) => entry.pages.length > 0)
+    .map((entry) => {
+      const other = entry.opens && !allowed(entry.opens.without) ? entry.opens.href : undefined;
+      const page = entry.pages.find((item) => item.href === other) ?? entry.pages[0];
+      return { ...entry, href: page.href };
+    });
 }
 
 /**

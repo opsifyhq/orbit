@@ -5,7 +5,8 @@ and the license. Open **Settings** in the sidebar. It holds everything that is s
 up once, as tabs: **Workers** ([workers](worker-profiles.md)), **Access**
 ([people](people.md)), **General** (`/settings`), **Sign-in** (`/settings/sign-in`),
 **License and installation** (`/settings/installation`) and **Audit log** (`/logs`). You see
-the tabs your role can open. A warning mark beside **Settings** means no worker is online, so
+the tabs your role can open. **Settings** opens on Workers if you can manage them, and on
+General otherwise. A warning mark beside **Settings** means no worker is online, so
 nothing can run. Changing General or Sign-in needs the `settings:write` permission, which
 only owners and custom roles that include it have ([roles](rbac.md)).
 

@@ -16,7 +16,7 @@ import {
   isWorkPath,
   locate,
   navEntriesFor,
-  type NavEntry,
+  type MenuEntry,
   type NavSignals,
 } from "@/lib/navigation";
 import { useMe } from "@/lib/queries";
@@ -29,7 +29,7 @@ export function NavLink({
   onNavigate,
   size = "default",
 }: {
-  entry: NavEntry;
+  entry: MenuEntry;
   active: boolean;
   signals: NavSignals;
   onNavigate?: () => void;
@@ -38,8 +38,7 @@ export function NavLink({
   const Icon = ENTRY_ICONS[entry.id];
   return (
     <Link
-      // The entry opens the first of its pages this role can use.
-      href={entry.pages[0].href}
+      href={entry.href}
       onClick={onNavigate}
       aria-current={active ? "page" : undefined}
       className={cn(
@@ -70,7 +69,7 @@ export function NavList({
   size,
   onNavigate,
 }: {
-  entries: NavEntry[];
+  entries: MenuEntry[];
   /** Id of the entry the open page is under. */
   current: string | undefined;
   signals: NavSignals;

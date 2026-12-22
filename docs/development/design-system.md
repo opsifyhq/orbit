@@ -271,7 +271,8 @@ people do, not what ORBIT stores, and it has seven entries:
 | Documentation | |
 
 "Start work" is the standing primary action. An entry opens the first of its pages the role can
-use, and pages the role cannot open are left out. The number beside Review is approvals plus
+use, and pages the role cannot open are left out. Settings opens on General for a role that cannot
+manage workers (`opens` in `NAV_ENTRIES`). The number beside Review is approvals plus
 proposed changes; each tab shows its own. Settings carries a mark when no worker is online.
 
 **Two levels of tabs, two looks.** The pages of an entry are pills *above* the page title; the

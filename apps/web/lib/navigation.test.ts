@@ -42,6 +42,16 @@ test("tabs hold only the pages a role can open", () => {
   assert.equal(tabs("/changes", viewer), undefined);
 });
 
+test("Settings opens on Workers only for a role that manages them", () => {
+  const opens = (permissions: readonly string[], id = "settings") =>
+    navEntriesFor(permissions).find((entry) => entry.id === id)?.href;
+  assert.equal(opens(owner), "/workers");
+  for (const role of [admin, operator, viewer]) assert.equal(opens(role), "/settings");
+  // A custom role that cannot read General gets the first page it can open.
+  assert.equal(opens(["agents:read"]), "/workers");
+  assert.equal(opens(viewer, "executions"), "/executions");
+});
+
 test("every page belongs to one entry, the longest address first", () => {
   const cases: [string, string, string][] = [
     ["/", "overview", "/"],

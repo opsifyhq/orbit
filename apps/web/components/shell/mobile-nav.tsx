@@ -93,7 +93,7 @@ export function MobileTabBar({ pathname, signals }: { pathname: string; signals:
           return (
             <Link
               key={id}
-              href={entry?.pages[0].href ?? "/work"}
+              href={entry?.href ?? "/work"}
               aria-current={active ? "page" : undefined}
               className={tabClass(active)}
             >
