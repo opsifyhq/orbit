@@ -174,7 +174,7 @@ export function RunAgentDialog({
         const online = liveWorkerCount(liveWorkers, used, execution.placement, { agentId, setups: profiles });
         if (online === 0 && readiness.canManageWorkers && profiles) {
           // Started where the run is placed, the same place the check above looked.
-          await startWorkerFor({ harness: used, agentId, placement: execution.placement, profiles, launcher: readiness.launcher });
+          await startWorkerFor({ harness: used, agentId, placement: execution.placement, profiles, launcher: readiness.launcher, launcherTarget: readiness.launcherTarget });
         } else if (online === 0 && readiness.canManageWorkers) {
           toast.warning("The run is queued. ORBIT could not read the worker setups, so no worker was started.");
         }

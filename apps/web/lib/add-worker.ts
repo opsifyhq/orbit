@@ -4,7 +4,11 @@
 
 /** "OpenCode worker", or "OpenCode worker 2" when a setup already has that name. */
 export function workerSetupName(harnessLabel: string, taken: readonly string[]): string {
-  const base = `${harnessLabel.trim() || "New"} worker`;
+  return freeSetupName(`${harnessLabel.trim() || "New"} worker`, taken);
+}
+
+/** `base`, or `base` with the next free number: the API refuses a name that is taken. */
+export function freeSetupName(base: string, taken: readonly string[]): string {
   const used = new Set(taken.map((name) => name.trim().toLowerCase()));
   if (!used.has(base.toLowerCase())) return base;
   for (let n = 2; ; n += 1) {

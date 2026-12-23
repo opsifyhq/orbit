@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { bootstrapModes, defaultWorkerTarget, harnessLogin, workerSetupName, setupFor } from "./add-worker.ts";
+import { bootstrapModes, defaultWorkerTarget, freeSetupName, harnessLogin, workerSetupName, setupFor } from "./add-worker.ts";
 
 test("a setup is named after its harness, never after the button", () => {
   assert.equal(workerSetupName("OpenCode", []), "OpenCode worker");
@@ -12,6 +12,11 @@ test("a taken name gets the next free number", () => {
   assert.equal(workerSetupName("OpenCode", ["OpenCode worker"]), "OpenCode worker 2");
   assert.equal(workerSetupName("OpenCode", ["opencode WORKER ", "OpenCode worker 2"]), "OpenCode worker 3");
   assert.equal(workerSetupName("OpenCode", ["OpenCode worker", "OpenCode worker 3"]), "OpenCode worker 2");
+});
+
+test("a second setup made for a run gets a free name", () => {
+  assert.equal(freeSetupName("Auto: pi", ["Pi worker"]), "Auto: pi");
+  assert.equal(freeSetupName("Auto: pi", ["Auto: pi", "Auto: pi 2"]), "Auto: pi 3");
 });
 
 test("a new worker runs where this installation's workers already run", () => {

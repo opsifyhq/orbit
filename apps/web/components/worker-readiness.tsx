@@ -57,10 +57,13 @@ export function useWorkerReadiness() {
   const canManage = useCan("settings:write");
   const ask = whoCan("settings:write");
   // Undefined until known, and on an older API: then nothing is said about it.
-  const launcher: boolean | undefined = useMeta().data?.features.workerLauncher;
+  const meta = useMeta().data;
+  const launcher: boolean | undefined = meta?.features.workerLauncher;
   return {
     /** Whether ORBIT can start workers itself on this installation. */
     launcher,
+    /** Where its launcher starts workers, when the installation says. */
+    launcherTarget: meta?.launcherTarget,
     /** Where someone who can manage workers gets one online for this harness. */
     nextStep: (harness?: string | null, placement?: string | null, agentId?: string | null) =>
       workerNextStep({ launcher, setups: knownSetups, harness, placement, agentId }),
