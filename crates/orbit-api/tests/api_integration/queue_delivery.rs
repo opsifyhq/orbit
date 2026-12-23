@@ -10750,6 +10750,28 @@ async fn gitlab_readiness_and_the_issue_only_profile() {
     // Nothing blocks any more: the work can start, and it cannot end verified.
     assert_eq!(view["ready"], true, "{view}");
     assert_eq!(view["verifiable"], false);
+    // Stop revokes the worker's token: it can take no work, however recent its heartbeat (#950).
+    let revoke = |revoked: bool| {
+        sqlx::query(
+            "UPDATE worker_tokens SET revoked_at = CASE WHEN $1 THEN now() END
+             WHERE id = (SELECT token_id FROM worker_heartbeats WHERE worker_id = $2)",
+        )
+        .bind(revoked)
+        .bind(&clean_id)
+        .execute(&pool)
+    };
+    revoke(true).await.unwrap();
+    let stopped = readiness().await;
+    let clean = stopped["workers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|worker| worker["workerId"] == clean_id.as_str())
+        .unwrap();
+    assert_eq!(clean["live"], false, "{clean}");
+    assert_eq!(clean["eligible"], false, "{clean}");
+    assert_eq!(stopped["ready"], false, "{stopped}");
+    revoke(false).await.unwrap();
     // The workers list shows the same declaration and the bounded findings.
     let (status, listed) = send(&app.router, get("/api/v1/workers")).await;
     assert_eq!(status, StatusCode::OK, "{listed}");

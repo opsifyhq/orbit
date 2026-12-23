@@ -6,4 +6,4 @@
   `ORBIT_LAUNCHER_TARGET` and reports it as `launcherTarget` in `GET /api/v1/meta`. When a
   worker cannot start, the dialog says why in one sentence (#950).
 - A stopped worker shows as offline at once, and no longer as live and started by hand for a
-  minute (#950).
+  minute. A team's readiness no longer counts it as a worker that can take the work (#950).

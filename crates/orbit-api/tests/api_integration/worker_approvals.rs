@@ -8343,6 +8343,7 @@ async fn launch_token_revoked(app: &TestApp, launch: &orbit_store::WorkerLaunch)
 /// must not end the launch: the worker would run on without a launch to stop it by.
 #[tokio::test]
 async fn a_status_read_before_the_workload_exists_does_not_end_the_launch() {
+    let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;
     let Some(mut app) = test_app(true).await else {
         return;
     };
@@ -8380,6 +8381,7 @@ async fn a_status_read_before_the_workload_exists_does_not_end_the_launch() {
 /// period, so it does not hold its setup and a license seat forever.
 #[tokio::test]
 async fn a_launch_without_a_workload_ends_after_the_grace_period() {
+    let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;
     let Some(mut app) = test_app(true).await else {
         return;
     };
@@ -8402,6 +8404,7 @@ async fn a_launch_without_a_workload_ends_after_the_grace_period() {
 /// launch removes it when the launcher answers, so no worker is left behind.
 #[tokio::test]
 async fn stopping_a_launch_that_is_still_being_created_leaves_no_worker() {
+    let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;
     let Some(mut app) = test_app(true).await else {
         return;
     };

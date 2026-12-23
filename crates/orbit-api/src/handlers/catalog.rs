@@ -69,7 +69,7 @@ pub(crate) const LIVE_WORKER_SECS: i64 = 60;
 /// Whether a worker is online: it reported lately and its token still works. A worker
 /// without a valid token takes no work, however recent its heartbeat. Stop revokes the
 /// token, so a stopped worker is offline at once (#950).
-fn worker_is_live(
+pub(crate) fn worker_is_live(
     worker: &orbit_store::workers::WorkerHeartbeat,
     now: chrono::DateTime<chrono::Utc>,
 ) -> bool {
