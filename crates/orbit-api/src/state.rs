@@ -62,6 +62,8 @@ pub struct AppState {
     pub cors_origins: Vec<String>,
     pub launcher_url: Option<String>,
     pub launcher_token: Option<String>,
+    /// Where the launcher starts workers: `docker` or `kubernetes`, when the installation says.
+    pub launcher_target: Option<String>,
     pub worker_api_url: String,
     /// Secret name/key mounted into launcher-created workers for private CAs.
     pub ca_secret_name: Option<String>,

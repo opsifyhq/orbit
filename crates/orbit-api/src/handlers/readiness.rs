@@ -565,7 +565,7 @@ pub async fn get_readiness(
             .filter(|tool| !worker.tools.0.iter().any(|found| &found.slug == *tool))
             .cloned()
             .collect();
-        let live = (now - worker.last_heartbeat_at).num_seconds() < 60;
+        let live = super::catalog::worker_is_live(&worker, now);
         let isolation: Vec<orbit_contracts::IsolationFinding> = worker
             .isolation
             .clone()

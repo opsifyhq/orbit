@@ -163,7 +163,7 @@ export function workerReason(worker: WorkerReadiness, host: string | null | unde
   if (worker.eligible) return "";
   const name = codeHostName(host);
   const reasons: string[] = [];
-  if (!worker.live) reasons.push("Its heartbeat stopped.");
+  if (!worker.live) reasons.push("It is offline.");
   if (worker.profileHandsOutToken) {
     reasons.push(
       `Its setup gives the agent a ${name} token. Turn that off in the setup, or use another worker for this work.`,

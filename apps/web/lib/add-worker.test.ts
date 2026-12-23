@@ -41,6 +41,17 @@ test("a new worker runs where this installation's workers already run", () => {
   assert.equal(defaultWorkerTarget([{ live: true, target: "elsewhere" }], []), "docker");
 });
 
+test("a new worker runs where the launcher starts workers, whatever the setups say", () => {
+  // A Compose installation from before this was known has a seeded setup for Kubernetes.
+  const seeded = [{ target: "kubernetes", enabled: true }];
+  assert.equal(defaultWorkerTarget([], seeded, "docker"), "docker");
+  assert.equal(defaultWorkerTarget([{ live: true, target: "local" }], [], "kubernetes"), "kubernetes");
+  // No launcher, or one that does not say: the setups decide.
+  assert.equal(defaultWorkerTarget([], seeded, null), "kubernetes");
+  assert.equal(defaultWorkerTarget([], seeded, undefined), "kubernetes");
+  assert.equal(defaultWorkerTarget([], seeded, "elsewhere"), "kubernetes");
+});
+
 test("the commands shown fit the setup's target", () => {
   assert.deepEqual(bootstrapModes("kubernetes"), ["kubernetes"]);
   assert.deepEqual(bootstrapModes("docker"), ["docker", "compose"]);

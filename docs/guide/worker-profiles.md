@@ -14,8 +14,9 @@ Without a worker online for the right harness, a run waits as Queued.
 2. Pick the **Harness** (for example OpenCode). ORBIT fills in the rest: the image of this
    installation, all agents and the usual CPU and memory. The setup is named after the
    harness, for example "OpenCode worker", with a number when that name is taken.
-3. Check **Runs on**. It starts at where this installation's workers run already (Docker
-   when there are none yet).
+3. Check **Runs on**. It starts at where the launcher starts workers. When the
+   installation does not say, it is where its workers run already (Docker when there are
+   none yet).
 4. Read **What OpenCode needs to sign in** (the title names your harness). It says which login the harness needs
    and where to put it, before you start a worker that cannot sign in. For Claude Code,
    choose the [variable set](#worker-variables) that holds its key under **Variable set
@@ -58,7 +59,9 @@ resources. The editor shows one section at a time.
 
 ORBIT starts workers through a launcher, a separate service an installation may leave
 out. `GET /api/v1/meta` reports `features.workerLauncher`: true when a launcher is
-configured (it does not say the launcher answers right now).
+configured (it does not say the launcher answers right now). `launcherTarget` beside it
+says where that launcher starts workers, `docker` or `kubernetes`, and is null when the
+installation does not say.
 
 Without a launcher there is no **Launch** button. Each setup's card has **Show command**
 instead, and **Add a worker** ends with the command itself: that dialog has issued the
@@ -228,8 +231,9 @@ with them in `details`, path `usedBy`); detach it first.
   the launch record after you confirm. **Archive all ended** archives every launch in
   History at once, and **Restore** on an archived launch moves it back. Running launches
   are on their setup's card, not here.
-- **Live workers**: workers that have reported a heartbeat, marked Live or Stale. A
-  worker is stale when its heartbeat stops. Each row shows the worker build version, the
+- **Live workers**: workers that have reported a heartbeat, marked Live, Stale or Offline. A
+  worker is stale when its heartbeat stops, and offline when its token no longer works, as
+  right after **Stop**. Each row shows the worker build version, the
   connector kinds it advertised and the command-line tools it found. A worker older than the platform is marked
   **Outdated**; one that predates capability reporting is **Legacy**; one without a
   worker token is **Unmanaged**. **Revoke token** stops that worker from claiming new
@@ -267,7 +271,8 @@ history with `POST /api/v1/worker-launches/{id}/unarchive`, or **Restore** under
 on the Workers page; **Archive all ended** there archives every ended launch in one go.
 
 On the Workers page a setup's row shows what is running from it: each active launch with
-its worker and heartbeat, and any worker started by hand with that setup. **Launch
+its worker and heartbeat, and any worker started by hand with that setup. A stopped worker
+leaves the row at once. **Launch
 history** below lists the launches that have ended.
 
 `GET /api/v1/worker-profiles/auth-secrets` returns the installer's allowlist (`patterns`)

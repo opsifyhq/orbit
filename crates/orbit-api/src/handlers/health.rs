@@ -185,7 +185,10 @@ async fn collect_gauges(state: &AppState) -> Vec<GaugeSample> {
 
 #[utoipa::path(get, path = "/api/v1/meta", tag = "system", responses((status = 200, body = MetaResponse)))]
 pub async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
+    // The same condition the launch endpoint refuses on (`launcher_unavailable`).
+    let worker_launcher = state.launcher_url.is_some() && state.launcher_token.is_some();
     Json(MetaResponse {
+        launcher_target: state.launcher_target.clone().filter(|_| worker_launcher),
         version: VERSION.to_string(),
         api_version: API_VERSION.to_string(),
         environment: state.environment.clone(),
@@ -201,8 +204,7 @@ pub async fn meta(State(state): State<AppState>) -> Json<MetaResponse> {
             webhook_triggers: false,
             oidc: state.auth.oidc.is_some(),
             api_tokens: state.auth.allow_api_tokens,
-            // The same condition the launch endpoint refuses on (`launcher_unavailable`).
-            worker_launcher: state.launcher_url.is_some() && state.launcher_token.is_some(),
+            worker_launcher,
         },
     })
 }

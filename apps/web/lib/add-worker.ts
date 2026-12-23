@@ -30,14 +30,18 @@ function asTarget(value: string | null | undefined): WorkerTarget | undefined {
 }
 
 /**
- * Where a new worker runs unless someone chooses otherwise: where this installation's
- * workers run already. Online workers count first, then the enabled setups, then any
+ * Where a new worker runs unless someone chooses otherwise: where the launcher starts
+ * workers, when the installation says, because it cannot start one anywhere else. Without
+ * that it is where this installation's workers run already. Online workers count first, then the enabled setups, then any
  * setup. With nothing to go on it is Docker, the API's own default.
  */
 export function defaultWorkerTarget(
   liveWorkers: ReadonlyArray<{ live: boolean; target?: string | null }>,
   profiles: ReadonlyArray<{ target: string; enabled: boolean }>,
+  launcherTarget?: string | null,
 ): WorkerTarget {
+  const launches = asTarget(launcherTarget);
+  if (launches) return launches;
   const groups = [
     liveWorkers.filter((worker) => worker.live).map((worker) => worker.target),
     profiles.filter((profile) => profile.enabled).map((profile) => profile.target),

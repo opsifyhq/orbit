@@ -65,6 +65,8 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
     onSuccess: () => {
       toast.success("Relaunch requested");
       void queryClient.invalidateQueries({ queryKey: queryKeys.workerLaunches });
+      // The stopped worker is offline now; its row must not wait for the next poll.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workers });
     },
     onError: (error) => toast.error(errorMessage(error)),
   });
@@ -74,6 +76,8 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
     onSuccess: () => {
       toast.success("Launch stopped");
       void queryClient.invalidateQueries({ queryKey: queryKeys.workerLaunches });
+      // The stopped worker is offline now; its row must not wait for the next poll.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.workers });
     },
     onError: (error) => toast.error(errorMessage(error)),
   });

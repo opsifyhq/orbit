@@ -12,6 +12,7 @@ ORBIT_WORKER_TOKEN=placeholder docker compose -p orbit-check -f deploy/compose/c
     all([$s.db,$s.nats,$s.launcher][]; (.networks | has("workers") | not)) and
     $s.worker.environment.ORBIT_API_URL == "http://api:8080" and
     $s.api.environment.ORBIT_WORKER_API_URL == $s.worker.environment.ORBIT_API_URL and
+    $s.api.environment.ORBIT_LAUNCHER_TARGET == "docker" and
     $s.launcher.environment.ORBIT_LAUNCHER_DOCKER_NETWORK == .networks.workers.name and
     .networks.workers.name == "orbit-check_workers"
   ' >/dev/null

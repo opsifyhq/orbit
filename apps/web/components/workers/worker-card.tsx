@@ -57,6 +57,8 @@ export type ProfileActivity = {
   launch?: WorkerLaunch;
   /** The worker's heartbeat, absent until it connects. */
   worker?: { workerId: string; live: boolean; lastHeartbeatAt: string };
+  /** A launch started this worker and has ended, while the worker still reports. */
+  launchEnded?: boolean;
 };
 
 function activityState(item: ProfileActivity): StatusMeta {
@@ -306,7 +308,7 @@ export function WorkerCard({
                     "Waiting for the worker to connect"
                   )}
                   {item.worker ? ` · heartbeat ${relativeTime(item.worker.lastHeartbeatAt)}` : ""}
-                  {item.launch ? "" : " · started by hand"}
+                  {item.launch ? "" : item.launchEnded ? " · its launch has ended" : " · started by hand"}
                 </p>
                 {item.launch ? (
                   <div className="flex items-center gap-1">
