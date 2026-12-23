@@ -35,6 +35,7 @@ import { queryKeys, unwrap, useConnectors } from "@/lib/queries";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 import { deleteFailureMessage } from "@/lib/delete-impact";
+import { describeLimit } from "@/lib/connection-config";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { LoadFailure } from "@/components/load-failure";
 
@@ -109,7 +110,7 @@ export default function ConnectionPage() {
   const capabilities = (connector?.capabilities ?? []) as Capability[];
   const byId = new Map(capabilities.map((cap) => [cap.id, cap]));
   const config = (data.config ?? {}) as Record<string, unknown>;
-  const configEntries = Object.entries(config);
+  const configEntries = Object.entries(describeLimit(data.connectorSlug, config));
 
   async function confirmRemove() {
     const ok = await confirm({

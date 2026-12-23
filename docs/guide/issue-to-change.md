@@ -34,7 +34,7 @@ Open **Connections** and choose **New connection**.
 
 1. **Service**: pick GitHub or GitLab.
 2. **Account**: enter a **Name** and the token as **Credential**.
-   - GitHub: set `allowedRepositories` to the one repository, as `owner/repo`.
+   - GitHub: set **Allowed repositories** to the one repository, as `owner/repo`.
    - GitLab: enter the **GitLab URL** of your instance. A connection without the URL
      reads nothing: no public host stands in for your instance. Then, in the **Advanced**
      section, add `"allowedProjects": ["group/project"]` with the one project to

@@ -22,7 +22,7 @@ target.
 3. Set `allowedFolders` (empty means `inbox` only) and optionally lower `maxResults` or
    `maxAttachmentBytes`. An entry is a well-known name (`inbox`, `sentitems`, `drafts`,
    `deleteditems`, `archive`, `outbox`; any case) or an EWS folder id, which is
-   case-sensitive.
+   case-sensitive. Separate entries with commas.
 4. Enter the credential as write-only JSON:
 
 ```json

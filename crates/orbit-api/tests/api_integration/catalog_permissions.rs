@@ -4141,6 +4141,96 @@ async fn private_skills_cannot_be_attached_by_other_users() {
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
 }
 
+/// The broker reads a limit that is not a list of entries as "no limit", so such a value
+/// must be refused, not stored.
+#[tokio::test]
+async fn connection_limits_are_lists_of_entries_on_create_and_update() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let connection = |slug: &str, config: Value| {
+        post(
+            "/api/v1/connections",
+            json!({ "connectorSlug": slug, "name": format!("Limits {}", Uuid::now_v7()), "config": config }),
+        )
+    };
+    let refused = |body: &Value, field: &str| {
+        body["error"]["details"]
+            .as_array()
+            .is_some_and(|details| details.iter().any(|detail| detail["path"] == field))
+    };
+
+    for (slug, field, value) in [
+        ("github", "allowedRepositories", json!("example/docs")),
+        ("github", "allowedRepositories", json!([""])),
+        ("github", "allowedRepositories", json!([7])),
+        ("github", "allowedRepositories", json!(["example"])),
+        (
+            "github",
+            "allowedRepositories",
+            json!(["example/docs/more"]),
+        ),
+        (
+            "github",
+            "allowedRepositories",
+            json!(["example/docs", "https://github.com/example/app"]),
+        ),
+        ("gitlab", "allowedProjects", json!("group/project")),
+        ("gitlab", "allowedGroups", json!([" "])),
+        ("exchange", "allowedFolders", json!("inbox")),
+        ("exchange", "allowedRecipients", json!("*@customer.test")),
+        ("s3", "allowedBuckets", json!("reports")),
+        ("kubernetes", "allowedResources", json!("pods")),
+    ] {
+        let (status, body) = send(&app.router, connection(slug, json!({ field: value }))).await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field} {value}: {body}"
+        );
+        assert!(refused(&body, field), "{field} {value}: {body}");
+    }
+
+    // No limit, an empty one and well-formed ones are still accepted as before.
+    for (slug, config) in [
+        ("github", json!({})),
+        ("github", json!({ "allowedRepositories": null })),
+        ("github", json!({ "allowedRepositories": [] })),
+        (
+            "gitlab",
+            json!({ "allowedProjects": ["group/sub/project", "42"] }),
+        ),
+        ("s3", json!({ "allowedBuckets": ["*"] })),
+    ] {
+        let (status, body) = send(&app.router, connection(slug, config.clone())).await;
+        assert_eq!(status, StatusCode::CREATED, "{config}: {body}");
+    }
+
+    let (status, created) = send(
+        &app.router,
+        connection("github", json!({ "allowedRepositories": ["example/docs"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let uri = format!("/api/v1/connections/{}", created["id"].as_str().unwrap());
+    let (status, body) = send(
+        &app.router,
+        patch_json(
+            &uri,
+            json!({ "config": { "allowedRepositories": "example/other" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(refused(&body, "allowedRepositories"), "{body}");
+    let id = created["id"].as_str().unwrap().parse().unwrap();
+    let stored = app.store.get_connection(app.org_id, id).await.unwrap();
+    assert_eq!(
+        stored.config["allowedRepositories"],
+        json!(["example/docs"])
+    );
+}
+
 #[tokio::test]
 async fn connection_url_fields_report_config_paths_and_cover_clone_base_url() {
     let Some(app) = test_app(true).await else {

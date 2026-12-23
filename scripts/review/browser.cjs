@@ -774,11 +774,65 @@ async function main() {
           await shot("history");
         }
       }
+      await limits(page, width);
       await page.close();
     }
   } finally {
     await browser.close();
   }
+}
+// A limit typed in Connection Studio is stored as typed, or Save stops at its field.
+async function limits(page, width) {
+  console.log(width, "connection limits");
+  const stored = (id, key) => JSON.parse(sql("select config->'" + key + "' from connections where id='" + id + "'") || "null");
+  const save = (name) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).click();
+  const repositories = page.getByLabel(/^Allowed repositories/);
+  const other = page.getByLabel(/^Default repository/);
+  await page.goto(web + "/connections/new?connector=github#account");
+  await page.getByLabel("Name", { exact: true }).fill("Limited " + width);
+  await repositories.fill("sample/docs");
+  await other.fill("sample/docs");
+  await page.goto(web + "/connections/new?connector=github#capabilities");
+  await page.getByRole("checkbox", { name: /^Get issue/ }).check();
+  await save("Create connection");
+  await page.waitForURL(/connections\/[0-9a-f-]{36}$/);
+  const id = page.url().split("/").pop();
+  assert.deepEqual(stored(id, "allowedRepositories"), ["sample/docs"]);
+
+  const edit = async (text) => {
+    await page.goto(web + "/connections/" + id + "/edit#account");
+    await repositories.fill(text);
+    // Changing another field once cleared the error and kept the stored list.
+    await other.fill("sample/app");
+    await save("Save changes");
+  };
+  await edit('["sample/app"');
+  await page.getByText(/^Allowed repositories: This is not a complete list/).waitFor();
+  assert.equal(await repositories.inputValue(), '["sample/app"');
+  await edit("sample");
+  await page.getByText("repository 'sample' must be owner/repo", { exact: true }).waitFor();
+  assert.deepEqual(stored(id, "allowedRepositories"), ["sample/docs"]);
+  await edit("sample/docs, sample/app");
+  await page.getByText("sample/docs, sample/app").waitFor();
+  assert.deepEqual(stored(id, "allowedRepositories"), ["sample/docs", "sample/app"]);
+  await edit("");
+  await page.getByText("Any repository", { exact: true }).waitFor();
+  assert.equal(stored(id, "allowedRepositories"), null);
+
+  // The Namespaces field once undid a change made in Advanced.
+  const cluster = await request("connections", {
+    name: "Cluster " + width,
+    connectorSlug: "kubernetes",
+    credential: "fixture-only",
+    scopes: ["pods.list"],
+    config: { authMode: "service_account", apiServer: "https://127.0.0.1", namespaces: ["one", "two"] },
+  });
+  await page.goto(web + "/connections/" + cluster.id + "/edit#advanced");
+  const config = page.getByLabel("Config", { exact: true });
+  await config.fill(JSON.stringify({ ...JSON.parse(await config.inputValue()), namespaces: ["one"] }));
+  await save("Save changes");
+  await page.waitForURL(/connections\/[0-9a-f-]{36}$/);
+  assert.deepEqual(stored(cluster.id, "namespaces"), ["one"]);
 }
 // #663: an attempt under a completion policy wrote to GitHub and did not complete.
 // Real API, worker and broker; the stand-in loses an answer or a request.
