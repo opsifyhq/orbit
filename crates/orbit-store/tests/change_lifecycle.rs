@@ -214,7 +214,7 @@ async fn stale_approvals_change_nothing_and_decisions_happen_once() {
                 files: Some(&json!({})),
                 required_tools: None,
             },
-            user,
+            Some(user),
             "owner@changes.test",
             None,
         )

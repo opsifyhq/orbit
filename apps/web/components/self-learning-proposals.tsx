@@ -77,7 +77,7 @@ export function SelfLearningProposals({ resourceType, resourceId }: { resourceTy
       <CardHeader><CardTitle as="h2">Improvements</CardTitle></CardHeader>
       <CardContent>
         {rows.length === 0 ? (
-          <p className="text-[13px] text-muted-foreground">No self-learning proposals yet. When enabled, completed runs with repeated or failed tool calls can propose instruction updates for review.</p>
+          <p className="text-[13px] text-muted-foreground">No self-learning proposals yet. When enabled, completed runs with repeated, failed or refused tool calls can propose instruction updates for review.</p>
         ) : (
           <ul className="divide-y">
             {rows.map((p) => (

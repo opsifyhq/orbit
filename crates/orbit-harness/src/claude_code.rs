@@ -849,15 +849,20 @@ fn map_event(value: &Value, usage: &mut Usage, text: &mut String) -> Vec<Harness
                         .and_then(Value::as_str)
                         .unwrap_or("");
                     if let Some(body) = block.get("content") {
+                        let failed = block.get("is_error").and_then(Value::as_bool) == Some(true);
                         found.push(
                             HarnessEvent::new(
                                 orbit_contracts::HarnessEventKind::ToolCall,
-                                LogLevel::Debug,
+                                if failed {
+                                    LogLevel::Error
+                                } else {
+                                    LogLevel::Debug
+                                },
                                 format!("tool result {id}"),
                             )
                             .with_data(json!({
                                 "toolUseId": id,
-                                "status": "completed",
+                                "status": if failed { "error" } else { "completed" },
                                 "output": truncate_json(body, MAX_EVENT_DATA_BYTES),
                             })),
                         );
@@ -1266,6 +1271,18 @@ mod tests {
             }
         });
         map_event(&result, &mut usage, &mut text);
+        for (is_error, level, status) in [
+            (json!(true), LogLevel::Error, "error"),
+            (json!(false), LogLevel::Debug, "completed"),
+            (Value::Null, LogLevel::Debug, "completed"),
+        ] {
+            let answer = json!({ "type": "user", "message": { "content": [
+                { "type": "tool_result", "tool_use_id": "t1", "is_error": is_error, "content": "x" }
+            ] } });
+            let event = map_event(&answer, &mut usage, &mut text).remove(0);
+            assert_eq!(event.level, level);
+            assert_eq!(event.data["status"], status);
+        }
         // Cached input is input too.
         assert_eq!(usage.input_tokens, Some(10));
         assert_eq!(usage.output_tokens, Some(4));
