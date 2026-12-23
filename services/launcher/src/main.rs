@@ -1118,6 +1118,8 @@ fn kubernetes_secret_manifest(
         "apiVersion": "v1",
         "kind": "Secret",
         "type": "Opaque",
+        // Written once per launch and never updated; a relaunch deletes and recreates it.
+        "immutable": true,
         "metadata": {
             "name": name,
             "namespace": namespace,
@@ -1460,25 +1462,74 @@ async fn delete_workload(state: &AppState, workload: &Value, name: &str) {
         .await;
 }
 
+async fn kubectl_get_json(
+    state: &AppState,
+    target: &[&str],
+) -> std::io::Result<std::process::Output> {
+    let (_slot, mut command) = state.kubectl_command().await;
+    command
+        .args(["-n", &state.namespace, "get"])
+        .args(target)
+        .args(["-o", "json"])
+        .output()
+        .await
+}
+
+/// Whether kubectl reported this API status reason, as in
+/// `Error from server (Forbidden): ...`.
+fn api_error(output: &std::process::Output, reason: &str) -> bool {
+    String::from_utf8_lossy(&output.stderr).contains(&format!("Error from server ({reason})"))
+}
+
+/// Status where the launcher may read its workloads by name but not list them. Pods cannot
+/// be found then, so a Deployment is judged by its own status and a failure carries no
+/// pod detail such as `OOMKilled`. Anything unreadable stays `starting` with the reason.
+async fn kubernetes_status_by_name(state: &AppState, name: String) -> LaunchStatus {
+    let mut unreadable = None;
+    for kind in ["deployment", "job"] {
+        let error = match kubectl_get_json(state, &[kind, &name]).await {
+            Ok(output) if output.status.success() => {
+                match serde_json::from_slice::<Value>(&output.stdout) {
+                    Ok(workload) => {
+                        let mapped = mapping::map_workload_without_pods(&workload);
+                        return LaunchStatus {
+                            status: mapped.status.into(),
+                            runtime_id: Some(name),
+                            worker_id: None,
+                            error: mapped.error,
+                            termination: mapped.termination,
+                        };
+                    }
+                    Err(error) => error.to_string(),
+                }
+            }
+            Ok(output) if api_error(&output, "NotFound") => continue,
+            Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            Err(error) => error.to_string(),
+        };
+        unreadable.get_or_insert(error);
+    }
+    LaunchStatus {
+        // Gone only when both kinds were readable and neither exists.
+        status: if unreadable.is_some() {
+            "starting"
+        } else {
+            "stopped"
+        }
+        .into(),
+        runtime_id: Some(name),
+        worker_id: None,
+        error: unreadable.map(|error| format!("could not read workload state: {error}")),
+        termination: None,
+    }
+}
+
 async fn kubernetes_status(state: &AppState, launch_id: Uuid) -> LaunchStatus {
     let name = pod_name(launch_id);
     // One label query returns the Deployment/Job and its pods (legacy bare Pods carry the
     // same label); the mapping itself is a pure function in `mapping.rs`.
-    let (_slot, mut command) = state.kubectl_command().await;
-    let output = match command
-        .args([
-            "-n",
-            &state.namespace,
-            "get",
-            "deployments,jobs,pods",
-            "-l",
-            &format!("orbit.launch-id={launch_id}"),
-            "-o",
-            "json",
-        ])
-        .output()
-        .await
-    {
+    let selector = format!("orbit.launch-id={launch_id}");
+    let output = match kubectl_get_json(state, &["deployments,jobs,pods", "-l", &selector]).await {
         Ok(output) => output,
         Err(error) => {
             return LaunchStatus {
@@ -1490,6 +1541,9 @@ async fn kubernetes_status(state: &AppState, launch_id: Uuid) -> LaunchStatus {
             }
         }
     };
+    if !output.status.success() && api_error(&output, "Forbidden") {
+        return kubernetes_status_by_name(state, name).await;
+    }
     // A transient kubectl/API error must not be reported as a terminal state.
     let parsed = output
         .status
@@ -1987,6 +2041,7 @@ mod credential_tests {
         );
         assert_eq!(secret["kind"], "Secret");
         assert_eq!(secret["type"], "Opaque");
+        assert_eq!(secret["immutable"], true);
         assert_eq!(secret["metadata"]["ownerReferences"][0]["kind"], "Job");
         assert_eq!(secret["metadata"]["ownerReferences"][0]["uid"], "uid-1");
         assert_eq!(
@@ -2282,6 +2337,85 @@ mod credential_tests {
             "get deployments,jobs,pods -l orbit.launch-id={id}"
         )));
         assert_eq!(result.runtime_id, Some(legacy));
+    }
+
+    /// Status from a `kubectl` that may not list, with the given shell `case` arms
+    /// answering `get <kind> <name>`. Returns the status and the calls made.
+    #[cfg(unix)]
+    async fn status_without_list(arms: &str) -> (LaunchStatus, String) {
+        let (kubectl, _) = stub_kubectl();
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.kubectl = kubectl.display().to_string();
+        write_executable(
+            &kubectl,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\n\
+                 fail() {{ echo \"Error from server ($1): $2\" >&2; exit 1; }}\n\
+                 case \"$4\" in\n\
+                 deployments,jobs,pods) fail Forbidden 'cannot list resource' ;;\n\
+                 {arms}\nesac\n"
+            ),
+        );
+        let result = kubernetes_status(&state, Uuid::now_v7()).await;
+        let calls = std::fs::read_to_string(kubectl.with_extension("calls")).unwrap();
+        std::fs::remove_dir_all(kubectl.parent().unwrap()).unwrap();
+        assert_eq!(state.kubectl_slots.available_permits(), MAX_KUBECTL);
+        (result, calls)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_without_list_permission_reads_the_deployment_by_name() {
+        let deployment = json!({"kind": "Deployment", "status": {"readyReplicas": 1}});
+        let (result, calls) =
+            status_without_list(&format!("deployment) echo '{deployment}' ;;")).await;
+        assert_eq!(result.status, "running");
+        assert_eq!(result.error, None);
+        let name = result.runtime_id.unwrap();
+        assert_eq!(calls.lines().count(), 2, "{calls}");
+        assert!(
+            calls.contains(&format!("get deployment {name} -o json")),
+            "{calls}"
+        );
+    }
+
+    /// `stopped` ends the launch, so it needs both kinds to be readable and absent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_without_list_permission_is_stopped_only_when_surely_gone() {
+        let gone = "fail NotFound 'not found' ;;";
+        let (result, _) = status_without_list(&format!("deployment|job) {gone}")).await;
+        assert_eq!((result.status.as_str(), result.error), ("stopped", None));
+
+        let (result, _) = status_without_list(&format!(
+            "deployment) {gone}\njob) fail Forbidden 'cannot get jobs' ;;"
+        ))
+        .await;
+        assert_eq!(result.status, "starting");
+        assert!(result.error.unwrap().contains("cannot get jobs"));
+
+        let job = json!({"kind": "Job", "status": {"conditions": [{"type": "Complete", "status": "True"}]}});
+        let (result, _) =
+            status_without_list(&format!("deployment) {gone}\njob) echo '{job}' ;;")).await;
+        assert_eq!(result.status, "stopped");
+    }
+
+    /// An API error other than a denied list keeps its single query and stays live.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_does_not_fall_back_on_other_errors() {
+        let (kubectl, _) = stub_kubectl();
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.kubectl = kubectl.display().to_string();
+        write_executable(
+            &kubectl,
+            "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\necho 'Unable to connect to the server' >&2\nexit 1\n",
+        );
+        let result = kubernetes_status(&state, Uuid::now_v7()).await;
+        let calls = std::fs::read_to_string(kubectl.with_extension("calls")).unwrap();
+        std::fs::remove_dir_all(kubectl.parent().unwrap()).unwrap();
+        assert_eq!(result.status, "starting");
+        assert_eq!(calls.lines().count(), 1, "{calls}");
     }
 
     #[cfg(unix)]

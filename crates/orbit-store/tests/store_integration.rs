@@ -3809,8 +3809,17 @@ async fn claimed_schedule_trigger_always_has_next_run() {
     assert_eq!(Some(pending.scheduled_at), after.last_fired_at);
     assert!(store.next_pending_fire(Some(org)).await.unwrap().is_none());
     // Dropping the transaction simulates a process crash without committing a result.
+    // The rollback is only queued by the drop, and a claim skips the row until it is done.
     drop(pending);
-    let recovered = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    let mut recovered = None;
+    for _ in 0..500 {
+        recovered = store.next_pending_fire(Some(org)).await.unwrap();
+        if recovered.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let recovered = recovered.expect("the fire waits again after the crash");
     assert_eq!(recovered.agent_id, Some(agent.id));
     store
         .finish_fire(org, trigger.id, Some(recovered), None)
