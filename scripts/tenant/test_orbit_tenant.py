@@ -197,6 +197,7 @@ class Manifest(Case):
         self.assertEqual(api["ORBIT_WORKER_API_URL"],
                          "http://control.demo-control.svc.cluster.local:8080")
         self.assertEqual(api["ORBIT_IMAGE_TAG"], f"{REVISION}@{DIGESTS['worker']}")
+        self.assertEqual(api["ORBIT_LAUNCHER_TARGET"], "kubernetes")
 
     def test_loopback_services_are_probed_from_inside(self):
         for name in ("api", "launcher"):
