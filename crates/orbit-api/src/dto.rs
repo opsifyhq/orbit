@@ -830,6 +830,9 @@ pub struct MetaResponse {
     pub auth: serde_json::Value,
     pub events_driver: String,
     pub features: MetaFeatures,
+    /// Where the worker launcher starts workers, `docker` or `kubernetes`. Null without a
+    /// launcher, or when the installation does not say (`ORBIT_LAUNCHER_TARGET`).
+    pub launcher_target: Option<String>,
     /// What an anonymous caller may know about the licence. Customer, licence id, limits
     /// and dates are only in the authenticated `GET /api/v1/license` (#449).
     pub license: PublicLicense,

@@ -21620,6 +21620,13 @@
           "features": {
             "$ref": "#/components/schemas/MetaFeatures"
           },
+          "launcherTarget": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the worker launcher starts workers, `docker` or `kubernetes`. Null without a\nlauncher, or when the installation does not say (`ORBIT_LAUNCHER_TARGET`)."
+          },
           "license": {
             "$ref": "#/components/schemas/PublicLicense",
             "description": "What an anonymous caller may know about the licence. Customer, licence id, limits\nand dates are only in the authenticated `GET /api/v1/license` (#449)."
@@ -24736,7 +24743,8 @@
                   "format": "date-time"
                 },
                 "live": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "The worker reported within the last minute and its token is still valid."
                 },
                 "profileId": {
                   "type": [
@@ -30077,7 +30085,8 @@
             "format": "date-time"
           },
           "live": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "The worker reported within the last minute and its token is still valid."
           },
           "profileId": {
             "type": [

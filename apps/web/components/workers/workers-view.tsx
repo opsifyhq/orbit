@@ -162,7 +162,7 @@ export function WorkersView() {
             new Set((liveWorkers.data ?? []).flatMap((worker) => (worker.live && worker.profileId ? [worker.profileId] : [])))
           }
           profiles={profileList}
-          defaultTarget={defaultWorkerTarget(liveWorkers.data ?? [], profileList)}
+          defaultTarget={defaultWorkerTarget(liveWorkers.data ?? [], profileList, meta.data?.launcherTarget)}
           launcher={launcher}
           onShowCommand={(profile) => setBootstrapProfile(profile, true)}
           onAdvanced={(choice) => openEditor({ profile: null, harness: choice.harness, target: choice.target })}

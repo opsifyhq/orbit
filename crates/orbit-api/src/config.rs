@@ -29,6 +29,8 @@ pub struct ApiConfig {
     pub master_key: String,
     pub launcher_url: Option<String>,
     pub launcher_token: Option<String>,
+    /// Where the launcher starts workers (`ORBIT_LAUNCHER_TARGET`): `docker` or `kubernetes`.
+    pub launcher_target: Option<String>,
     pub worker_api_url: String,
     /// Secret mounted into launcher-created workers for private CAs.
     pub ca_secret_name: Option<String>,
@@ -99,6 +101,7 @@ impl ApiConfig {
             launcher_token: std::env::var("ORBIT_LAUNCHER_TOKEN")
                 .ok()
                 .filter(|value| !value.trim().is_empty()),
+            launcher_target: launcher_target(env_opt("ORBIT_LAUNCHER_TARGET")),
             worker_api_url: env_or("ORBIT_WORKER_API_URL", "http://orbit-api:8080"),
             ca_secret_name: std::env::var("ORBIT_CA_SECRET_NAME")
                 .ok()
@@ -116,6 +119,20 @@ impl ApiConfig {
 
     pub fn is_production(&self) -> bool {
         self.environment == "production"
+    }
+}
+
+/// Where the launcher starts workers. Anything else is ignored with a warning, because a
+/// default nobody can launch is worse than none.
+fn launcher_target(value: Option<String>) -> Option<String> {
+    let value = value?.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "docker" | "kubernetes" => Some(value),
+        "" => None,
+        _ => {
+            tracing::warn!(%value, "ignoring ORBIT_LAUNCHER_TARGET; use docker or kubernetes");
+            None
+        }
     }
 }
 
@@ -286,6 +303,20 @@ fn env_bool(key: &str, default: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_launcher_target_is_docker_or_kubernetes() {
+        assert_eq!(launcher_target(None), None);
+        assert_eq!(
+            launcher_target(Some(" Docker ".into())).as_deref(),
+            Some("docker")
+        );
+        assert_eq!(
+            launcher_target(Some("kubernetes".into())).as_deref(),
+            Some("kubernetes")
+        );
+        assert_eq!(launcher_target(Some("local".into())), None);
+    }
 
     #[test]
     fn blank_metrics_token_is_refused() {

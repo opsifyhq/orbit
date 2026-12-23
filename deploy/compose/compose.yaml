@@ -55,6 +55,7 @@ services:
       ORBIT_TRUSTED_PROXIES: ${ORBIT_TRUSTED_PROXIES:-172.16.0.0/12}
       ORBIT_WORKER_API_URL: http://api:8080
       ORBIT_LAUNCHER_URL: http://launcher:8090
+      ORBIT_LAUNCHER_TARGET: docker
       ORBIT_WORKER_TOOLS: ${ORBIT_WORKER_TOOLS:-}
       ORBIT_LAUNCHER_TOKEN: ${ORBIT_LAUNCHER_TOKEN:-orbit-dev-launcher-token}
       # Worker profile image defaults are ghcr.io/opsifyhq/orbit/<name>:<tag>; with the

@@ -66,6 +66,18 @@ pub async fn list_harnesses(
 /// page).
 pub(crate) const LIVE_WORKER_SECS: i64 = 60;
 
+/// Whether a worker is online: it reported lately and its token still works. A worker
+/// without a valid token takes no work, however recent its heartbeat. Stop revokes the
+/// token, so a stopped worker is offline at once (#950).
+fn worker_is_live(
+    worker: &orbit_store::workers::WorkerHeartbeat,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    (now - worker.last_heartbeat_at).num_seconds() < LIVE_WORKER_SECS
+        && worker.token_revoked_at.is_none()
+        && worker.token_expires_at.is_none_or(|expires| expires > now)
+}
+
 /// Harness health from worker heartbeats: `healthy` while at least one live worker with
 /// a valid token serves the harness, otherwise `no_workers`.
 fn harness_health(
@@ -75,9 +87,7 @@ fn harness_health(
 ) -> HarnessHealthView {
     let live: Vec<&orbit_store::workers::WorkerHeartbeat> = heartbeats
         .iter()
-        .filter(|worker| (now - worker.last_heartbeat_at).num_seconds() < LIVE_WORKER_SECS)
-        .filter(|worker| worker.token_revoked_at.is_none())
-        .filter(|worker| worker.token_expires_at.is_none_or(|expires| expires > now))
+        .filter(|worker| worker_is_live(worker, now))
         .filter(|worker| worker.harnesses.iter().any(|name| name == kind.as_str()))
         .collect();
     match live.iter().map(|worker| worker.last_heartbeat_at).max() {
@@ -1371,6 +1381,7 @@ pub struct WorkerView {
     pub hostname: Option<String>,
     pub started_at: chrono::DateTime<chrono::Utc>,
     pub last_heartbeat_at: chrono::DateTime<chrono::Utc>,
+    /// The worker reported within the last minute and its token is still valid.
     pub live: bool,
     /// Present when the heartbeat belongs to a worker token.
     pub token_id: Option<Uuid>,
@@ -1763,7 +1774,7 @@ pub async fn list_workers(
                 None => "all",
             }
             .into(),
-            live: (now - worker.last_heartbeat_at).num_seconds() < 60,
+            live: worker_is_live(&worker, now),
             worker_id: worker.worker_id,
             harnesses: worker.harnesses,
             version: worker.version,

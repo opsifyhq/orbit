@@ -17,6 +17,7 @@ import { listAccessTeams } from "@/lib/access-teams";
 import type { useWorkerProfiles } from "@/lib/queries";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
 import { lastLaunchByProfile } from "@/lib/worker-launches";
+import { workersWithoutLaunch } from "@/lib/worker-state";
 import { errorMessage } from "@orbit/api-client";
 
 import type { SectionId } from "./editor-sections";
@@ -48,7 +49,13 @@ export function ProfilesSection({
   profiles: ReturnType<typeof useWorkerProfiles>;
   launches: WorkerLaunch[];
   /** Live workers by profile id, to count the ones no launch accounts for. */
-  liveWorkers: Array<{ live: boolean; profileId?: string | null; workerId: string; lastHeartbeatAt: string }>;
+  liveWorkers: Array<{
+    live: boolean;
+    profileId?: string | null;
+    workerId: string;
+    lastHeartbeatAt: string;
+    tokenRevokedAt?: string | null;
+  }>;
   /** Launches or live workers have not loaded yet, so whether a profile runs is unknown. */
   activityLoading: boolean;
   platformVersion: string | undefined;
@@ -92,14 +99,12 @@ export function ProfilesSection({
       launch,
       worker: liveWorkers.find((worker) => worker.workerId === launch.workerId),
     }));
-    // Workers on this profile that no launch accounts for were started by hand.
-    const byHand = liveWorkers
-      .filter(
-        (worker) =>
-          worker.profileId === profile.id && !active.some((launch) => launch.workerId === worker.workerId),
-      )
-      .map((worker) => ({ key: worker.workerId, worker }));
-    return [...launched, ...byHand];
+    const others = workersWithoutLaunch(
+      liveWorkers.filter((worker) => worker.profileId === profile.id),
+      active,
+      launches,
+    ).map(({ worker, ended }) => ({ key: worker.workerId, worker, launchEnded: ended }));
+    return [...launched, ...others];
   };
   const lastLaunches = useMemo(() => lastLaunchByProfile(launches), [launches]);
   const filtered = teamFilter !== "all" || visibilityFilter !== "all";

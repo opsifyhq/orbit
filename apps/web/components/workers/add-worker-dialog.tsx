@@ -25,9 +25,11 @@ import { brandName } from "@/lib/presentation";
 import { queryKeys, useDefaultHarness, useEnvMappings, useHarnesses } from "@/lib/queries";
 import { createWorkerSetup } from "@/lib/start-worker";
 import type { WorkerProfile } from "@/lib/types";
+import { launchErrorParts } from "@/lib/worker-launches";
 import { errorMessage } from "@orbit/api-client";
 
 import { HarnessLoginNote } from "./harness-login-note";
+import { LaunchError } from "./launch-error";
 import { targetLabel } from "./shared";
 
 const TARGETS: WorkerTarget[] = ["docker", "kubernetes", "local"];
@@ -186,10 +188,12 @@ export function AddWorkerDialog({
         {notStarted ? (
           <div className="space-y-4">
             <Callout tone="danger" title="The worker setup is there, but ORBIT could not start the worker">
-              <p>{notStarted.message}</p>
+              <LaunchError error={notStarted.message} />
               <p className="mt-1">
-                {notStarted.profile.name} is in the list. Start its worker by hand with the command, or try
-                Launch again from the list once the launcher answers.
+                {notStarted.profile.name} is in the list. Start its worker by hand with the command, or{" "}
+                {launchErrorParts(notStarted.message).launcherUnreachable
+                  ? "try Launch again from the list once the launcher answers."
+                  : "check where it runs in the setup and launch it again from the list."}
               </p>
             </Callout>
             <DialogFooter>
@@ -238,7 +242,7 @@ export function AddWorkerDialog({
                   ))}
                 </Select>
               </Field>
-              <Field label="Runs on" hint="Where this installation's workers run now, unless you change it.">
+              <Field label="Runs on" hint="Where this installation starts or runs workers now, unless you change it.">
                 <Select value={target} onChange={(event) => setTarget(event.target.value as WorkerTarget)}>
                   {TARGETS.map((value) => (
                     <option key={value} value={value}>

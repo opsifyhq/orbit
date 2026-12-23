@@ -113,27 +113,36 @@ pub(crate) async fn call_launcher<T: for<'de> Deserialize<'de>>(
 const LAUNCH_START_GRACE_SECONDS: i64 = 60;
 
 fn in_launch_start_grace(launch: &WorkerLaunch, status: &LauncherStatus) -> bool {
+    if chrono::Utc::now() - launch.created_at
+        >= chrono::Duration::seconds(LAUNCH_START_GRACE_SECONDS)
+    {
+        return false;
+    }
+    // The row exists before the launcher has created the workload, and `started_at` is set
+    // once the launcher has answered. A status read in between finds nothing and says
+    // "stopped" about a worker that is about to run (#950).
+    if status.status == "stopped" {
+        return launch.started_at.is_none();
+    }
     let transient = status.termination.as_ref().is_some_and(|termination| {
         termination.reason == orbit_contracts::WorkerTerminationReason::WorkerDidNotStart
     }) || status
         .error
         .as_deref()
         .is_some_and(|error| error.contains("CreateContainerConfigError"));
-    transient
-        && chrono::Utc::now() - launch.created_at
-            < chrono::Duration::seconds(LAUNCH_START_GRACE_SECONDS)
+    status.status == "failed" && transient
 }
 
-/// Stop a terminal failed workload and revoke its token. Best effort: a launcher outage
-/// must not keep a failed launch's token active, and cleanup is retried by the orphan pass.
-async fn cleanup_failed_launch(state: &AppState, launch: &WorkerLaunch) {
+/// Remove the workload of an ended launch and revoke its token. Best effort: a launcher
+/// outage must not keep the token active, and a failed launch is retried by the orphan pass.
+async fn cleanup_ended_launch(state: &AppState, launch: &WorkerLaunch) {
     if let Some(token_id) = launch.worker_token_id {
         if let Err(error) = state
             .store
             .revoke_worker_token(launch.org_id, token_id)
             .await
         {
-            tracing::warn!(launch_id = %launch.id, %error, "could not revoke failed launch token");
+            tracing::warn!(launch_id = %launch.id, %error, "could not revoke ended launch token");
         }
     }
     if let Err(error) = call_launcher::<serde_json::Value>(
@@ -144,7 +153,7 @@ async fn cleanup_failed_launch(state: &AppState, launch: &WorkerLaunch) {
     )
     .await
     {
-        tracing::warn!(launch_id = %launch.id, %error, "could not remove failed worker workload");
+        tracing::warn!(launch_id = %launch.id, %error, "could not remove ended worker workload");
     }
 }
 
@@ -177,7 +186,7 @@ pub(crate) async fn refresh(state: &AppState, launch: WorkerLaunch) -> WorkerLau
     let Ok(status) = response.json::<LauncherStatus>().await else {
         return launch;
     };
-    if status.status == "failed" && in_launch_start_grace(&launch, &status) {
+    if in_launch_start_grace(&launch, &status) {
         return launch;
     }
     let stopped = matches!(status.status.as_str(), "stopped" | "failed");
@@ -199,7 +208,7 @@ pub(crate) async fn refresh(state: &AppState, launch: WorkerLaunch) -> WorkerLau
         if let Some(termination) = launch_termination(&status, &updated) {
             fail_worker_executions(state, &updated, &termination).await;
         }
-        cleanup_failed_launch(state, &updated).await;
+        cleanup_ended_launch(state, &updated).await;
     }
     updated
 }
@@ -371,7 +380,7 @@ pub async fn refresh_active_launches_in(state: &AppState, org_id: Option<Uuid>) 
     {
         for launch in orphaned {
             tracing::warn!(launch_id = %launch.id, profile_id = %launch.profile_id, "cleaning failed worker launch");
-            cleanup_failed_launch(state, &launch).await;
+            cleanup_ended_launch(state, &launch).await;
         }
     }
     true
@@ -572,7 +581,7 @@ pub(crate) async fn launch_profile_internal(
             return Err(error);
         }
     };
-    state
+    let updated = state
         .store
         .update_worker_launch(
             auth.org_id,
@@ -584,8 +593,13 @@ pub(crate) async fn launch_profile_internal(
             true,
             false,
         )
-        .await
-        .map_err(Into::into)
+        .await?;
+    // Stopped while the launcher was still creating it: that stop found no workload to
+    // remove, so remove the one that exists now.
+    if matches!(updated.status.as_str(), "stopped" | "failed") && updated.status != result.status {
+        cleanup_ended_launch(state, &updated).await;
+    }
+    Ok(updated)
 }
 
 pub(crate) async fn stop_launch_internal(

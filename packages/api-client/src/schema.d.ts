@@ -5688,6 +5688,11 @@ export interface components {
             eventsDriver: string;
             features: components["schemas"]["MetaFeatures"];
             /**
+             * @description Where the worker launcher starts workers, `docker` or `kubernetes`. Null without a
+             *     launcher, or when the installation does not say (`ORBIT_LAUNCHER_TARGET`).
+             */
+            launcherTarget?: string | null;
+            /**
              * @description What an anonymous caller may know about the licence. Customer, licence id, limits
              *     and dates are only in the authenticated `GET /api/v1/license` (#449).
              */
@@ -6860,6 +6865,7 @@ export interface components {
                 isolation: components["schemas"]["IsolationFinding"][];
                 /** Format: date-time */
                 lastHeartbeatAt: string;
+                /** @description The worker reported within the last minute and its token is still valid. */
                 live: boolean;
                 /** Format: uuid */
                 profileId?: string | null;
@@ -8795,6 +8801,7 @@ export interface components {
             isolation: components["schemas"]["IsolationFinding"][];
             /** Format: date-time */
             lastHeartbeatAt: string;
+            /** @description The worker reported within the last minute and its token is still valid. */
             live: boolean;
             /** Format: uuid */
             profileId?: string | null;
