@@ -9,7 +9,7 @@
 [![Release](https://img.shields.io/github/v/release/opsifyhq/orbit)](https://github.com/opsifyhq/orbit/releases)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](./LICENSE)
 
-[Quick start](#quick-start) · [Documentation](./docs/README.md) · [Deployment](./docs/development/deployment.md) · [Architecture](./docs/architecture/overview.md) · [Changelog](./CHANGELOG.md)
+[Quick start](#quick-start) · [Documentation](./docs/README.md) · [Deployment](./docs/development/deployment.md) · [Architecture](./docs/architecture/overview.md) · [Website](https://opsify.nl/products/) · [Changelog](./CHANGELOG.md)
 
 </div>
 
@@ -232,6 +232,14 @@ crates/orbit-*/         domain · contracts · store · events · security · ha
 deploy/                 Dockerfiles, Compose stacks and the Helm chart
 docs/                   Guide, architecture, decision records, security, development
 ```
+
+## Run ORBIT with Opsify
+
+Opsify builds ORBIT and supports teams that need a self-hosted pilot, security review or production rollout. A fixed-scope four-week pilot deploys ORBIT in your cluster and takes two concrete agent use cases through policy, approvals and audit.
+
+- [Orbit product page](https://opsify.nl/products/)
+- [Request a self-hosted pilot](https://opsify.nl/contact/)
+- [About Opsify](https://opsify.nl/about/)
 
 ## Editions and license
 
