@@ -239,6 +239,9 @@ jobs:
       - name: Documentation links and paths
         run: pnpm docs:check
 
+      - name: Hosted tenant script (offline)
+        run: python3 scripts/tenant/test_orbit_tenant.py
+
       - name: Verify the offline delegation benchmark and scoring rules
         run: |
           node scripts/delegation-benchmark.mjs verify
