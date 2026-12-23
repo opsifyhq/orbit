@@ -26,10 +26,19 @@ toast.success = (message, options) => {
   return succeed(message, options);
 };
 
+/** Long enough to read one message. */
+const READ_MS = 6000;
+
 /**
  * The page the errors were about is gone, so they go too. One shown a moment before the
- * change belongs to the step that led here and is kept, or nobody would see it.
+ * change may belong to the step that led here: it stays long enough to read, unless the new
+ * page raises it again.
  */
 export function dismissErrorsOfLastPage() {
   for (const id of shown.takeOlder()) toast.dismiss(id);
+  const justShown = shown.takeAll();
+  if (justShown.length === 0) return;
+  setTimeout(() => {
+    for (const id of justShown) if (!shown.has(id)) toast.dismiss(id);
+  }, READ_MS);
 }

@@ -11,6 +11,8 @@ test("a page change takes the errors of the page that was left, once", () => {
   shown.add("raised by the step that changed the page");
   assert.deepEqual(shown.takeOlder(), ["old"]);
   assert.deepEqual(shown.takeOlder(), []);
+  assert.equal(shown.has("old"), false);
+  assert.equal(shown.has("raised by the step that changed the page"), true);
   now += JUST_SHOWN_MS + 1;
   assert.deepEqual(shown.takeOlder(), ["raised by the step that changed the page"]);
 });

@@ -13,6 +13,7 @@ export function createShownErrors(now: () => number = Date.now) {
   }
   return {
     add: (id: Id) => void shown.set(id, now()),
+    has: (id: Id) => shown.has(id),
     takeAll: () => take(() => true),
     takeOlder: () => take((at) => now() - at > JUST_SHOWN_MS),
   };
