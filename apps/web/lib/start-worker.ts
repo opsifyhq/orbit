@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { errorMessage } from "@orbit/api-client";
 
+import { freeSetupName } from "@/lib/add-worker";
 import { api } from "@/lib/api";
 import { unwrap } from "@/lib/http";
 import { brandName } from "@/lib/presentation";
@@ -50,7 +51,8 @@ export async function createWorkerSetup(options: {
  * Start a worker for a run that was just queued with no worker online for its harness.
  * Start work and the Run dialog share it, and call it only for a role that may change
  * worker setups. It reuses an enabled worker setup that covers the agent and runs where
- * the run is placed, or creates one there, then asks the launcher to start it. A failure
+ * the run is placed, or creates one there, and for a run placed anywhere it stays where the
+ * launcher starts workers. Then it asks the launcher to start it. A failure
  * leaves the run queued and says so. An installation without a launcher cannot start one:
  * nothing is created there, and the run's page says how to start a worker.
  */
@@ -59,20 +61,24 @@ export async function startWorkerFor(options: {
   agentId: string;
   /** Where the run is placed: "local", "docker", "kubernetes", or anywhere when empty or "auto". */
   placement?: string | null;
-  profiles: readonly WorkerSetupLike[];
+  profiles: readonly (WorkerSetupLike & { name: string })[];
   launcher: boolean | undefined;
+  /** `launcherTarget` from meta: where the launcher starts workers, when the installation says. */
+  launcherTarget?: string | null;
 }): Promise<void> {
   if (options.launcher === false) return;
-  const { harness, agentId, placement, profiles } = options;
-  // A new setup runs where the run is placed; a run placed anywhere gets one on this machine.
-  const target = workerTargetFor(placement);
-  let profileId = reusableWorkerSetup(profiles, { harness, agentId, placement })?.id;
+  const { harness, agentId, placement, profiles, launcherTarget } = options;
+  let profileId = reusableWorkerSetup(profiles, { harness, agentId, placement, launcherTarget })?.id;
   if (!profileId) {
     try {
       const created = await createWorkerSetup({
-        name: `Auto: ${harness}`,
+        // One for another agent or another place may have the plain name already.
+        name: freeSetupName(
+          `Auto: ${harness}`,
+          profiles.map((profile) => profile.name),
+        ),
         harness,
-        target,
+        target: workerTargetFor(placement, launcherTarget),
         agentIds: [agentId],
       });
       profileId = created.id;

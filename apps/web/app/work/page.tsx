@@ -442,7 +442,7 @@ function WorkComposer() {
           router.push(`/executions/${result.id}`);
           return;
         }
-        await startWorkerFor({ harness: effectiveHarness, agentId: who, placement: where, profiles, launcher: readiness.launcher });
+        await startWorkerFor({ harness: effectiveHarness, agentId: who, placement: where, profiles, launcher: readiness.launcher, launcherTarget: readiness.launcherTarget });
         router.push(`/executions/${result.id}`);
       } else {
         const { startTeamRun } = await import("@/lib/teams");

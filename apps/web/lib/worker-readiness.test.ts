@@ -232,6 +232,15 @@ test("a worker is started where the run is placed", () => {
   assert.equal(workerTargetFor(null), "local");
 });
 
+test("a run placed anywhere gets its worker where the launcher starts workers", () => {
+  assert.equal(workerTargetFor("auto", "kubernetes"), "kubernetes");
+  assert.equal(workerTargetFor(null, "docker"), "docker");
+  // The run's own placement counts first, and an installation that does not say changes nothing.
+  assert.equal(workerTargetFor("local", "kubernetes"), "local");
+  assert.equal(workerTargetFor("docker", "kubernetes"), "docker");
+  assert.equal(workerTargetFor("auto", null), "local");
+});
+
 test("a worker setup is reused only when it can take the run", () => {
   const setup = (id: string, extra: Record<string, unknown> = {}) => ({
     id,
@@ -255,6 +264,20 @@ test("a worker setup is reused only when it can take the run", () => {
   // A run placed anywhere takes any enabled setup, whatever its target.
   assert.equal(reusableWorkerSetup([setup("p1", { target: "docker" })], { ...run, placement: "auto" })?.id, "p1");
   assert.equal(reusableWorkerSetup([setup("p1", { target: "docker" })], run)?.id, "p1");
+});
+
+test("a setup the launcher cannot start is passed over for a run placed anywhere", () => {
+  const at = (target: string) => ({ id: target, harnessKind: "mock", enabled: true, target, agentScope: "all", agentIds: [] });
+  const all = [at("local"), at("docker"), at("kubernetes")];
+  const run = { harness: "mock", agentId: "a1", placement: "auto" };
+  assert.equal(reusableWorkerSetup(all, { ...run, launcherTarget: "kubernetes" })?.id, "kubernetes");
+  assert.equal(reusableWorkerSetup([at("local"), at("docker")], { ...run, launcherTarget: "kubernetes" }), undefined);
+  // The Docker launcher starts "this machine" setups as containers too.
+  assert.equal(reusableWorkerSetup(all, { ...run, launcherTarget: "docker" })?.id, "local");
+  assert.equal(reusableWorkerSetup([at("kubernetes")], { ...run, launcherTarget: "docker" }), undefined);
+  // Without the installation's word, and for a run with a place of its own, nothing changes.
+  assert.equal(reusableWorkerSetup(all, { ...run, launcherTarget: null })?.id, "local");
+  assert.equal(reusableWorkerSetup(all, { ...run, placement: "docker", launcherTarget: "kubernetes" })?.id, "docker");
 });
 
 test("running again without a worker asks first", () => {

@@ -121,9 +121,26 @@ export function liveWorkerCount(
   return unknown ? null : 0;
 }
 
-/** Where a worker for a run placed on `placement` is started: its own target, or this machine. */
-export function workerTargetFor(placement: string | null | undefined): "local" | "docker" | "kubernetes" {
-  return placement === "kubernetes" ? "kubernetes" : placement === "docker" ? "docker" : "local";
+/**
+ * Where a worker for a run placed on `placement` is started. A run placed anywhere gets one
+ * where the launcher starts workers (`launcherTarget` in meta), or on this machine when the
+ * installation does not say.
+ */
+export function workerTargetFor(
+  placement: string | null | undefined,
+  launcherTarget?: string | null,
+): "local" | "docker" | "kubernetes" {
+  for (const place of [placement, launcherTarget]) {
+    if (place === "kubernetes" || place === "docker" || place === "local") return place;
+  }
+  return "local";
+}
+
+/** Whether the launcher can start a setup with this target. "This machine" is a Docker container too. */
+function launcherStarts(target: string, launcherTarget: string | null | undefined): boolean {
+  if (launcherTarget === "kubernetes") return target === "kubernetes";
+  if (launcherTarget === "docker") return target !== "kubernetes";
+  return true;
 }
 
 export type WorkerSetupLike = {
@@ -138,19 +155,22 @@ export type WorkerSetupLike = {
 /**
  * The enabled worker setup a queued run can use: it offers the harness, covers the agent
  * and runs where the run is placed. A disabled or out-of-scope setup, or one on another
- * target than a pinned placement, would start a worker that never takes the run.
+ * target than a pinned placement, would start a worker that never takes the run. For a run
+ * placed anywhere, a setup the launcher cannot start is passed over.
  */
 export function reusableWorkerSetup<T extends WorkerSetupLike>(
   profiles: readonly T[],
-  run: { harness: string; agentId: string; placement?: string | null },
+  run: { harness: string; agentId: string; placement?: string | null; launcherTarget?: string | null },
 ): T | undefined {
+  const anywhere = !run.placement || run.placement === "auto";
   return profiles.find(
     (profile) =>
       profile.harnessKind === run.harness &&
       profile.enabled &&
       (profile.agentScope !== "selected" || profile.agentIds.includes(run.agentId)) &&
       // A setup without a recorded target is taken as it was before targets were checked.
-      (!profile.target || placementAllows(run.placement, profile.target)),
+      (!profile.target ||
+        (anywhere ? launcherStarts(profile.target, run.launcherTarget) : profile.target === run.placement)),
   );
 }
 
