@@ -26,7 +26,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
 import { randomId } from "@/lib/browser";
 import { unwrap, useAgent, useDefaultHarness, useHarnesses } from "@/lib/queries";
-import { queuedWithoutWorkerMessage, startWorkerFor } from "@/lib/start-worker";
+import { startWorkerFor } from "@/lib/start-worker";
 import { concurrencyRefusal, effectiveHarness, liveWorkerCount, type StartRefusal } from "@/lib/worker-readiness";
 import { errorMessage } from "@orbit/api-client";
 
@@ -110,7 +110,12 @@ export function RunAgentDialog({
   // A follow-up runs on the harness of the run it continues, unless another is picked here.
   const continuedHarness =
     harnessChoice === null && continues?.harness && continues.harness !== fallbackHarness ? continues.harness : "";
-  const harness = harnessChoice ?? continuedHarness;
+  // With one harness that can run it now there is nothing to choose: it is picked already.
+  const onlyHarness =
+    harnessChoice === null && defaultKnown && !fallbackHarness && !continuedHarness
+      ? (readiness.onlyHarness(placement, agentId) ?? "")
+      : "";
+  const harness = harnessChoice ?? (continuedHarness || onlyHarness);
   const mustChooseHarness = defaultKnown && !fallbackHarness && !harness;
   // The same check Start work makes: is a worker for this run's harness online now?
   const runHarness = effectiveHarness({ chosen: harness, agentHarness, defaultHarness });
@@ -157,9 +162,9 @@ export function RunAgentDialog({
           headers: { "idempotency-key": idempotencyKey },
         }),
       );
-      toast.success("Execution queued");
       // As in Start work: with no worker online for this harness, a role that may starts
-      // one, and anyone else reads who can. Decided on a loaded list only.
+      // one. The run's page says what it waits for, and who can help. Decided on a loaded
+      // list only.
       const used = execution.harnessKind || runHarness;
       const liveWorkers = await readiness.refetchWorkers();
       if (used && liveWorkers && readiness.roleKnown) {
@@ -167,12 +172,10 @@ export function RunAgentDialog({
         // whether it takes this agent is not known. Then nothing is said and none is started.
         const profiles = await readiness.refetchSetups();
         const online = liveWorkerCount(liveWorkers, used, execution.placement, { agentId, setups: profiles });
-        if (online === 0 && !readiness.canManageWorkers) {
-          toast.warning(queuedWithoutWorkerMessage(used, readiness.ask));
-        } else if (online === 0 && profiles) {
+        if (online === 0 && readiness.canManageWorkers && profiles) {
           // Started where the run is placed, the same place the check above looked.
-          await startWorkerFor({ harness: used, agentId, placement: execution.placement, profiles });
-        } else if (online === 0) {
+          await startWorkerFor({ harness: used, agentId, placement: execution.placement, profiles, launcher: readiness.launcher });
+        } else if (online === 0 && readiness.canManageWorkers) {
           toast.warning("The run is queued. ORBIT could not read the worker setups, so no worker was started.");
         }
       }
@@ -263,6 +266,8 @@ export function RunAgentDialog({
             hint={
               fallbackHarness
                 ? "Any available harness can run it. Changing it here does not change the agent."
+                : onlyHarness
+                  ? "The only harness with a worker online."
                 : canChangeSettings
                   ? "This agent has no harness of its own and no organization default is set, so pick one for this run. A default can be set in Settings."
                   : "This agent has no harness of its own and no organization default is set, so pick one for this run. An Owner can set a default in Settings."
@@ -297,7 +302,7 @@ export function RunAgentDialog({
             </Select>
           </Field>
           )}
-          <WorkerStatus check={workerState} startsOne />
+          <WorkerStatus check={workerState} startsOne agentId={agentId} placement={continues?.placement ?? placement} />
           {open ? <GithubPreview agentId={agentId} /> : null}
           <Disclosure
             title="Advanced"

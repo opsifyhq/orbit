@@ -13,6 +13,16 @@ export function workerSetupName(harnessLabel: string, taken: readonly string[]):
   }
 }
 
+/** The enabled setup that starts a worker for this harness and place, for every agent. */
+export function setupFor<
+  T extends { harnessKind: string; target: string; enabled: boolean; agentScope?: string | null; agentIds: readonly string[] },
+>(profiles: readonly T[], harness: string, target: WorkerTarget): T | undefined {
+  return profiles.find(
+    (profile) =>
+      profile.enabled && profile.harnessKind === harness && profile.target === target && profile.agentScope !== "selected",
+  );
+}
+
 export type WorkerTarget = "local" | "docker" | "kubernetes";
 
 function asTarget(value: string | null | undefined): WorkerTarget | undefined {

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { bootstrapModes, defaultWorkerTarget, harnessLogin, workerSetupName } from "./add-worker.ts";
+import { bootstrapModes, defaultWorkerTarget, harnessLogin, workerSetupName, setupFor } from "./add-worker.ts";
 
 test("a setup is named after its harness, never after the button", () => {
   assert.equal(workerSetupName("OpenCode", []), "OpenCode worker");
@@ -61,4 +61,13 @@ test("each real harness says what login it needs and where it goes", () => {
   assert.equal(claude?.variableSet, true);
   assert.ok(harnessLogin("mock")?.none);
   assert.equal(harnessLogin("something_new"), undefined);
+});
+
+test("a setup that is there already is offered, not one for other agents or places", () => {
+  const setup = { harnessKind: "opencode", target: "local", enabled: true, agentScope: "all", agentIds: [] };
+  assert.equal(setupFor([setup], "opencode", "local"), setup);
+  assert.equal(setupFor([setup], "opencode", "docker"), undefined);
+  assert.equal(setupFor([setup], "pi", "local"), undefined);
+  assert.equal(setupFor([{ ...setup, enabled: false }], "opencode", "local"), undefined);
+  assert.equal(setupFor([{ ...setup, agentScope: "selected", agentIds: ["a"] }], "opencode", "local"), undefined);
 });

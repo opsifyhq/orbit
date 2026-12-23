@@ -10,6 +10,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { isNoAccessError, isSessionError } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
 import { rememberNoAccessReason } from "@/lib/no-access";
+import { BackToSetup } from "@/components/dashboard/back-to-setup";
 import { AreaTabs } from "@/components/shell/area-tabs";
 import { BrandLockup } from "@/components/shell/brand";
 import { CommandPaletteProvider } from "@/components/shell/command-palette";
@@ -222,6 +223,7 @@ function SignedInShell({ pathname, children }: { pathname: string; children: Rea
             tabIndex={-1}
             className="group/main mx-auto w-full max-w-[1180px] px-4 pb-28 focus:outline-none pt-5 sm:px-6 lg:px-10 lg:pb-14 lg:pt-14"
           >
+            <BackToSetup />
             <AreaTabs pathname={pathname} signals={signals} />
             {children}
           </main>

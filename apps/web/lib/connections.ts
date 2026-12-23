@@ -38,10 +38,24 @@ export function connectionStatus(
   return { label: "Not checked", tone: "neutral", shape: "ring" };
 }
 
+/** Two letters for a service without a logo: the capitals of its name, so GitHub is GH and GitLab GL. */
+export function initials(name: string): string {
+  const capitals = name.replace(/[^A-Z]/g, "");
+  return capitals.length >= 2 ? capitals.slice(0, 2) : name.slice(0, 2);
+}
+
+/** Which token to make for a service, and what it needs. */
+export const CREDENTIAL_HELP: Record<string, string> = {
+  github:
+    "A fine-grained personal access token for the repositories agents may use. Reading needs read access to Contents, Issues and Pull requests; changing them needs read and write.",
+  gitlab:
+    "A project, group or personal access token. Reading needs the read_api scope. Changing issues or merge requests needs api, and pushing code also write_repository, with at least the Developer role.",
+};
+
 export const EFFECT_GROUPS: Array<{ tone: "safe" | "write" | "external"; title: string; hint: string }> = [
   { tone: "safe", title: "Read only", hint: "Look things up. Nothing changes." },
-  { tone: "write", title: "Change data", hint: "Create or update things in the service." },
-  { tone: "external", title: "Act outside ORBIT", hint: "Send messages or trigger effects people notice." },
+  { tone: "write", title: "Change data", hint: "Create or update records in the service, such as issues and comments." },
+  { tone: "external", title: "Publish or send", hint: "Push a branch, open or merge a request, send a message. Others notice it right away." },
 ];
 
 export function defaultConfig(slug: string): Record<string, unknown> {

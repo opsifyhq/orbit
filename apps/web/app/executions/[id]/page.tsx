@@ -5,7 +5,7 @@ export const dynamicParams = true;
 
 import { useCan } from "@/components/role-gate";
 import { ConcurrencyNotice, useWorkerReadiness } from "@/components/worker-readiness";
-import { cancelDialogWords, concurrencyRefusal, rerunWithoutWorkerWords, type StartRefusal } from "@/lib/worker-readiness";
+import { aWorker, cancelDialogWords, concurrencyRefusal, rerunWithoutWorkerWords, type StartRefusal } from "@/lib/worker-readiness";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -406,13 +406,15 @@ function ExecutionDetail() {
   }
 
   // Workers are added and started by a role that can change settings; others read who to ask.
+  const workerStep = readiness.nextStep(execution.harnessKind, execution.placement, execution.agentId);
   const workersButton = readiness.canManageWorkers ? (
     <Button asChild size="sm" variant="outline">
-      <Link href="/workers">Workers</Link>
+      <Link href={workerStep.href}>{workerStep.label}</Link>
     </Button>
   ) : undefined;
 
-  const timeline = (
+  // The notice above says what a queued run waits for; the timeline starts with its first event.
+  const timeline = execution.status === "queued" && events.length <= 1 ? null : (
     <ExecutionTimeline
       closing={
         cancelledWaiting
@@ -427,17 +429,22 @@ function ExecutionDetail() {
     />
   );
 
+  const inputCard = (
+    <Card className="overflow-hidden">
+      <DataPanel title="Input" value={execution.input} preferText={task || undefined} empty="No input." />
+    </Card>
+  );
   const when = runWhen(execution);
   const artifacts = <StoredArtifacts executionId={execution.id} active={active} />;
   // A run that ends without a result (timeout, cancel) still said something on the way.
   const partial = !execution.output && !active ? lastSaid : null;
-  const output = (
+  const output = execution.status === "queued" ? null : (
     <Card className="min-w-0 overflow-hidden">
       <DataPanel
         title={partial ? "Last message from the agent" : "Output"}
         value={execution.output ?? partial}
         markdown
-        empty={active ? "The answer appears here when the agent finishes." : "This execution returned no output."}
+        empty={active ? "The answer appears here when the agent finishes." : "This run ended without an answer."}
       />
     </Card>
   );
@@ -463,7 +470,7 @@ function ExecutionDetail() {
             </Link>
             <span className="text-[13px] text-muted-foreground">
               {when.label} {relativeTime(when.at)}
-              {when.note ? `, ${when.note}` : ""}
+              {when.note && execution.status !== "queued" ? `, ${when.note}` : ""}
             </span>
           </>
         }
@@ -606,6 +613,7 @@ function ExecutionDetail() {
 
       {pendingApproval && !justDecided ? (
         <Callout
+          stickyAction
           tone="warning"
           title="Paused: waiting for approval"
           action={
@@ -743,7 +751,10 @@ function ExecutionDetail() {
       <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_21rem]">
         <div className="min-w-0 space-y-5">
           {/* The result leads once there is one; while running, the timeline does. */}
-          {active || !execution.output ? (
+          {!timeline ? (
+            // Nothing happened yet: what was asked, beside the details.
+            inputCard
+          ) : active || !execution.output ? (
             <>
               {timeline}
               {output}
@@ -789,13 +800,11 @@ function ExecutionDetail() {
                   },
                   { label: "Harness", value: brandName(execution.harnessKind) },
                   model && { label: "Model", value: model, mono: true },
-                  {
+                  Boolean(execution.startedAt) && {
                     label: "Duration",
-                    value: execution.startedAt
-                      ? formatDuration(execution.startedAt, execution.finishedAt)
-                      : "Not started",
+                    value: formatDuration(execution.startedAt!, execution.finishedAt),
                   },
-                  {
+                  Boolean(execution.startedAt) && {
                     label: "Tokens",
                     value:
                       usage.inputTokens === undefined && usage.outputTokens === undefined
@@ -805,10 +814,7 @@ function ExecutionDetail() {
                         : `${formatTokens(usage.inputTokens)} in, ${formatTokens(usage.outputTokens)} out`,
                   },
                   { label: "Created", value: formatDateTime(execution.createdAt) },
-                  {
-                    label: "Started",
-                    value: execution.startedAt ? formatDateTime(execution.startedAt) : "Not started",
-                  },
+                  Boolean(execution.startedAt) && { label: "Started", value: formatDateTime(execution.startedAt!) },
                   execution.finishedAt && { label: "Finished", value: formatDateTime(execution.finishedAt) },
                   { label: "Timeout", value: formatTimeout(execution.timeoutSeconds) },
                 ]}
@@ -816,9 +822,7 @@ function ExecutionDetail() {
             </CardContent>
           </Card>
 
-          <Card className="overflow-hidden">
-            <DataPanel title="Input" value={execution.input} preferText={task || undefined} empty="No input." />
-          </Card>
+          {timeline ? inputCard : null}
         </div>
       </div>
 
@@ -964,7 +968,7 @@ function queuedHint(
   role: { canManageWorkers: boolean; roleKnown: boolean; ask: string },
 ): string {
   const required = execution.requiredTools ?? [];
-  const need = `It needs a ${brandName(execution.harnessKind)} worker${
+  const need = `It needs ${aWorker(brandName(execution.harnessKind))}${
     execution.placement && execution.placement !== "auto" ? ` on ${execution.placement}` : ""
   }${required.length ? ` with ${joinTools(required)}` : ""}.`;
   if (loading) return `${need} Checking which workers are online.`;
@@ -997,13 +1001,14 @@ function queuedHint(
   if (liveWorkers.length === 0) {
     // The same words as before a run is started, without the part about Queued: it is queued.
     const fix = role.canManageWorkers
-      ? "Start one in Workers."
+      ? ""
       : role.roleKnown
         ? `Ask ${role.ask} to add a worker.`
         : "";
     return `${need} No workers are online. ${fix}`.trimEnd();
   }
-  return `${need} None of the ${plural(liveWorkers.length, "online worker")} can run it (${liveWorkers
-    .map((worker) => `${worker.target}: ${worker.harnesses.join(", ")}`)
-    .join("; ")}).`;
+  const online = liveWorkers.map((worker) => `${worker.target}: ${worker.harnesses.map(brandName).join(", ")}`).join("; ");
+  return liveWorkers.length === 1
+    ? `${need} The one worker that is online cannot run it (${online}).`
+    : `${need} None of the ${liveWorkers.length} online workers can run it (${online}).`;
 }

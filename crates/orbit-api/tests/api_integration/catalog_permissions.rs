@@ -1690,6 +1690,25 @@ async fn dashboard_summary_hides_other_teams_agents_and_executions() {
     assert_eq!(summary["executions24h"], 2);
     assert_eq!(summary["pendingApprovals"], 2);
     assert_eq!(usage_total(&body), 2);
+    // Queued runs finish no setup step.
+    assert_eq!(summary["realRunDone"], false);
+    assert_eq!(summary["simulatedRunDone"], false);
+
+    // A real run of a team the viewer is outside of does not count for them; a simulated
+    // one of their own is not a real one.
+    for (id, harness) in [(exec_x, "mock"), (exec_y, "opencode")] {
+        sqlx::query("UPDATE executions SET status = 'succeeded', harness_kind = $2 WHERE id = $1")
+            .bind(id)
+            .bind(harness)
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+    }
+    for (token, real) in [(viewer_token.as_str(), false), ("test-token", true)] {
+        let (_, body) = send(&app.router, auth_get("/api/v1/dashboard/summary", token)).await;
+        assert_eq!(body["summary"]["realRunDone"], real);
+        assert_eq!(body["summary"]["simulatedRunDone"], true);
+    }
 }
 
 #[tokio::test]

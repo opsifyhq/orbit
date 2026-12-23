@@ -48,10 +48,16 @@ export function WorkersView() {
   const launcher: boolean | undefined = meta.data?.features.workerLauncher;
   const can = useCan("settings:write");
   const [adding, setAdding] = useState(false);
+  const [addHarness, setAddHarness] = useState<string | undefined>();
   const searchParams = useSearchParams();
   const [editor, setEditor] = useState<EditorTarget | null>(null);
   const [editorKey, setEditorKey] = useState(0);
-  const [bootstrapProfile, setBootstrapProfile] = useState<WorkerProfile | null>(null);
+  const [bootstrapProfile, showCommandFor] = useState<WorkerProfile | null>(null);
+  const [issueNow, setIssueNow] = useState(false);
+  function setBootstrapProfile(profile: WorkerProfile | null, now = false) {
+    setIssueNow(now);
+    showCommandFor(profile);
+  }
   const launchList = launches.data ?? [];
   const actions = useWorkerActions(launchList);
 
@@ -89,8 +95,21 @@ export function WorkersView() {
     addLinked.current = true;
     // Consume the link so a reload or Back does not reopen the dialog.
     window.history.replaceState(null, "", window.location.pathname);
+    setAddHarness(searchParams.get("harness") ?? undefined);
     setAdding(true);
   }, [searchParams, listsRead]);
+
+  // `?command=<setup>` opens the command of that setup, from a run or the setup checklist.
+  const commandLinked = useRef(false);
+  useEffect(() => {
+    const id = searchParams.get("command");
+    if (!id || commandLinked.current || !profiles.data || !canManage) return;
+    commandLinked.current = true;
+    window.history.replaceState(null, "", window.location.pathname);
+    const profile = profiles.data.find((candidate) => candidate.id === id);
+    if (profile) setBootstrapProfile(profile);
+    else toast.error("That worker setup no longer exists");
+  }, [searchParams, profiles.data, canManage]);
 
   // `?edit=<profile>&attach=<mapping>` opens that profile with the mapping ticked, at the
   // section where it is attached. Used by the Environments page.
@@ -134,15 +153,22 @@ export function WorkersView() {
       {canManage ? (
         <AddWorkerDialog
           open={adding}
-          onOpenChange={setAdding}
+          onOpenChange={(next) => {
+            setAdding(next);
+            if (!next) setAddHarness(undefined);
+          }}
+          initialHarness={addHarness}
+          onlineSetups={
+            new Set((liveWorkers.data ?? []).flatMap((worker) => (worker.live && worker.profileId ? [worker.profileId] : [])))
+          }
           profiles={profileList}
           defaultTarget={defaultWorkerTarget(liveWorkers.data ?? [], profileList)}
           launcher={launcher}
-          onShowCommand={setBootstrapProfile}
+          onShowCommand={(profile) => setBootstrapProfile(profile, true)}
           onAdvanced={(choice) => openEditor({ profile: null, harness: choice.harness, target: choice.target })}
         />
       ) : null}
-      <BootstrapDialog profile={bootstrapProfile} onClose={() => setBootstrapProfile(null)} />
+      <BootstrapDialog profile={bootstrapProfile} issueNow={issueNow} onClose={() => setBootstrapProfile(null)} />
       <LogsDialog
         open={actions.logsDialog.open}
         onOpenChange={actions.logsDialog.onOpenChange}
@@ -165,7 +191,7 @@ export function WorkersView() {
           editor={editor}
           launches={launchList}
           onClose={() => setEditor(null)}
-          onCreated={setBootstrapProfile}
+          onCreated={(profile) => setBootstrapProfile(profile)}
         />
         {dialogs}
       </>
@@ -279,7 +305,7 @@ export function WorkersView() {
         onCreate={() => setAdding(true)}
         onLaunch={(profile) => actions.launch.mutate(profile.id)}
         onRelaunch={(profile) => void actions.confirmRelaunchProfile(profile)}
-        onBootstrap={setBootstrapProfile}
+        onBootstrap={(profile) => setBootstrapProfile(profile)}
         onLogs={(item) => void actions.openLogs(item.id, item.name)}
         onStopLaunch={(item) => void actions.confirmStopLaunch(item)}
         stoppingLaunch={(item) => actions.stop.isPending && actions.stop.variables === item.id}

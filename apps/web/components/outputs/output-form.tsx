@@ -504,7 +504,7 @@ export function OutputForm({
 
   // Mirrors the server's summary: "<agent> <status> — <task>", the output, then the note.
   const headline = draft.scope === "team" ? "Agent team run completed" : `${agentName ?? "Release notes"} succeeded`;
-  const summaryText = `${headline} — Summarise this week's releases\nThree releases shipped: …`;
+  const summaryText = `${headline} — Summarize this week's releases\nThree releases shipped: …`;
   const preview = draft.template.trim() ? `${summaryText}\n\n${draft.template.trim()}` : summaryText;
 
   return (

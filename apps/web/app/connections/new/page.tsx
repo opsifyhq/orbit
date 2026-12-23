@@ -12,9 +12,9 @@ import { LoadError } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { createConnection, type ConnectionInput } from "@/lib/connections";
+import { toastSaveFailure } from "@/lib/save-failure";
 import { queryKeys, useConnectors } from "@/lib/queries";
 import { validationDetails } from "@/lib/http";
-import { errorMessage } from "@orbit/api-client";
 import { RoleGate } from "@/components/role-gate";
 
 function NewConnection() {
@@ -46,7 +46,7 @@ function NewConnection() {
     } catch (error) {
       const details = validationDetails(error);
       setServerIssues(details);
-      toast.error(details.length > 1 ? "Fix the highlighted sections" : errorMessage(error));
+      toastSaveFailure(error, details);
     } finally {
       setSubmitting(false);
     }

@@ -11,16 +11,23 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
-import { StatusGlyph } from "@/components/ui/status";
+import { Status, StatusGlyph, executionStatusMeta } from "@/components/ui/status";
 import { AgentStatusBadge } from "@/components/ui/status-badge";
+import { lastRunStatus } from "@/components/agents/agent-row";
 import { SetupChecklist } from "@/components/dashboard/setup-checklist";
 import { StatStrip } from "@/components/dashboard/stat-strip";
 import { UsageChart } from "@/components/dashboard/usage-chart";
 import { ExecutionRow } from "@/components/executions/execution-row";
 import { useCan } from "@/components/role-gate";
-import { useAgents, useDashboard } from "@/lib/queries";
+import { useAgents, useAttentionAgents, useDashboard } from "@/lib/queries";
 import { runsHref } from "@/lib/run-filters";
 import { plural, relativeTime } from "@/lib/utils";
+
+/** "12% failed": of the runs started in the last day. */
+function failedShare(failed: number, all: number): string {
+  const share = Math.round((failed / all) * 100);
+  return share < 1 ? "Under 1% failed" : `${Math.min(share, 100)}% failed`;
+}
 
 export default function OverviewPage() {
   const dashboard = useDashboard();
@@ -35,6 +42,7 @@ export default function OverviewPage() {
     ((dashboard.data?.usage ?? {}) as { days?: Array<{ day: string; executions: number }> }).days ??
     [];
   const currentAgents = agents.data?.items ?? [];
+  const attention = useAttentionAgents().data ?? [];
 
   return (
     <div className="space-y-7">
@@ -105,7 +113,14 @@ export default function OverviewPage() {
         </Callout>
       ) : null}
 
-      {dashboard.isLoading || !summary ? (
+      <SetupChecklist
+        agentCount={summary?.totalAgents}
+        hasRun={summary ? summary.recentExecutions.length > 0 : undefined}
+        realRunDone={summary?.realRunDone}
+        simulatedRunDone={summary?.simulatedRunDone}
+      />
+
+      {summary && !summary.totalAgents && !summary.recentExecutions.length ? null : dashboard.isLoading || !summary ? (
         <Skeleton className="h-[330px] rounded-xl sm:h-[220px] xl:h-[116px]" />
       ) : (
         <StatStrip
@@ -142,7 +157,7 @@ export default function OverviewPage() {
                   ? "None started"
                   : summary.failedExecutions24h === 0
                     ? "None failed"
-                    : `${summary.executions24h - summary.failedExecutions24h} did not fail`,
+                    : failedShare(summary.failedExecutions24h, summary.executions24h),
               href: runsHref("all", { period: "24h", archivedToo: true }),
             },
             {
@@ -167,11 +182,6 @@ export default function OverviewPage() {
           ]}
         />
       )}
-
-      <SetupChecklist
-        agentCount={summary?.totalAgents}
-        hasRun={summary ? summary.recentExecutions.length > 0 : undefined}
-      />
 
       <div className="grid gap-7 lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-8">
         <Section
@@ -227,6 +237,27 @@ export default function OverviewPage() {
           <Card className="p-4 sm:p-5">
             <UsageChart days={usage} />
           </Card>
+
+          {attention.length ? (
+            <Section title="Needs attention">
+              <Card className="overflow-hidden">
+                {attention.map((agent) => {
+                  const last = agent.activity?.lastRun;
+                  const status = agent.activity?.awaitingApproval ? "awaiting_approval" : last ? lastRunStatus(last) : null;
+                  return (
+                    <Link
+                      key={agent.id}
+                      href={last ? `/executions/${last.id}` : `/agents/${agent.id}`}
+                      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b px-4 py-2.5 transition-colors last:border-b-0 hover:bg-muted/50 focus-visible:outline-offset-[-2px]"
+                    >
+                      <span className="min-w-0 truncate text-sm font-medium">{agent.name}</span>
+                      {status ? <Status meta={executionStatusMeta(status)} className="text-xs" /> : null}
+                    </Link>
+                  );
+                })}
+              </Card>
+            </Section>
+          ) : null}
 
           <Section
             title="Agents"

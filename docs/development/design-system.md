@@ -79,7 +79,7 @@ numbers that sit in columns or update in place.
 | `Status`, `StatusGlyph` | `ui/status.tsx` | The orbit glyph. Use `ExecutionStatusBadge` / `AgentStatusBadge` from `ui/status-badge.tsx` |
 | `Segmented` | `ui/segmented.tsx` | One-of-many filter or view switch (radiogroup, arrow keys). Not for navigation between pages |
 | `Tabs` | `ui/tabs.tsx` | Underlined; for sections of one object |
-| `LinkTabs` | `ui/link-tabs.tsx` | Tabs that are pages (routes), so each can be linked, opened in a new tab and kept across reloads; the current one has `aria-current`. `underline` looks like `Tabs` and sits under a title (Access, Workers). `pills` is for the pages of a menu entry and is drawn by the shell only (see **Navigation**) |
+| `LinkTabs` | `ui/link-tabs.tsx` | Tabs that are pages (routes), so each can be linked, opened in a new tab and kept across reloads; the current one has `aria-current`. `box` is a bordered strip under a title (Access, Workers), so it does not look like the row above it. `pills` is for the pages of a menu entry and is drawn by the shell only (see **Navigation**) |
 | `Input`, `Textarea`, `Select` | `ui/*.tsx` | Share `controlClass`. `Select` is the native element on purpose |
 | `Checkbox`, `CheckboxField` | `ui/checkbox.tsx` | Native checkbox; `CheckboxField` is the titled, fully clickable row |
 | `Switch` | `ui/switch.tsx` | For settings that apply immediately |
@@ -284,7 +284,7 @@ manage workers (`opens` in `NAV_ENTRIES`). The number beside Review is approvals
 proposed changes; each tab shows its own. Settings carries a mark when no worker is online.
 
 **Two levels of tabs, two looks.** The pages of an entry are pills *above* the page title; the
-shell draws them (`AreaTabs`), a page never does. The sections of one page are underlined tabs
+shell draws them (`AreaTabs`), a page never does. The sections of one page are a boxed strip
 *under* its title (`LinkTabs`), as in Access and Workers. A page about one thing (an agent, a run,
 an editor) has a back link and no pills. An editor that takes over a list's own address sets
 `data-full-editor`, which hides them.

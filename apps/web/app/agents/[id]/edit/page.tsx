@@ -19,6 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { api } from "@/lib/api";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
 import { changeKeys, isReviewRequired, proposeAgentChange, useChangeReview } from "@/lib/changes";
+import { toastSaveFailure } from "@/lib/save-failure";
 import { queryKeys, unwrap, useAgent } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 import { agentSpecSchema, type AgentDefinition } from "@orbit/contracts";
@@ -125,7 +126,7 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
       } else {
         const details = validationDetails(error);
         setServerIssues(details);
-        toast.error(details.length > 1 ? "Fix the highlighted fields" : errorMessage(error));
+        toastSaveFailure(error, details);
       }
     } finally {
       setSubmitting(false);
@@ -175,7 +176,7 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
       }
       const details = validationDetails(error);
       setServerIssues(details);
-      toast.error(details.length > 1 ? "Fix the highlighted fields" : errorMessage(error));
+      toastSaveFailure(error, details);
     } finally {
       setSubmitting(false);
     }

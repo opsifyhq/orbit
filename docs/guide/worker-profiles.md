@@ -20,6 +20,10 @@ Without a worker online for the right harness, a run waits as Queued.
    and where to put it, before you start a worker that cannot sign in. For Claude Code,
    choose the [variable set](#worker-variables) that holds its key under **Variable set
    with the login**.
+   When there is no default harness yet, or only the mock one, a checkbox also makes this
+   harness the default, so nobody has to choose it per run. Clear it to keep things as they
+   are. If a setup for this harness and place exists already, the dialog offers that one;
+   **Set up another** makes a second.
 5. Choose **Start worker**. The worker appears under **Live workers** when it reports in.
 
 When ORBIT cannot start workers itself, the page says so at the top ("ORBIT cannot start

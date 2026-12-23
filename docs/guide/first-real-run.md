@@ -4,13 +4,19 @@ The quick start gives you a working ORBIT, but its worker uses the **mock harnes
 mock harness only simulates a run: it calls no model and writes a canned answer. This page
 takes you from that demo to a run that a real model does.
 
-You need four things, in this order:
+The checklist **Get your first agent running** on **Overview** follows the same path and
+links to each step. It is done when a run on a real harness has succeeded. You need four
+things:
 
-1. A [model provider](providers.md), so ORBIT or the harness knows where the model is.
-2. A [worker](worker-profiles.md) that runs a real [harness](harnesses.md): OpenCode, Pi
-   or Claude Code.
-3. An agent that names the model.
-4. A run that asks for that harness.
+1. A [worker](worker-profiles.md) that runs a real [harness](harnesses.md): OpenCode, Pi
+   or Claude Code. **Add a worker** also makes that harness the default, so no run has to
+   ask for it.
+2. A [model provider](providers.md), unless the harness signs in with its own account.
+3. An agent, with its model when a provider serves it.
+4. A run.
+
+The worker and the provider can be set up in either order; this page starts with the
+provider, because it decides how the worker signs in.
 
 Adding providers needs `providers:write`. Creating and launching worker setups needs
 `settings:write`. See [what each role can do](rbac.md#what-each-role-can-do).
@@ -22,7 +28,7 @@ offers three types. Pick by where the model is and who holds the key:
 
 | You have | Pick | What to fill in |
 |---|---|---|
-| An API key for a hosted service with an OpenAI-style API | **OpenAI-compatible** | Under **Fill in from**, choose OpenRouter, DeepSeek, Google Gemini or Azure OpenAI to fill the **Base URL**, or keep "Custom endpoint" and type it. Put the key in **Credential**. |
+| An API key for a hosted service with an OpenAI-style API | **OpenAI-compatible** | Under **Fill in from**, choose OpenAI, OpenRouter, DeepSeek, Google Gemini or Azure OpenAI to fill the **Base URL**, or keep "Custom endpoint" and type it. Put the key in **Credential**. |
 | An Anthropic API key | **Anthropic** | The key in **Credential**. The base URL defaults to `https://api.anthropic.com/v1`. |
 | A model server you run yourself (vLLM, LiteLLM, a gateway, any `/v1` API) | **OpenAI-compatible** | The server's address in **Base URL**, for example `http://models.example.com:8000/v1`. **Credential** is optional. |
 | A harness that signs in by itself, for example an OpenCode Go subscription or Claude Code | **Harness-managed** | The **Harness** and the **Provider name in the harness**. Leave **Credential** empty: the harness normally signs in itself. |
@@ -112,7 +118,8 @@ work creates a setup named `Auto: <harness>`, enables it and launches it. See
 
 ## 4. Set the model on the agent
 
-Open the agent, choose **Edit** and go to the **Model** section of Agent Studio.
+A new agent made with **Guided setup** asks for the model on its review step, and takes the
+only provider you have. For an agent that exists already, open the agent, choose **Edit** and go to the **Model** section of Agent Studio.
 
 1. Pick the **Model provider**. Picking one also settles who manages the model: ORBIT for
    an OpenAI-compatible or Anthropic provider, the harness for a harness-managed one.
@@ -132,11 +139,12 @@ see [Agents](agents.md).
 
 1. Choose **Start work** in the sidebar and pick the agent under **Who does the work?**.
 2. Describe the task under **What should be done?**
-3. Open **More options** and, under **Where should it run?**, set **Harness** to the harness of your worker. The page says whether
-   a matching worker is online.
+3. The run uses the default harness. To use another one, open **More options** and set
+   **Harness** under **Where should it run?**. The page says whether a matching worker is
+   online.
 4. Choose **Start work** and follow the timeline.
 
-To avoid choosing the harness every time, someone with `settings:write` (an Owner) can set
+To change the default later, someone with `settings:write` (an Owner) can set
 **Harness** under **Settings → General → Installation default harness**. A schedule needs that default, or a harness on the agent; see
 [A schedule never fires](troubleshooting.md#a-schedule-never-fires).
 
@@ -152,7 +160,7 @@ is not the same as a run against every model service. This is what the handbook 
 | OpenCode adapter | Tested against the OpenCode 2.3.0 program. One live run from a GitHub issue to a pull request used OpenCode 2.3.0 with a harness-managed model (`opencode-go/deepseek-v4.1-flash`); see [the recorded run](../development/github-smoke.md#recorded-run-12-december-2026). |
 | Pi adapter | Tested against the Pi 1.5.2 program. |
 | Claude Code adapter | Tested against Claude Code 2.1.337. One run with a real model on macOS arm64, signed in with the program's own login. The `ANTHROPIC_API_KEY` path ran only with a scripted stand-in for the model. |
-| Providers ORBIT manages, with OpenCode and Pi | Implemented and covered by automated tests. The handbook records no run against a named hosted service. Treat OpenRouter, DeepSeek, Google Gemini, Azure OpenAI and the Anthropic type as not verified against the live service. |
+| Providers ORBIT manages, with OpenCode and Pi | Implemented and covered by automated tests. The handbook records no run against a named hosted service. Treat OpenAI, OpenRouter, DeepSeek, Google Gemini, Azure OpenAI and the Anthropic type as not verified against the live service. |
 | **Test connection** | Checks the model list only, as described above. |
 | Mock harness | Simulates. It never calls a model. |
 

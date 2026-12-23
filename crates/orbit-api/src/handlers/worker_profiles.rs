@@ -505,7 +505,7 @@ pub async fn create_token(
                 .is_privileged()
             {
                 return Err(ApiError::forbidden(
-                    "only an Owner can create an organisation-wide worker token",
+                    "only an Owner can create an organization-wide worker token",
                 ));
             }
             None

@@ -364,9 +364,7 @@ export function WorkerEditor({
       const first = SECTION_ORDER.find((id) => fields.some((field) => FIELD_SECTION[field] === id));
       if (first) goToSection(first);
       // Anything the form cannot place on a field still has to be read somewhere.
-      toast.error(fields.length === 1 ? "One field needs fixing." : `${fields.length} fields need fixing.`, {
-        description: unplaced.length ? unplaced.join(" ") : undefined,
-      });
+      if (unplaced.length) toast.error("The worker setup was not saved", { description: unplaced.join(" ") });
     },
   });
   const summaries = sectionSummaries(values, Boolean(editing));

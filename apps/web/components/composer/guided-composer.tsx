@@ -37,10 +37,11 @@ import { api } from "@/lib/api";
 import { copyText } from "@/lib/browser";
 import { connectorIssues, formatValidationPath } from "@/lib/connector-validation";
 import { request, validationDetails } from "@/lib/http";
-import { platformModelIssues } from "@/lib/model-management";
-import { autonomyName, cronDescription } from "@/lib/presentation";
+import { platformModelIssues, takesPlatformModels } from "@/lib/model-management";
+import { providerNeed } from "@/lib/worker-readiness";
+import { autonomyName, brandName, cronDescription } from "@/lib/presentation";
 import { isOrbitManagedProvider, catalogOf } from "@/lib/provider-meta";
-import { queryKeys, unwrap, useConnections, useConnectors, useProviders } from "@/lib/queries";
+import { queryKeys, unwrap, useConnections, useConnectors, useDefaultHarness, useHarnesses, useProviders } from "@/lib/queries";
 import { browserTimeZone } from "@/lib/schedule";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { cn } from "@/lib/utils";
@@ -79,6 +80,19 @@ type StepId = (typeof STEPS)[number]["id"];
 
 type Json = Record<string, unknown>;
 const record = (value: unknown): Json => (value && typeof value === "object" ? (value as Json) : {});
+
+/** The models a provider offers, its own default first. */
+function modelsOf(provider: { config?: unknown }): string[] {
+  const catalog = catalogOf(provider.config);
+  const configured = String(((provider.config ?? {}) as Record<string, unknown>).model ?? "");
+  return configured ? [configured, ...catalog.filter((item) => item !== configured)] : catalog;
+}
+
+/** The draft with this model, or with the harness's own when there is none. */
+function withRunModel(draft: Record<string, unknown>, model: Record<string, unknown> | null): Record<string, unknown> {
+  const spec = record(draft.spec);
+  return { ...draft, spec: { ...spec, model: model ?? { management: "harness" } } };
+}
 
 /**
  * Guided setup: a few plain questions, then a draft to review. For an agent the review
@@ -135,12 +149,24 @@ export function GuidedComposer({
       ),
     [providers.data],
   );
+  // What the agent itself runs on, which is not the model that words the draft. A harness
+  // that signs in with its own account takes no ORBIT model, so there is nothing to choose.
+  const { defaultHarness } = useDefaultHarness();
+  const harnesses = useHarnesses();
+  const runModels = apiProviders.flatMap((provider) =>
+    modelsOf(provider).map((name) => ({ id: `${provider.name}\n${name}`, provider: provider.name, model: name })),
+  );
+  const canChooseRunModel = runModels.length > 0 && takesPlatformModels(defaultHarness, harnesses.data);
+  /** The one provider that is set up, with its own default model, when the default harness can use it. */
+  function suggestedRunModel(): Record<string, unknown> | null {
+    const need = providerNeed(defaultHarness, harnesses.data);
+    if (apiProviders.length !== 1 || (need !== "optional" && need !== "required")) return null;
+    const [first] = modelsOf(apiProviders[0]);
+    return first ? { management: "platform", provider: apiProviders[0].name, model: first } : null;
+  }
   const selectedProvider = apiProviders.find((provider) => provider.id === providerId);
   const modelOptions = useMemo(() => {
-    if (!selectedProvider) return [];
-    const catalog = catalogOf((selectedProvider as { config?: unknown }).config);
-    const configured = String((((selectedProvider as { config?: unknown }).config ?? {}) as Record<string, unknown>).model ?? "");
-    return configured && !catalog.includes(configured) ? [configured, ...catalog] : catalog;
+    return selectedProvider ? modelsOf(selectedProvider) : [];
   }, [selectedProvider]);
 
   const connectorName = (slug: string) => connectors.data?.find((item) => item.slug === slug)?.name ?? slug;
@@ -233,13 +259,16 @@ export function GuidedComposer({
       // named after what was described, and takes its starting point's settings.
       setEdited(
         resource === "agent"
-          ? finishAgentDraft(data.rendered, {
-              answers,
-              point,
-              timezone: browserTimeZone(),
-              binding: chosenBinding(),
-              schedule: keepSchedule ? offeredSchedule : null,
-            })
+          ? withRunModel(
+              finishAgentDraft(data.rendered, {
+                answers,
+                point,
+                timezone: browserTimeZone(),
+                binding: chosenBinding(),
+                schedule: keepSchedule ? offeredSchedule : null,
+              }),
+              suggestedRunModel(),
+            )
           : data.rendered,
       );
       setEditingText(false);
@@ -369,6 +398,8 @@ export function GuidedComposer({
           scheduleText: draftSchedule ? cronDescription(draftSchedule.cron, draftSchedule.timezone) : undefined,
         })
       : [];
+  const draftModel = record(draftSpec.model);
+  const runModel = draftModel.management === "platform" ? `${draftModel.provider}\n${draftModel.model}` : "";
   const draftLevel = Number(record(draftSpec.autonomy).level ?? 2);
 
   return (
@@ -701,8 +732,46 @@ export function GuidedComposer({
                       : "No connection was chosen. Give it one in Agent Studio, under Connectors and skills, when it should read from a service."}
                   </li>
                 ) : null}
-                <li>It uses the default model of its harness. To choose a model provider, adjust it in Agent Studio, under Model.</li>
+                {canChooseRunModel ? null : (
+                  <li>
+                    {defaultHarness && !takesPlatformModels(defaultHarness, harnesses.data)
+                      ? `${brandName(defaultHarness)} uses its own account and model.`
+                      : "It uses the default model of its harness."}
+                  </li>
+                )}
               </ul>
+              {canChooseRunModel ? (
+                <Field
+                  label="Model"
+                  htmlFor="gc-run-model"
+                  className="mt-3"
+                  hint={runModel ? undefined : "The harness decides, with its own account on the worker."}
+                >
+                  <Select
+                    id="gc-run-model"
+                    value={runModel}
+                    onChange={(event) => {
+                      const chosen = runModels.find((item) => item.id === event.target.value);
+                      setEdited((current) =>
+                        current
+                          ? withRunModel(current, chosen ? { management: "platform", provider: chosen.provider, model: chosen.model } : null)
+                          : current,
+                      );
+                    }}
+                  >
+                    <option value="">The harness&apos;s own model</option>
+                    {apiProviders.map((provider) => (
+                      <optgroup key={provider.id} label={provider.name}>
+                        {runModels
+                          .filter((item) => item.provider === provider.name)
+                          .map((item) => (
+                            <option key={item.id} value={item.id}>{item.model}</option>
+                          ))}
+                      </optgroup>
+                    ))}
+                  </Select>
+                </Field>
+              ) : null}
               <p className="mt-2 text-xs text-muted-foreground">
                 Autonomy level {draftLevel}, {autonomyName(draftLevel)}. Your answers and the instructions never add
                 tools, connections or permissions.

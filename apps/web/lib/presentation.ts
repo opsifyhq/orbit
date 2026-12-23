@@ -52,7 +52,7 @@ const CAPABILITY_LABELS: Record<string, string> = {
 const EFFECT_LABELS: Record<string, { label: string; tone: "safe" | "write" | "external" }> = {
   read: { label: "Read only", tone: "safe" },
   write: { label: "Can change data", tone: "write" },
-  external_side_effect: { label: "Can act outside ORBIT", tone: "external" },
+  external_side_effect: { label: "Can publish or send", tone: "external" },
   none: { label: "No side effects", tone: "safe" },
 };
 

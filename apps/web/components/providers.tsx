@@ -1,12 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { PwaRegister } from "@/components/pwa-register";
 import { ConfirmProvider } from "@/components/ui/confirm";
 import { isPermanentClientError } from "@/lib/http";
-import "@/lib/lasting-errors";
+import { dismissErrorsOfLastPage } from "@/lib/lasting-errors";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [client] = useState(
@@ -22,6 +23,9 @@ export function Providers({ children }: { children: React.ReactNode }) {
         },
       }),
   );
+  // An error is about the page it was raised on: it does not follow someone to the next one.
+  const pathname = usePathname();
+  useEffect(() => dismissErrorsOfLastPage(), [pathname]);
   return (
     <QueryClientProvider client={client}>
       <ConfirmProvider>{children}</ConfirmProvider>

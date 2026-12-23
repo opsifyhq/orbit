@@ -105,7 +105,7 @@ Then:
    on a catalogue card opens Connection Studio at `/connections/new?connector=<slug>` on the
    Account section.
 6. **New connection**: service **X**, credential `invalid-test-token`, capability
-   `posts.search` (Capabilities groups them as Read only / Change data / Act outside ORBIT,
+   `posts.search` (Capabilities groups them as Read only / Change data / Publish or send,
    each with **Allow all**), Advanced config `{"query":"#orbit"}`. Create with no name or an
    invalid URL jumps to Account and lists the problem.
 7. The connection page shows what agents may do, by group and **Credential: Stored,

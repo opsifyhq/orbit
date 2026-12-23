@@ -4,7 +4,6 @@ import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
-import { toast } from "sonner";
 
 import {
   OrganizationVisibilityNote,
@@ -500,7 +499,6 @@ export function TeamForm({
       setShowIssues(true);
       go(issues[0].section);
       if (issues[0].section === "agents") setRevealProblem((count) => count + 1);
-      toast.error(issues.length === 1 ? issues[0].message : "Fix the highlighted sections");
       return;
     }
     // Access is stored separately; the parent commits it after the team itself is saved.

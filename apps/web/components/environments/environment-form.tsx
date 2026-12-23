@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronLeft, Plus, X } from "lucide-react";
-import { toast } from "sonner";
 
 import {
   OrganizationVisibilityNote,
@@ -164,7 +163,6 @@ export function EnvironmentForm({
     if (local.length) {
       setShowIssues(true);
       go(local[0].section);
-      toast.error(local.length === 1 ? local[0].message : "Fix the highlighted sections");
       return;
     }
     const commitAccess = async (id?: string) => (await accessRef.current?.save(id)) ?? true;

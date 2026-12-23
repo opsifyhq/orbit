@@ -18,16 +18,16 @@ everything and prints a link. Open the link. This stack has no sign-in.
 
 **Overview** is the first entry in the sidebar. **Get your first agent running** is a
 checklist in the order you need it: worker, model, agent, first run. Each open line has a
-button or link that does it, or says who can. The list disappears when everything is in
-place and comes back when no worker is online.
+button or link that does it, or says who can, and the pages it opens link back to the
+steps. The list leads to a run that calls a model, so it stays open while you only have
+simulated runs. **Hide** puts it away; **Show them** brings it back.
 
-1. **Worker.** The quick start brings one online. If the line says no worker is online,
-   choose **Add a worker**. The dialog opens. Pick the mock harness under **Harness** and
-   choose **Start worker**. When ORBIT cannot start workers itself, the button is **Create
-   and show the command** and you run the command yourself. If the line asks for a default
-   harness, choose **Use Mock**. See [Workers](worker-profiles.md#add-a-worker).
-2. **Model.** The mock harness simulates the work and calls no model, so the line says you
-   need none for a first run.
+1. **Worker.** The quick start brings a mock worker online, so the line says only simulated
+   runs work now. That is enough for this page. If it says no worker is online, choose
+   **Add a worker**, pick the mock harness under **Harness** and choose **Start worker**.
+   When ORBIT cannot start workers itself, the button is **Create and show the command** and
+   you run the command yourself. See [Workers](worker-profiles.md#add-a-worker).
+2. **Model.** The mock harness calls no model, so you need none for a simulated run.
 
 ## 3. Create an agent (5 minutes)
 
@@ -48,10 +48,10 @@ the day you need every setting. See [Agents](agents.md).
 
 ## 4. Run it (3 minutes)
 
-1. On the agent's page choose **Run it** in the notice, or **Run agent** at the top.
-2. Type a task in **Task**, for example "Summarise what you can do in three lines."
-3. Under **Harness**, choose **Mock harness**. The list says whether a worker is online
-   for each harness.
+1. On the agent's page choose **Run agent** at the top.
+2. Type a task in **Task**, for example "Summarize what you can do in three lines."
+3. **Harness** already shows the mock harness when that is the only one with a worker
+   online. The list says for each harness whether it has one.
 4. Choose **Run agent**.
 
 The run page opens. From top to bottom it shows:

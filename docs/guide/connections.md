@@ -48,9 +48,9 @@ that ask for more than they get. A change applies to runs that a worker picks up
 Every capability has an effect, shown on the connection form:
 
 - **Read only** (`read`): looks things up; nothing changes.
-- **Change data** (`write`): creates or updates things in the service.
-- **Act outside ORBIT** (`external_side_effect`): sends messages, pushes branches, opens or
-  merges requests and other effects people notice.
+- **Change data** (`write`): creates or updates records in the service, such as issues and comments.
+- **Publish or send** (`external_side_effect`): pushes branches, opens or merges requests,
+  sends messages. Others notice it right away.
 
 The effect, together with the agent's autonomy level and approval mode, decides whether a
 call is allowed, needs [approval](approvals.md) or is denied. A capability that is not
@@ -69,8 +69,8 @@ To create one, choose **New connection**. Connection Studio shows one section at
    Kubernetes the `namespaces` and `allowedResources` allowlists, where an empty list
    denies, see [Kubernetes connector](kubernetes-connector.md)). Group tools on GitLab may
    only use `groupId` and `allowedGroups`.
-3. **Capabilities**: tick what agents may do, grouped as Read only, Change data and Act
-   outside ORBIT, with **Allow all** or **Clear** per group. With nothing ticked the form
+3. **Capabilities**: tick what agents may do, grouped as Read only, Change data and
+   Publish or send, with **Allow all** or **Clear** per group. With nothing ticked the form
    warns "Nothing allowed yet": agents cannot use the connection.
 4. **Advanced**: the raw configuration as JSON. Never put secrets there; use the credential.
 5. **Access control**: owner team and visibility ([access teams](access-teams.md)).
@@ -137,8 +137,8 @@ default sort: blocked connections first, then failed checks, then connections wi
 credential, then unchecked ones. The search, filters and sort are kept in the address, so a view
 can be linked and survives the back button.
 
-Each row shows the capabilities the connection allows, counted riskiest first (act outside
-ORBIT, change data, read only; a capability the catalogue does not describe is counted as
+Each row shows the capabilities the connection allows, counted riskiest first (publish or
+send, change data, read only; a capability the catalogue does not describe is counted as
 "unknown effect"), why the last check failed, and **Used by**: the agents, agent teams,
 worker variable sets, worker setups and responsibilities that use it (a variable set also
 when it names the connection's stored credential). These are the same ones that stop it

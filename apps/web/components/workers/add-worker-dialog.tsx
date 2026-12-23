@@ -7,6 +7,7 @@ import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { CheckboxField } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -17,10 +18,11 @@ import {
 } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Select } from "@/components/ui/select";
-import { harnessLogin, workerSetupName, type WorkerTarget } from "@/lib/add-worker";
+import { harnessLogin, setupFor, workerSetupName, type WorkerTarget } from "@/lib/add-worker";
+import { saveDefaultHarness } from "@/lib/default-harness";
 import { launchWorkerProfile } from "@/lib/launcher";
 import { brandName } from "@/lib/presentation";
-import { queryKeys, useEnvMappings, useHarnesses } from "@/lib/queries";
+import { queryKeys, useDefaultHarness, useEnvMappings, useHarnesses } from "@/lib/queries";
 import { createWorkerSetup } from "@/lib/start-worker";
 import type { WorkerProfile } from "@/lib/types";
 import { errorMessage } from "@orbit/api-client";
@@ -36,13 +38,17 @@ const FALLBACK_HARNESSES = ["opencode", "pi", "mock"];
 /**
  * Add a worker in one step: choose a harness, everything else is defaulted. With a
  * launcher ORBIT starts the worker; without one the setup is created and the command to
- * run is shown. The full form stays behind "Advanced setup".
+ * run is shown. A setup that is there already is used, unless another one is asked for. The
+ * harness chosen here also becomes the default when there is none, so no run has to ask
+ * for it again. The full form stays behind "Advanced setup".
  */
 export function AddWorkerDialog({
   open,
   onOpenChange,
   profiles,
   defaultTarget,
+  initialHarness,
+  onlineSetups,
   launcher,
   onShowCommand,
   onAdvanced,
@@ -52,6 +58,10 @@ export function AddWorkerDialog({
   profiles: readonly WorkerProfile[];
   /** Where this installation's workers run already. */
   defaultTarget: WorkerTarget;
+  /** Chosen already, by the link that opened the dialog. */
+  initialHarness?: string;
+  /** The setups that have a worker online now. */
+  onlineSetups: ReadonlySet<string>;
   /** Whether ORBIT can start workers itself. Undefined while that is not known yet. */
   launcher: boolean | undefined;
   /** Open the command for a setup, to start its worker by hand. */
@@ -65,6 +75,11 @@ export function AddWorkerDialog({
   const [harness, setHarness] = useState("");
   const [target, setTarget] = useState<WorkerTarget>(defaultTarget);
   const [variableSetId, setVariableSetId] = useState("");
+  // Null until the person changes it: then the suggestion below decides.
+  const [asDefault, setAsDefault] = useState<boolean | null>(null);
+  // "Set up another one", although a setup for this harness exists.
+  const [another, setAnother] = useState(false);
+  const { defaultHarness, known: defaultKnown } = useDefaultHarness();
   const [busy, setBusy] = useState(false);
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -74,8 +89,10 @@ export function AddWorkerDialog({
   // Each opening starts clean, with the target this installation uses now.
   useEffect(() => {
     if (!open) return;
-    setHarness("");
+    setHarness(initialHarness ?? "");
     setTarget(defaultTarget);
+    setAsDefault(null);
+    setAnother(false);
     setVariableSetId("");
     setMissing(false);
     setError(null);
@@ -88,6 +105,11 @@ export function AddWorkerDialog({
         .filter((item) => item.implementationStatus === "available" && item.enabled)
         .map((item) => item.kind)
     : FALLBACK_HARNESSES;
+  // With one harness to choose there is nothing to ask.
+  const only = harnesses.data && offered.length === 1 ? offered[0] : "";
+  useEffect(() => {
+    if (open && only) setHarness((current) => current || only);
+  }, [open, only]);
   const login = harnessLogin(harness);
   const name = harness
     ? workerSetupName(
@@ -96,6 +118,13 @@ export function AddWorkerDialog({
       )
     : "";
   const byHand = launcher === false;
+  const existing = harness && !another ? setupFor(profiles, harness, target) : undefined;
+  const existingOnline = Boolean(existing && onlineSetups.has(existing.id));
+  // Asked once, here: with no default yet, or with the simulating one, the harness of this
+  // worker is what an agent without its own should use.
+  const offersDefault =
+    defaultKnown && Boolean(harness) && harness !== defaultHarness && (!defaultHarness || defaultHarness === "mock");
+  const makesDefault = offersDefault && (asDefault ?? true);
 
   async function submit() {
     if (!harness) {
@@ -106,12 +135,18 @@ export function AddWorkerDialog({
     setError(null);
     let profile: WorkerProfile;
     try {
-      profile = await createWorkerSetup({
-        name,
-        harness,
-        target,
-        envMappingIds: variableSetId ? [variableSetId] : [],
-      });
+      profile =
+        existing ??
+        (await createWorkerSetup({
+          name,
+          harness,
+          target,
+          envMappingIds: variableSetId ? [variableSetId] : [],
+        }));
+      if (makesDefault) {
+        await saveDefaultHarness(harness);
+        void queryClient.invalidateQueries({ queryKey: ["harness-settings"] });
+      }
     } catch (failure) {
       setError(errorMessage(failure));
       setBusy(false);
@@ -121,7 +156,6 @@ export function AddWorkerDialog({
     }
     if (byHand) {
       setBusy(false);
-      toast.success(`${profile.name} created`);
       onOpenChange(false);
       onShowCommand(profile);
       return;
@@ -151,7 +185,7 @@ export function AddWorkerDialog({
         </DialogHeader>
         {notStarted ? (
           <div className="space-y-4">
-            <Callout tone="danger" title="The worker setup was created, but ORBIT could not start the worker">
+            <Callout tone="danger" title="The worker setup is there, but ORBIT could not start the worker">
               <p>{notStarted.message}</p>
               <p className="mt-1">
                 {notStarted.profile.name} is in the list. Start its worker by hand with the command, or try
@@ -214,13 +248,27 @@ export function AddWorkerDialog({
                 </Select>
               </Field>
             </div>
-            {harness ? (
+            {existing ? (
+              <Callout
+                tone="info"
+                title={`${existing.name} is set up already`}
+                action={
+                  <Button type="button" size="sm" variant="outline" onClick={() => setAnother(true)}>
+                    Set up another
+                  </Button>
+                }
+              >
+                {existingOnline
+                  ? "Its worker is online. Start one more from the same setup when there is more work than it can take."
+                  : "Its worker is not online yet. Start it from that setup; a second setup is not needed."}
+              </Callout>
+            ) : harness ? (
               <p className="break-words text-[13px] text-muted-foreground">
                 The worker setup is saved as <span className="font-medium text-foreground">{name}</span>.
               </p>
             ) : null}
             {harness ? <HarnessLoginNote harness={harness} target={target} /> : null}
-            {login?.variableSet ? (
+            {login?.variableSet && !existing ? (
               <Field
                 label="Variable set with the login"
                 optional
@@ -248,8 +296,20 @@ export function AddWorkerDialog({
                 </Select>
               </Field>
             ) : null}
+            {offersDefault ? (
+              <CheckboxField
+                checked={makesDefault}
+                onChange={(event) => setAsDefault(event.target.checked)}
+                title={`Use ${brandName(harness)} for every agent that has no harness of its own`}
+                description={
+                  defaultHarness
+                    ? `The default harness is ${brandName(defaultHarness)} now, which only simulates runs.`
+                    : "Nobody has to choose a harness per run then. Change it any time under Settings, General."
+                }
+              />
+            ) : null}
             {error ? (
-              <Callout tone="danger" title="The worker setup could not be created">
+              <Callout tone="danger" title="That did not work">
                 {error}
               </Callout>
             ) : null}
@@ -266,7 +326,7 @@ export function AddWorkerDialog({
                 Advanced setup
               </Button>
               <Button type="submit" loading={busy}>
-                {byHand ? "Create and show the command" : "Start worker"}
+                {byHand ? (existing ? "Show the command" : "Create and show the command") : "Start worker"}
               </Button>
             </DialogFooter>
           </form>
