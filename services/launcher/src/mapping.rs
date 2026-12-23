@@ -503,6 +503,47 @@ pub fn map_kubernetes_at(items: &[Value], now: DateTime<Utc>) -> Mapped {
     Mapped::new("stopped", None)
 }
 
+/// Map a Deployment or Job whose pods the launcher may not read. A ready Deployment is
+/// running. One that is not ready stays `starting` with the condition that explains it:
+/// without the pods, a slow image pull and a crash look the same, so it never fails here.
+pub fn map_workload_without_pods(workload: &Value) -> Mapped {
+    if kind(workload) == "Job" {
+        return map_job(workload, &[], Utc::now());
+    }
+    let ready = workload
+        .pointer("/status/readyReplicas")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    if ready > 0 {
+        return Mapped::new("running", None);
+    }
+    let conditions = workload
+        .pointer("/status/conditions")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    // ReplicaFailure: pods are refused (quota, admission). Progressing=False: none became
+    // ready within the progress deadline.
+    let blocked = [("ReplicaFailure", "True"), ("Progressing", "False")]
+        .iter()
+        .find_map(|(name, status)| {
+            conditions.iter().find(|condition| {
+                str_at(condition, "/type") == Some(name)
+                    && str_at(condition, "/status") == Some(status)
+            })
+        });
+    Mapped::new(
+        "starting",
+        blocked.map(|condition| {
+            format!(
+                "worker is not ready: {}: {}",
+                str_at(condition, "/reason").unwrap_or("unknown"),
+                str_at(condition, "/message").unwrap_or("no message")
+            )
+        }),
+    )
+}
+
 /// Parsed `docker inspect` state for one worker container.
 pub struct DockerState<'a> {
     pub status: &'a str,
@@ -951,6 +992,32 @@ mod tests {
     #[test]
     fn gone_workload_is_stopped() {
         assert_eq!(map_kubernetes(&[]).status, "stopped");
+    }
+
+    #[test]
+    fn a_deployment_without_readable_pods_is_judged_by_its_own_status() {
+        let map = |status: Value| {
+            map_workload_without_pods(&json!({ "kind": "Deployment", "status": status }))
+        };
+        assert_eq!(map(json!({ "readyReplicas": 1 })).status, "running");
+        assert_eq!(map(json!({})), Mapped::new("starting", None));
+
+        let refused = map(json!({ "conditions": [
+            { "type": "Progressing", "status": "True", "reason": "NewReplicaSetCreated" },
+            { "type": "ReplicaFailure", "status": "True", "reason": "FailedCreate", "message": "exceeded quota" }
+        ]}));
+        assert_eq!(refused.status, "starting");
+        assert_eq!(
+            refused.error.as_deref(),
+            Some("worker is not ready: FailedCreate: exceeded quota")
+        );
+
+        let stuck = map(json!({ "conditions": [
+            { "type": "Progressing", "status": "False", "reason": "ProgressDeadlineExceeded" }
+        ]}));
+        assert_eq!(stuck.status, "starting");
+        assert!(stuck.error.unwrap().contains("ProgressDeadlineExceeded"));
+        assert!(stuck.termination.is_none());
     }
 
     fn docker(status: &str, oom_killed: bool, exit_code: i64) -> Mapped {

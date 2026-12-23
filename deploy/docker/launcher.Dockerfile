@@ -8,21 +8,30 @@ COPY services ./services
 RUN cargo build --release --locked -p orbit-launcher
 
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+# TARGETARCH (set by BuildKit) picks the amd64 or arm64 releases; each has its own checksum.
+ARG TARGETARCH
 ARG DOCKER_VERSION=29.10.1
 ARG DOCKER_SHA256=061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962
+ARG DOCKER_SHA256_ARM64=a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e
 ARG KUBECTL_VERSION=v1.35.11
 ARG KUBECTL_SHA256=eeddea383a302f9a633a292af1d886054c7cf152fb407f827f12bfe286dc46d6
-RUN apt-get update \
+ARG KUBECTL_SHA256_ARM64=e69973a0b8c23412f2f6bba6a91b98579a1787c4d731fb4cb5987ba273763318
+RUN case "${TARGETARCH:-amd64}" in \
+      amd64) arch=amd64; docker_arch=x86_64; docker_sha="${DOCKER_SHA256}"; kubectl_sha="${KUBECTL_SHA256}" ;; \
+      arm64) arch=arm64; docker_arch=aarch64; docker_sha="${DOCKER_SHA256_ARM64}"; kubectl_sha="${KUBECTL_SHA256_ARM64}" ;; \
+      *) echo "unsupported TARGETARCH ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && curl -fsSL "https://download.docker.com/linux/static/stable/x86_64/docker-${DOCKER_VERSION}.tgz" \
+    && curl -fsSL "https://download.docker.com/linux/static/stable/${docker_arch}/docker-${DOCKER_VERSION}.tgz" \
        -o /tmp/docker.tgz \
-    && printf '%s  /tmp/docker.tgz\n' "${DOCKER_SHA256}" | sha256sum -c - \
+    && printf '%s  /tmp/docker.tgz\n' "${docker_sha}" | sha256sum -c - \
     && tar -xzf /tmp/docker.tgz --strip-components=1 -C /usr/local/bin docker/docker \
-    && curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
+    && curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/${arch}/kubectl" \
        -o /tmp/kubectl \
-    && printf '%s  /tmp/kubectl\n' "${KUBECTL_SHA256}" | sha256sum -c - \
+    && printf '%s  /tmp/kubectl\n' "${kubectl_sha}" | sha256sum -c - \
     && install -m 0755 /tmp/kubectl /usr/local/bin/kubectl \
     && rm -f /tmp/docker.tgz /tmp/kubectl \
     && groupadd --gid 10001 orbit \

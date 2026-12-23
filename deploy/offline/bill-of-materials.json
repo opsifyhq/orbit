@@ -25,7 +25,7 @@
   ],
   "platform": [
     { "item": "Kubernetes version", "assumption": "1.30 or newer for this profile, because the launcher admission policies are on.", "evidence": "rendered", "note": "CI validates the manifests against the 1.30.0 schemas, and against 1.27.0 with the admission policies off. The chart sets no kubeVersion. No version has been run disconnected." },
-    { "item": "Architecture", "assumption": "linux/amd64 only.", "evidence": "code", "note": "CI builds amd64. The launcher image downloads amd64 binaries only. Some Dockerfiles carry arm64 checksums; no arm64 image is built or tested." },
+    { "item": "Architecture", "assumption": "linux/amd64 only.", "evidence": "code", "note": "CI builds amd64. Dockerfiles that download binaries carry arm64 checksums; no arm64 image is published or tested in CI." },
     { "item": "CNI", "assumption": "Enforces NetworkPolicy egress rules with ipBlock.", "evidence": "unverified", "note": "No CNI has been tested. A CNI that does not enforce policy accepts the objects and ignores them, so enforcement must be observed (T5)." },
     { "item": "Ingress", "assumption": "ingress-nginx with IngressClass nginx and a TLS Secret signed by the site CA.", "evidence": "rendered", "note": "The chart sets ingress-nginx annotations: 600 second timeouts and buffering off for event streams. Other controllers are untested." },
     { "item": "Storage", "assumption": "A default StorageClass with ReadWriteOnce volumes: 5Gi for PostgreSQL and 2Gi for NATS.", "evidence": "rendered", "note": "Worker workspaces and the tools directory are emptyDir volumes on node ephemeral storage, sized by the worker profile (tools: 1Gi)." },

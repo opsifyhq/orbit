@@ -57,6 +57,13 @@ rules:
 
 The Helm chart creates a dedicated `ServiceAccount` and `Role`/`RoleBinding` for this.
 
+Some namespaces grant no `list` and no access to pods or Jobs. Long-running workers still
+launch there with `get`, `create` and `delete` on Deployments and `create` on Secrets.
+Status then comes from the Deployment itself (see
+[Without permission to list](#without-permission-to-list)). Worker logs and
+single-execution Jobs stay unavailable. This path is covered by tests with a stand-in
+`kubectl`, not yet by a run against a restricted cluster.
+
 RBAC cannot limit `create` by name or content, so this Role alone would let anyone with
 the launcher's token create a pod that mounts any Secret in the namespace (the master
 key, the database URL), or delete ORBIT's own workloads. The chart therefore also
@@ -166,7 +173,7 @@ The launcher adds `imagePullSecrets` to every pod it creates.
   (`<workload>-env`, labelled `orbit.launch-id`) and referenced with `secretKeyRef`; they
   never appear as plain `value` in the Job/Deployment spec. The launcher sets the workload
   as the Secret's owner, so the Secret is garbage-collected when the workload is deleted
-  (stop, relaunch, Job TTL). The Secret is created right after the workload with the
+  (stop, relaunch, Job TTL). It is immutable. The Secret is created right after the workload with the
   owner reference already set (pods wait for it), so the launcher needs only
   `create`/`delete` on `secrets`.
   Secrets are only as private as your cluster's etcd: enable encryption at rest.
@@ -291,6 +298,23 @@ Lifecycle:
 - The launcher image runs as UID 10001. Under Compose the socket needs a group: set
   `DOCKER_GID` (`stat -c %g /var/run/docker.sock`) on Linux; the default `0` suits Docker Desktop.
 - Worker pods have no health endpoint, so no probes are set on them.
+
+### Without permission to list
+
+When the API server answers the label query with `Forbidden`, the launcher reads the
+Deployment by its exact name, and then the Job if there is no Deployment:
+
+| Observed | Status | Message |
+|---|---|---|
+| Deployment with a ready replica | `running` | none |
+| Deployment not ready | `starting` | the `ReplicaFailure` or failed `Progressing` condition, if any |
+| Job | as in the table above, from the Job's own conditions | condition reason |
+| Neither exists | `stopped` | none |
+| Either cannot be read, and the other was not found | `starting` | read error (never terminal) |
+
+Pods are not visible on this path, so a worker that crashes or cannot pull its image stays
+`starting` instead of `failed`, and there is no `OOMKilled` or eviction detail. Stop the
+launch to end it.
 
 ## Verifying termination handling on a cluster
 
