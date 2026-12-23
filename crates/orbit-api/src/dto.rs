@@ -258,7 +258,7 @@ pub struct AgentSummary {
 pub struct AgentActivityView {
     /// The latest execution that is not archived.
     pub last_run: Option<AgentLastRun>,
-    /// Executions queued, dispatched or running.
+    /// Executions queued, dispatched or running, without those that wait for a person.
     pub running: i64,
     /// Executions waiting for an approval.
     pub awaiting_approval: i64,
@@ -274,6 +274,9 @@ pub struct AgentActivityView {
 pub struct AgentLastRun {
     pub id: Uuid,
     pub status: String,
+    /// It waits for a person. A worker keeps the run `running` meanwhile, so the status
+    /// does not say it.
+    pub waiting_for_approval: bool,
     /// When it finished, or started, or was queued.
     pub at: DateTime<Utc>,
 }
@@ -289,6 +292,7 @@ impl From<&orbit_store::AgentActivity> for AgentActivityView {
                 (Some(id), Some(status), Some(at)) => Some(AgentLastRun {
                     id,
                     status: status.clone(),
+                    waiting_for_approval: activity.last_waits,
                     at,
                 }),
                 _ => None,
@@ -541,7 +545,7 @@ pub struct ProviderLastTest {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderUsage {
-    /// Labels such as "agent Triage" or "worker profile ci", sorted.
+    /// Labels such as "agent Triage" or "worker setup ci", sorted.
     pub used_by: Vec<String>,
     /// The list is cut off: more records use the provider than are named.
     pub truncated: bool,

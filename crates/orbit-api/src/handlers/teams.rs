@@ -674,7 +674,7 @@ async fn validate_team_request(
         if !viewable {
             issues.push(ValidationIssue::new(
                 "workerProfileId",
-                format!("unknown worker profile '{profile_id}'"),
+                format!("unknown worker setup '{profile_id}'"),
             ));
         }
     }

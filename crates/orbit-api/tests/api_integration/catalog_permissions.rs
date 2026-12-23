@@ -6152,7 +6152,7 @@ async fn in_use_env_mappings_refuse_delete() {
         used_by(&body),
         [
             format!("agent team {team_name}"),
-            format!("worker profile {profile_name}")
+            format!("worker setup {profile_name}")
         ]
     );
     let attached = app

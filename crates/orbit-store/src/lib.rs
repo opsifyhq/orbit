@@ -91,7 +91,7 @@ pub enum StoreError {
     #[error("conflict: {0}")]
     Conflict(String),
     /// A delete was refused because other records still use the item. `used_by` names
-    /// them ("agent Triage", "worker profile ci"), at most [`IN_USE_LIMIT`] entries.
+    /// them ("agent Triage", "worker setup ci"), at most [`IN_USE_LIMIT`] entries.
     #[error("conflict: {} is still used by {}; remove it there first", .resource, .used_by.join(", "))]
     InUse {
         resource: String,

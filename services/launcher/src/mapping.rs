@@ -89,7 +89,7 @@ fn container_statuses(pod: &Value) -> Vec<&Value> {
 
 fn oom_message(pod: &Value) -> String {
     format!(
-        "worker container was OOMKilled (memory limit {}); increase the worker profile memory limit",
+        "worker container was OOMKilled (memory limit {}); increase the worker setup memory limit",
         memory_limit(pod)
     )
 }
@@ -528,7 +528,7 @@ pub fn map_docker(state: DockerState<'_>) -> Mapped {
         };
     if state.oom_killed {
         return Mapped::failed(
-            "worker container was OOMKilled (Docker memory limit); increase the worker profile memory limit"
+            "worker container was OOMKilled (Docker memory limit); increase the worker setup memory limit"
                 .into(),
             docker_termination(WorkerTerminationReason::WorkerOom, Some("OOMKilled".into())),
         );
@@ -636,7 +636,7 @@ mod tests {
             error.contains("SIGKILL") && error.contains("not an out-of-memory"),
             "{error}"
         );
-        assert!(!error.contains("increase the worker profile memory limit"));
+        assert!(!error.contains("increase the worker setup memory limit"));
         // The API keys OOM handling off the word "oom": make sure "not an out-of-memory"
         // does not trip it.
         assert!(!error.to_lowercase().contains("oom"), "{error}");
