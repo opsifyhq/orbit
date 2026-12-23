@@ -53,6 +53,7 @@ import { useCodeHost } from "@/lib/use-code-host";
 import { queuedWithoutWorkerMessage, startWorkerFor } from "@/lib/start-worker";
 import {
   concurrencyRefusal,
+  type StartRefusal,
   effectiveHarness as runHarnessFor,
   liveWorkerCount,
   noWorkerSentence,
@@ -247,7 +248,7 @@ function WorkComposer() {
   const [creating, setCreating] = useState(false);
   const readiness = useWorkerReadiness();
   // The agent's limit refused the last try; shown until the next one or another agent.
-  const [limit, setLimit] = useState<{ active: number; maximum: number; agentId: string } | null>(null);
+  const [limit, setLimit] = useState<(StartRefusal & { agentId: string }) | null>(null);
   const [guidedOpen, setGuidedOpen] = useState(false);
   const confirm = useConfirm();
   // Whether something was typed into Guided setup since it opened: closing it then asks first.

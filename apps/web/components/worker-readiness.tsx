@@ -15,6 +15,8 @@ import {
   ACTIVE_EXECUTION_STATUSES,
   blockingRunState,
   concurrencyRefusalSentence,
+  runsInTheWay,
+  type StartRefusal,
   harnessLabel,
   harnessWorkerNote,
   noWorkerSentence,
@@ -141,22 +143,22 @@ export function ConcurrencyNotice({
 }: {
   agentId: string;
   agentName: string;
-  refusal: { active: number; maximum: number };
+  refusal: StartRefusal;
   className?: string;
 }) {
   const canCancel = useCan("executions:cancel");
   const blocking = useQuery({
     // An executions list key, so every change to executions refreshes it.
-    queryKey: queryKeys.executions({ agentId, status: ACTIVE_EXECUTION_STATUSES, limit: 5, blocking: true }),
+    queryKey: queryKeys.executions({ agentId, status: ACTIVE_EXECUTION_STATUSES, limit: 50, blocking: true }),
     queryFn: async () =>
       unwrap(
         await api.GET("/api/v1/executions", {
-          params: { query: { agentId, status: ACTIVE_EXECUTION_STATUSES, limit: 5 } },
+          params: { query: { agentId, status: ACTIVE_EXECUTION_STATUSES, limit: 50 } },
         }),
       ).items,
     refetchInterval: 10_000,
   });
-  const runs = blocking.data ?? [];
+  const runs = runsInTheWay(blocking.data ?? [], refusal);
   // The refusal can land below the fold of a dialog or a long form: bring it into view.
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {

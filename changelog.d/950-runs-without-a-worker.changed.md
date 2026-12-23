@@ -1,0 +1,1 @@
+- A run that no online worker can take no longer keeps its agent from starting another. At most 10 such runs may wait per agent, a schedule does not add to its own waiting run, and when a worker comes online the agent still runs only as many at a time as its limit allows ([ADR 0032](docs/decisions/0032-runs-without-a-worker.md)).

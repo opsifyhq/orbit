@@ -253,7 +253,7 @@ async fn allowlist_mode_refuses_implicit_and_unlisted_endpoints_at_save() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(paths(&body), ["baseUrl"]);
-    assert!(body.to_string().contains("not listed"), "{body}");
+    assert!(body.to_string().contains("list of allowed hosts"), "{body}");
 
     // Internal, on a subpath: saved.
     let internal = json!({

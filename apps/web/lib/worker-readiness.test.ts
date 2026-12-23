@@ -5,6 +5,7 @@ import {
   cancelDialogWords,
   concurrencyRefusal,
   concurrencyRefusalSentence,
+  runsInTheWay,
   effectiveHarness,
   harnessWorkerNote,
   installationReadiness,
@@ -344,4 +345,18 @@ test("without an agent every worker that offers the harness counts, as for a tea
   assert.equal(liveWorkerCount([fromSetup("p1")], "mock", "auto"), 1);
   // Harness and placement are still checked before the setup is.
   assert.equal(liveWorkerCount([fromSetup("p1")], "opencode", "auto", { agentId: "a1", setups: undefined }), 0);
+});
+
+test("a run a worker has is named as in the way before one that waits", () => {
+  const runs = [{ id: "a", status: "queued" }, { id: "b", status: "running" }, { id: "c", status: "queued" }];
+  assert.deepEqual(runsInTheWay(runs, { active: 1, maximum: 1 }).map((run) => run.id), ["b"]);
+  assert.deepEqual(runsInTheWay(runs, { active: 2, maximum: 2 }).map((run) => run.id), ["b", "a"]);
+  // At the limit on waiting runs, only those are worth cancelling.
+  const waiting = concurrencyRefusal({
+    status: 429,
+    message: "10 executions of this agent are already waiting and no online worker can take them. Start a worker for them or cancel some, then try again.",
+  });
+  assert.deepEqual(waiting, { active: 10, maximum: 10, waiting: true });
+  assert.deepEqual(runsInTheWay(runs, waiting!).map((run) => run.id), ["a", "c"]);
+  assert.match(concurrencyRefusalSentence("Triage", waiting!), /^10 runs of Triage already wait/);
 });

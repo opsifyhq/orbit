@@ -64,7 +64,7 @@ pub async fn list_harnesses(
 
 /// A worker counts as live for this long after its last heartbeat (as on the Workers
 /// page).
-const LIVE_WORKER_SECS: i64 = 60;
+pub(crate) const LIVE_WORKER_SECS: i64 = 60;
 
 /// Harness health from worker heartbeats: `healthy` while at least one live worker with
 /// a valid token serves the harness, otherwise `no_workers`.
@@ -764,8 +764,8 @@ fn implicit_endpoint_issues(
                 orbit_domain::ValidationIssue::new(
                     field.as_str(),
                     format!(
-                        "set {field}: its default {default} is not in ORBIT_OUTBOUND_ALLOWED_HOSTS \
-                         (ORBIT_OUTBOUND_MODE=allowlist)"
+                        "set {field}: its default {default} is not on this installation's list of \
+                         allowed hosts"
                     ),
                 )
             })

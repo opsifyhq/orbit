@@ -9,6 +9,8 @@ import {
   renderOutput,
   runIdParam,
   runTabName,
+  continuedRunId,
+  runContinuing,
   sessionNeighbours,
   runWhen,
   teamResultStep,
@@ -129,4 +131,16 @@ test("a decision names the action and who took it", () => {
   assert.equal(line("approved", "ana@example.com"), "Create note: approved by ana@example.com");
   assert.equal(line("rejected", null), "Create note: rejected");
   assert.equal(line("expired", null), "Create note: ended without an answer");
+});
+
+test("a follow-up names the run it continues, whatever its session", () => {
+  const first = "019f0000-0000-7000-8000-000000000001";
+  const run = (id: string, createdAt: string, input: unknown) => ({ id, createdAt, input });
+  assert.equal(continuedRunId({ input: { continues: first } }), first);
+  assert.equal(continuedRunId({ input: { continues: "javascript:1" } }), null);
+  assert.equal(continuedRunId({ input: null }), null);
+  const later = run("b", "2026-01-02T00:00:00Z", { continues: first });
+  const latest = run("c", "2026-01-03T00:00:00Z", { continues: first });
+  assert.equal(runContinuing(first, [latest, later, run("d", "2026-01-01T00:00:00Z", {})])?.id, "b");
+  assert.equal(runContinuing(first, []), null);
 });

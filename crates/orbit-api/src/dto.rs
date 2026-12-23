@@ -430,6 +430,10 @@ pub struct CreateExecutionRequest {
     /// callers should leave it unset.
     #[serde(default)]
     pub session_ref: Option<String>,
+    /// The earlier execution of this agent that this one follows up on. Kept with the run
+    /// as `input.continues`, so the two stay linked whatever session the harness uses.
+    #[serde(default)]
+    pub continues: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

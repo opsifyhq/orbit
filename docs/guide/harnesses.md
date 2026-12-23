@@ -6,13 +6,13 @@ ORBIT does not run agents itself: a harness adapter on a worker does. **Settings
 Workers → Harnesses** (`/harnesses`) shows the registered adapters and which
 workers offer them. The page is read-only; adapters are built into ORBIT, not added here.
 The page opens with **Ready here**: the harnesses ORBIT supports that a worker online now
-offers (the mock harness is left out, because it only simulates).
+offers. The mock harness is left out, because it only simulates. Without one, the page says
+**No harness is ready yet** and links to Workers.
 
 ## Implementation status
 
-Harnesses are grouped by their implementation status, which comes from the adapter itself.
-The page heads the groups **Supported**, **Not ready yet** and **Planned**; the exact
-meaning of each status is:
+Each harness has an implementation status, which comes from the adapter itself. The page
+shows a card for the available ones and names the others under **Not usable yet**:
 
 | Status | Meaning | Harnesses |
 |---|---|---|
@@ -27,11 +27,11 @@ a run in [Start work](start-work.md) or for a harness-managed
 
 ## Harness cards
 
-Each card shows the harness name and kind, its description, the execution modes it
-supports, its maximum timeout, and its capabilities: sessions, resume, streaming, cancel,
-long-running instances, harness-managed providers, platform providers and usage reporting.
-The card also says whether the harness is enabled and its health (with the time of the
-last report when there is one; hover for the message). Health comes from the heartbeats of
+Each card shows the harness name, what it is and whether it is **Ready** or has **No worker
+online**. **Technical details** opens its name in the API, the execution modes it supports,
+its longest run and its capabilities: sessions, resume, streaming, cancel, long-running
+instances, harness-managed providers, platform providers and usage reporting. It also shows
+its health, with the time of the last report. Health comes from the heartbeats of
 live workers that offer the harness, not from a check the API runs itself.
 
 A harness without platform providers (Claude Code) cannot use an ORBIT provider model. A

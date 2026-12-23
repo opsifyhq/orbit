@@ -27,7 +27,7 @@ import { api } from "@/lib/api";
 import { randomId } from "@/lib/browser";
 import { unwrap, useAgent, useDefaultHarness, useHarnesses } from "@/lib/queries";
 import { queuedWithoutWorkerMessage, startWorkerFor } from "@/lib/start-worker";
-import { concurrencyRefusal, effectiveHarness, liveWorkerCount } from "@/lib/worker-readiness";
+import { concurrencyRefusal, effectiveHarness, liveWorkerCount, type StartRefusal } from "@/lib/worker-readiness";
 import { errorMessage } from "@orbit/api-client";
 
 export function RunAgentDialog({
@@ -94,7 +94,7 @@ export function RunAgentDialog({
   const { defaultHarness, known: defaultKnown } = useDefaultHarness();
   const readiness = useWorkerReadiness();
   // The run this dialog refused because the agent's limit was reached; shown until the next try.
-  const [limit, setLimit] = useState<{ active: number; maximum: number } | null>(null);
+  const [limit, setLimit] = useState<StartRefusal | null>(null);
   // Without the agent's harness from the caller, read it from the agent while the dialog is open.
   const lookedUp = useAgent(open && givenAgentHarness === undefined ? agentId : undefined);
   const lookedUpHarness = (
@@ -152,6 +152,7 @@ export function RunAgentDialog({
             // A follow-up names the harness it continues on, even when that is the default today.
             harness: harness || (harnessChoice === null ? continues?.harness : undefined) || undefined,
             sessionRef: sessionRef || undefined,
+            continues: continues?.id,
           },
           headers: { "idempotency-key": idempotencyKey },
         }),
@@ -176,8 +177,7 @@ export function RunAgentDialog({
         }
       }
       setOpen(false);
-      // The API does not record which run a follow-up continues, so the link travels with the address.
-      router.push(`/executions/${execution.id}${continues ? `?from=${continues.id}` : ""}`);
+      router.push(`/executions/${execution.id}`);
     } catch (error) {
       // The agent's limit is not a passing message: it stays in the dialog with the run in the way.
       const refusal = concurrencyRefusal(error);

@@ -6,6 +6,7 @@ import { Toaster } from "sonner";
 import { PwaRegister } from "@/components/pwa-register";
 import { ConfirmProvider } from "@/components/ui/confirm";
 import { isPermanentClientError } from "@/lib/http";
+import "@/lib/lasting-errors";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [client] = useState(
@@ -27,7 +28,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
       <Toaster
         position="bottom-right"
         offset={20}
-        mobileOffset={{ bottom: 76 }}
+        // Above the bottom bar and the save bar of a long form: an error stays until it is closed.
+        mobileOffset={{ bottom: 132 }}
         toastOptions={{
           classNames: {
             toast:

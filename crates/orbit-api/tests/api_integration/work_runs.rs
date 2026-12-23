@@ -4010,6 +4010,15 @@ async fn an_artifact_of_contract_work_is_bound_to_the_work_and_its_attempt() {
                 team_step_index: None,
             })
     };
+    // The first run is still with its worker: let the agent have a second one.
+    sqlx::query(
+        "UPDATE agent_versions
+         SET spec = jsonb_set(spec, '{resources,maxConcurrentExecutions}', '5') WHERE id = $1",
+    )
+    .bind(record.agent_version_id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
     let queued = queue(None).await.unwrap();
     assert!(
         queued

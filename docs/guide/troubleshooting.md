@@ -56,6 +56,10 @@ has N active execution(s); maxConcurrentExecutions is M". At the **Runs per hour
 is "agent execution quota reached (N/hour)". A schedule skips that tick. Wait for a run
 to end, or raise the limit.
 
+A run that no online worker can take does not count, so it does not keep the agent from
+starting another. At most 10 such runs may wait per agent. When a worker comes online they
+start in order, never more at a time than **Concurrent runs** allows.
+
 ## The model key is refused
 
 **What you see.** After **Test connection**, the provider shows **Test failed** with
@@ -191,10 +195,9 @@ URL." Other tests and the API show the short form `endpoint refused (blocked)`. 
 allowlist mode the text is `endpoint refused (not_listed)`.
 
 When you save a connection with such an address, the field shows the longer text:
-"outbound address is not permitted (loopback, link-local, metadata or reserved range);
-see ORBIT_OUTBOUND_ALLOWED_HOSTS". In allowlist mode, saving a provider or a connection
-shows "outbound host is not listed in ORBIT_OUTBOUND_ALLOWED_HOSTS
-(ORBIT_OUTBOUND_MODE=allowlist)".
+"ORBIT is not allowed to connect to this address (a loopback, link-local, metadata or
+reserved address)." In allowlist mode, saving a provider or a connection shows "ORBIT is not
+allowed to connect to this host: it is not on this installation's list of allowed hosts."
 
 **Why.** ORBIT calls addresses that people type in: model endpoints, connection tests,
 notification webhooks and GitHub or GitLab base URLs. An address policy keeps those calls
