@@ -4496,6 +4496,11 @@ export interface components {
         };
         /** @description One record that uses a connection. */
         ConnectionUser: {
+            /**
+             * @description For an agent: what its current version asks for through this connection. The
+             *     connection's own list decides what of it the agent gets. Empty for other kinds.
+             */
+            capabilities: string[];
             /** Format: uuid */
             id: string;
             /** @description `agent`, `agent_team`, `environment`, `worker_profile` or `responsibility`. */

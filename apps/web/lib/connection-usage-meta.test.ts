@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { connectionUsageSummary, connectionUserHref, kindWord } from "./connection-usage-meta.ts";
+import { connectionUsageSummary, connectionUserHref, kindWord, limitedAgents, refusedCapabilities } from "./connection-usage-meta.ts";
 
 const user = (kind: string, id = kind) => ({ kind, id, name: id, href: connectionUserHref({ kind, id }) });
 
@@ -23,4 +23,13 @@ test("the summary counts responsibilities with the other users", () => {
   assert.equal(kindWord("responsibility"), "responsibility");
   assert.equal(kindWord("environment"), "variable set");
   assert.equal(kindWord("something_new"), "something new");
+});
+
+test("a connection's list limits what an agent asks for, and no list is no limit", () => {
+  assert.deepEqual(refusedCapabilities(["notes.list", "notes.create"], ["notes.list"]), ["notes.create"]);
+  assert.deepEqual(refusedCapabilities(["notes.create"], []), []);
+  const agent = { kind: "agent", id: "a", name: "Notes", href: null, capabilities: ["notes.create"] };
+  const team = { kind: "agent_team", id: "t", name: "Team", href: null, capabilities: [] };
+  assert.deepEqual(limitedAgents([agent, team], ["notes.list"]), [{ user: agent, refused: ["notes.create"] }]);
+  assert.deepEqual(limitedAgents([agent, team], ["notes.create"]), []);
 });

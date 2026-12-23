@@ -745,6 +745,9 @@ pub struct ConnectionUser {
     pub kind: String,
     pub id: Uuid,
     pub name: String,
+    /// For an agent: what its current version asks for through this connection. The
+    /// connection's own list decides what of it the agent gets. Empty for other kinds.
+    pub capabilities: Vec<String>,
 }
 
 /// What uses one connection. Only connections the caller can view are listed, and only

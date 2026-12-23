@@ -3,9 +3,9 @@
 **Connections** is where you authorise external services for your agents. A **connector** is a
 kind of service ORBIT knows about (GitHub, GitLab, Kubernetes and so on) and the
 capabilities it offers. A **connection** is one account you have authorised for a
-connector: a name, a credential and the capabilities it is meant for. What an agent may do
-through it is set on the agent: its own allowed capabilities, its autonomy level and
-approvals. ORBIT enforces those in the platform, not in the prompt. Open **Connections** in the sidebar (`/connections`).
+connector: a name, a credential and the capabilities agents may use through it. An agent gets what
+both its own list and the connection allow; its autonomy level and approvals decide the
+rest. ORBIT enforces this in the platform, not in the prompt. Open **Connections** in the sidebar (`/connections`).
 
 ## Which connectors work today
 
@@ -32,12 +32,18 @@ Connections for GitHub, GitLab and Kubernetes also feed the CLI tokens described
 
 ## Capabilities and effects
 
-The capabilities on a connection say what it is **meant for**. They are information, not a
-limit ([ADR 0009](../decisions/0009-agent-teams-and-connector-capabilities.md)): an agent that has a capability on its
-own list can use it through this connection even when the connection does not list it. The
-agent form marks such a capability, so you see the difference before you save. To limit what
-can happen, leave the capability off the agent, choose a lower autonomy level, or use a
-credential that cannot do more.
+The capabilities on a connection are a **limit** ([ADR 0031](../decisions/0031-connection-limits.md)).
+An agent can use one only when it is on the agent's own list and on the connection's. The
+agent form marks what the connection does not allow, and the connection page names the agents
+that ask for more than they get. A change applies to runs that a worker picks up afterwards.
+
+- A connection with **no limit chosen** (made before this rule, or through the API) lets each
+  agent use everything on the agent's own list. Its page says so. Once a limit is set you can
+  change it, not clear it.
+- The limit covers ORBIT's tools. If a worker setup allows `gh` or `glab`, those tools get the
+  credential of a connection that allows any change, and can do whatever that credential can.
+  A connection that only reads never gives them its credential. A variable set that names a
+  connection passes its credential too.
 
 Every capability has an effect, shown on the connection form:
 

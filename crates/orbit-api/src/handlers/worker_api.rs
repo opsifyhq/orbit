@@ -762,7 +762,7 @@ async fn build_context(
     let mut spec: AgentSpec = super::parse_spec(&version)?;
     // A queued execution may have been accepted by an earlier release.
     crate::preflight::require_supported_limits(&spec)?;
-    merge_team_connections(state, org_id, execution, &mut spec).await;
+    merge_team_connections(state, org_id, execution, &mut spec).await?;
     // A run from a work contract may do what the contract names and no more (#739).
     // Narrowed here, in the control plane, so it holds for every worker version.
     crate::work_runs::narrow_to_contract(state, execution, &mut spec).await?;
@@ -1264,8 +1264,54 @@ async fn merge_team_connections(
     org_id: Uuid,
     execution: &ExecutionRecord,
     spec: &mut AgentSpec,
-) {
-    merge_connections(state, org_id, team_ids(execution, "connectionIds"), spec).await;
+) -> Result<(), ApiError> {
+    merge_connections(state, org_id, team_ids(execution, "connectionIds"), spec).await
+}
+
+/// Narrow every binding to what its connection lets agents use (ADR 0031). Done in the
+/// control plane, so it holds for every worker version. A connection that is gone keeps
+/// its binding: the run is refused where the connection is read. Any other failure fails
+/// the request, never a run with a wider list.
+pub(super) async fn limit_to_connections(
+    state: &AppState,
+    org_id: Uuid,
+    spec: &mut AgentSpec,
+) -> Result<(), ApiError> {
+    for binding in &mut spec.connectors {
+        let Some(connection_id) = binding.connection_id else {
+            continue;
+        };
+        match state.store.get_connection(org_id, connection_id).await {
+            Ok(connection) => {
+                orbit_domain::limit_to_connection(&mut binding.capabilities, &connection.scopes)
+            }
+            Err(StoreError::NotFound(_)) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+/// The capabilities a connector offers, with their effects.
+pub(super) async fn connector_catalog(
+    store: &orbit_store::Store,
+    org_id: Uuid,
+    slug: &str,
+) -> Result<serde_json::Value, ApiError> {
+    Ok(store
+        .get_connector_by_slug(org_id, slug)
+        .await?
+        .map(|connector| connector.capabilities)
+        .unwrap_or_default())
+}
+
+/// Whether a connection's list lets agents only read. Its credential then stays out of
+/// `gh` and `glab`, which could write with it past the broker (ADR 0031).
+pub(super) fn allows_only_reading(allowed: &[String], catalog: &serde_json::Value) -> bool {
+    !allowed.is_empty()
+        && allowed
+            .iter()
+            .all(|id| capability_effect(catalog, id) == Some(CapabilityEffect::Read))
 }
 
 pub(super) async fn merge_connections(
@@ -1273,7 +1319,7 @@ pub(super) async fn merge_connections(
     org_id: Uuid,
     connections: Vec<Uuid>,
     spec: &mut AgentSpec,
-) {
+) -> Result<(), ApiError> {
     for connection_id in connections {
         if spec
             .connectors
@@ -1312,6 +1358,7 @@ pub(super) async fn merge_connections(
             capabilities,
         });
     }
+    limit_to_connections(state, org_id, spec).await
 }
 
 async fn resolve_team_env(
@@ -1359,6 +1406,13 @@ async fn resolve_team_env(
                 continue;
             };
             require_principal_can_use_connection(access, &row.connection)?;
+            if !row.connection.scopes.is_empty() {
+                let catalog = connector_catalog(store, org_id, &row.connector_slug).await?;
+                if allows_only_reading(&row.connection.scopes, &catalog) {
+                    tracing::info!(%connection_id, "connection allows only reading; its token is not given to the command-line tools");
+                    continue;
+                }
+            }
             let Some(secret) = store.get_secret_value_for_org(org_id, reference).await? else {
                 continue;
             };
@@ -2077,7 +2131,7 @@ pub(super) async fn validate_git_proposal(
         return Err(stale());
     }
     let mut spec: AgentSpec = serde_json::from_value(version.spec).map_err(|_| stale())?;
-    merge_team_connections(state, org, execution, &mut spec).await;
+    merge_team_connections(state, org, execution, &mut spec).await?;
     crate::work_runs::narrow_to_contract(state, execution, &mut spec).await?;
     orbit_domain::apply_run_autonomy(&mut spec.autonomy, &execution.input);
     let conn = state
