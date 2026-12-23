@@ -34,7 +34,7 @@ import { listAgentTeams } from "@/lib/teams";
 import { START_WORK_PERMISSION, searchPagesFor } from "@/lib/navigation";
 import { confirmNavigation } from "@/lib/navigation-guard";
 import { useTheme } from "@/lib/theme";
-import { cn } from "@/lib/utils";
+import { cn, plural } from "@/lib/utils";
 
 interface Command {
   id: string;
@@ -301,7 +301,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
               <Kbd className="hidden sm:inline-flex">Esc</Kbd>
             </div>
             <p className="sr-only" role="status">
-              {results.length === 0 ? `Nothing matches ${query}` : `${results.length} results`}
+              {results.length === 0 ? `Nothing matches ${query}` : plural(results.length, "result")}
             </p>
             <div
               ref={listRef}

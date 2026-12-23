@@ -7059,7 +7059,7 @@ async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
         used_by,
         [
             "environment mapping Gateway key",
-            "worker profile Gateway worker"
+            "worker setup Gateway worker"
         ]
     );
 

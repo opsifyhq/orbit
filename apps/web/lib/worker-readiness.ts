@@ -46,6 +46,11 @@ export function harnessLabel(kind: string | null | undefined, harnesses?: readon
 
 const article = (word: string) => (/^[aeiou]/i.test(word) ? "An" : "A");
 
+/** "an OpenCode worker", "a Pi worker", for the middle of a sentence. */
+export function aWorker(name: string): string {
+  return `${article(name).toLowerCase()} ${name} worker`;
+}
+
 function listWords(items: string[]): string {
   if (items.length <= 1) return items[0] ?? "";
   return `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
@@ -149,6 +154,31 @@ export function reusableWorkerSetup<T extends WorkerSetupLike>(
   );
 }
 
+/**
+ * The one step that gets a worker online for a harness, for someone who can manage workers.
+ * Without a launcher ORBIT cannot start one: the setup's command does, and a setup that is
+ * there already is used instead of making a second one. `launcher` is undefined while unknown.
+ */
+export function workerNextStep(input: {
+  launcher: boolean | undefined;
+  setups: readonly WorkerSetupLike[] | undefined;
+  harness?: string | null;
+  agentId?: string | null;
+  placement?: string | null;
+}): { label: string; href: string } {
+  const { harness, setups, launcher } = input;
+  if (launcher !== false) return { label: "Open Workers", href: "/workers" };
+  const setup = setups?.find(
+    (item) =>
+      item.enabled &&
+      (!harness || item.harnessKind === harness) &&
+      (item.agentScope !== "selected" || !input.agentId || item.agentIds.includes(input.agentId)) &&
+      (!item.target || placementAllows(input.placement, item.target)),
+  );
+  if (setup) return { label: "Start its worker", href: `/workers?command=${setup.id}` };
+  return { label: "Add a worker", href: `/workers?add=1${harness ? `&harness=${harness}` : ""}` };
+}
+
 /** The harnesses that have an online worker now, in the order workers report them. */
 export function onlineHarnesses(workers: readonly WorkerLike[] | undefined): string[] {
   const kinds: string[] = [];
@@ -211,7 +241,12 @@ export function noWorkerSentence(options: {
   ask: string;
   /** The screen starts a worker itself after submit (Start work and the Run dialog do, for an Owner). */
   startsOne?: boolean;
+  /** False when this installation has nothing that starts workers. */
+  launcher?: boolean;
 }): string {
+  if (options.canManageWorkers && options.launcher === false) {
+    return "The run waits in Queued until a worker for this harness connects. You start that worker with a command.";
+  }
   if (options.canManageWorkers && options.startsOne) {
     return "ORBIT tries to start one when you run this. If it cannot, the run waits in Queued until a worker connects.";
   }
@@ -246,6 +281,25 @@ export function proposedDefaultHarness(
     (harness) => harness.enabled !== false && harness.implementationStatus === "available" && online.includes(harness.kind),
   );
   return (choosable.find((harness) => harness.kind !== "mock") ?? choosable[0])?.kind ?? null;
+}
+
+/**
+ * The harness a run gets without asking, for an agent with none of its own and no default:
+ * the only one that can run it now. `null` when there is a choice to make, or none.
+ */
+export function onlyOnlineHarness(
+  workers: readonly WorkerLike[] | undefined,
+  harnesses: readonly HarnessLike[] | undefined,
+  placement?: string | null,
+  scope?: AgentScope,
+): string | null {
+  const ready = (harnesses ?? []).filter(
+    (harness) =>
+      harness.enabled !== false &&
+      harness.implementationStatus === "available" &&
+      (liveWorkerCount(workers, harness.kind, placement, scope) ?? 0) > 0,
+  );
+  return ready.length === 1 ? ready[0].kind : null;
 }
 
 export type ProviderNeed =
@@ -326,7 +380,8 @@ export function concurrencyRefusalSentence(
 }
 
 /** How the blocking run is described in its link: "Waiting for a worker", "Running". */
-export function blockingRunState(status: string): string {
+export function blockingRunState(status: string, waitingForApproval?: boolean): string {
+  if (waitingForApproval) return "Waiting for approval";
   if (status === "queued") return "Queued, waiting for a worker";
   if (status === "awaiting_approval") return "Waiting for approval";
   if (status === "dispatched") return "Picked up by a worker";
@@ -355,8 +410,14 @@ export function agentRunBlockers(input: {
   placement?: string | null;
   /** The agent and the worker setups, so a worker limited to other agents is not counted. */
   scope?: AgentScope;
+  /** The agent runs on a schedule: nobody is there to choose, so only a stored harness counts. */
+  scheduled?: boolean;
 }): { harness: string | null; ready: boolean; blockers: RunBlocker[] } {
-  const harness = effectiveHarness(input);
+  const harness =
+    effectiveHarness(input) ??
+    (input.defaultKnown && !input.scheduled
+      ? onlyOnlineHarness(input.workers, input.harnesses, input.placement, input.scope)
+      : null);
   const blockers: RunBlocker[] = [];
   const name = harnessLabel(harness, input.harnesses);
   const workerCount = liveWorkerCount(input.workers, harness, input.placement, input.scope);
@@ -407,6 +468,8 @@ export type ReadinessLine = {
   ok: boolean;
   /** Nothing has to be done here for a first run, and nothing is set up either. */
   optional?: boolean;
+  /** Done or not needed, but the action is still offered: it is one of two ways. */
+  offer?: boolean;
   /** What is true now, as one short sentence. */
   text: string;
 };
@@ -420,6 +483,12 @@ export function installationReadiness(input: {
   agentCount: number | undefined;
   /** Whether this person can see any run, of any age. */
   hasRun: boolean | undefined;
+  /** Whether a run on a harness that calls a model succeeded. Undefined on an older API. */
+  realRunDone?: boolean;
+  /** Whether a run on the simulating harness succeeded. */
+  simulatedRunDone?: boolean;
+  /** The harnesses of the enabled worker setups. */
+  setupHarnesses?: readonly string[];
   workers: readonly WorkerLike[] | undefined;
   harnesses: readonly HarnessLike[] | undefined;
   defaultHarness: string | null;
@@ -432,14 +501,37 @@ export function installationReadiness(input: {
   const names = listWords(online.map(label));
   const fallback = input.defaultHarness;
 
+  // A simulated run shows that ORBIT works, not what an agent does, so the steps lead to a
+  // harness that calls a model. Someone who has had a real run may keep Mock as the default.
+  const realOnline = online.filter((kind) => kind !== "mock");
+  const wantsReal = input.realRunDone === false;
+  const simulates = fallback === "mock" && wantsReal;
+  const planned = (input.setupHarnesses ?? []).find((kind) => kind !== "mock");
+
   if (input.workers) {
     if (!online.length) {
-      lines.push({ id: "worker", ok: false, text: "No worker is online. Nothing runs until one connects." });
-    } else if (input.defaultKnown && !fallback) {
       lines.push({
         id: "worker",
         ok: false,
-        text: `A worker is online for ${names}, but no default harness is set, so every run has to pick one.`,
+        text: planned
+          ? `${label(planned)} is set up, but its worker is not online. Nothing runs until one connects.`
+          : "No worker is online. Nothing runs until one connects.",
+      });
+    } else if (wantsReal && !realOnline.length) {
+      lines.push({
+        id: "worker",
+        ok: false,
+        text: planned
+          ? `Only simulated runs work now. ${label(planned)} is set up, but its worker is not online.`
+          : "Only simulated runs work now. Real work needs a worker for a harness that calls a model.",
+      });
+    } else if (input.defaultKnown && (!fallback || (simulates && realOnline.length))) {
+      lines.push({
+        id: "worker",
+        ok: false,
+        text: fallback
+          ? `A worker is online for ${names}, but the default harness is ${label(fallback)}, which only simulates runs.`
+          : `A worker is online for ${names}, but no default harness is set, so every run has to pick one.`,
       });
     } else if (fallback && !online.includes(fallback)) {
       lines.push({
@@ -454,31 +546,42 @@ export function installationReadiness(input: {
     }
   }
 
-  const need = providerNeed(fallback, input.harnesses);
+  // The harness the first real run will use: the default, else one that is online or set up.
+  const target = fallback && !simulates ? fallback : (realOnline[0] ?? planned ?? null);
+  const need = providerNeed(target, input.harnesses);
   if (input.providerCount) {
     lines.push({ id: "provider", ok: true, text: "A model provider is set up." });
-  } else if (fallback && need === "none") {
+  } else if (target && need === "none") {
     lines.push({
       id: "provider",
       ok: true,
       optional: true,
-      text: `Not needed for a first run: ${label(fallback)} simulates the work and calls no model. Real work needs another harness.`,
+      text: `Not needed: ${label(target)} simulates the work and calls no model.`,
     });
-  } else if (fallback && (need === "harness_only" || need === "optional")) {
+  } else if (target && need === "harness_only") {
     lines.push({
       id: "provider",
       ok: true,
       optional: true,
-      text: `Not needed in ORBIT: ${label(fallback)} uses its own account on the worker.`,
+      text: `Not needed here: ${label(target)} uses its own account on the worker.`,
     });
-  } else if (fallback && need === "required" && input.providerCount !== undefined) {
-    lines.push({ id: "provider", ok: false, text: `${label(fallback)} needs a model provider, and none is set up.` });
-  } else if (input.defaultKnown && !fallback && input.providerCount !== undefined) {
+  } else if (target && need === "optional") {
     lines.push({
       id: "provider",
       ok: true,
       optional: true,
-      text: "Depends on the harness. A simulated first run on Mock needs no model.",
+      offer: true,
+      text: `${label(target)} can use its own account on the worker, or a model provider you add here.`,
+    });
+  } else if (target && need === "required" && input.providerCount !== undefined) {
+    lines.push({ id: "provider", ok: false, text: `${label(target)} needs a model provider, and none is set up.` });
+  } else if (input.defaultKnown && !target && input.providerCount !== undefined) {
+    lines.push({
+      id: "provider",
+      ok: true,
+      optional: true,
+      offer: true,
+      text: "Depends on the harness: some use their own account on the worker, others need a model provider here.",
     });
   }
 
@@ -491,10 +594,20 @@ export function installationReadiness(input: {
   }
 
   if (input.hasRun !== undefined) {
+    // An older API does not say how a run ended: then any run counts.
+    const done = input.realRunDone ?? input.hasRun;
     lines.push(
-      input.hasRun
-        ? { id: "run", ok: true, text: "An agent has been given work." }
-        : { id: "run", ok: false, text: "No run yet. Give the agent a task and watch it work." },
+      done
+        ? { id: "run", ok: true, text: input.realRunDone ? "An agent has finished real work." : "An agent has been given work." }
+        : {
+            id: "run",
+            ok: false,
+            text: input.simulatedRunDone
+              ? "A simulated run worked. The next one can call a model."
+              : input.hasRun
+                ? "Work was started, but no run has succeeded yet."
+                : "No run yet. Give the agent a task and watch it work.",
+          },
     );
   }
 

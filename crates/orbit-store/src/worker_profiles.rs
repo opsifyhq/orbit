@@ -43,7 +43,7 @@ impl Store {
         .bind(profile_id)
         .fetch_optional(&self.pool)
         .await?
-        .ok_or_else(|| StoreError::NotFound("worker profile".into()))
+        .ok_or_else(|| StoreError::NotFound("worker setup".into()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -104,7 +104,7 @@ impl Store {
         .await
         .map_err(|e| {
             if e.as_database_error().map(|d| d.is_unique_violation()).unwrap_or(false) {
-                StoreError::Conflict(format!("worker profile '{name}' already exists"))
+                StoreError::Conflict(format!("worker setup '{name}' already exists"))
             } else {
                 e.into()
             }
@@ -173,7 +173,7 @@ impl Store {
         .bind(native_tool_permissions)
         .fetch_optional(&self.pool)
         .await?
-        .ok_or_else(|| StoreError::NotFound("worker profile".into()))
+        .ok_or_else(|| StoreError::NotFound("worker setup".into()))
     }
 
     /// Replace the catalog tools of a profile. Callers validate the slugs.
@@ -191,7 +191,7 @@ impl Store {
         .bind(tools)
         .fetch_optional(&self.pool)
         .await?
-        .ok_or_else(|| StoreError::NotFound("worker profile".into()))
+        .ok_or_else(|| StoreError::NotFound("worker setup".into()))
     }
 
     pub async fn set_worker_profile_enabled(
@@ -208,7 +208,7 @@ impl Store {
         .bind(enabled)
         .fetch_optional(&self.pool)
         .await?
-        .ok_or_else(|| StoreError::NotFound("worker profile".into()))
+        .ok_or_else(|| StoreError::NotFound("worker setup".into()))
     }
 
     pub async fn delete_worker_profile(&self, org_id: Uuid, profile_id: Uuid) -> StoreResult<()> {
@@ -218,7 +218,7 @@ impl Store {
             .execute(&self.pool)
             .await?;
         if result.rows_affected() == 0 {
-            return Err(StoreError::NotFound("worker profile".into()));
+            return Err(StoreError::NotFound("worker setup".into()));
         }
         Ok(())
     }

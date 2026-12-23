@@ -244,6 +244,18 @@ export function useAgentList(filters: AgentListFilters) {
   });
 }
 
+/** Five agents that wait for a person or whose last run failed, the waiting ones first. */
+export function useAttentionAgents() {
+  return useQuery({
+    queryKey: queryKeys.agents({ overview: "attention" }),
+    queryFn: async () =>
+      unwrap(await api.GET("/api/v1/agents", { params: { query: { attention: true, status: "current", limit: 50 } } }))
+        .items.sort((a, b) => Number(Boolean(b.activity?.awaitingApproval)) - Number(Boolean(a.activity?.awaitingApproval)))
+        .slice(0, 5),
+    refetchInterval: 30_000,
+  });
+}
+
 /** How many agents match search, team and access in each status, plus "Needs attention". */
 export function useAgentCounts(filters: Pick<AgentListFilters, "q" | "team" | "visibility">) {
   return useQuery({

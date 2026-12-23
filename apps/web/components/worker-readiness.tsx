@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { StatusGlyph } from "@/components/ui/status";
 import { api } from "@/lib/api";
-import { queryKeys, unwrap, useDefaultHarness, useHarnesses, useWorkerProfiles, useWorkers } from "@/lib/queries";
+import { queryKeys, unwrap, useDefaultHarness, useHarnesses, useMeta, useWorkerProfiles, useWorkers } from "@/lib/queries";
 import { whoCan } from "@/lib/role-can";
 import {
   ACTIVE_EXECUTION_STATUSES,
@@ -21,7 +21,9 @@ import {
   harnessWorkerNote,
   noWorkerSentence,
   noWorkerTitle,
+  onlyOnlineHarness,
   workerCheck,
+  workerNextStep,
   workerOnlineSentence,
   type WorkerCheck,
 } from "@/lib/worker-readiness";
@@ -54,7 +56,17 @@ export function useWorkerReadiness() {
   // Worker setups are changed with the same permission as settings.
   const canManage = useCan("settings:write");
   const ask = whoCan("settings:write");
+  // Undefined until known, and on an older API: then nothing is said about it.
+  const launcher: boolean | undefined = useMeta().data?.features.workerLauncher;
   return {
+    /** Whether ORBIT can start workers itself on this installation. */
+    launcher,
+    /** Where someone who can manage workers gets one online for this harness. */
+    nextStep: (harness?: string | null, placement?: string | null, agentId?: string | null) =>
+      workerNextStep({ launcher, setups: knownSetups, harness, placement, agentId }),
+    /** The one harness that can run this agent now, when it has none and no default is set. */
+    onlyHarness: (placement?: string | null, agentId?: string | null) =>
+      onlyOnlineHarness(workers.data, harnesses.data, placement, { agentId, setups: knownSetups }),
     /** Undefined until the worker list has loaded: "not known", never "no worker". */
     workers: workers.data,
     /** Undefined until the worker setups have loaded, or when they cannot be read. */
@@ -96,11 +108,15 @@ export function useWorkerReadiness() {
 export function WorkerStatus({
   check,
   startsOne,
+  agentId,
+  placement,
   className,
 }: {
   check: WorkerCheck;
   /** This screen starts a worker itself after submit, for a role that may. */
   startsOne?: boolean;
+  agentId?: string | null;
+  placement?: string | null;
   className?: string;
 }) {
   const readiness = useWorkerReadiness();
@@ -113,6 +129,7 @@ export function WorkerStatus({
     );
   }
   if (check.state !== "offline" || !readiness.roleKnown) return null;
+  const step = readiness.nextStep(check.harness, placement, agentId);
   return (
     <Callout
       tone="warning"
@@ -121,12 +138,12 @@ export function WorkerStatus({
       action={
         readiness.canManageWorkers ? (
           <Button asChild size="sm" variant="outline">
-            <Link href="/workers">Workers</Link>
+            <Link href={step.href}>{step.label}</Link>
           </Button>
         ) : undefined
       }
     >
-      {noWorkerSentence({ canManageWorkers: readiness.canManageWorkers, ask: readiness.ask, startsOne })}
+      {noWorkerSentence({ canManageWorkers: readiness.canManageWorkers, ask: readiness.ask, startsOne, launcher: readiness.launcher })}
     </Callout>
   );
 }
@@ -173,7 +190,7 @@ export function ConcurrencyNotice({
           {runs.map((run) => (
             <li key={run.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
               <span className="min-w-0">
-                {blockingRunState(run.status)}, created {relativeTime(run.createdAt)}
+                {blockingRunState(run.status, run.waitingForApproval)}, created {relativeTime(run.createdAt)}
               </span>
               <Link
                 href={`/executions/${run.id}`}

@@ -377,7 +377,7 @@ pub(crate) async fn active_profile(
         .get_worker_profile(auth.org_id, profile_id)
         .await?;
     if !profile.enabled {
-        return Err(ApiError::forbidden("worker profile is disabled"));
+        return Err(ApiError::forbidden("worker setup is disabled"));
     }
     Ok(Some(profile))
 }
@@ -1095,8 +1095,8 @@ async fn refuse_code_host_credentials(
     env: &[ResolvedEnv],
 ) -> Result<(), ApiError> {
     use crate::broker_only::{refuse_names, refuse_values};
-    const RUN: &str = "The worker profile or an environment mapping of the team";
-    const PROFILE: &str = "The worker profile";
+    const RUN: &str = "The worker setup or an environment mapping of the team";
+    const PROFILE: &str = "The worker setup";
     refuse_names(policy, env.iter().map(|item| item.env_var.as_str()), RUN)?;
     let profile_env = match profile {
         Some(profile) => {
@@ -2844,7 +2844,7 @@ async fn ensure_agent_in_profile(
             && !held_by_legacy_profile
         {
             return Err(ApiError::forbidden(
-                "execution agent is outside this worker profile",
+                "execution agent is outside this worker setup",
             ));
         }
         let agent = state.store.get_agent(auth.org_id, agent_id).await?;
@@ -2852,7 +2852,7 @@ async fn ensure_agent_in_profile(
             || (profile.owner_team_id.is_some() && agent.owner_team_id == profile.owner_team_id);
         if !visible {
             return Err(ApiError::forbidden(
-                "execution agent is outside this worker profile's team",
+                "execution agent is outside this worker setup's team",
             ));
         }
     }

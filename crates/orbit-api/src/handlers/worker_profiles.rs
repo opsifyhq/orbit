@@ -80,7 +80,7 @@ async fn require_profile_manage(
         .await?;
     let access = crate::access::AccessScope::load(state, auth).await?;
     access.require_manage(
-        "worker profile",
+        "worker setup",
         profile.owner_user_id,
         profile.owner_team_id,
         &profile.visibility,
@@ -144,7 +144,7 @@ pub(crate) fn merge_profile_env(
             serde_json::Value::String(_) if RESERVED_WORKER_ENV.contains(&name.as_str()) => {
                 issues.push(ValidationIssue::new(
                     field,
-                    "is set by the worker launcher and cannot be set by a profile",
+                    "is set by the worker launcher and cannot be set by a worker setup",
                 ));
             }
             serde_json::Value::String(text) => {
@@ -207,7 +207,7 @@ pub(crate) fn validate_inline_env_mappings(value: &serde_json::Value) -> Result<
                 issues.push(ValidationIssue::new(
                     "envMappings",
                     format!(
-                        "mapping {index}: inline profile mappings cannot hold a value; use a reusable environment mapping"
+                        "mapping {index}: inline mappings of a worker setup cannot hold a value; use a reusable environment mapping"
                     ),
                 ));
             } else if !orbit_store::INLINE_ENV_MAPPING_KEYS.contains(&key.as_str()) {
@@ -294,7 +294,7 @@ pub(crate) async fn require_auth_secret_binding(
         Ok(())
     } else {
         Err(ApiError::forbidden(format!(
-            "authSecretName '{next}' is not bound to a worker profile you manage; an Owner must bind a new harness auth Secret"
+            "authSecretName '{next}' is not bound to a worker setup you manage; an Owner must bind a new harness auth Secret"
         )))
     }
 }
@@ -341,7 +341,7 @@ pub(crate) fn require_tool_grant(
         Ok(())
     } else {
         Err(ApiError::forbidden(format!(
-            "adding infrastructure tools ({}) to a worker profile takes an Owner",
+            "adding infrastructure tools ({}) to a worker setup takes an Owner",
             added.join(", ")
         )))
     }
@@ -505,7 +505,7 @@ pub async fn create_token(
                 .is_privileged()
             {
                 return Err(ApiError::forbidden(
-                    "only an Owner can create an organisation-wide worker token",
+                    "only an Owner can create an organization-wide worker token",
                 ));
             }
             None
@@ -966,7 +966,7 @@ pub async fn update_profile(
     // Access first: a profile the caller cannot see is not found, whatever the patch.
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     access.require_manage(
-        "worker profile",
+        "worker setup",
         existing.owner_user_id,
         existing.owner_team_id,
         &existing.visibility,
@@ -1045,7 +1045,7 @@ pub async fn update_profile(
         .map_err(|error| {
             if error.is_unique_violation() {
                 ApiError::conflict(format!(
-                    "worker profile '{}' already exists",
+                    "worker setup '{}' already exists",
                     body.name.trim()
                 ))
             } else {
@@ -1090,7 +1090,7 @@ pub async fn update_profile(
             tracing::info!(
                 profile_id = %profile.id,
                 launches = marked,
-                "worker profile changed; relaunch required"
+                "worker setup changed; relaunch required"
             );
         }
     }
@@ -1124,7 +1124,7 @@ pub async fn get_profile(
         .await?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     access.require_view(
-        "worker profile",
+        "worker setup",
         profile.owner_user_id,
         profile.owner_team_id,
         &profile.visibility,
@@ -1190,7 +1190,7 @@ pub async fn delete_profile(
     let profile = require_profile_manage(&state, &auth, profile_id).await?;
     if profile.enabled {
         return Err(ApiError::conflict(
-            "disable the worker profile before deleting it",
+            "disable the worker setup before deleting it",
         ));
     }
     state
@@ -1234,7 +1234,7 @@ fn docker_limits(resources: &serde_json::Value, target: &str) -> Result<DockerLi
         if millis.is_none() {
             issues.push(ValidationIssue::new(
                 "resources.limits.cpu",
-                "is not a CPU quantity such as 500m or 1; save the profile with a valid value",
+                "is not a CPU quantity such as 500m or 1; save the setup with a valid value",
             ));
         }
         match millis {
@@ -1244,7 +1244,7 @@ fn docker_limits(resources: &serde_json::Value, target: &str) -> Result<DockerLi
             Some(_) if target == "docker" => {
                 issues.push(ValidationIssue::new(
                     "resources.limits.cpu",
-                    "is below 10m (0.01 CPU), the least Docker accepts; save the profile with a higher limit",
+                    "is below 10m (0.01 CPU), the least Docker accepts; save the setup with a higher limit",
                 ));
                 None
             }
@@ -1262,7 +1262,7 @@ fn docker_limits(resources: &serde_json::Value, target: &str) -> Result<DockerLi
         if bytes.is_none() {
             issues.push(ValidationIssue::new(
                 "resources.limits.memory",
-                "is not a memory quantity such as 256Mi or 1Gi; save the profile with a valid value",
+                "is not a memory quantity such as 256Mi or 1Gi; save the setup with a valid value",
             ));
         }
         bytes.map(|bytes| bytes.to_string())
@@ -1367,14 +1367,14 @@ pub async fn bootstrap(
         .await?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     access.require_manage(
-        "worker profile",
+        "worker setup",
         profile.owner_user_id,
         profile.owner_team_id,
         &profile.visibility,
     )?;
     if !profile.enabled {
         return Err(ApiError::conflict(
-            "enable the worker profile before generating bootstrap output",
+            "enable the worker setup before generating bootstrap output",
         ));
     }
     // Before a token is issued: a stored limit Docker cannot read is an error.
@@ -1526,9 +1526,9 @@ spec:
     );
 
     let mut notes = vec![
-        "The worker loads its agent allowlist from the profile at startup.".into(),
+        "The worker loads its agent allowlist from the setup at startup.".into(),
         "The worker receives only ORBIT_API_URL and a scoped, revocable ORBIT_WORKER_TOKEN; no database, NATS or master key.".into(),
-        "Each generation issues a new worker token for this profile and leaves existing workers running; revoke tokens you no longer use.".into(),
+        "Each generation issues a new worker token for this setup and leaves existing workers running; revoke tokens you no longer use.".into(),
         "Credentials are never included here; mount the harness auth Secret/volume.".into(),
         "Pin the image tag to a release and use the generated manifest as a starting point.".into(),
         if api_urls.host_gateway {
@@ -1553,7 +1553,7 @@ spec:
     ];
     if !profile.tools.is_empty() {
         notes.push(format!(
-            "Profile tools ({slugs}) are not in the worker image. Copy them from {image}/orbit-worker-tools:{tag} into a volume (`orbit-copy-tools {dir} {slugs_args}`, as an init container on Kubernetes), mount it read-only at {dir} and put {dir} first on PATH. Or build them into your own image.",
+            "Setup tools ({slugs}) are not in the worker image. Copy them from {image}/orbit-worker-tools:{tag} into a volume (`orbit-copy-tools {dir} {slugs_args}`, as an init container on Kubernetes), mount it read-only at {dir} and put {dir} first on PATH. Or build them into your own image.",
             slugs = profile.tools.join(", "),
             slugs_args = profile.tools.join(" "),
             image = crate::images::image_prefix(),
@@ -1565,7 +1565,7 @@ spec:
     notes.extend(limits_note);
     if has_auth {
         notes.push(format!(
-            "Profile references auth secret '{}'.",
+            "The setup references auth secret '{}'.",
             profile.auth_secret_name.as_deref().unwrap_or_default()
         ));
     }

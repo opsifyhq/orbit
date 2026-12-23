@@ -65,7 +65,9 @@ The review shows the draft: its name, its description, the instructions as forma
 The name comes from what you described, without the words that say how often.
 
 - For an agent, choose **Create agent**. That is the only Create: the agent is saved as a
-  draft and its page opens, saying what it can do now and offering **Run it**.
+  draft and its page opens, saying what it can do now and what its first
+  run still needs. When you have model providers, **Model** on the review says which model
+  it runs on; the only one there is, is chosen for you.
   **Adjust in Agent Studio** opens the full form with the draft instead; nothing is saved
   until you choose **Create agent** there.
 - For a skill or an agent team, choose **Continue in Skill Studio** or **Continue in Team

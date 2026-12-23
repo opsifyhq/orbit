@@ -191,7 +191,7 @@ pub async fn launch_profile(
     crate::access::AccessScope::load(&state, &auth)
         .await?
         .require_manage(
-            "worker profile",
+            "worker setup",
             profile.owner_user_id,
             profile.owner_team_id,
             &profile.visibility,

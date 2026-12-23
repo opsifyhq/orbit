@@ -3519,7 +3519,7 @@ export interface components {
             nextTriggerAt?: string | null;
             /**
              * Format: int64
-             * @description Executions queued, dispatched or running.
+             * @description Executions queued, dispatched or running, without those that wait for a person.
              */
             running: number;
         };
@@ -3601,6 +3601,11 @@ export interface components {
             /** Format: uuid */
             id: string;
             status: string;
+            /**
+             * @description It waits for a person. A worker keeps the run `running` meanwhile, so the status
+             *     does not say it.
+             */
+            waitingForApproval: boolean;
         };
         AgentMemoryConfigView: {
             enabled: boolean;
@@ -4901,12 +4906,16 @@ export interface components {
              * @description Runs no worker has taken yet.
              */
             queuedExecutions?: number;
+            /** @description A run on a harness that does real work has succeeded, at any time. */
+            realRunDone?: boolean;
             recentExecutions: components["schemas"]["ExecutionRecord"][];
             /**
              * Format: int64
              * @description Runs a worker is busy with. Runs that wait in the queue or for a person are not in it.
              */
             runningExecutions: number;
+            /** @description A run on the simulating mock harness has succeeded, at any time. */
+            simulatedRunDone?: boolean;
             /** Format: int64 */
             totalAgents: number;
             /** Format: int64 */
@@ -7077,7 +7086,7 @@ export interface components {
         ProviderUsage: {
             /** @description The list is cut off: more records use the provider than are named. */
             truncated: boolean;
-            /** @description Labels such as "agent Triage" or "worker profile ci", sorted. */
+            /** @description Labels such as "agent Triage" or "worker setup ci", sorted. */
             usedBy: string[];
         };
         ProviderView: {
@@ -10213,7 +10222,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            /** @description A permanent delete is refused while agent teams, worker profiles or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`) */
+            /** @description A permanent delete is refused while agent teams, worker setups or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11708,7 +11717,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            /** @description Refused while agents, agent teams, environment mappings, worker profiles or responsibilities use the connection; `details` lists them (path `usedBy`) */
+            /** @description Refused while agents, agent teams, environment mappings, worker setups or responsibilities use the connection; `details` lists them (path `usedBy`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -12013,7 +12022,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            /** @description Refused while agent teams or worker profiles use the mapping; `details` lists them (path `usedBy`) */
+            /** @description Refused while agent teams or worker setups use the mapping; `details` lists them (path `usedBy`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -13098,7 +13107,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            /** @description Refused while agents, agent teams, environment mappings or worker profiles use the provider; `details` lists them (path `usedBy`) */
+            /** @description Refused while agents, agent teams, environment mappings or worker setups use the provider; `details` lists them (path `usedBy`) */
             409: {
                 headers: {
                     [name: string]: unknown;

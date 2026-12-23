@@ -54,7 +54,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     id: "executions",
     label: "Executions",
     pages: [
-      { href: "/executions", label: "Executions", keywords: "runs history logs" },
+      { href: "/executions", label: "Executions", keywords: "runs history logs stop cancel run" },
       { href: "/agent-teams/runs", label: "Team runs", keywords: "executions agent teams history pipeline" },
       { href: "/schedules", label: "Schedules", keywords: "cron triggers repeat recurring every morning daily next run pause" },
     ],
@@ -66,7 +66,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     // from its agent or skill.
     permission: "approvals:decide",
     pages: [
-      { href: "/approvals", label: "Approvals", keywords: "review pending human", permission: "approvals:decide" },
+      { href: "/approvals", label: "Approvals", keywords: "review pending human approve reject decide permission", permission: "approvals:decide" },
       { href: "/changes", label: "Changes", keywords: "proposals review restore rollback versions diff" },
     ],
   },
@@ -74,7 +74,7 @@ export const NAV_ENTRIES: NavEntry[] = [
     id: "agents",
     label: "Agents",
     pages: [
-      { href: "/agents", label: "Agents", keywords: "definitions agent studio guided setup", also: ["/composer"] },
+      { href: "/agents", label: "Agents", keywords: "definitions agent studio guided setup stop pause rename archive delete agent budget limits cost timeout", also: ["/composer"] },
       { href: "/agent-teams", label: "Agent teams", keywords: "pipeline orchestration" },
       { href: "/skills", label: "Skills", keywords: "skill.md packages" },
     ],
@@ -117,7 +117,7 @@ export const NAV_ENTRIES: NavEntry[] = [
       {
         href: "/settings/sign-in",
         label: "Sign-in",
-        keywords: "settings oidc sso single login",
+        keywords: "settings oidc sso single login password",
         // Reading the sign-in settings needs settings:write (GET /settings/oidc).
         permission: "settings:write",
       },
@@ -139,13 +139,13 @@ export const NAV_ENTRIES: NavEntry[] = [
   },
 ];
 
-/** The pages inside Workers. Each is a page of its own that search finds by name. */
 /** Reached from the user menu. Search finds them by name; the menu does not list them. */
 export const ACCOUNT_PAGES: NavPage[] = [
-  { href: "/account", label: "Your account", keywords: "profile me theme sign out sessions" },
+  { href: "/account", label: "Your account", keywords: "profile me theme sign out sessions password" },
   { href: "/account#tokens", label: "API tokens", keywords: "account personal access token key mcp" },
 ];
 
+/** The pages inside Workers. Each is a page of its own that search finds by name. */
 export const WORKER_PAGES: NavPage[] = [
   { href: "/workers", label: "Workers" },
   { href: "/harnesses", label: "Harnesses", keywords: "adapters opencode pi mock claude" },

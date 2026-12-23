@@ -151,6 +151,25 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
 
+        // Any age, so the setup checklist does not come back once the first run is old.
+        let run_done = |harness: &str| {
+            format!(
+                "EXISTS (SELECT 1 FROM executions e JOIN agents a ON a.id = e.agent_id \
+                 WHERE e.org_id = $1 AND e.status = 'succeeded' AND {harness} AND {agent_ok})"
+            )
+        };
+        let real = run_done("e.harness_kind <> 'mock'");
+        let simulated = run_done("e.harness_kind = 'mock'");
+        let (real_run_done, simulated_run_done): (bool, bool) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT {real}, {simulated}")))
+                .bind(org_id)
+                .bind(privileged)
+                .bind(user_id)
+                .bind(&team_ids)
+                .bind(isolation)
+                .fetch_one(&self.pool)
+                .await?;
+
         Ok(DashboardSummary {
             total_agents,
             active_agents,
@@ -164,6 +183,8 @@ impl Store {
             total_connections,
             enabled_triggers,
             recent_executions,
+            real_run_done,
+            simulated_run_done,
             pending_approvals,
             pending_changes: self.count_pending_change_proposals(org_id, access).await?,
         })

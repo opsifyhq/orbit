@@ -5,7 +5,6 @@ import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode, useEffect } from "react";
 import Link from "next/link";
 import { Check, Maximize2, Plus, Trash2 } from "lucide-react";
-import { toast } from "sonner";
 
 import { useCan } from "@/components/role-gate";
 import { whoCan } from "@/lib/role-can";
@@ -536,7 +535,6 @@ export function AgentForm({
     const nextIssues = fieldIssues(candidate);
     if (nextIssues.length > 0) {
       revealIssues(nextIssues);
-      toast.error("Fix the highlighted fields");
       return;
     }
     setIssues([]);
@@ -638,7 +636,7 @@ export function AgentForm({
         disabled={submitting || saveBlocked}
         className={className}
       >
-        Propose<span className="hidden sm:inline">&nbsp;for review</span>
+        <span>Propose<span className="hidden sm:inline"> for review</span></span>
       </Button>
     ) : null;
 
@@ -714,7 +712,7 @@ export function AgentForm({
             id="identity"
             step={1}
             title="Identity"
-            description="How people will find and recognise this agent."
+            description="How people will find and recognize this agent."
           >
             <Field
               label="Name"
@@ -808,7 +806,7 @@ export function AgentForm({
               label="Default task"
               htmlFor="agent-default-task"
               optional
-              hint="Pre-fills the task when someone runs this agent by hand. It never replaces the instructions and can be changed for each run. For example: Summarise anything that needs attention today."
+              hint="Pre-fills the task when someone runs this agent by hand. It never replaces the instructions and can be changed for each run. For example: Summarize anything that needs attention today."
             >
               <Textarea
                 id="agent-default-task"
@@ -1466,7 +1464,7 @@ export function AgentForm({
                     label="Task"
                     optional
                     htmlFor={`trigger-task-${index}`}
-                    hint="What the agent is asked to do each time this schedule fires. Leave empty to ask it to do its usual job. For example: Summarise the issues opened since yesterday."
+                    hint="What the agent is asked to do each time this schedule fires. Leave empty to ask it to do its usual job. For example: Summarize the issues opened since yesterday."
                   >
                     <Textarea
                       id={`trigger-task-${index}`}
@@ -1560,7 +1558,7 @@ export function AgentForm({
             <Field
               label="Approval mode"
               htmlFor="agent-approval"
-              hint="Approvals appear in the Approvals queue before the action runs. Levels 1 and 2 deny writes outright; raise to level 3 for approval-gated writes."
+              hint="The action waits on the Approvals page until someone decides. Levels 1 and 2 refuse changes outright; level 3 asks for approval."
             >
               <Select
                 id="agent-approval"

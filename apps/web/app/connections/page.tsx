@@ -58,7 +58,7 @@ import {
   type StatusFilter,
 } from "@/lib/connection-list";
 import { connectionUsageSummary, useConnectionUsage, type ConnectionUsers } from "@/lib/connection-usage";
-import { connectionStatus, type Capability } from "@/lib/connections";
+import { connectionStatus, initials, type Capability } from "@/lib/connections";
 import { docRoute } from "@/lib/docs";
 import { capabilityLabel, humanizeIdentifier } from "@/lib/presentation";
 import { queryKeys, useConnections, useConnectors } from "@/lib/queries";
@@ -173,7 +173,7 @@ function Connections() {
   const toggleAllShown = (checked: boolean) =>
     setSelected((current) => toggleShown(current, visible.map((connection) => connection.id), checked));
 
-  /** "1 act outside ORBIT · 2 read only"; null until the catalogue says what each does. */
+  /** "1 publish or send · 2 read only"; null until the catalogue says what each does. */
   const scopeSummary = (connection: ConnectionView) => {
     if (!connectors.isSuccess) return null;
     const effects = effectBySlug.get(connection.connectorSlug);
@@ -209,7 +209,7 @@ function Connections() {
         title="Connections"
         description={
           <>
-            A connector is a service ORBIT can reach; a connection is one account you have authorised for it.
+            A connector is a service ORBIT can reach; a connection is one account you have authorized for it.
             Agents use a connection only for the capabilities you allow, and ORBIT enforces that.{" "}
             <Link
               href={docRoute("guide/connections")}
@@ -616,7 +616,7 @@ function Catalogue({
     <ConnectorGroups connectors={connectors.data ?? []} perConnector={perConnector} />
   );
   const description =
-    "Each connector lists what its capabilities can do: act outside ORBIT, change data, or read only. You choose which ones a connection allows.";
+    "Each connector lists what its capabilities can do: publish or send, change data, or read only. You choose which ones a connection allows.";
   if (!collapsed) {
     return (
       <Section title="Connect a service" description={description}>
@@ -689,7 +689,7 @@ function ConnectorCard({ connector, existing }: { connector: ConnectorView; exis
           aria-hidden
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border bg-subtle text-[13px] font-semibold text-muted-foreground"
         >
-          {connector.name.slice(0, 2)}
+          {initials(connector.name)}
         </span>
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">

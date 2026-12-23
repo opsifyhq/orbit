@@ -34,7 +34,7 @@ import { APPROVALS_PAGE_LIMIT, queryKeys, unwrap, useApprovals } from "@/lib/que
 import { errorStatus } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
 import { formatDateTime, relativeTime, titleCase } from "@/lib/utils";
-import { capabilityLabel, effectLabel } from "@/lib/presentation";
+import { capabilityLabel, effectLabel, humanizeIdentifier } from "@/lib/presentation";
 import type { ApprovalWithExecution } from "@/lib/types";
 import { ApprovalDetails } from "@/components/approvals/approval-details";
 import { GitReview } from "@/components/approvals/git-review";
@@ -360,8 +360,13 @@ function DecisionDialog({
         <DialogHeader>
           <DialogTitle>{approving ? "Approve this action?" : "Reject this action?"}</DialogTitle>
           <DialogDescription>
-            <span className="font-medium text-foreground">{approvalTitle(approval)}</span>
-            {where ? ` · ${where[0]} ${where[1].slice(0, 120)}` : ""}, asked by {approval.agentName}.{" "}
+            <span className="block font-medium text-foreground">{approvalTitle(approval)}</span>
+            {where ? (
+              <span className="block break-words">
+                {humanizeIdentifier(where[0])}: {where[1].length > 120 ? `${where[1].slice(0, 120)}…` : where[1]}
+              </span>
+            ) : null}
+            <span className="mb-2 block">Asked by {approval.agentName}</span>
             {approving
               ? `The agent goes ahead straight away (${effectLabel(action.effect).toLowerCase()}). This cannot be undone here.`
               : "The agent is told no and carries on without it. This cannot be undone here."}
@@ -456,7 +461,8 @@ function ApprovalCard({
         ) : review ? (
           <GitReview approvalId={approval.id} fallback={review} onConfirm={setConfirmed} />
         ) : null}
-        <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-center sm:justify-between">
+        {/* On a phone the decision stays in reach while a long request is read. */}
+        <div className="flex flex-col gap-3 border-t pt-4 max-sm:sticky max-sm:bottom-14 max-sm:z-10 max-sm:-mx-4 max-sm:-mb-4 max-sm:rounded-b-xl max-sm:bg-card max-sm:px-4 max-sm:pb-4 sm:flex-row sm:items-center sm:justify-between">
           <Link
             href={`/executions/${approval.executionId}`}
             className="inline-flex items-center gap-1 text-[13px] font-medium text-primary underline-offset-4 hover:underline"

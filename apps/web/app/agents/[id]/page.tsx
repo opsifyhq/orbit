@@ -289,7 +289,9 @@ export default function AgentDetailPage() {
     model: spec.model,
     placement: spec.harness?.placement,
     scope: { agentId: data.id, setups: readiness.setups },
+    scheduled: data.status === "active" && spec.triggers.some((trigger) => trigger.type === "schedule"),
   });
+  const workerStep = readiness.nextStep(runState.harness, spec.harness?.placement, data.id);
   const runWorkers = readiness.check(runState.harness, spec.harness?.placement, data.id);
   const firstSchedule = spec.triggers.find((trigger) => trigger.type === "schedule");
   const abilities = describeAgent(spec, {
@@ -332,6 +334,37 @@ export default function AgentDetailPage() {
   async function deleteAgent() {
     if (await confirmAgentDelete({ id: agentId, name: data.name })) remove.mutate(true);
   }
+
+  const showsBlockers = !archived && !blocked && readiness.roleKnown && runState.blockers.length > 0;
+  const blockerList = (
+    <ul className="space-y-1">
+      {runState.blockers.map((blocker) => (
+        <li key={blocker.code}>
+          {blocker.title}{" "}
+          {blocker.fix === "agent" ? (
+            canWrite.allowed ? (
+              <Link href={`/agents/${data.id}/edit`} className="font-medium text-primary underline-offset-4 hover:underline">
+                Open Agent Studio
+              </Link>
+            ) : canWrite.loading ? null : (
+              `Ask ${whoCan("agents:write")} to change the agent.`
+            )
+          ) : readiness.canManageWorkers ? (
+            <Link
+              href={blocker.fix === "workers" ? workerStep.href : "/settings"}
+              className="font-medium text-primary underline-offset-4 hover:underline"
+            >
+              {blocker.fix === "workers" ? workerStep.label : "Set a default harness"}
+            </Link>
+          ) : blocker.fix === "workers" ? (
+            `Ask ${readiness.ask} to add a worker.`
+          ) : (
+            `Ask ${readiness.ask} to set a default harness.`
+          )}
+        </li>
+      ))}
+    </ul>
+  );
 
   return (
     <div className="space-y-6">
@@ -421,21 +454,9 @@ export default function AgentDetailPage() {
           tone="info"
           title={`${data.name} is created`}
           action={
-            <>
-              {canRunNow ? (
-                <RunAgentDialog
-                  agentId={data.id}
-                  agentName={data.name}
-                  defaultTask={defaultTask}
-                  agentHarness={spec.harness?.type ?? null}
-                  agentPlacement={spec.harness?.placement}
-                  triggerLabel="Run it"
-                />
-              ) : null}
-              <Button size="sm" variant="ghost" onClick={() => setJustCreated(false)}>
-                Dismiss
-              </Button>
-            </>
+            <Button size="sm" variant="ghost" onClick={() => setJustCreated(false)}>
+              Dismiss
+            </Button>
           }
         >
           <p>What it can do now:</p>
@@ -443,16 +464,20 @@ export default function AgentDetailPage() {
             {abilities.map((line) => (
               <li key={line}>{line}</li>
             ))}
-            <li>
-              {runState.blockers.some((blocker) => blocker.code !== "no_harness")
-                ? "It cannot run yet. The notice below says what is missing."
-                : runState.blockers.length && canRunNow
-                  ? "It is a draft, and a draft can be run by hand. Choose Run it and pick a harness for the run."
-                : canRunNow
-                  ? "It is a draft, and a draft can be run by hand. Choose Run it to give it a first task."
-                  : "It is a draft. Someone who may start runs can test it."}
-            </li>
           </ul>
+          {showsBlockers ? (
+            <div className="mt-2">
+              <p>Before its first run:</p>
+              <div className="mt-1 pl-4">{blockerList}</div>
+            </div>
+          ) : null}
+          <p className="mt-2">
+            {data.status !== "draft"
+              ? null
+              : canRunNow && !showsBlockers
+                ? "Give it a first task with Run agent. It is a draft: activate it when its triggers should fire."
+                : "It is a draft: its triggers only fire once it is active."}
+          </p>
         </Callout>
       ) : null}
 
@@ -476,7 +501,7 @@ export default function AgentDetailPage() {
         </Callout>
       ) : null}
 
-      {archived || blocked || !readiness.roleKnown ? null : runState.blockers.length ? (
+      {archived || blocked || !readiness.roleKnown || (justCreated && showsBlockers) ? null : showsBlockers ? (
         <Callout
           tone="warning"
           title={
@@ -485,33 +510,7 @@ export default function AgentDetailPage() {
               : "A run of this agent has to pick a harness"
           }
         >
-          <ul className="space-y-1">
-            {runState.blockers.map((blocker) => (
-              <li key={blocker.code}>
-                {blocker.title}{" "}
-                {blocker.fix === "agent" ? (
-                  canWrite.allowed ? (
-                    <Link href={`/agents/${data.id}/edit`} className="font-medium text-primary underline-offset-4 hover:underline">
-                      Open Agent Studio
-                    </Link>
-                  ) : canWrite.loading ? null : (
-                    `Ask ${whoCan("agents:write")} to change the agent.`
-                  )
-                ) : readiness.canManageWorkers ? (
-                  <Link
-                    href={blocker.fix === "workers" ? "/workers" : "/settings"}
-                    className="font-medium text-primary underline-offset-4 hover:underline"
-                  >
-                    {blocker.fix === "workers" ? "Open Workers" : "Set a default harness"}
-                  </Link>
-                ) : blocker.fix === "workers" ? (
-                  `Ask ${readiness.ask} to add a worker.`
-                ) : (
-                  `Ask ${readiness.ask} to set a default harness.`
-                )}
-              </li>
-            ))}
-          </ul>
+          {blockerList}
         </Callout>
       ) : data.status !== "paused" && runState.ready && runWorkers.state === "online" ? (
         <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
@@ -521,13 +520,13 @@ export default function AgentDetailPage() {
         </p>
       ) : null}
 
-      {data.status === "draft" && !blocked ? (
+      {data.status === "draft" && !blocked && !justCreated ? (
         <Callout
           tone="info"
           title="This agent is a draft"
           action={
             canWrite.allowed ? (
-              <Button size="sm" onClick={() => lifecycle.mutate("activate")} loading={lifecycle.isPending}>
+              <Button size="sm" variant="outline" onClick={() => lifecycle.mutate("activate")} loading={lifecycle.isPending}>
                 <Zap /> Activate
               </Button>
             ) : undefined
@@ -709,7 +708,7 @@ export default function AgentDetailPage() {
                     items={[
                       {
                         label: "Harness",
-                        value: spec.harness ? `${brandName(spec.harness.type)} (legacy default)` : "Chosen per run",
+                        value: spec.harness ? brandName(spec.harness.type) : "Chosen per run",
                       },
                       spec.harness && {
                         label: "Harness session",

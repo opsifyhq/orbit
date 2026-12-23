@@ -391,14 +391,14 @@ pub(crate) async fn launch_profile_internal(
         .await?;
     let access = crate::access::AccessScope::load(state, auth).await?;
     access.require_view(
-        "worker profile",
+        "worker setup",
         profile.owner_user_id,
         profile.owner_team_id,
         &profile.visibility,
     )?;
     if !profile.enabled {
         return Err(ApiError::conflict(
-            "enable the worker profile before launching it",
+            "enable the worker setup before launching it",
         ));
     }
     // Reuse an existing live launch for this profile instead of creating a new worker

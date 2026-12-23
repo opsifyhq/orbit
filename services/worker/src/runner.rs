@@ -482,7 +482,7 @@ async fn run_execution_inner(
                 HarnessErrorKind::InvalidConfig,
                 format!(
                     "this worker does not have the command-line tools the run requires: {}. \
-                     Add them to the worker profile's extra tools or to the worker image",
+                     Add them to the worker setup's extra tools or to the worker image",
                     missing_tools.join(", ")
                 ),
             ),

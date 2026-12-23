@@ -500,28 +500,25 @@ fn profile_env(
                 // Name the variable only: the value may be a credential.
                 let Value::String(value) = value else {
                     anyhow::bail!(
-                        "worker profile env value for '{key}' is not a string; save the profile again with a string value"
+                        "worker setup env value for '{key}' is not a string; save the setup again with a string value"
                     );
                 };
                 env.insert(key.clone(), value.clone());
             }
         }
         _ => anyhow::bail!(
-            "worker profile env is not an object of variable names to string values; save the profile again"
+            "worker setup env is not an object of variable names to string values; save the setup again"
         ),
     }
     for key in env.keys() {
-        anyhow::ensure!(
-            valid_env_name(key),
-            "invalid worker profile env name '{key}'"
-        );
+        anyhow::ensure!(valid_env_name(key), "invalid worker setup env name '{key}'");
         anyhow::ensure!(
             !RESERVED_WORKER_ENV.contains(&key.as_str()),
-            "worker profile env may not set {key}: the launcher sets it for the worker"
+            "worker setup env may not set {key}: the launcher sets it for the worker"
         );
         anyhow::ensure!(
             outbound_env.is_empty() || !orbit_domain::is_outbound_policy_env(key),
-            "worker profile env may not set {key}: the platform's outbound policy applies to every worker"
+            "worker setup env may not set {key}: the platform's outbound policy applies to every worker"
         );
     }
     Ok(env.into_iter().collect())
@@ -659,7 +656,7 @@ fn tools_for_launch<'a>(
         .map_err(|problems| anyhow::anyhow!("tools refused: {}", problems.join("; ")))?;
     let image = state.tools_image.as_deref().ok_or_else(|| {
         anyhow::anyhow!(
-            "the profile adds tools ({}) but ORBIT_LAUNCHER_TOOLS_IMAGE is not set",
+            "the setup adds tools ({}) but ORBIT_LAUNCHER_TOOLS_IMAGE is not set",
             request.tools.join(", ")
         )
     })?;
@@ -996,12 +993,12 @@ fn docker_limit_args(resources: &orbit_domain::WorkerResources) -> anyhow::Resul
     if let Some(cpu) = resources.limits.cpu.as_deref() {
         let millis = orbit_domain::parse_cpu_millis(cpu).ok_or_else(|| {
             anyhow::anyhow!(
-                "worker profile resources.limits.cpu '{cpu}' is not a CPU quantity such as 500m or 1; save the profile with a valid value"
+                "worker setup resources.limits.cpu '{cpu}' is not a CPU quantity such as 500m or 1; save the setup with a valid value"
             )
         })?;
         if millis < orbit_domain::DOCKER_MIN_CPU_MILLIS {
             anyhow::bail!(
-                "worker profile resources.limits.cpu '{cpu}' is below 10m (0.01 CPU), the least Docker accepts; save the profile with a higher limit"
+                "worker setup resources.limits.cpu '{cpu}' is below 10m (0.01 CPU), the least Docker accepts; save the setup with a higher limit"
             );
         }
         args.push("--cpus".into());
@@ -1010,7 +1007,7 @@ fn docker_limit_args(resources: &orbit_domain::WorkerResources) -> anyhow::Resul
     if let Some(memory) = resources.limits.memory.as_deref() {
         let bytes = orbit_domain::parse_memory_bytes(memory).ok_or_else(|| {
             anyhow::anyhow!(
-                "worker profile resources.limits.memory '{memory}' is not a memory quantity such as 256Mi or 1Gi; save the profile with a valid value"
+                "worker setup resources.limits.memory '{memory}' is not a memory quantity such as 256Mi or 1Gi; save the setup with a valid value"
             )
         })?;
         args.push("--memory".into());

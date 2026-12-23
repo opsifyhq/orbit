@@ -112,10 +112,13 @@ pub struct AgentActivity {
     /// The latest execution that is not archived.
     pub last_execution_id: Option<Uuid>,
     pub last_status: Option<String>,
+    /// The latest run waits for a person, whatever its status says.
+    pub last_waits: bool,
     /// When it finished, or started, or was queued.
     pub last_at: Option<DateTime<Utc>>,
-    /// Executions queued, dispatched or running.
+    /// Executions queued, dispatched or running, without those that wait for a person.
     pub running: i64,
+    /// Executions paused until a person decides an action.
     pub awaiting_approval: i64,
     /// The next enabled schedule, for an active agent.
     pub next_trigger_at: Option<DateTime<Utc>>,
@@ -670,6 +673,12 @@ pub struct DashboardSummary {
     pub total_connections: i64,
     pub enabled_triggers: i64,
     pub recent_executions: Vec<ExecutionRecord>,
+    /// A run on a harness that does real work has succeeded, at any time.
+    #[serde(default)]
+    pub real_run_done: bool,
+    /// A run on the simulating mock harness has succeeded, at any time.
+    #[serde(default)]
+    pub simulated_run_done: bool,
     pub pending_approvals: i64,
     /// Pending change proposals on agents and skills the caller can see (#86).
     #[serde(default)]

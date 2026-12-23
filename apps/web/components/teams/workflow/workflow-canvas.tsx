@@ -464,7 +464,7 @@ export function WorkflowLegend({ workflow, className }: { workflow: Workflow; cl
   if (used.has("always")) items.push({ label: "whatever the result", colors: [portColor({ when: "always" })] });
   if (!items.length) return null;
   return (
-    <ul className={cn("flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground", className)} aria-label="What the line colours mean">
+    <ul className={cn("flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground", className)} aria-label="What the line colors mean">
       {items.map((item) => (
         <li key={item.label} className="flex items-center gap-1.5">
           <span className="flex items-center gap-0.5" aria-hidden>

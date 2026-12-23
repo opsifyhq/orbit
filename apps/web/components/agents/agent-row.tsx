@@ -16,13 +16,18 @@ type Activity = NonNullable<AgentSummary["activity"]>;
 const IN_ROW_LINK =
   "relative z-10 rounded-sm underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring";
 
+/** A worker keeps a run "running" while it waits for a person, so the run says it itself. */
+export function lastRunStatus(last: NonNullable<Activity["lastRun"]>): string {
+  return last.waitingForApproval ? "awaiting_approval" : last.status;
+}
+
 const ACTIVE = new Set(["queued", "dispatched", "running"]);
 
 /** "2 running · 1 needs approval · next run in 3 hours": what is happening besides the last run. */
 function activityNow(activity: Activity | null | undefined): string[] {
   if (!activity) return [];
   // The last run is already shown; count only the others.
-  const last = activity.lastRun?.status;
+  const last = activity.lastRun ? lastRunStatus(activity.lastRun) : undefined;
   const running = activity.running - (last && ACTIVE.has(last) ? 1 : 0);
   const waiting = activity.awaitingApproval - (last === "awaiting_approval" ? 1 : 0);
   return [
@@ -41,7 +46,7 @@ function LastRun({ activity, compact }: { activity: Activity | null | undefined;
   return (
     <span className={compact ? "inline-flex flex-wrap items-center gap-x-1.5" : "inline-flex min-w-0 items-center gap-1.5"}>
       <Link href={`/executions/${last.id}`} className={IN_ROW_LINK}>
-        <Status meta={executionStatusMeta(last.status)} className={compact ? "text-xs" : undefined} />
+        <Status meta={executionStatusMeta(lastRunStatus(last))} className={compact ? "text-xs" : undefined} />
       </Link>
       <span className={compact ? "tabular whitespace-nowrap text-muted-foreground" : "tabular truncate text-muted-foreground"}>
         {relativeTime(last.at)}

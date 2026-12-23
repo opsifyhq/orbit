@@ -19,6 +19,7 @@ export function Callout({
   action,
   className,
   icon,
+  stickyAction = false,
 }: {
   tone?: Tone;
   title?: ReactNode;
@@ -26,6 +27,8 @@ export function Callout({
   action?: ReactNode;
   className?: string;
   icon?: ReactNode;
+  /** On a phone, keep the action above the menu bar while a long message is read. */
+  stickyAction?: boolean;
 }) {
   const { box, icon: iconClass, Icon } = TONE[tone];
   return (
@@ -42,7 +45,16 @@ export function Callout({
           {children ? <div className="text-[13px] text-muted-foreground">{children}</div> : null}
         </div>
       </div>
-      {action ? <div className="flex shrink-0 gap-2 pl-7 sm:pl-0">{action}</div> : null}
+      {action ? (
+        <div
+          className={cn(
+            "flex shrink-0 gap-2 pl-7 sm:pl-0",
+            stickyAction && "max-sm:sticky max-sm:bottom-14 max-sm:z-10 max-sm:-mx-4 max-sm:-mb-3 max-sm:rounded-b-lg max-sm:border-t max-sm:bg-card max-sm:px-4 max-sm:py-3",
+          )}
+        >
+          {action}
+        </div>
+      ) : null}
     </div>
   );
 }

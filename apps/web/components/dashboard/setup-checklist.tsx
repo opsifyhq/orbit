@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
+import { followSetup } from "@/components/dashboard/back-to-setup";
 import { useCan } from "@/components/role-gate";
 import { useWorkerReadiness } from "@/components/worker-readiness";
 import { Button } from "@/components/ui/button";
@@ -23,12 +24,42 @@ const TITLES: Record<ReadinessLine["id"], string> = {
   run: "First run",
 };
 
+const HIDDEN = "orbit.setup.hidden";
+
 /**
- * The one setup checklist (#966): worker, model, agent, first run. It goes away when all is
- * in place and comes back when no worker is online. Each open line links to the action, or
- * says who can do it.
+ * The one setup checklist (#966): worker, model, agent, first run on a harness that calls a
+ * model. It goes away when all is in place, comes back when no worker is online, and can be
+ * hidden. Each open line links to the action, or says who can do it.
  */
-export function SetupChecklist({ agentCount, hasRun }: { agentCount: number | undefined; hasRun: boolean | undefined }) {
+export function SetupChecklist({
+  agentCount,
+  hasRun,
+  realRunDone,
+  simulatedRunDone,
+}: {
+  agentCount: number | undefined;
+  hasRun: boolean | undefined;
+  /** Undefined on an API that does not say. */
+  realRunDone?: boolean;
+  simulatedRunDone?: boolean;
+}) {
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    try {
+      setHidden(localStorage.getItem(HIDDEN) === "1");
+    } catch {
+      // Without storage the steps show.
+    }
+  }, []);
+  function hide(next: boolean) {
+    setHidden(next);
+    try {
+      if (next) localStorage.setItem(HIDDEN, "1");
+      else localStorage.removeItem(HIDDEN);
+    } catch {
+      // Hidden until the page is loaded again.
+    }
+  }
   const readiness = useWorkerReadiness();
   const workers = useWorkers();
   const providers = useProviders();
@@ -45,6 +76,9 @@ export function SetupChecklist({ agentCount, hasRun }: { agentCount: number | un
   const { lines, complete } = installationReadiness({
     agentCount,
     hasRun,
+    realRunDone,
+    simulatedRunDone,
+    setupHarnesses: readiness.setups?.filter((setup) => setup.enabled).map((setup) => setup.harnessKind),
     workers: readiness.workers,
     harnesses: readiness.harnesses,
     defaultHarness: readiness.defaultHarness,
@@ -54,9 +88,30 @@ export function SetupChecklist({ agentCount, hasRun }: { agentCount: number | un
   // With a list that did not load there may be nothing open to show, and nothing to claim.
   if (complete || lines.every((line) => line.ok)) return null;
 
+  if (hidden) {
+    return (
+      <p className="text-[13px] text-muted-foreground">
+        Setup steps are hidden.{" "}
+        <button type="button" className={linkClass} onClick={() => hide(false)}>
+          Show them
+        </button>
+      </p>
+    );
+  }
+
   const canManage = readiness.canManageWorkers;
-  const anyOnline = onlineHarnesses(readiness.workers).length > 0;
-  const proposed = readiness.defaultHarness ? null : proposedDefaultHarness(readiness.workers, readiness.harnesses);
+  const online = onlineHarnesses(readiness.workers);
+  const wantsReal = realRunDone === false;
+  // Mock alone does not count while a first real run is still to come.
+  const anyOnline = online.some((kind) => !wantsReal || kind !== "mock");
+  const simulates = wantsReal && readiness.defaultHarness === "mock";
+  const suggestion = proposedDefaultHarness(readiness.workers, readiness.harnesses);
+  const proposed =
+    !readiness.defaultHarness || simulates ? (simulates && suggestion === "mock" ? null : suggestion) : null;
+  const planned = readiness.setups?.find((setup) => setup.enabled && (!wantsReal || setup.harnessKind !== "mock"));
+  const workerStep = readiness.nextStep(planned?.harnessKind ?? null);
+  const addWorker = { label: "Add a worker", href: "/workers?add=1" };
+  const step = planned ? workerStep : addWorker;
 
   function action(line: ReadinessLine): ReactNode {
     if (line.id === "worker") {
@@ -64,7 +119,7 @@ export function SetupChecklist({ agentCount, hasRun }: { agentCount: number | un
       if (!anyOnline) {
         return (
           <Button asChild size="sm">
-            <Link href="/workers?add=1">Add a worker</Link>
+            <Link href={step.href} onClick={followSetup}>{step.label}</Link>
           </Button>
         );
       }
@@ -75,12 +130,12 @@ export function SetupChecklist({ agentCount, hasRun }: { agentCount: number | un
               Use {readiness.name(proposed)}
             </Button>
           ) : null}
-          {readiness.defaultHarness ? (
-            <Link href="/workers?add=1" className={linkClass}>
+          {readiness.defaultHarness && !simulates ? (
+            <Link href="/workers?add=1" onClick={followSetup} className={linkClass}>
               Add a worker
             </Link>
           ) : null}
-          <Link href="/settings" className={linkClass}>
+          <Link href="/settings" onClick={followSetup} className={linkClass}>
             {proposed ? "Choose another" : "Choose a default"}
           </Link>
         </span>
@@ -88,7 +143,7 @@ export function SetupChecklist({ agentCount, hasRun }: { agentCount: number | un
     }
     if (line.id === "provider") {
       return canAddProvider.allowed ? (
-        <Link href="/models" className={linkClass}>
+        <Link href="/models/new" onClick={followSetup} className={linkClass}>
           Add a model provider
         </Link>
       ) : (
@@ -97,7 +152,7 @@ export function SetupChecklist({ agentCount, hasRun }: { agentCount: number | un
     }
     if (line.id === "agent") {
       return canCreateAgent.allowed ? (
-        <Link href="/agents/new" className={linkClass}>
+        <Link href="/agents/new" onClick={followSetup} className={linkClass}>
           New agent
         </Link>
       ) : (
@@ -106,7 +161,7 @@ export function SetupChecklist({ agentCount, hasRun }: { agentCount: number | un
     }
     if (!agentCount) return "Needs an agent first.";
     return canStartWork.allowed ? (
-      <Link href="/work" className={linkClass}>
+      <Link href="/work" onClick={followSetup} className={linkClass}>
         Start work
       </Link>
     ) : (
@@ -116,7 +171,12 @@ export function SetupChecklist({ agentCount, hasRun }: { agentCount: number | un
 
   return (
     <Section
-      title={hasRun ? "Before the next run" : "Get your first agent running"}
+      title={(realRunDone ?? hasRun) ? "Before the next run" : "Get your first agent running"}
+      actions={
+        <Button variant="ghost" size="sm" onClick={() => hide(true)}>
+          Hide
+        </Button>
+      }
       description="A worker is the program that does an agent's work. It uses a harness, such as OpenCode or Claude Code, to drive the model."
     >
       <Card className="overflow-hidden">
@@ -135,7 +195,7 @@ export function SetupChecklist({ agentCount, hasRun }: { agentCount: number | un
                   <span className="block text-muted-foreground">{line.text}</span>
                 </span>
               </span>
-              {line.ok ? null : <span className="pl-6 text-muted-foreground sm:max-w-[45%] sm:shrink-0 sm:pl-0">{action(line)}</span>}
+              {line.ok && !(line.offer && canAddProvider.allowed) ? null : <span className="pl-6 text-muted-foreground sm:max-w-[45%] sm:shrink-0 sm:pl-0">{action(line)}</span>}
             </li>
           ))}
         </ol>

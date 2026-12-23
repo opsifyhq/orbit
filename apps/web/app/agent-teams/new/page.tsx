@@ -9,10 +9,10 @@ import { type CommitAccess } from "@/components/resource-access-fields";
 import { resourceSaveOutcome } from "@/lib/resource-save";
 import { TeamForm } from "@/components/teams/team-form";
 import { PageHeader } from "@/components/ui/page-header";
+import { toastSaveFailure } from "@/lib/save-failure";
 import { queryKeys } from "@/lib/queries";
 import { createAgentTeam, type TeamInput } from "@/lib/teams";
 import { validationDetails } from "@/lib/http";
-import { errorMessage } from "@orbit/api-client";
 import { RoleGate } from "@/components/role-gate";
 
 export default function NewAgentTeamPage() {
@@ -53,7 +53,7 @@ export default function NewAgentTeamPage() {
     } catch (error) {
       const details = validationDetails(error);
       setServerIssues(details);
-      toast.error(details.length > 1 ? "Fix the highlighted sections" : errorMessage(error));
+      toastSaveFailure(error, details);
     } finally {
       setSubmitting(false);
     }

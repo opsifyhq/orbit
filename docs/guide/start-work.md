@@ -72,7 +72,8 @@ fires.
 ## Run now or on a schedule
 
 Open **More options**. Under **When should it start, and does it repeat?**, choose one of
-these:
+these. Once you choose a schedule, and when you come from **New schedule**, that part is on
+the form itself, under the task:
 
 - **Now**: runs once, as soon as you start it.
 - **On a schedule**: repeats. This page schedules agents only, so the option is disabled
@@ -97,9 +98,10 @@ or pause one, open **Executions → Schedules** ([Schedules](executions.md#sched
 A schedule fires only while the agent is **Active**, and skips a tick when the agent is
 already at its concurrent-run limit. After five consecutive failures to start a run, ORBIT
 disables the trigger. A schedule runs on the agent's own harness or the installation
-default harness, so set one under **Settings → General → Default harness**
-([Settings](settings.md)) if the agent has none; Start work refuses to create the schedule
-otherwise. If a schedule does not run, see
+default harness. When there is neither, an Owner chooses one under **Who does the work?**
+and that becomes the default. For anyone else Start work refuses to create the schedule;
+ask an Owner to set **Settings → General → Default harness** ([Settings](settings.md)).
+If a schedule does not run, see
 [A schedule never fires](troubleshooting.md#a-schedule-never-fires).
 
 ## Choose where it runs
@@ -109,14 +111,18 @@ For a run you start now, open **More options** and look under **Where should it 
 - **Placement**: **Anywhere**, **Local**, **Docker** or **Kubernetes**. This says which
   kind of worker may take the run. "Anywhere" leaves the agent's own placement in charge.
 - **Harness**: **Agent default** (the agent's own harness, or the installation default),
-  or a specific harness. A harness that is not available is disabled. A harness stored on
-  an older agent is its default, not a lock: the harness you pick here wins for this run.
+  or a specific harness. When the agent has none and there is no default, the only harness
+  with a worker online is chosen for you. With more than one, **Harness** is asked under
+  **Who does the work?** instead, and an Owner can make the answer the default there. A harness that is not available is disabled. A harness
+  stored on an older agent is its default, not a lock: the harness you pick here wins for
+  this run.
 
 The page tells you when no matching worker is online, also with **More options** closed.
 Inside, it then lists the worker setups for that harness, or offers **Create setup**. When you start
-the work and no matching worker is online, Start work reuses an enabled profile for that
+the work and no matching worker is online, Start work reuses an enabled setup for that
 harness that covers the agent, or creates one named "Auto: <harness>", enables it and
-launches it. If it cannot start a worker, the run stays queued until one connects; see
+launches it. When ORBIT cannot start workers itself, it creates nothing: the run stays
+queued, and its page has the step that gets a worker. See
 [Workers](worker-profiles.md#workers-page) and
 [A run stays Queued](troubleshooting.md#a-run-stays-queued). For a schedule this section only explains that
 runs go to any free worker. For an agent team only the harness choice is sent, not the
@@ -140,9 +146,8 @@ timeline ([Executions](executions.md)). Pressing the button twice, or retrying a
 network error, returns the first run because the page sends an idempotency key. For an
 agent team, ORBIT starts a team run and opens its page.
 
-If the agent or the task is missing, the page shows "Fix before starting" there. A schedule,
-place or harness that stops the work is named above **More options**, with a button that
-opens it. If ORBIT refuses the start, "The work was not started" stays at the top of the
+If the agent or the task is missing, the page shows "Fix before starting" there. A choice
+under **More options** that stops the work is named above it, with a button that opens it. If ORBIT refuses the start, "The work was not started" stays at the top of the
 page with the reason, **Try again** and **Dismiss**. When the agent is already at its
 limit of runs at a time, the page shows the run that is in the way.
 

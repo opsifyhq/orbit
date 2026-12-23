@@ -20,6 +20,10 @@ Without a worker online for the right harness, a run waits as Queued.
    and where to put it, before you start a worker that cannot sign in. For Claude Code,
    choose the [variable set](#worker-variables) that holds its key under **Variable set
    with the login**.
+   When there is no default harness yet, or only the mock one, a checkbox also makes this
+   harness the default, so nobody has to choose it per run. Clear it to keep things as they
+   are. If a setup for this harness and place exists already, the dialog offers that one;
+   **Set up another** makes a second.
 5. Choose **Start worker**. The worker appears under **Live workers** when it reports in.
 
 When ORBIT cannot start workers itself, the page says so at the top ("ORBIT cannot start
@@ -57,7 +61,8 @@ out. `GET /api/v1/meta` reports `features.workerLauncher`: true when a launcher 
 configured (it does not say the launcher answers right now).
 
 Without a launcher there is no **Launch** button. Each setup's card has **Show command**
-instead, and **Add a worker** ends with the command. With a launcher the same dialog is
+instead, and **Add a worker** ends with the command itself: that dialog has issued the
+token for you, once. A line under the command says when the worker is online. With a launcher the same dialog is
 under **Start by hand** in the setup's menu. When a launch is refused, the reason stays
 at the top of the page with **Show command** beside it.
 
@@ -68,7 +73,7 @@ The dialog shows only what fits the setup's target:
 | Kubernetes | A Kubernetes manifest |
 | Docker, Local | A `docker run` command and a Compose file |
 
-**Show the command** issues one new worker token for the setup and shows it once.
+Opened from a setup, the dialog waits for you: **Show the command** issues one new worker token for the setup and shows it once.
 Workers that are already running keep theirs. Run the command on the machine that should
 do the work.
 

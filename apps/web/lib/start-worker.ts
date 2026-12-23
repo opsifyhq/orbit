@@ -5,7 +5,7 @@ import { api } from "@/lib/api";
 import { unwrap } from "@/lib/http";
 import { brandName } from "@/lib/presentation";
 import type { WorkerProfile } from "@/lib/types";
-import { reusableWorkerSetup, workerTargetFor, type WorkerSetupLike } from "@/lib/worker-readiness";
+import { aWorker, reusableWorkerSetup, workerTargetFor, type WorkerSetupLike } from "@/lib/worker-readiness";
 
 /**
  * Create a worker setup with everything but its harness and target defaulted, and enable
@@ -51,7 +51,8 @@ export async function createWorkerSetup(options: {
  * Start work and the Run dialog share it, and call it only for a role that may change
  * worker setups. It reuses an enabled worker setup that covers the agent and runs where
  * the run is placed, or creates one there, then asks the launcher to start it. A failure
- * leaves the run queued and says so.
+ * leaves the run queued and says so. An installation without a launcher cannot start one:
+ * nothing is created there, and the run's page says how to start a worker.
  */
 export async function startWorkerFor(options: {
   harness: string;
@@ -59,7 +60,9 @@ export async function startWorkerFor(options: {
   /** Where the run is placed: "local", "docker", "kubernetes", or anywhere when empty or "auto". */
   placement?: string | null;
   profiles: readonly WorkerSetupLike[];
+  launcher: boolean | undefined;
 }): Promise<void> {
+  if (options.launcher === false) return;
   const { harness, agentId, placement, profiles } = options;
   // A new setup runs where the run is placed; a run placed anywhere gets one on this machine.
   const target = workerTargetFor(placement);
@@ -73,9 +76,8 @@ export async function startWorkerFor(options: {
         agentIds: [agentId],
       });
       profileId = created.id;
-      toast.success("Worker setup created");
     } catch (error) {
-      toast.error(errorMessage(error));
+      toast.warning(`ORBIT could not set up ${aWorker(brandName(harness))}. The run waits. ${errorMessage(error)}`);
     }
   }
 
@@ -87,14 +89,7 @@ export async function startWorkerFor(options: {
         }),
       );
     } catch {
-      toast.warning(
-        `No ${brandName(harness)} worker is online and ORBIT could not start one. The work is queued until a worker connects.`,
-      );
+      toast.warning(`ORBIT could not start ${aWorker(brandName(harness))}. The run waits until one connects.`);
     }
   }
-}
-
-/** What someone who cannot start a worker reads after queueing a run nobody can take yet. */
-export function queuedWithoutWorkerMessage(harness: string, ask: string): string {
-  return `No ${brandName(harness)} worker is online. The work is queued until one connects. Ask ${ask} to launch a worker.`;
 }

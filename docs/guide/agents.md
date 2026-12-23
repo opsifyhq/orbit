@@ -38,7 +38,8 @@ Open **Agents** and choose **New agent**. You get two ways to create one:
    instructions if you like.
 5. Choose **Create agent**. To change more first, choose **Adjust in Agent Studio**.
 
-The agent's page then says what the agent can do now and offers **Run it**.
+The agent's page then says what the agent can do now and what is missing before its first
+run. **Run agent** at the top starts one.
 
 ### With Agent Studio
 

@@ -2463,7 +2463,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "description": "A permanent delete is refused while agent teams, worker profiles or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`)",
+            "description": "A permanent delete is refused while agent teams, worker setups or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5276,7 +5276,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "description": "Refused while agents, agent teams, environment mappings, worker profiles or responsibilities use the connection; `details` lists them (path `usedBy`)",
+            "description": "Refused while agents, agent teams, environment mappings, worker setups or responsibilities use the connection; `details` lists them (path `usedBy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5789,7 +5789,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "description": "Refused while agent teams or worker profiles use the mapping; `details` lists them (path `usedBy`)",
+            "description": "Refused while agent teams or worker setups use the mapping; `details` lists them (path `usedBy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -7762,7 +7762,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "description": "Refused while agents, agent teams, environment mappings or worker profiles use the provider; `details` lists them (path `usedBy`)",
+            "description": "Refused while agents, agent teams, environment mappings or worker setups use the provider; `details` lists them (path `usedBy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -15458,7 +15458,7 @@
           "running": {
             "type": "integer",
             "format": "int64",
-            "description": "Executions queued, dispatched or running."
+            "description": "Executions queued, dispatched or running, without those that wait for a person."
           }
         }
       },
@@ -15636,6 +15636,7 @@
         "required": [
           "id",
           "status",
+          "waitingForApproval",
           "at"
         ],
         "properties": {
@@ -15650,6 +15651,10 @@
           },
           "status": {
             "type": "string"
+          },
+          "waitingForApproval": {
+            "type": "boolean",
+            "description": "It waits for a person. A worker keeps the run `running` meanwhile, so the status\ndoes not say it."
           }
         }
       },
@@ -19311,6 +19316,10 @@
             "format": "int64",
             "description": "Runs no worker has taken yet."
           },
+          "realRunDone": {
+            "type": "boolean",
+            "description": "A run on a harness that does real work has succeeded, at any time."
+          },
           "recentExecutions": {
             "type": "array",
             "items": {
@@ -19321,6 +19330,10 @@
             "type": "integer",
             "format": "int64",
             "description": "Runs a worker is busy with. Runs that wait in the queue or for a person are not in it."
+          },
+          "simulatedRunDone": {
+            "type": "boolean",
+            "description": "A run on the simulating mock harness has succeeded, at any time."
           },
           "totalAgents": {
             "type": "integer",
@@ -25345,7 +25358,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Labels such as \"agent Triage\" or \"worker profile ci\", sorted."
+            "description": "Labels such as \"agent Triage\" or \"worker setup ci\", sorted."
           }
         }
       },

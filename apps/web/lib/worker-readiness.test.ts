@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  aWorker,
+  onlyOnlineHarness,
+  workerNextStep,
   agentRunBlockers,
   cancelDialogWords,
   concurrencyRefusal,
@@ -106,7 +109,8 @@ test("only the concurrency limit is read as one, not the hourly quota", () => {
 
 test("an agent says what keeps it from running", () => {
   const base = { defaultKnown: true, harnesses: HARNESSES, model: { management: "harness" } };
-  const none = agentRunBlockers({ ...base, workers: [worker(["mock"])] });
+  // Two harnesses to choose from and none stored: each run has to pick one.
+  const none = agentRunBlockers({ ...base, workers: [worker(["mock", "opencode"])] });
   assert.deepEqual(none.blockers.map((b) => b.code), ["no_harness"]);
   assert.equal(none.ready, false);
 
@@ -161,7 +165,8 @@ test("a new installation lists worker, model, agent and first run in that order"
     ["agent", false],
     ["run", false],
   ]);
-  assert.match(fresh.lines[1].text, /Mock needs no model/);
+  assert.match(fresh.lines[1].text, /Depends on the harness/);
+  assert.equal(fresh.lines[1].offer, true);
 });
 
 test("the default harness is part of the worker line", () => {
@@ -359,4 +364,63 @@ test("a run a worker has is named as in the way before one that waits", () => {
   assert.deepEqual(waiting, { active: 10, maximum: 10, waiting: true });
   assert.deepEqual(runsInTheWay(runs, waiting!).map((run) => run.id), ["a", "c"]);
   assert.match(concurrencyRefusalSentence("Triage", waiting!), /^10 runs of Triage already wait/);
+});
+
+test("a simulated run does not finish the setup steps; they lead to a real harness", () => {
+  const demo = installationReadiness({
+    ...placed,
+    workers: [worker(["mock"])],
+    realRunDone: false,
+    simulatedRunDone: true,
+  });
+  assert.equal(demo.complete, false);
+  const text = (id: string) => demo.lines.find((line) => line.id === id)?.text ?? "";
+  assert.match(text("worker"), /Only simulated runs work now/);
+  assert.match(text("run"), /A simulated run worked/);
+  // The setup that exists decides the model line, also before its worker is online.
+  const planned = installationReadiness({
+    ...placed,
+    workers: [worker(["mock"])],
+    setupHarnesses: ["mock", "claude_code"],
+    realRunDone: false,
+  });
+  assert.match(planned.lines[0].text, /is set up, but its worker is not online/);
+  assert.match(planned.lines[1].text, /uses its own account on the worker/);
+  // A real worker is online, but Mock is still the default.
+  const almost = installationReadiness({ ...placed, realRunDone: false });
+  assert.equal(almost.lines[0].ok, false);
+  assert.match(almost.lines[0].text, /only simulates runs/);
+});
+
+test("a finished real run completes the steps, also with Mock as the default", () => {
+  assert.equal(installationReadiness({ ...placed, realRunDone: true }).complete, true);
+  const queued = installationReadiness({ ...placed, defaultHarness: "opencode", realRunDone: false });
+  assert.equal(queued.complete, false);
+  assert.match(queued.lines.at(-1)?.text ?? "", /no run has succeeded yet/);
+});
+
+test("the only harness that can run now is picked; with two, or none, the person is asked", () => {
+  assert.equal(onlyOnlineHarness([worker(["opencode"])], HARNESSES), "opencode");
+  assert.equal(onlyOnlineHarness([worker(["opencode", "mock"])], HARNESSES), null);
+  assert.equal(onlyOnlineHarness([worker(["generic"])], HARNESSES), null);
+  assert.equal(onlyOnlineHarness([], HARNESSES), null);
+  assert.equal(onlyOnlineHarness(undefined, HARNESSES), null);
+  // Placed elsewhere, it cannot take the run.
+  assert.equal(onlyOnlineHarness([worker(["opencode"])], HARNESSES, "docker"), null);
+  // Nobody is there to pick one for a schedule.
+  const base = { defaultKnown: true, harnesses: HARNESSES, workers: [worker(["opencode"])] };
+  assert.equal(agentRunBlockers(base).ready, true);
+  assert.deepEqual(agentRunBlockers({ ...base, scheduled: true }).blockers.map((b) => b.code), ["no_harness"]);
+});
+
+test("without a launcher the next step is the command of a setup that exists, else a new worker", () => {
+  const setup = { id: "s1", harnessKind: "opencode", enabled: true, target: "local", agentScope: "all", agentIds: [] };
+  assert.equal(workerNextStep({ launcher: true, setups: [setup], harness: "opencode" }).href, "/workers");
+  assert.equal(workerNextStep({ launcher: undefined, setups: [setup], harness: "opencode" }).href, "/workers");
+  assert.equal(workerNextStep({ launcher: false, setups: [setup], harness: "opencode" }).href, "/workers?command=s1");
+  assert.equal(workerNextStep({ launcher: false, setups: [setup], harness: "pi" }).href, "/workers?add=1&harness=pi");
+  const limited = { ...setup, agentScope: "selected", agentIds: ["a1"] };
+  assert.equal(workerNextStep({ launcher: false, setups: [limited], harness: "opencode", agentId: "a2" }).label, "Add a worker");
+  assert.equal(aWorker("OpenCode"), "an OpenCode worker");
+  assert.equal(aWorker("Pi"), "a Pi worker");
 });

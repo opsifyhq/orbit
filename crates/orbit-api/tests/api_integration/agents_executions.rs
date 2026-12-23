@@ -2084,7 +2084,9 @@ async fn agent_list_filters_counts_and_activity() {
     let failing = create_demo_agent(&app.store, app.org_id, owner.id).await;
     let waiting = create_demo_agent(&app.store, app.org_id, owner.id).await;
     let quiet = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let asking = create_demo_agent(&app.store, app.org_id, owner.id).await;
     for (id, name, description) in [
+        (asking, "Asking publisher", "Pauses for a person"),
         (failing, "Failing nightly", "Ships 100% of builds"),
         (waiting, "Waiting deployer", "Needs a person"),
         (quiet, "Quiet reporter", "Writes the weekly report"),
@@ -2111,6 +2113,19 @@ async fn agent_list_filters_counts_and_activity() {
     set_status(run, "failed").await;
     let run = new_execution(&app, waiting).await;
     set_status(run, "awaiting_approval").await;
+    // A worker keeps its run `running` while an action waits for a person: it needs one too.
+    let run = new_execution(&app, asking).await;
+    set_status(run, "running").await;
+    sqlx::query(
+        "INSERT INTO approvals (id, org_id, execution_id, requested_action) \
+         VALUES ($1, $2, $3, '{}'::jsonb)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(app.org_id)
+    .bind(run)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
     // The quiet agent's latest run failed, but it was archived: the run before it counts.
     let run = new_execution(&app, quiet).await;
     set_status(run, "succeeded").await;
@@ -2139,7 +2154,7 @@ async fn agent_list_filters_counts_and_activity() {
 
     let (status, body) = send(&app.router, get("/api/v1/agents?attention=true")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(ids(&body), sorted(vec![failing, waiting]));
+    assert_eq!(ids(&body), sorted(vec![failing, waiting, asking]));
 
     let (status, body) = send(&app.router, get("/api/v1/agents?limit=100")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -2160,14 +2175,23 @@ async fn agent_list_filters_counts_and_activity() {
     let waiting_item = item(waiting);
     assert_eq!(waiting_item["activity"]["awaitingApproval"], 1);
     assert_eq!(waiting_item["activity"]["needsAttention"], true);
+    let asking_item = item(asking);
+    assert_eq!(asking_item["activity"]["lastRun"]["status"], "running");
+    assert_eq!(
+        asking_item["activity"]["lastRun"]["waitingForApproval"],
+        true
+    );
+    assert_eq!(asking_item["activity"]["running"], 0);
+    assert_eq!(asking_item["activity"]["awaitingApproval"], 1);
+    assert_eq!(asking_item["activity"]["needsAttention"], true);
     let quiet_item = item(quiet);
     assert_eq!(quiet_item["activity"]["lastRun"]["status"], "succeeded");
     assert_eq!(quiet_item["activity"]["needsAttention"], false);
 
     let (status, counts) = send(&app.router, get("/api/v1/agents/counts")).await;
     assert_eq!(status, StatusCode::OK, "{counts}");
-    assert_eq!(counts["attention"], 2);
-    assert!(counts["active"].as_i64().unwrap() >= 3);
+    assert_eq!(counts["attention"], 3);
+    assert!(counts["active"].as_i64().unwrap() >= 4);
     let (_, narrowed) = send(&app.router, get("/api/v1/agents/counts?q=nightly")).await;
     assert_eq!(narrowed["active"], 1);
     assert_eq!(narrowed["attention"], 1);

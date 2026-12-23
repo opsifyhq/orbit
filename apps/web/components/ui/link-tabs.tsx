@@ -18,18 +18,18 @@ export interface LinkTab {
 
 /**
  * Tabs that are pages: each tab is a route, so it can be linked, opened in a new tab and
- * kept across reloads. The active one carries `aria-current`. `underline` looks like
- * `TabsList` and sits under a page title, for the sections of that page. `pills` sits above
+ * kept across reloads. The active one carries `aria-current`. `box` sits
+ * under a page title, for the sections of that page. `pills` sits above
  * the title, for the pages of a menu entry; the shell draws those (`AreaTabs`).
  */
 export function LinkTabs({
   tabs,
   label,
-  variant = "underline",
+  variant = "box",
 }: {
   tabs: LinkTab[];
   label: string;
-  variant?: "underline" | "pills";
+  variant?: "box" | "pills";
 }) {
   const pills = variant === "pills";
   const pathname = usePathname() ?? "";
@@ -45,7 +45,7 @@ export function LinkTabs({
       style={strip.style}
       className={cn(
         "no-scrollbar relative flex w-full items-center overflow-x-auto text-muted-foreground",
-        pills ? "gap-1" : "gap-5 border-b",
+        pills ? "gap-1" : "max-w-full gap-1 rounded-lg border bg-muted/50 p-1 sm:w-fit",
       )}
     >
       {tabs.map((tab) => {
@@ -58,9 +58,9 @@ export function LinkTabs({
             className={cn(
               pills
                 ? "inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-offset-[-2px] sm:h-9"
-                : "-mb-px inline-flex min-h-11 items-center whitespace-nowrap border-b-2 border-transparent px-0.5 text-sm font-medium transition-colors hover:text-foreground focus-visible:outline-offset-[-2px] sm:min-h-0 sm:pb-2.5 sm:pt-1",
+                : "inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-[13px] font-medium transition-colors hover:text-foreground focus-visible:outline-offset-[-2px] sm:h-8",
               pills && (active ? "bg-accent text-accent-foreground" : "hover:bg-muted/60 hover:text-foreground"),
-              !pills && active && "border-primary text-foreground",
+              !pills && active && "bg-card text-foreground shadow-sm",
             )}
           >
             {tab.label}

@@ -85,7 +85,7 @@ pub async fn initialize(
 
     if config.seed_worker_profile {
         if let Err(err) = seed_worker_profile(store, organization.id, config).await {
-            tracing::warn!(error = %err, "worker profile seed failed (continuing)");
+            tracing::warn!(error = %err, "worker setup seed failed (continuing)");
         }
     }
 
@@ -143,7 +143,7 @@ async fn seed_worker_profile(
         profile_id = %profile.id,
         image = %image,
         tag = %config.image_tag,
-        "seeded default worker profile"
+        "seeded default worker setup"
     );
     Ok(())
 }

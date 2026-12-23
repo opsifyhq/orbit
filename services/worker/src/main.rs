@@ -86,7 +86,7 @@ impl WorkerConfig {
             api_url: std::env::var("ORBIT_API_URL")
                 .unwrap_or_else(|_| "http://localhost:8080".into()),
             worker_token: std::env::var("ORBIT_WORKER_TOKEN")
-                .context("ORBIT_WORKER_TOKEN is required (generate it from a worker profile)")?,
+                .context("ORBIT_WORKER_TOKEN is required (generate it from a worker setup)")?,
             poll_interval: Duration::from_millis(
                 std::env::var("ORBIT_WORKER_POLL_MS")
                     .ok()

@@ -88,7 +88,7 @@ export function A2aPublish({
           <Button
             type="button"
             size="sm"
-            variant={enabled ? "outline" : "default"}
+            variant="outline"
             loading={publish.isPending}
             onClick={() => publish.mutate(!enabled)}
           >

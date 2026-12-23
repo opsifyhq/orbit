@@ -16,8 +16,8 @@ import { confirmNavigation } from "@/lib/navigation-guard";
 import { PageHeader } from "@/components/ui/page-header";
 import { api } from "@/lib/api";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
+import { toastSaveFailure } from "@/lib/save-failure";
 import { queryKeys, unwrap } from "@/lib/queries";
-import { errorMessage } from "@orbit/api-client";
 import type { AgentDefinition } from "@orbit/contracts";
 import { RoleGate } from "@/components/role-gate";
 
@@ -93,7 +93,7 @@ export default function NewAgentPage() {
     } catch (error) {
       const details = validationDetails(error);
       setServerIssues(details);
-      toast.error(details.length > 1 ? "Fix the highlighted fields" : errorMessage(error));
+      toastSaveFailure(error, details);
     } finally {
       setSubmitting(false);
     }

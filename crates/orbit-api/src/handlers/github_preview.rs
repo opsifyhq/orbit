@@ -91,7 +91,7 @@ pub async fn preview(
         if let Some(id) = profile_id.filter(|_| auth.require(Permission::HarnessesRead).is_ok()) {
             let p = state.store.get_worker_profile(org, id).await?;
             access.require_use(
-                "worker profile",
+                "worker setup",
                 p.owner_user_id,
                 p.owner_team_id,
                 &p.visibility,

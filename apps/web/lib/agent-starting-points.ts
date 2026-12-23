@@ -61,10 +61,10 @@ export const STARTING_POINTS: readonly StartingPoint[] = [
   {
     id: "assistant",
     title: "Read-only assistant",
-    description: "Answers questions and summarises what it is given. It never changes anything.",
+    description: "Answers questions and summarizes what it is given. It never changes anything.",
     name: "Read-only assistant",
     answers: {
-      purpose: "Answer questions and summarise the material it is given. It reads and reports, and never changes anything.",
+      purpose: "Answer questions and summarize the material it is given. It reads and reports, and never changes anything.",
       outputs: "A short, direct answer that says what it is based on.",
       constraints: "Only read. Never change anything.\nSay so when the answer is not in the material.",
       forbidden: "Guess facts or make up sources.",

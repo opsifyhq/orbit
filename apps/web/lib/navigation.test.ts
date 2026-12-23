@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { BUILTIN_ROLE_PERMISSIONS } from "./access.ts";
 import {
   NAV_ENTRIES,
+  ACCOUNT_PAGES,
   entryHref,
   locate,
   mobilePrimaryFor,
@@ -156,4 +157,16 @@ test("entry ids and page addresses are unique", () => {
   const hrefs = NAV_ENTRIES.flatMap((entry) => entry.pages.map((page) => page.href));
   assert.equal(new Set(ids).size, ids.length);
   assert.equal(new Set(hrefs).size, hrefs.length);
+});
+
+test("search finds the page for the words people use", () => {
+  const found = (word: string) =>
+    [...NAV_ENTRIES.flatMap((entry) => entry.pages), ...ACCOUNT_PAGES]
+      .filter((page) => `${page.label} ${page.keywords ?? ""}`.toLowerCase().includes(word))
+      .map((page) => page.href);
+  assert.ok(found("approve").includes("/approvals"));
+  assert.ok(found("rename").includes("/agents"));
+  assert.ok(found("budget").includes("/agents"));
+  assert.ok(found("password").includes("/account"));
+  assert.ok(found("password").includes("/settings/sign-in"));
 });

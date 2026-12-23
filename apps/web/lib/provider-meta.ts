@@ -55,6 +55,12 @@ export const ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1";
 export const PROVIDER_PRESETS = [
   { id: "custom", label: "Custom endpoint", baseUrl: "", hint: "Any OpenAI-compatible /v1 API." },
   {
+    id: "openai",
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    hint: "Use an OpenAI API key.",
+  },
+  {
     id: "openrouter",
     label: "OpenRouter",
     baseUrl: "https://openrouter.ai/api/v1",

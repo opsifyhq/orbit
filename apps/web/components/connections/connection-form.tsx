@@ -3,7 +3,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { Plug } from "lucide-react";
-import { toast } from "sonner";
 
 import {
   OrganizationVisibilityNote,
@@ -33,6 +32,7 @@ import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { applyUrl, connectionSectionOfPath, setConfigField, urlFromConfig } from "@/lib/connection-config";
 import {
+  CREDENTIAL_HELP,
   EFFECT_GROUPS,
   URL_CONNECTORS,
   defaultConfig,
@@ -395,7 +395,6 @@ export function ConnectionForm({
     if (issues.length) {
       setShowIssues(true);
       go(issues[0].section);
-      toast.error(issues.length === 1 ? issues[0].message : "Fix the highlighted sections");
       return;
     }
     const commitAccess = async (id?: string) => (await accessRef.current?.save(id)) ?? true;
@@ -432,7 +431,8 @@ export function ConnectionForm({
       value: name.trim()
         ? `${name.trim()} · ${credential ? "new credential" : connection?.hasCredential ? "credential stored" : "no credential"}`
         : "Name not set",
-      missing: !name.trim(),
+      // GitHub and GitLab can be read without a token when public, so it is flagged, not refused.
+      missing: !name.trim() || (connectorSlug in CREDENTIAL_HELP && !credential && !connection?.hasCredential),
     },
     capabilities: {
       value: !capabilities.length
@@ -626,8 +626,8 @@ export function ConnectionForm({
                     : editing
                       ? connection?.hasCredential
                         ? "A credential is stored. Leave this empty to keep it, or enter a new one to replace it."
-                        : "No credential is stored yet. Enter one to add it."
-                      : "A token or bot token. Stored encrypted; you will not see it again."
+                        : `No credential is stored yet. ${CREDENTIAL_HELP[connectorSlug] ?? "Enter one to add it."}`
+                      : `${CREDENTIAL_HELP[connectorSlug] ?? "A token or bot token."} Stored encrypted; you will not see it again.`
                 }
               >
                 <Input
