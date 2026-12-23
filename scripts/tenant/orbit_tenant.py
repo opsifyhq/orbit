@@ -360,6 +360,7 @@ def manifest(doc, revision, digests, session, access_group, jwks_url=None, psql_
             "ORBIT_OIDC_SYNC_ROLES": "false",
             "SSL_CERT_FILE": "/ca/" + doc["trust"]["bundle"],
             "ORBIT_LAUNCHER_URL": "http://127.0.0.1:8090",
+            "ORBIT_LAUNCHER_TARGET": "kubernetes",
             "ORBIT_WORKER_API_URL":
                 f"http://{backend['service']}.{control}.svc.cluster.local:{backend['port']}",
             # A profile must name the tenant's own image; nothing falls back to a public one.
