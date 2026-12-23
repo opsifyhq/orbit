@@ -2204,24 +2204,49 @@ mod credential_tests {
         assert_eq!(state.kubectl_slots.available_permits(), 1);
     }
 
+    /// Write an executable script without this process ever holding it open for writing.
+    ///
+    /// A file this process has open for writing is inherited by every child another test
+    /// forks until that child execs, and exec of the file fails with ETXTBSY ("Text file
+    /// busy") meanwhile. A short-lived `sh` writes the script instead: forks here never see
+    /// that descriptor, and it is closed once `sh` has exited.
+    #[cfg(unix)]
+    fn write_executable(path: &std::path::Path, contents: &str) {
+        use std::io::Write;
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(contents.as_bytes())
+            .unwrap();
+        assert!(
+            writer.wait().unwrap().success(),
+            "writing {}",
+            path.display()
+        );
+    }
+
     /// A `kubectl` that records every manifest piped to `create` and succeeds otherwise.
     #[cfg(unix)]
     fn stub_kubectl() -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("orbit-launcher-test-{}", Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("manifests.jsonl");
         let script = dir.join("kubectl");
-        std::fs::write(
+        write_executable(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\nif [ \"$3\" = delete ]; then echo \"$*\" >> \"$0.deletes\"; exit 0; fi\nfor a in \"$@\"; do [ \"$a\" = create ] && {{ cat >> '{}'; echo >> '{}'; exit 0; }}; [ \"$a\" = get ] && {{ echo uid-1; exit 0; }}; done\nexit 0\n",
                 log.display(),
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         (script, log)
     }
 
@@ -2234,11 +2259,10 @@ mod credential_tests {
         let id = Uuid::now_v7();
         let legacy = legacy_pod_name(id);
         let list = json!({"items":[{"kind":"Job","metadata":{"name":legacy,"labels":{"orbit.launch-id":id}}}]});
-        std::fs::write(
+        write_executable(
             &kubectl,
-            format!("#!/bin/sh\necho \"$*\" >> \"$0.calls\"\necho '{list}'\n"),
-        )
-        .unwrap();
+            &format!("#!/bin/sh\necho \"$*\" >> \"$0.calls\"\necho '{list}'\n"),
+        );
         let mut headers = HeaderMap::new();
         headers.insert(
             "authorization",
