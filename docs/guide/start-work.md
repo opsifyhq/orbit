@@ -120,8 +120,9 @@ For a run you start now, open **More options** and look under **Where should it 
 The page tells you when no matching worker is online, also with **More options** closed.
 Inside, it then lists the worker setups for that harness, or offers **Create setup**. When you start
 the work and no matching worker is online, Start work reuses an enabled setup for that
-harness that covers the agent, or creates one named "Auto: <harness>", enables it and
-launches it. When ORBIT cannot start workers itself, it creates nothing: the run stays
+harness that covers the agent, or creates one named "Auto: <harness>" (with a number when
+that name is taken), enables it and launches it. For work that runs anywhere, it uses the
+place where the launcher starts workers, and passes over setups for another place. When ORBIT cannot start workers itself, it creates nothing: the run stays
 queued, and its page has the step that gets a worker. See
 [Workers](worker-profiles.md#workers-page) and
 [A run stays Queued](troubleshooting.md#a-run-stays-queued). For a schedule this section only explains that
