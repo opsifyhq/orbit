@@ -27,6 +27,7 @@ import { Status } from "@/components/ui/status";
 import { api } from "@/lib/api";
 import { connectionStatus, useConnection, type Capability } from "@/lib/connections";
 import { EFFECT_NAME, EFFECT_ORDER, effectGroup } from "@/lib/connection-list";
+import { refusedCapabilities } from "@/lib/connection-usage-meta";
 import { connectionUsageSummary, kindWord, useConnectionUsage } from "@/lib/connection-usage";
 import { request } from "@/lib/http";
 import { capabilityLabel, effectLabel, humanizeIdentifier } from "@/lib/presentation";
@@ -221,10 +222,11 @@ export default function ConnectionPage() {
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:items-start [&>*]:min-w-0">
         <Card>
           <CardHeader>
-            <CardTitle>Intended capabilities</CardTitle>
+            <CardTitle>What agents may do</CardTitle>
             <p className="text-[13px] text-muted-foreground">
-              What this connection is meant for. It is a note for the people who set up agents, not a limit: what an
-              agent may do is its own capability list, its autonomy level and approvals, and ORBIT enforces those.
+              {data.scopes.length
+                ? "ORBIT refuses anything else an agent tries through this connection. An agent also needs the capability on its own list; its autonomy level and approvals decide the rest."
+                : "This connection sets no limit of its own. Each agent's own list, its autonomy level and approvals decide."}
             </p>
           </CardHeader>
           <CardContent className="space-y-5">
@@ -240,7 +242,7 @@ export default function ConnectionPage() {
                 return (
                   <div key={group} className="space-y-2">
                     <p className="text-[13px] font-medium first-letter:uppercase">
-                      {connectors.isSuccess ? EFFECT_NAME[group] : "Listed"}{" "}
+                      {connectors.isSuccess ? EFFECT_NAME[group] : "Allowed"}{" "}
                       <span className="tabular font-normal text-muted-foreground">{scopes.length}</span>
                     </p>
                     <ul className="flex flex-wrap gap-1.5">
@@ -263,28 +265,28 @@ export default function ConnectionPage() {
               })
             ) : (
               <p className="text-[13px] text-muted-foreground">
-                Nothing listed yet. Agents can still use this connection for the capabilities on their own list.
+                No limit chosen.
                 {canWrite.allowed ? (
                   <>
                     {" "}
                     <Link href={`/connections/${data.id}/edit#capabilities`} className="font-medium text-primary underline-offset-4 hover:underline">
-                      Choose capabilities
+                      Set a limit
                     </Link>
                     .
                   </>
                 ) : null}
               </p>
             )}
-            {capabilities.length ? (
+            {capabilities.length && data.scopes.length ? (
               <p className="text-xs text-muted-foreground">
-                {data.scopes.length} of {capabilities.length} capabilities of {data.connectorName} listed.
+                {data.scopes.length} of {capabilities.length} capabilities of {data.connectorName} allowed.
               </p>
             ) : null}
           </CardContent>
         </Card>
 
         <div className="space-y-6">
-          <UsedByCard connectionId={data.id} />
+          <UsedByCard connectionId={data.id} allowed={data.scopes} nameOf={(id) => byId.get(id)?.name ?? capabilityLabel(id)} />
           <Card>
             <CardHeader>
               <CardTitle>Details</CardTitle>
@@ -309,7 +311,15 @@ export default function ConnectionPage() {
 }
 
 /** What would stop this connection being removed: the same list the delete check uses. */
-function UsedByCard({ connectionId }: { connectionId: string }) {
+function UsedByCard({
+  connectionId,
+  allowed,
+  nameOf,
+}: {
+  connectionId: string;
+  allowed: string[];
+  nameOf: (capability: string) => string;
+}) {
   const usage = useConnectionUsage();
   const used = usage.usersOf(connectionId);
   return (
@@ -332,18 +342,26 @@ function UsedByCard({ connectionId }: { connectionId: string }) {
         ) : used.users.length || used.hidden ? (
           <>
             <ul className="space-y-1.5">
-              {used.users.map((user) => (
-                <li key={`${user.kind}-${user.id}`} className="flex min-w-0 items-baseline justify-between gap-3">
-                  {user.href ? (
-                    <Link href={user.href} className="truncate font-medium underline-offset-4 hover:underline">
-                      {user.name}
-                    </Link>
-                  ) : (
-                    <span className="truncate font-medium">{user.name}</span>
-                  )}
-                  <span className="shrink-0 text-xs text-muted-foreground first-letter:uppercase">{kindWord(user.kind)}</span>
-                </li>
-              ))}
+              {used.users.map((user) => {
+                const refused = refusedCapabilities(user.capabilities ?? [], allowed);
+                return (
+                  <li key={`${user.kind}-${user.id}`}>
+                    <div className="flex min-w-0 items-baseline justify-between gap-3">
+                      {user.href ? (
+                        <Link href={user.href} className="truncate font-medium underline-offset-4 hover:underline">
+                          {user.name}
+                        </Link>
+                      ) : (
+                        <span className="truncate font-medium">{user.name}</span>
+                      )}
+                      <span className="shrink-0 text-xs text-muted-foreground first-letter:uppercase">{kindWord(user.kind)}</span>
+                    </div>
+                    {refused.length ? (
+                      <p className="text-xs text-warning">Asks for more than allowed: {refused.map(nameOf).join(", ")}</p>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
             {used.hidden ? (
               <p className="text-xs text-muted-foreground">

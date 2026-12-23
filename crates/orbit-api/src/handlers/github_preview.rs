@@ -1,6 +1,8 @@
 //! Read-only estimates. Never lease credentials. Of a connection's configuration only
 //! its repository or project allowlist is shown, which is not a secret.
-use super::worker_api::{merge_connections, resolve_grants};
+use super::worker_api::{
+    allows_only_reading, connector_catalog, limit_to_connections, merge_connections, resolve_grants,
+};
 use crate::{
     access::AccessScope, error::ApiError, extract::ApiJson, preflight, state::AppState, team_runs,
 };
@@ -110,8 +112,10 @@ pub async fn preview(
                     agent.owner_team_id,
                     &agent.visibility,
                 )?;
-                let spec = super::parse_spec(&state.store.get_current_version(org, &agent).await?)?;
+                let mut spec =
+                    super::parse_spec(&state.store.get_current_version(org, &agent).await?)?;
                 preflight::require_spec_references_use(&state, org, &access, &spec).await?;
+                limit_to_connections(&state, org, &mut spec).await?;
                 (agent, spec)
             }
         };
@@ -147,7 +151,7 @@ async fn estimate(
         repositories: found.scope,
         bound: found.bound,
         profile: profile.map(|p| p.name.clone()),
-        direct_cli: if found.credential {
+        direct_cli: if found.cli_credential {
             profile.map(|p| match host {
                 CodeHostKind::Github => p.allow_gh,
                 CodeHostKind::Gitlab => p.allow_glab,
@@ -168,8 +172,8 @@ pub(crate) struct CodeHostDecisions {
     pub bound: bool,
     /// The allow-list of that binding's connection.
     pub scope: Vec<String>,
-    /// Some binding of the code host has a credential.
-    pub credential: bool,
+    /// Some binding of the code host has a credential that `gh` or `glab` may be given.
+    pub cli_credential: bool,
     /// One decision per capability asked for, in that order.
     pub decisions: Vec<PolicyDecision>,
 }
@@ -193,7 +197,7 @@ pub(crate) async fn team_step_spec(
     )?;
     let mut spec = super::parse_spec(&state.store.get_current_version(org, &agent).await?)?;
     preflight::require_spec_references_use(state, org, access, &spec).await?;
-    merge_connections(state, org, def.connection_ids.clone(), &mut spec).await;
+    merge_connections(state, org, def.connection_ids.clone(), &mut spec).await?;
     let fixed =
         team_runs::effective_team_autonomy(state, org, def, agent_id, &spec, def.mode == "native")
             .await?;
@@ -220,7 +224,7 @@ pub(crate) async fn code_host_decisions(
     let mut view = CodeHostDecisions {
         bound: false,
         scope: vec![],
-        credential: false,
+        cli_credential: false,
         decisions: vec![PolicyDecision::Deny; capabilities.len()],
     };
     let allow_list = if slug == "gitlab" {
@@ -228,6 +232,7 @@ pub(crate) async fn code_host_decisions(
     } else {
         "allowedRepositories"
     };
+    let catalog = connector_catalog(&state.store, org, slug).await?;
     let grants = resolve_grants(&state.store, org, spec).await;
     let rules = state.store.effective_tool_policy_rules(org, id).await?;
     for binding in spec.connectors.iter().filter(|b| b.connector == slug) {
@@ -240,8 +245,9 @@ pub(crate) async fn code_host_decisions(
             continue;
         }
         let credential = conn.credential_ref.is_some();
-        if credential {
-            view.credential = true;
+        // A connection that only reads keeps its credential from `gh` and `glab`.
+        if credential && !allows_only_reading(&conn.scopes, &catalog) {
+            view.cli_credential = true;
         }
         // Same first tool-bearing binding rule as the worker. Other bindings
         // can still contribute a CLI token even if they expose no broker tools.

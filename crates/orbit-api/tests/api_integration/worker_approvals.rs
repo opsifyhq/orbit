@@ -548,6 +548,23 @@ async fn github_proposals_require_review_and_single_use() {
         send(&app.router, approve(id, "yes")).await.0,
         StatusCode::CONFLICT
     );
+    // The connection's list is read again at the decision and when the worker carries it
+    // out (ADR 0031): a limit set in between refuses the change.
+    let allow = |scopes: &'static [&'static str]| {
+        let pool = store.pool().clone();
+        async move {
+            sqlx::query("UPDATE connections SET scopes = $2 WHERE id = $1")
+                .bind(connection)
+                .bind(scopes)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    allow(&["issues.get"]).await;
+    let (status, body) = send(&app.router, approve(id, &p.review_comment())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    allow(&["issues.get", "repo.push"]).await;
     let (status, body) = send(&app.router, approve(id, &p.review_comment())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let consume = |id: &str, digest: &str| {
@@ -558,6 +575,12 @@ async fn github_proposals_require_review_and_single_use() {
             Some(json!({"executionId":execution,"digest":digest})),
         )
     };
+    allow(&["issues.get"]).await;
+    assert_eq!(
+        send(&app.router, consume(id, &p.digest())).await.0,
+        StatusCode::CONFLICT
+    );
+    allow(&["issues.get", "repo.push"]).await;
     assert_eq!(
         send(&app.router, consume(id, "wrong")).await.0,
         StatusCode::CONFLICT
@@ -3577,7 +3600,7 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
             github.id,
             "Agent GitHub",
             &json!({ "defaultRepository": "opsifyhq/orbit" }),
-            &["repo.checkout".to_string()],
+            &["repo.checkout".to_string(), "repo.push".to_string()],
             Some(&reference),
             Some(user.id),
         )
@@ -3607,7 +3630,7 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
             gitlab.id,
             "Agent GitLab",
             &json!({}),
-            &["repo.checkout".to_string()],
+            &["repo.checkout".to_string(), "repo.push".to_string()],
             Some(&gitlab_reference),
             Some(user.id),
         )
@@ -3770,7 +3793,7 @@ async fn cli_context(app: &TestApp, connections: &[(&str, Value, &str)]) -> (Sta
                 connector.id,
                 &format!("CLI {slug} {}", Uuid::now_v7()),
                 config,
-                &["repo.checkout".to_string()],
+                &["repo.checkout".to_string(), "repo.push".to_string()],
                 Some(&reference),
                 Some(user.id),
             )
@@ -4097,7 +4120,7 @@ async fn a_triggered_run_gets_credentials_for_the_triggers_owner() {
             github.id,
             &format!("Trigger owner's GitHub {}", Uuid::now_v7()),
             &json!({ "defaultRepository": "example/repo" }),
-            &["repo.checkout".to_string()],
+            &["repo.checkout".to_string(), "repo.push".to_string()],
             Some(&reference),
             Some(owner.id),
         )
@@ -4245,6 +4268,231 @@ async fn a_triggered_run_gets_credentials_for_the_triggers_owner() {
     assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
 }
 
+/// The control plane narrows a run to what its connection lets agents use (ADR 0031),
+/// whatever the agent's own list and level say: for its own binding and for a connection
+/// its team shares. A list that only reads also keeps the token out of `gh`.
+#[tokio::test]
+async fn a_connection_limits_what_its_agents_get() {
+    let Some(app) = test_app(false).await else {
+        return;
+    };
+    let user = owner_user(&app).await;
+    let github = app
+        .store
+        .get_connector_by_slug(app.org_id, "github")
+        .await
+        .unwrap()
+        .expect("github connector");
+    let reference = orbit_security::new_secret_ref("connection");
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new("gh-limited-token"),
+            "test github connection",
+        )
+        .await
+        .unwrap();
+    let connection = app
+        .store
+        .create_connection(
+            app.org_id,
+            github.id,
+            &format!("Limited GitHub {}", Uuid::now_v7()),
+            &json!({ "defaultRepository": "example/repo" }),
+            &["issues.get".to_string()],
+            Some(&reference),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    let mut own: orbit_domain::AgentDefinition = serde_json::from_value(definition()).unwrap();
+    own.spec.autonomy.level = 4;
+    let mut shared = own.clone();
+    own.spec.connectors = vec![orbit_domain::ConnectorBinding {
+        connector: "github".into(),
+        connection_id: Some(connection.id),
+        capabilities: vec!["issues.get".into(), "issues.create".into()],
+    }];
+    shared.spec.connectors = vec![];
+    let mut agents = Vec::new();
+    for definition in [&own, &shared] {
+        agents.push(
+            app.store
+                .create_agent(app.org_id, Some(user.id), definition)
+                .await
+                .unwrap(),
+        );
+    }
+    let ids: Vec<Uuid> = agents.iter().map(|(agent, _)| agent.id).collect();
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("limited worker {}", Uuid::now_v7()),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "0.1.0",
+            "selected",
+            &ids,
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            true,
+            true,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            Some(profile.id),
+            "limited-worker",
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let mut runs = Vec::new();
+    for ((agent, version), input) in agents.iter().zip([
+        json!({ "task": "own" }),
+        json!({ "task": "shared", "team": { "connectionIds": [connection.id], "envMappingIds": [] } }),
+    ]) {
+        let execution = app
+            .store
+            .create_execution(orbit_store::executions::NewExecution {
+                org_id: app.org_id,
+                agent_id: agent.id,
+                agent_version_id: version.id,
+                agent_name: &agent.name,
+                harness_kind: orbit_domain::HarnessKind::Mock,
+                trigger_source: orbit_domain::TriggerSource::Manual,
+                placement: "auto",
+                trigger_id: None,
+                input,
+                session_ref: None,
+                skills: &[],
+                timeout_seconds: 30,
+                requested_by: Some(user.id),
+                idempotency_key: None,
+                team_run_id: None,
+                team_step_index: None,
+            })
+            .await
+            .unwrap();
+        app.store
+            .claim_execution(execution.id, "limited-worker")
+            .await
+            .unwrap()
+            .expect("queued");
+        app.store
+            .bind_execution_worker_token(execution.id, token.id)
+            .await
+            .unwrap();
+        runs.push(execution.id);
+    }
+    let context = |run: Uuid| {
+        let router = app.router.clone();
+        let token = issued.token.clone();
+        async move {
+            let path = format!("/api/v1/worker/executions/{run}/context");
+            let (status, body) = send(&router, worker_request("GET", &path, &token, None)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+    for run in &runs {
+        let body = context(*run).await;
+        assert_eq!(
+            body["spec"]["connectors"][0]["capabilities"],
+            json!(["issues.get"]),
+            "{body}"
+        );
+        let granted: Vec<&str> = body["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|grant| grant["capability"].as_str().unwrap())
+            .collect();
+        assert_eq!(granted, ["issues.get"]);
+        assert!(!body.to_string().contains("gh-limited-token"));
+        // Reading still works: the broker gets its credential.
+        let path = format!(
+            "/api/v1/worker/connections/{}?executionId={run}",
+            connection.id
+        );
+        let (status, body) = send(
+            &app.router,
+            worker_request("GET", &path, &issued.token, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["credential"]["value"], "gh-limited-token");
+    }
+
+    // The usage list says what each agent asks for, so the page can name who gets less.
+    let (status, usage) = send(
+        &app.router,
+        auth_get("/api/v1/connections/usage", "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    let row = usage
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["connectionId"] == connection.id.to_string())
+        .unwrap();
+    let agent = row["usedBy"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == ids[0].to_string())
+        .unwrap();
+    assert_eq!(
+        agent["capabilities"],
+        json!(["issues.create", "issues.get"])
+    );
+
+    // A limit is changed, not cleared: an empty list would mean no limit.
+    let path = format!("/api/v1/connections/{}", connection.id);
+    let (status, body) = send(
+        &app.router,
+        auth_json("PATCH", &path, "test-token", json!({ "scopes": [] })),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    let wider = json!({ "scopes": ["issues.get", "issues.create"] });
+    let (status, body) = send(&app.router, auth_json("PATCH", &path, "test-token", wider)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body = context(runs[0]).await;
+    assert_eq!(
+        body["spec"]["connectors"][0]["capabilities"],
+        json!(["issues.get", "issues.create"])
+    );
+    assert!(body["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["envVar"] == "GH_TOKEN"));
+}
+
 /// A connection's credential is handed out only while the run's principal may use the
 /// connection, and only until the run ends or is asked to stop: through the broker's
 /// connection lease and through the GH_TOKEN of the run's context alike.
@@ -4278,7 +4526,7 @@ async fn worker_credentials_follow_the_principals_access_and_the_runs_end() {
             github.id,
             &format!("Leased GitHub {}", Uuid::now_v7()),
             &json!({ "defaultRepository": "example/repo" }),
-            &["repo.checkout".to_string()],
+            &["repo.checkout".to_string(), "repo.push".to_string()],
             Some(&reference),
             Some(owner.id),
         )

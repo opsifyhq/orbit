@@ -1221,4 +1221,6 @@ pub struct ConnectionUsageRow {
     pub owner_user_id: Option<Uuid>,
     pub owner_team_id: Option<Uuid>,
     pub visibility: String,
+    /// What an agent's current version asks for through the connection.
+    pub capabilities: Vec<String>,
 }

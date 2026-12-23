@@ -902,6 +902,7 @@ pub async fn connection_usage(
                 kind: row.kind,
                 id: row.id,
                 name: row.name,
+                capabilities: row.capabilities,
             });
         } else {
             entry.hidden += 1;
@@ -1063,6 +1064,15 @@ pub async fn update_connection(
     }
     if let Some(issue) = name.and_then(|name| orbit_domain::name_length_issue("name", name)) {
         return Err(ApiError::validation(vec![issue]));
+    }
+    // An empty list means "no limit", so clearing one would widen what agents may do.
+    if body.scopes.as_ref().is_some_and(Vec::is_empty) && !existing.scopes.is_empty() {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new(
+                "scopes",
+                "allow at least one capability; to stop agents from using this connection, remove it from them",
+            ),
+        ]));
     }
     let mut secret_ref: Option<String> = None;
     let mut rotation = None;

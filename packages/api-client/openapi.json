@@ -18278,9 +18278,17 @@
         "required": [
           "kind",
           "id",
-          "name"
+          "name",
+          "capabilities"
         ],
         "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For an agent: what its current version asks for through this connection. The\nconnection's own list decides what of it the agent gets. Empty for other kinds."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
