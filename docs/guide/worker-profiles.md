@@ -231,7 +231,7 @@ with them in `details`, path `usedBy`); detach it first.
   the launch record after you confirm. **Archive all ended** archives every launch in
   History at once, and **Restore** on an archived launch moves it back. Running launches
   are on their setup's card, not here.
-- **Live workers**: workers that have reported a heartbeat, marked Live or Stale. A
+- **Live workers**: workers that have reported a heartbeat, marked Live, Stale or Offline. A
   worker is stale when its heartbeat stops, and offline when its token no longer works, as
   right after **Stop**. Each row shows the worker build version, the
   connector kinds it advertised and the command-line tools it found. A worker older than the platform is marked
