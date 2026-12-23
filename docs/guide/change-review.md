@@ -54,6 +54,9 @@ Under review, these are refused with `403` and the error code `review_required`:
   `POST /api/v1/skills/{id}/versions/{version}/restore`
 - `POST /api/v1/import` in update or upsert mode, for the same changes
 
+[Self-learning](self-learning.md) in auto-apply mode also leaves its changes as proposals
+while review is on, in either mode.
+
 The web app then asks for a reason and submits the change as a proposal instead. Access
 changes (owner team and visibility) are not reviewed and save directly.
 

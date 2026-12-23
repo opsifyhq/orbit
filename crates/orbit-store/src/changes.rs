@@ -449,7 +449,7 @@ impl Store {
         org_id: Uuid,
         proposal_id: Uuid,
         definition: &AgentDefinition,
-        approver: Uuid,
+        approver: Option<Uuid>,
         approver_email: &str,
         note: Option<&str>,
     ) -> StoreResult<(ChangeProposal, AgentVersion)> {
@@ -483,7 +483,7 @@ impl Store {
         org_id: Uuid,
         proposal_id: Uuid,
         change: &SkillChange<'_>,
-        approver: Uuid,
+        approver: Option<Uuid>,
         approver_email: &str,
         note: Option<&str>,
     ) -> StoreResult<(ChangeProposal, Skill)> {
@@ -723,7 +723,7 @@ async fn finish_approval(
     tx: &mut Transaction<'_, Postgres>,
     proposal: &ChangeProposal,
     result_version: i32,
-    approver: Uuid,
+    approver: Option<Uuid>,
     approver_email: &str,
     note: Option<&str>,
 ) -> StoreResult<ChangeProposal> {

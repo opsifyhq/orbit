@@ -106,6 +106,16 @@ pub async fn update_settings(
                 .collect(),
         ));
     }
+    // Auto-apply changes agents and skills without a person: turning it on, or changing
+    // what it applies to or which model writes it, weakens approvals (#324).
+    if settings.auto_applies()
+        && (!before.auto_applies()
+            || settings.resources != before.resources
+            || settings.provider_id != before.provider_id
+            || settings.model != before.model)
+    {
+        super::settings::require_full_authority(&auth, "self-learning auto-apply")?;
+    }
     if let Some(provider_id) = settings.provider_id {
         let provider =
             super::settings_provider(&state, &auth, provider_id, before.provider_id).await?;

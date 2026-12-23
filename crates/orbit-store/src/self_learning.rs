@@ -50,6 +50,7 @@ pub struct NewSelfLearningProposal<'a> {
     pub risk: &'a str,
     pub estimated_tool_calls_saved: i32,
     pub estimated_tokens_saved: i32,
+    pub analyzer_version: i32,
     pub provider_id: Option<Uuid>,
     pub model: Option<&'a str>,
 }
@@ -125,6 +126,59 @@ impl Store {
         .await?)
     }
 
+    /// Expire the open proposals written against another version of the resource, and
+    /// supersede the change proposals behind them: neither can be approved any more.
+    pub async fn expire_stale_self_learning_proposals(
+        &self,
+        org_id: Uuid,
+        resource_type: &str,
+        resource_id: Uuid,
+        current_version: i32,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            r#"
+            WITH stale AS (
+                UPDATE self_learning_proposals
+                SET status = 'expired', updated_at = now()
+                WHERE org_id = $1 AND resource_type = $2 AND resource_id = $3
+                  AND base_version <> $4 AND status = 'proposed'
+                RETURNING change_proposal_id
+            )
+            UPDATE change_proposals
+            SET status = 'superseded', decided_at = now(), updated_at = now(),
+                decision_note = 'superseded by version ' || $4::text
+            WHERE org_id = $1 AND status = 'pending'
+              AND id IN (SELECT change_proposal_id FROM stale)
+            "#,
+        )
+        .bind(org_id)
+        .bind(resource_type)
+        .bind(resource_id)
+        .bind(current_version)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The proposed texts for a resource that were applied or rejected. Advice in one of
+    /// them has been decided and is not proposed again.
+    pub async fn decided_self_learning_texts(
+        &self,
+        org_id: Uuid,
+        resource_type: &str,
+        resource_id: Uuid,
+    ) -> StoreResult<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            "SELECT after_text FROM self_learning_proposals WHERE org_id = $1 \
+             AND resource_type = $2 AND resource_id = $3 AND status IN ('applied', 'rejected')",
+        )
+        .bind(org_id)
+        .bind(resource_type)
+        .bind(resource_id)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
     pub async fn create_self_learning_proposal(
         &self,
         new: &NewSelfLearningProposal<'_>,
@@ -134,8 +188,9 @@ impl Store {
             INSERT INTO self_learning_proposals
                 (id, org_id, resource_type, resource_id, source_execution_id, base_version,
                  change_proposal_id, before_text, after_text, evidence, rationale, confidence,
-                 risk, estimated_tool_calls_saved, estimated_tokens_saved, provider_id, model)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+                 risk, estimated_tool_calls_saved, estimated_tokens_saved, provider_id, model,
+                 analyzer_version)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
             RETURNING *
             "#,
         )
@@ -156,6 +211,7 @@ impl Store {
         .bind(new.estimated_tokens_saved)
         .bind(new.provider_id)
         .bind(new.model)
+        .bind(new.analyzer_version)
         .fetch_one(&self.pool)
         .await
         .map_err(|error| {
