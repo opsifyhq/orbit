@@ -283,7 +283,9 @@ networkPolicy:
       - 0.0.0.0/0
       - ::/0
     # Carved out of egressCidrs: cluster, private and link-local ranges, so an agent
-    # cannot reach in-cluster services or the cloud metadata endpoint directly.
+    # cannot reach in-cluster services or the cloud metadata endpoint directly. Each range
+    # must lie inside every egressCidrs range of the same IP version, or Kubernetes refuses
+    # the policy. With narrower egressCidrs, keep only the ranges that lie inside them.
     egressExcept:
       - 10.0.0.0/8
       - 172.16.0.0/12
@@ -564,6 +566,8 @@ ingress:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "600"
     nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    # ingress-nginx stops at 1 MiB by default. Keep this above platform.bodyLimitBytes.
+    nginx.ingress.kubernetes.io/proxy-body-size: "4m"
 
 # ─── Reliability ─────────────────────────────────────────────
 serviceAccount:

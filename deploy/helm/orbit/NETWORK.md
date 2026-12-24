@@ -24,6 +24,12 @@ cluster DNS pod labels. Adjust for the installed resolver and service address
 translation. Pin both the ORBIT hostname list and egress peers. Test changes
 against an independent receiver before opening traffic.
 
+When you narrow networkPolicy.worker.egressCidrs, change egressExcept with it.
+Kubernetes refuses a policy with an exception outside its CIDR, and the default
+exceptions lie inside `0.0.0.0/0` and `::/0` only. Keep the ranges that lie inside
+every remaining CIDR of the same IP version, or set `egressExcept: []`. Dropping a
+range that does lie inside opens it to workers.
+
 Run `python3 scripts/helm/network.py --context "$CTX" --namespace "$NS" --image "$IMAGE"`
 in a disposable namespace using a trusted digest-pinned Python 3 image with
 python3 on PATH. The caller needs pod creation, exec, logs and NetworkPolicy
