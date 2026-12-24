@@ -40,7 +40,7 @@ test("reject ambiguous ingress and OIDC settings", () => {
 // (platform.bodyLimitBytes) and answers a longer one itself.
 test("the ingress lets every body through that the API accepts", () => {
   for (const values of ["values.yaml", "values-prod.example.yaml", "values-offline.example.yaml"]) {
-    const result = spawnSync("helm", ["template", "edge", chart, "-f", chart + "/" + values,
+    const result = spawnSync("helm", ["template", "edge", chart, "--kube-version", "1.30.0", "-f", chart + "/" + values,
       "--set", "auth.acknowledgeInsecureDev=true,postgresql.password=fixture",
       "--show-only", "templates/ingress.yaml"], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
