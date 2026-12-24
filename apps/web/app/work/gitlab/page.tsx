@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { agentDefinitionSchema } from "@orbit/contracts";
 import { errorMessage } from "@orbit/api-client";
 import { api } from "@/lib/api";
 import { randomId } from "@/lib/browser";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
 import { gitlabProjectInScope, gitlabWebRoot, parseGitlabIssueTarget } from "@/lib/gitlab-issue-link";
-import { unwrap, useAllAgents, useConnections, useExecution, useWorkers, useMe } from "@/lib/queries";
+import { issueReader, requestKeyFor, type RequestKey } from "@/lib/issue-reader";
+import { findCurrentAgents, unwrap, useAllAgents, useConnections, useExecution, useWorkers, useMe } from "@/lib/queries";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { LoadError } from "@/components/ui/load-error";
@@ -28,13 +29,16 @@ import { cannotSentence, whoCan } from "@/lib/role-can";
 export default function GitlabGuide() {
   const me = useMe();
   const connections = useConnections();
-  const agents = useAllAgents();
+  // An archived reader cannot run, so the guide makes a new one.
+  const agents = useAllAgents({ status: "current" });
   const workers = useWorkers();
   const [target, setTarget] = useState("");
   const [selected, setSelected] = useState("");
   const [run, setRun] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The key of a start whose answer was lost: trying again finds that run instead of a second one.
+  const request = useRef<RequestKey | null>(null);
   const [restored, setRestored] = useState("");
   const key = me.data && "gitlab-issue-guide-" + me.data.organization.id + "-" + me.data.user.id;
   const ready = !!key && restored === key;
@@ -70,9 +74,7 @@ export default function GitlabGuide() {
   const issue = root ? parseGitlabIssueTarget(target, root) : null;
   const scoped = !!issue && gitlabProjectInScope(connection?.config, issue.project);
   const online = workers.data?.some((w) => w.live && w.harnesses.includes("mock"));
-  const reader = agents.data?.items.find(
-    (a) => connection && (a.labels as Record<string, string>)?.gitlabIssueReader === connection.id,
-  );
+  const reader = issueReader(agents.data?.items, "gitlabIssueReader", connection?.id);
   const mayCreate = hasPermission(me.data?.permissions, "agents:write");
   const mayRun = hasPermission(me.data?.permissions, "executions:create");
   const execution = useExecution(run || undefined);
@@ -139,13 +141,15 @@ export default function GitlabGuide() {
     setError("");
     setRun("");
     try {
-      let id = reader?.id;
+      const name = "GitLab issue reader " + connection.id.slice(-8);
+      // Asked again before one is made: the list may be old, or stop before the last agent.
+      let id = (reader ?? issueReader(await findCurrentAgents(name), "gitlabIssueReader", connection.id))?.id;
       if (!id) {
         const definition = agentDefinitionSchema.parse({
           apiVersion: "orbit.io/v1",
           kind: "Agent",
           metadata: {
-            name: "GitLab issue reader " + connection.id.slice(-8),
+            name,
             labels: { gitlabIssueReader: connection.id },
           },
           spec: {
@@ -168,13 +172,14 @@ export default function GitlabGuide() {
         );
         return;
       }
+      request.current = requestKeyFor(request.current, JSON.stringify([id, target.trim()]), randomId);
       const response = unwrap(
         await api.POST("/api/v1/agents/{agent_id}/executions", {
           params: { path: { agent_id: id } },
           body: {
             task: "Read one GitLab issue",
             harness: "mock",
-            idempotencyKey: randomId(),
+            idempotencyKey: request.current.key,
             payload: {
               gitlabIssueLookup: {
                 connectionId: connection.id,
@@ -185,6 +190,7 @@ export default function GitlabGuide() {
           },
         }),
       );
+      request.current = null;
       setRun(response.id);
     } catch (e) {
       setError(errorMessage(e));

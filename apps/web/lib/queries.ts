@@ -192,6 +192,11 @@ async function fetchAgentPages(query: AgentListFilters, pages: number): Promise<
   return { items, total, nextCursor: cursor ?? null };
 }
 
+/** The agents in use whose name, slug or description has `q`, read now. */
+export async function findCurrentAgents(q: string): Promise<AgentPage["items"]> {
+  return (await fetchAgentPages({ q, status: "current" }, 1)).items;
+}
+
 /**
  * Every agent, for views that choose from them or look one up. Bounded at 5,000, so a very
  * large registry cannot stall the page: `partialAgents` says when some are missing.

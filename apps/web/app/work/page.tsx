@@ -66,6 +66,7 @@ import { saveDefaultHarness } from "@/lib/default-harness";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
 import { errorMessage } from "@orbit/api-client";
 import { partialAgents } from "@/lib/agent-list";
+import { requestKeyFor, type RequestKey } from "@/lib/issue-reader";
 import { cn, plural, titleCase } from "@/lib/utils";
 import { brandName, autonomyName } from "@/lib/presentation";
 import { browserTimeZone, cronError, describeSchedule } from "@/lib/schedule";
@@ -156,7 +157,7 @@ function WorkComposer() {
   const started = useRef(false);
   // The request key of the last start and what it was for. It is kept with the draft: after
   // a reload before the answer, the same form gets the run that exists, not a second one.
-  const request = useRef<{ key: string; of: string } | null>(null);
+  const request = useRef<RequestKey | null>(null);
   useEffect(() => {
     const raw = sessionStorage.getItem(WORK_DRAFT_KEY);
     let draftTeam = false;
@@ -292,7 +293,7 @@ function WorkComposer() {
   /** The key of this start: the last one again, until what is being started changes. */
   function requestKey(): string {
     const of = JSON.stringify([who, task, name, repository, harness, where]);
-    if (request.current?.of !== of) request.current = { key: randomId(), of };
+    request.current = requestKeyFor(request.current, of, randomId);
     saveWorkDraft();
     return request.current.key;
   }
