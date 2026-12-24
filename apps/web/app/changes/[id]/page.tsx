@@ -28,8 +28,11 @@ import {
   STATUS_VARIANT,
   useChangeProposal,
   type Decision,
+  useChangeReview,
 } from "@/lib/changes";
-import { queryKeys } from "@/lib/queries";
+import { queryKeys, useMe } from "@/lib/queries";
+import { useCan } from "@/components/role-gate";
+import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -45,6 +48,10 @@ export default function ChangeProposalPage() {
   const queryClient = useQueryClient();
   const detail = useChangeProposal(id);
   const [note, setNote] = useState("");
+  const me = useMe();
+  const review = useChangeReview();
+  const mayDecide = useCan("approvals:decide");
+  useResourceTitle(detail.data ? `Change to ${detail.data.resourceName}` : null, "Changes");
 
   const decide = useMutation({
     mutationFn: (decision: Decision) => decideProposal(id, decision, note.trim()),
@@ -92,6 +99,9 @@ export default function ChangeProposalPage() {
 
   const { proposal, resourceName, currentVersion, stale, diff, canDecide, canWithdraw } = detail.data;
   const pending = proposal.status === "pending";
+  // Why there is no Approve: the author may not review their own change here.
+  const ownWaits =
+    pending && !canDecide && mayDecide.allowed && Boolean(me.data) && proposal.authorUserId === me.data?.user.id && review.data?.requireDifferentReviewer !== false;
   const kind = proposal.resourceType === "agent" ? "agent" : "skill";
   const title =
     proposal.kind === "restore"
@@ -164,6 +174,12 @@ export default function ChangeProposalPage() {
                 <CardTitle as="h2">Decision</CardTitle>
               </CardHeader>
               <CardContent className="space-y-4">
+                {ownWaits ? (
+                  <p className="text-[13px] text-muted-foreground">
+                    You proposed this change, and this organization asks for a different reviewer. Someone else who can
+                    decide approvals has to approve it. You can withdraw it.
+                  </p>
+                ) : null}
                 <Field label="Note" optional hint="Shown with the decision.">
                   <Textarea
                     value={note}

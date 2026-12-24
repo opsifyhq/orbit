@@ -27,9 +27,9 @@ export function LearnMore({ doc, children = "Learn more" }: { doc: string; child
   return (
     <Link
       href={`${docRoute(slug)}${hash ? `#${hash}` : ""}`}
-      className="inline-flex items-center gap-1 whitespace-nowrap font-medium text-primary underline-offset-4 hover:underline"
+      className="whitespace-nowrap font-medium text-primary underline-offset-4 hover:underline"
     >
-      <BookOpen className="h-3.5 w-3.5" aria-hidden />
+      <BookOpen className="mr-1 inline h-3.5 w-3.5 align-[-0.15em]" aria-hidden />
       {children}
     </Link>
   );

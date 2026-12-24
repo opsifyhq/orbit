@@ -38,7 +38,7 @@ exact action and approves or rejects it ([Approvals](approvals.md)).
 One run goes like this. You start work, and ORBIT stores an execution, the record of this
 run, as Queued. A worker that offers the right harness takes it and the harness asks the
 model what to do. Each time the agent wants to act on an outside service, the tool broker
-on the worker checks the connection, the allowed capabilities and the permission level,
+on the worker checks the connection, the agent's allowed capabilities and the permission level,
 and asks ORBIT for an approval when one is needed. You follow every step on the
 execution's timeline ([Executions](executions.md)).
 

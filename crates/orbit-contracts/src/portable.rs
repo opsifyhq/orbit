@@ -288,6 +288,9 @@ pub struct WorkerProfileSpec {
     pub env_mappings: Vec<String>,
     #[serde(default)]
     pub resources: Value,
+    /// Fixed worker pod count for a long-lived Kubernetes setup; omitted/1 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replicas: Option<i32>,
     #[serde(default)]
     pub allow_web_search: bool,
     #[serde(default)]
@@ -343,6 +346,9 @@ pub struct AgentTeamSpec {
     /// Connections as `<connector>/<name>`.
     #[serde(default)]
     pub connections: Vec<String>,
+    /// Native teams only: give helper agents their own connector bindings.
+    #[serde(default)]
+    pub native_subagent_connections: bool,
     #[serde(default)]
     pub env_mappings: Vec<String>,
     /// Schedule triggers stored with the team definition.

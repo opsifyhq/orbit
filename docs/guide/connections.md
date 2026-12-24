@@ -3,9 +3,9 @@
 **Connections** is where you authorise external services for your agents. A **connector** is a
 kind of service ORBIT knows about (GitHub, GitLab, Kubernetes and so on) and the
 capabilities it offers. A **connection** is one account you have authorised for a
-connector: a name, a credential and the capabilities you allow. Agents use a connection
-only for the capabilities you allow, and ORBIT enforces that in the platform, not in the
-prompt. Open **Connections** in the Connect group of the sidebar (`/connections`).
+connector: a name, a credential and the capabilities agents may use through it. An agent gets what
+both its own list and the connection allow; its autonomy level and approvals decide the
+rest. ORBIT enforces this in the platform, not in the prompt. Open **Connections** in the sidebar (`/connections`).
 
 ## Which connectors work today
 
@@ -32,12 +32,25 @@ Connections for GitHub, GitLab and Kubernetes also feed the CLI tokens described
 
 ## Capabilities and effects
 
+The capabilities on a connection are a **limit** ([ADR 0031](../decisions/0031-connection-limits.md)).
+An agent can use one only when it is on the agent's own list and on the connection's. The
+agent form marks what the connection does not allow, and the connection page names the agents
+that ask for more than they get. A change applies to runs that a worker picks up afterwards.
+
+- A connection with **no limit chosen** (made before this rule, or through the API) lets each
+  agent use everything on the agent's own list. Its page says so. Once a limit is set you can
+  change it, not clear it.
+- The limit covers ORBIT's tools. If a worker setup allows `gh` or `glab`, those tools get the
+  credential of a connection that allows any change, and can do whatever that credential can.
+  A connection that only reads never gives them its credential. A variable set that names a
+  connection passes its credential too.
+
 Every capability has an effect, shown on the connection form:
 
 - **Read only** (`read`): looks things up; nothing changes.
-- **Change data** (`write`): creates or updates things in the service.
-- **Act outside ORBIT** (`external_side_effect`): sends messages, pushes branches, opens or
-  merges requests and other effects people notice.
+- **Change data** (`write`): creates or updates records in the service, such as issues and comments.
+- **Publish or send** (`external_side_effect`): pushes branches, opens or merges requests,
+  sends messages. Others notice it right away.
 
 The effect, together with the agent's autonomy level and approval mode, decides whether a
 call is allowed, needs [approval](approvals.md) or is denied. A capability that is not
@@ -56,8 +69,8 @@ To create one, choose **New connection**. Connection Studio shows one section at
    Kubernetes the `namespaces` and `allowedResources` allowlists, where an empty list
    denies, see [Kubernetes connector](kubernetes-connector.md)). Group tools on GitLab may
    only use `groupId` and `allowedGroups`.
-3. **Capabilities**: tick what agents may do, grouped as Read only, Change data and Act
-   outside ORBIT, with **Allow all** or **Clear** per group. With nothing ticked the form
+3. **Capabilities**: tick what agents may do, grouped as Read only, Change data and
+   Publish or send, with **Allow all** or **Clear** per group. With nothing ticked the form
    warns "Nothing allowed yet": agents cannot use the connection.
 4. **Advanced**: the raw configuration as JSON. Never put secrets there; use the credential.
 5. **Access control**: owner team and visibility ([access teams](access-teams.md)).
@@ -72,8 +85,17 @@ without credentials ([Export and import](portable-export-import.md)).
 To give an agent a connection, open Agent Studio, go to **Connectors and skills**, tick the
 connector, choose the **Connection**, and tick the **Allowed capabilities**. A binding
 without a connection is refused when you save. Capabilities that are not ticked are denied.
+The same connector can be bound more than once on one agent with **Add another
+connection**; every binding of that connector then needs a unique **Tool alias** (1–24
+lowercase letters, digits or underscores, starting with a letter). The alias is part of
+the tool name: `kubernetes_prod_pods_list` instead of `kubernetes_pods_list`. A single
+binding without an alias keeps the unaliased name. Tool policies that match by tool name
+use the aliased name.
+
 Agent teams can also attach connections for all their steps
-([Agent teams](agent-teams.md)).
+([Agent teams](agent-teams.md)). In a native team, helper agents use their own bindings
+only when the team enables **Give helper agents their own connectors**; the helpers'
+binding aliases must be unique across the team.
 
 ## Test a connection
 
@@ -124,8 +146,8 @@ default sort: blocked connections first, then failed checks, then connections wi
 credential, then unchecked ones. The search, filters and sort are kept in the address, so a view
 can be linked and survives the back button.
 
-Each row shows the capabilities the connection allows, counted riskiest first (act outside
-ORBIT, change data, read only; a capability the catalogue does not describe is counted as
+Each row shows the capabilities the connection allows, counted riskiest first (publish or
+send, change data, read only; a capability the catalogue does not describe is counted as
 "unknown effect"), why the last check failed, and **Used by**: the agents, agent teams,
 worker variable sets, worker setups and responsibilities that use it (a variable set also
 when it names the connection's stored credential). These are the same ones that stop it

@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import { Status } from "@/components/ui/status";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
+import { workerState } from "@/lib/worker-state";
 
 /** The at-a-glance facts shown under the page title. */
 export function workersSummary({
@@ -9,14 +10,16 @@ export function workersSummary({
   profiles,
   failedLaunches,
 }: {
-  workers: Array<{ live: boolean; profileId?: string | null }> | undefined;
+  workers:
+    | Array<{ live: boolean; tokenRevokedAt?: string | null; tokenExpiresAt?: string | null }>
+    | undefined;
   profiles: WorkerProfile[] | undefined;
   failedLaunches: WorkerLaunch[];
 }): ReactNode[] {
   const summary: ReactNode[] = [];
   if (workers) {
     const liveCount = workers.filter((worker) => worker.live).length;
-    const staleCount = workers.length - liveCount;
+    const staleCount = workers.filter((worker) => workerState(worker) === "stale").length;
     summary.push(
       <Status
         key="live"

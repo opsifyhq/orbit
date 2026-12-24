@@ -17,7 +17,7 @@ use orbit_domain::{
 };
 use orbit_security::SecretCipher;
 use orbit_store::responsibilities::{
-    NewResponsibilityVersion, ResponsibilityChange, MAX_MISSED_TICKS,
+    NewResponsibilityVersion, PendingOccurrence, ResponsibilityChange, MAX_MISSED_TICKS,
 };
 use orbit_store::triggers::schedule_next_run;
 use orbit_store::{Responsibility, ResponsibilityOccurrence, Store, StoreError};
@@ -207,6 +207,24 @@ impl World {
         panic!("a due schedule was never claimed");
     }
 
+    /// The waiting occurrence, once the transaction that held it is gone. Dropping a
+    /// transaction only queues its rollback, so the row can stay locked for a moment,
+    /// and a claim skips a locked row, as the dispatcher does until its next tick.
+    async fn released_occurrence(&self) -> PendingOccurrence {
+        for _ in 0..500 {
+            let pending = self
+                .store
+                .next_pending_occurrence(Some(self.org))
+                .await
+                .unwrap();
+            if let Some(pending) = pending {
+                return pending;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the occurrence was never released");
+    }
+
     /// Oldest first.
     async fn occurrences(&self, duty: &Responsibility) -> Vec<ResponsibilityOccurrence> {
         let mut all = self
@@ -332,12 +350,7 @@ async fn an_occurrence_keeps_the_version_it_froze_through_edits_and_a_restart() 
     assert_eq!((pending.responsibility_id, pending.version), (duty.id, 1));
     assert_eq!(pending.scheduled_at, first);
     drop(pending);
-    let again = world
-        .store
-        .next_pending_occurrence(Some(world.org))
-        .await
-        .unwrap()
-        .expect("still waiting after the restart");
+    let again = world.released_occurrence().await;
     assert_eq!((again.responsibility_id, again.version), (duty.id, 1));
     world
         .store

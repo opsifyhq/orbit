@@ -3,7 +3,8 @@
 Executions is the record of every time an agent ran: what it was asked, what happened
 while it ran, and what it returned. Use the list to find a run and the execution page to
 follow it live, read its output, cancel it or run it again. Agent team runs have their own
-pages. You need `executions:read` to see runs, `executions:create` to run again and
+tab, **Team runs**, and so do [schedules](#schedules). The starter is shown by name to people
+who may see people (`members:read`). You need `executions:read` to see runs, `executions:create` to run again and
 `executions:cancel` to cancel.
 
 ## Find an execution
@@ -21,29 +22,46 @@ reach from the dialog has the link. Team-step executions keep their **Open team 
 step's context belongs to its team run.
 
 To find a run, open **Executions** in the sidebar. The **Execution status** switch groups
-every status into one filter:
+every status, and each run is in exactly one group:
 
-| Filter | Statuses it shows |
+| Filter | Runs it shows |
 |---|---|
 | All | every status |
-| Active | `queued`, `dispatched`, `running` |
-| Waiting for approval | `awaiting_approval` |
+| Queued | `queued`: no worker has taken it yet |
+| Running | `dispatched` or `running`, and not waiting for a person |
+| Waiting for approval | a run with an approval request nobody has answered |
 | Succeeded | `succeeded` |
 | Failed | `failed`, `timed_out` |
 | Cancelled | `cancelled`, `rejected` |
 
-The switch has a row of its own and wraps onto more lines on a narrow screen, so every
-option stays visible. A run that has an approval request nobody has answered is marked
-"Waiting for approval" in the list and on the Overview, for every role that can see the
-run (`waitingForApproval` on the run). Such a run keeps
-the status `running`, so it is listed under **Active**. The right-hand column shows
-when a run was created and how long it took, or "Not started".
+A run that waits for a person keeps the status `running` in the API and carries
+`waitingForApproval`. Older links with `?status=active` still show everything that has not
+finished.
 
-The Overview tiles link to the same groups. The **Show** menu chooses **Current**,
-**Archived** or **Current and archived**. The filter and the menu are kept in the page
-address, so you can bookmark a filtered view. Runs that belong to a team run are grouped
-under an "Agent team run" header that links to the team run. The list loads the latest 50
-runs and shows "Showing the latest N of M"; choose **Load older** for more.
+Beside it you can filter by text (the agent's name, the run's name or the task), by
+**Period** (when the run was created) and by agent. **Show** chooses **Current**,
+**Archived** or **Current and archived**. All of it is kept in the page address, so you can
+bookmark a filtered view. The Overview counts running, queued and waiting runs apart, and
+each tile opens the list of exactly the runs it counts.
+
+A run can succeed although something it asked for did not happen. When an action was
+refused, rejected or not answered in time, the row says **An action was not done**
+(`actionNotDone`). Runs that ended before this was recorded do not show it.
+
+Runs that belong to a team run are grouped under a header that links to the team run. The
+list loads the latest 50 runs and shows "Showing the latest N of M"; choose **Load older**
+for more.
+
+## Schedules
+
+**Executions → Schedules** (`/schedules`) lists every schedule of the agents and agent teams
+you can see, the next one first: what it runs, how often, the next and the last run. You need
+`agents:read`. With `triggers:write` you can **Pause** a schedule and **Resume** it here.
+Saving the agent or team does not resume a schedule that a person paused.
+
+A schedule that is on while its agent is a draft, paused or archived shows **Skipped** with
+the reason and no next run, because nothing would start. **New schedule** opens
+[Start work](start-work.md#run-now-or-on-a-schedule) with the schedule chosen.
 
 ## Follow and read one execution
 
@@ -53,7 +71,7 @@ page is ordered by what you need first:
 1. **Status and what to do next.** The header shows the status, the agent and when the
    run started. A run no worker has started yet reads "Created 5 minutes ago, waiting for
    a worker", not "Started". Notices follow: a run on the mock harness says "Simulated, no
-   model was called" (its status and token counts show that ORBIT works end to end, not
+   model was called", or that it will be while it waits (its status and token counts show that ORBIT works end to end, not
    what an agent would do), a waiting run says "Paused: waiting for approval", and a failed
    run says in plain words what happened and whether running it again will help.
 2. **Output.** Once there is a result it leads the page. For a run that ended without one
@@ -64,7 +82,8 @@ page is ordered by what you need first:
    heartbeat and lease, session, idempotency key, the execution ID, the
    [dispatch history](#dispatch-history) and the raw error.
 
-Beside them, **Details** lists Trigger, Harness, Model, Duration, Tokens (in and out),
+Beside them, **Details** lists who or what started the run, the agent version it used, the decisions on
+its approval requests and who took them (for people who decide approvals), Harness, Model, Duration, Tokens (in and out),
 Created, Started, Finished and Timeout, and **Input** shows what the run was given.
 
 A cancel, a run again or an approval decision that ORBIT refuses stays on the page with
@@ -172,7 +191,7 @@ remain expanded by default and can be collapsed.
 
 ## Team runs
 
-**Agent teams → Team runs** (`/agent-teams/runs`) lists team runs with a filter field
+**Executions → Team runs** (`/agent-teams/runs`) lists team runs with a filter field
 (task, team or status) and a **Show runs** switch: Active, Archived or All. A team run
 page leads with the team's **Result**: the output of the run, as the last step returned
 it. While the run is going it shows "Result so far" from the last step that finished, and

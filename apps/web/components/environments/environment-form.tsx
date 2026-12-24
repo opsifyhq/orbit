@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronLeft, Plus, X } from "lucide-react";
-import { toast } from "sonner";
 
 import {
   OrganizationVisibilityNote,
@@ -164,7 +163,6 @@ export function EnvironmentForm({
     if (local.length) {
       setShowIssues(true);
       go(local[0].section);
-      toast.error(local.length === 1 ? local[0].message : "Fix the highlighted sections");
       return;
     }
     const commitAccess = async (id?: string) => (await accessRef.current?.save(id)) ?? true;
@@ -261,7 +259,7 @@ export function EnvironmentForm({
             "What this set of variables is for. Worker setups list it by name.",
             <>
               <Field label="Name" htmlFor="env-name">
-                <Input id="env-name" value={name} placeholder="GitLab and notifications" onChange={(event) => setName(event.target.value)} />
+                <Input id="env-name" value={name} placeholder="For example: GitLab and notifications" onChange={(event) => setName(event.target.value)} />
               </Field>
               <Field label="Description" htmlFor="env-description" optional>
                 <Input
@@ -298,7 +296,7 @@ export function EnvironmentForm({
                           <Input
                             id={`env-${index}-var`}
                             value={row.envVar}
-                            placeholder="GITLAB_TOKEN"
+                            placeholder="For example: GITLAB_TOKEN"
                             autoCapitalize="characters"
                             spellCheck={false}
                             className="font-mono text-base md:text-[13px]"

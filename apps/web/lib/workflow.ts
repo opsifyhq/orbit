@@ -840,7 +840,7 @@ export const WORKFLOW_EXAMPLES: WorkflowExample[] = [
             maxRuns: 3,
           }),
           step("fix", "Fix", { instructions: "Address the review comments you received." }),
-          step("ship", "Ship", { instructions: "Open the pull request and summarise the change." }),
+          step("ship", "Ship", { instructions: "Open the pull request and summarize the change." }),
         ],
         edges: [
           line(1, WORKFLOW_START, "build", "always"),

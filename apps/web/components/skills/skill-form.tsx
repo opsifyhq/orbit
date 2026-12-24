@@ -347,7 +347,6 @@ export function SkillForm({
     if (local.length) {
       setShowIssues(true);
       go(local[0].section);
-      toast.error(local.length === 1 ? local[0].message : "Fix the highlighted sections");
       return;
     }
     const extra = draft.extra.split(/\r?\n/).filter((line, i, all) => line.trim() !== "" || (i > 0 && i < all.length - 1));
@@ -420,7 +419,7 @@ export function SkillForm({
         disabled={submitting}
         className={className}
       >
-        Propose<span className="hidden sm:inline">&nbsp;for review</span>
+        <span>Propose<span className="hidden sm:inline"> for review</span></span>
       </Button>
     ) : null;
 
@@ -451,7 +450,7 @@ export function SkillForm({
         </aside>
 
         <div className="min-w-0 max-w-3xl space-y-5">
-          <FormSection id="identity" active={active} go={go} description="How people and agents recognise the skill.">
+          <FormSection id="identity" active={active} go={go} description="How people and agents recognize the skill.">
             {sectionIssues("identity")}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Name" htmlFor="skill-name" hint="Shown in lists and pickers." error={nameError}>
@@ -462,7 +461,7 @@ export function SkillForm({
                     const name = event.target.value;
                     setDraft((current) => ({ ...current, name, slug: slugTouched ? current.slug : slugify(name) }));
                   }}
-                  placeholder="Release notes writer"
+                  placeholder="For example: Release notes writer"
                 />
               </Field>
               <Field
@@ -484,7 +483,7 @@ export function SkillForm({
                     setSlugTouched(true);
                     set("slug", event.target.value);
                   }}
-                  placeholder="release-notes-writer"
+                  placeholder="For example: release-notes-writer"
                   spellCheck={false}
                   autoComplete="off"
                 />
@@ -575,7 +574,7 @@ export function SkillForm({
                   spellCheck={false}
                   value={draft.extra}
                   onChange={(event) => set("extra", event.target.value)}
-                  placeholder={"license: MIT\nallowed-tools: Bash Read"}
+                  placeholder={"For example:\nlicense: MIT\nallowed-tools: Bash Read"}
                 />
               </Field>
             </Disclosure>
@@ -639,7 +638,7 @@ export function SkillForm({
                           className="font-mono"
                           value={current.path}
                           onChange={(event) => setFile(selectedFile, { path: event.target.value })}
-                          placeholder="scripts/run.sh"
+                          placeholder="For example: scripts/run.sh"
                           spellCheck={false}
                           autoComplete="off"
                         />

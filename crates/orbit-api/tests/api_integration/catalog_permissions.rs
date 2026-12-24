@@ -253,7 +253,7 @@ async fn allowlist_mode_refuses_implicit_and_unlisted_endpoints_at_save() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(paths(&body), ["baseUrl"]);
-    assert!(body.to_string().contains("not listed"), "{body}");
+    assert!(body.to_string().contains("list of allowed hosts"), "{body}");
 
     // Internal, on a subpath: saved.
     let internal = json!({
@@ -1669,7 +1669,9 @@ async fn dashboard_summary_hides_other_teams_agents_and_executions() {
     assert_eq!(summary["totalAgents"], 1);
     assert_eq!(summary["activeAgents"], 1);
     assert_eq!(summary["executions24h"], 1);
-    assert_eq!(summary["runningExecutions"], 1);
+    // Seeded, never picked up: it is queued, not running.
+    assert_eq!(summary["queuedExecutions"], 1);
+    assert_eq!(summary["runningExecutions"], 0);
     assert_eq!(summary["pendingApprovals"], 1);
     assert_eq!(usage_total(&body), 1);
 
@@ -1688,6 +1690,25 @@ async fn dashboard_summary_hides_other_teams_agents_and_executions() {
     assert_eq!(summary["executions24h"], 2);
     assert_eq!(summary["pendingApprovals"], 2);
     assert_eq!(usage_total(&body), 2);
+    // Queued runs finish no setup step.
+    assert_eq!(summary["realRunDone"], false);
+    assert_eq!(summary["simulatedRunDone"], false);
+
+    // A real run of a team the viewer is outside of does not count for them; a simulated
+    // one of their own is not a real one.
+    for (id, harness) in [(exec_x, "mock"), (exec_y, "opencode")] {
+        sqlx::query("UPDATE executions SET status = 'succeeded', harness_kind = $2 WHERE id = $1")
+            .bind(id)
+            .bind(harness)
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+    }
+    for (token, real) in [(viewer_token.as_str(), false), ("test-token", true)] {
+        let (_, body) = send(&app.router, auth_get("/api/v1/dashboard/summary", token)).await;
+        assert_eq!(body["summary"]["realRunDone"], real);
+        assert_eq!(body["summary"]["simulatedRunDone"], true);
+    }
 }
 
 #[tokio::test]
@@ -6150,7 +6171,7 @@ async fn in_use_env_mappings_refuse_delete() {
         used_by(&body),
         [
             format!("agent team {team_name}"),
-            format!("worker profile {profile_name}")
+            format!("worker setup {profile_name}")
         ]
     );
     let attached = app

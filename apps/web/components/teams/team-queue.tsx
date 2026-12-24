@@ -12,7 +12,6 @@ import { DeliveryBadge } from "@/components/teams/delivery-result";
 import { QueueRecovery } from "@/components/teams/queue-recovery";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   DropdownMenu,
@@ -20,6 +19,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { LoadError } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -166,9 +166,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
           </CardContent>
         ) : queue.isError ? (
           <CardContent>
-            <Callout tone="danger" title="The queue could not be loaded">
-              {errorMessage(queue.error)}
-            </Callout>
+            <LoadError title="The queue could not be loaded" query={queue} />
           </CardContent>
         ) : !items.length ? (
           <CardContent>
@@ -334,7 +332,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
               spellCheck={false}
               value={text}
               onChange={(event) => setText(event.target.value)}
-              placeholder={"acme/app#12|acme/app\nacme/app#13"}
+              placeholder={"For example:\nacme/app#12|acme/app\nacme/app#13"}
             />
           </Field>
           <Button

@@ -209,7 +209,7 @@ export default function GithubGuide() {
         <Field label="GitHub issue URL">
           <Input
             type="url"
-            placeholder="https://github.com/owner/repo/issues/42"
+            placeholder="For example: https://github.com/owner/repo/issues/42"
             value={target}
             disabled={!ready || busy || !!active}
             onChange={(e) => {

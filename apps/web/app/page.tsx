@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, Bot, Boxes, Play, Plus, Server, Timer } from "lucide-react";
+import { ArrowRight, Play, Plus, Timer } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -11,16 +11,23 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
-import { StatusGlyph } from "@/components/ui/status";
+import { Status, StatusGlyph, executionStatusMeta } from "@/components/ui/status";
 import { AgentStatusBadge } from "@/components/ui/status-badge";
-import { ReadinessSummary } from "@/components/dashboard/readiness-summary";
+import { lastRunStatus } from "@/components/agents/agent-row";
+import { SetupChecklist } from "@/components/dashboard/setup-checklist";
 import { StatStrip } from "@/components/dashboard/stat-strip";
 import { UsageChart } from "@/components/dashboard/usage-chart";
 import { ExecutionRow } from "@/components/executions/execution-row";
 import { useCan } from "@/components/role-gate";
-import { useAgents, useDashboard } from "@/lib/queries";
-import { whoCan } from "@/lib/role-can";
+import { useAgents, useAttentionAgents, useDashboard } from "@/lib/queries";
+import { runsHref } from "@/lib/run-filters";
 import { plural, relativeTime } from "@/lib/utils";
+
+/** "12% failed": of the runs started in the last day. */
+function failedShare(failed: number, all: number): string {
+  const share = Math.round((failed / all) * 100);
+  return share < 1 ? "Under 1% failed" : `${Math.min(share, 100)}% failed`;
+}
 
 export default function OverviewPage() {
   const dashboard = useDashboard();
@@ -30,13 +37,12 @@ export default function OverviewPage() {
   const canCreateAgent = useCan("agents:write");
   const canStartWork = useCan("executions:create");
   const canDecide = useCan("approvals:decide");
-  const canChangeSettings = useCan("settings:write");
   const summary = dashboard.data?.summary;
   const usage =
     ((dashboard.data?.usage ?? {}) as { days?: Array<{ day: string; executions: number }> }).days ??
     [];
-  const firstRun = summary ? summary.totalAgents === 0 : false;
   const currentAgents = agents.data?.items ?? [];
+  const attention = useAttentionAgents().data ?? [];
 
   return (
     <div className="space-y-7">
@@ -107,8 +113,15 @@ export default function OverviewPage() {
         </Callout>
       ) : null}
 
-      {dashboard.isLoading || !summary ? (
-        <Skeleton className="h-[212px] rounded-xl lg:h-[108px]" />
+      <SetupChecklist
+        agentCount={summary?.totalAgents}
+        hasRun={summary ? summary.recentExecutions.length > 0 : undefined}
+        realRunDone={summary?.realRunDone}
+        simulatedRunDone={summary?.simulatedRunDone}
+      />
+
+      {summary && !summary.totalAgents && !summary.recentExecutions.length ? null : dashboard.isLoading || !summary ? (
+        <Skeleton className="h-[330px] rounded-xl sm:h-[220px] xl:h-[116px]" />
       ) : (
         <StatStrip
           stats={[
@@ -120,8 +133,21 @@ export default function OverviewPage() {
                 summary.runningExecutions > 0 ? (
                   <StatusGlyph shape="orbiting" tone="info" className="h-5 w-5" />
                 ) : null,
-              detail: summary.runningExecutions > 0 ? "Live executions" : "Nothing is running",
-              href: "/executions?status=active",
+              detail: summary.runningExecutions > 0 ? "At work" : "Nothing is running",
+              href: runsHref("running"),
+            },
+            {
+              label: "Queued",
+              value: summary.queuedExecutions ?? 0,
+              detail: summary.queuedExecutions ? "Waiting for a worker" : "Nothing is queued",
+              href: runsHref("queued"),
+            },
+            {
+              label: "Waiting for approval",
+              value: summary.waitingExecutions ?? 0,
+              tone: summary.waitingExecutions ? "warning" : "default",
+              detail: summary.waitingExecutions ? "Paused for a person" : "Nothing waits",
+              href: runsHref("awaiting_approval"),
             },
             {
               label: "Executions, last 24 h",
@@ -131,15 +157,15 @@ export default function OverviewPage() {
                   ? "None started"
                   : summary.failedExecutions24h === 0
                     ? "None failed"
-                    : `${summary.executions24h - summary.failedExecutions24h} did not fail`,
-              href: "/executions",
+                    : failedShare(summary.failedExecutions24h, summary.executions24h),
+              href: runsHref("all", { period: "24h", archivedToo: true }),
             },
             {
               label: "Failed, last 24 h",
               value: summary.failedExecutions24h,
               tone: summary.failedExecutions24h > 0 ? "danger" : "default",
               detail: summary.failedExecutions24h > 0 ? "Open to see why" : "No failures",
-              href: "/executions?status=failed",
+              href: runsHref("failed", { period: "24h", archivedToo: true }),
             },
             {
               label: "Agents",
@@ -156,18 +182,6 @@ export default function OverviewPage() {
           ]}
         />
       )}
-
-      {/* An agent, a worker, a harness and a model: what is in place and what is not. It
-          also carries the default harness, which used to be a banner of its own. */}
-      <ReadinessSummary agentCount={summary?.totalAgents} />
-
-      {firstRun ? (
-        <GettingStarted
-          canCreateAgent={canCreateAgent.allowed}
-          canStartWork={canStartWork.allowed}
-          canManageWorkers={canChangeSettings.allowed}
-        />
-      ) : null}
 
       <div className="grid gap-7 lg:grid-cols-[minmax(0,1fr)_20rem] lg:gap-8">
         <Section
@@ -224,6 +238,27 @@ export default function OverviewPage() {
             <UsageChart days={usage} />
           </Card>
 
+          {attention.length ? (
+            <Section title="Needs attention">
+              <Card className="overflow-hidden">
+                {attention.map((agent) => {
+                  const last = agent.activity?.lastRun;
+                  const status = agent.activity?.awaitingApproval ? "awaiting_approval" : last ? lastRunStatus(last) : null;
+                  return (
+                    <Link
+                      key={agent.id}
+                      href={last ? `/executions/${last.id}` : `/agents/${agent.id}`}
+                      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b px-4 py-2.5 transition-colors last:border-b-0 hover:bg-muted/50 focus-visible:outline-offset-[-2px]"
+                    >
+                      <span className="min-w-0 truncate text-sm font-medium">{agent.name}</span>
+                      {status ? <Status meta={executionStatusMeta(status)} className="text-xs" /> : null}
+                    </Link>
+                  );
+                })}
+              </Card>
+            </Section>
+          ) : null}
+
           <Section
             title="Agents"
             actions={
@@ -265,78 +300,5 @@ export default function OverviewPage() {
         </div>
       </div>
     </div>
-  );
-}
-
-/** First-run path. Numbered because the order matters: nothing runs without an agent. */
-function GettingStarted({
-  canCreateAgent,
-  canStartWork,
-  canManageWorkers,
-}: {
-  canCreateAgent: boolean;
-  canStartWork: boolean;
-  canManageWorkers: boolean;
-}) {
-  // A step this role cannot take keeps its explanation and loses its button.
-  const steps = [
-    {
-      icon: Bot,
-      title: "Create an agent",
-      body: "Guided setup asks a few questions and drafts it for you, or set everything yourself. It starts as a draft you can test.",
-      href: "/agents/new",
-      cta: "New agent",
-      allowed: canCreateAgent,
-    },
-    {
-      icon: Boxes,
-      title: "Connect what it needs",
-      body: "Add a model provider and any connectors. Credentials are encrypted and never shown again.",
-      href: "/models",
-      cta: "Model providers",
-      allowed: true,
-    },
-    {
-      icon: Server,
-      title: "Add a worker",
-      body: canManageWorkers
-        ? "A worker runs the agent with a harness, such as OpenCode or Claude Code. Nothing runs until one is online."
-        : `A worker runs the agent with a harness, such as OpenCode or Claude Code. Nothing runs until one is online. Ask ${whoCan("settings:write")} to add one.`,
-      href: "/workers",
-      cta: "Workers",
-      allowed: canManageWorkers,
-    },
-    {
-      icon: Play,
-      title: "Start work",
-      body: "Hand the agent a task and watch the execution stream in live.",
-      href: "/work",
-      cta: "Start work",
-      allowed: canStartWork,
-    },
-  ];
-  return (
-    <Section title="Get your first agent running">
-      <ol className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {steps.map((step, index) => (
-          <li key={step.title} className="flex flex-col gap-3 rounded-xl border bg-card p-4 sm:p-5">
-            <span className="tabular text-[13px] text-muted-foreground">Step {index + 1}</span>
-            <div className="space-y-1">
-              <p className="flex items-center gap-2 text-[15px] font-semibold">
-                <step.icon className="h-4 w-4 text-primary" /> {step.title}
-              </p>
-              <p className="text-[13px] text-muted-foreground">{step.body}</p>
-            </div>
-            {step.allowed ? (
-              <Button asChild variant="outline" size="sm" className="mt-auto self-start">
-                <Link href={step.href}>
-                  {step.cta} <ArrowRight />
-                </Link>
-              </Button>
-            ) : null}
-          </li>
-        ))}
-      </ol>
-    </Section>
   );
 }

@@ -368,7 +368,7 @@ export function ExecutionTimeline({
           {pendingApproval
             ? "Paused until someone approves or rejects the action above."
             : status === "queued"
-              ? "Waiting for a worker to pick it up."
+              ? "Back in the queue."
               : status === "dispatched"
                 ? `A worker picked it up and is starting the harness. Last activity ${relativeTime(events.at(-1)!.createdAt)}.`
                 : `The agent is working. Last activity ${relativeTime(events.at(-1)!.createdAt)}.`}

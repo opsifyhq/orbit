@@ -23,8 +23,7 @@ import { docRoute, type DocIndex } from "@/lib/docs";
 import { cn } from "@/lib/utils";
 
 /**
- * Section icons. Build, Connect, Infrastructure and Admin reuse the icons of the matching
- * group in the app sidebar, so a page is found where its screen lives. Sections are
+ * Section icons, the same as the matching pages in the app (`shell/nav.ts`). Sections are
  * defined in docs/navigation.yaml; unknown ids fall back to a book.
  */
 const SECTION_ICONS: Record<string, LucideIcon> = {

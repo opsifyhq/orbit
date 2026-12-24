@@ -33,10 +33,14 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 function oneLine(value: unknown, max = 140): string {
-  return String(value ?? "")
+  const line = String(value ?? "")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, max);
+    .trim();
+  if (line.length <= max) return line;
+  // Cut between words where there is one near the end, and say that something was cut.
+  const cut = line.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
 /** "opsifyhq/orbit", "#58" and friends, pulled from connector arguments. */
@@ -51,7 +55,7 @@ function argumentSummary(args: Record<string, unknown>): string | undefined {
     .filter(([key]) => !["owner", "repo", "project", "number", "iid"].includes(key))
     .slice(0, 3)
     .map(([key, value]) => `${key}: ${oneLine(value, 90)}`);
-  return entries.length ? entries.join("   ") : undefined;
+  return entries.length ? entries.join(", ") : undefined;
 }
 
 const TOOL_VERBS: Record<string, string> = {

@@ -70,7 +70,7 @@ export function teamSectionOfPath(path: string): TeamSection {
   if (["repository", "branch", "repositories", "workSource"].includes(head)) return "repository";
   if (head === "triggers") return "triggers";
   if (head === "skills") return "skills";
-  if (["connectionIds", "envMappingIds"].includes(head)) return "connections";
+  if (["connectionIds", "nativeSubagentConnections", "envMappingIds"].includes(head)) return "connections";
   if (["timeoutSeconds", "autonomy", "harness", "workerProfileId", "autoLaunch"].includes(head)) return "worker";
   return "goal";
 }

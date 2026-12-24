@@ -65,12 +65,37 @@ async fn claude_code_adapter_satisfies_contract_and_rejects_bypass() {
     );
 }
 
+/// Write an executable script without this process ever holding it open for writing.
+///
+/// A file this process has open for writing is inherited by every child another test
+/// forks until that child execs, and exec of the file fails with ETXTBSY ("Text file
+/// busy") meanwhile. A short-lived `sh` writes the script instead: forks here never see
+/// that descriptor, and it is closed once `sh` has exited.
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, contents: &str) {
+    use std::io::Write;
+    let mut writer = std::process::Command::new("sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+    assert!(
+        writer.wait().unwrap().success(),
+        "writing {}",
+        path.display()
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn claude_code_adapter_runs_a_headless_stream() {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = std::env::temp_dir().join(format!("orbit-claude-cli-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
     let binary = dir.join("claude");
@@ -83,10 +108,7 @@ printf '%s
 printf '%s
 ' '{"type":"result","subtype":"success","result":"done","session_id":"sess-1","usage":{"input_tokens":3,"output_tokens":2}}'
 "#;
-    let mut file = std::fs::File::create(&binary).unwrap();
-    file.write_all(script.as_bytes()).unwrap();
-    drop(file);
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&binary, script);
 
     let registry = HarnessRegistry::builtin();
     let adapter = registry.require(HarnessKind::ClaudeCode).unwrap();
@@ -108,9 +130,6 @@ printf '%s
 #[cfg(unix)]
 #[tokio::test]
 async fn claude_code_reports_every_block_of_a_message() {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-
     use orbit_contracts::HarnessEventKind;
 
     let dir = std::env::temp_dir().join(format!("orbit-claude-blocks-{}", uuid::Uuid::now_v7()));
@@ -125,10 +144,7 @@ printf '%s
 printf '%s
 ' '{"type":"result","subtype":"success","result":"done","session_id":"sess-1"}'
 "#;
-    let mut file = std::fs::File::create(&binary).unwrap();
-    file.write_all(script.as_bytes()).unwrap();
-    drop(file);
-    std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&binary, script);
 
     let registry = HarnessRegistry::builtin();
     let adapter = registry.require(HarnessKind::ClaudeCode).unwrap();

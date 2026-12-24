@@ -429,6 +429,146 @@ async fn invalid_text_harnesses_and_archived_triggers_are_refused() {
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
+/// A worker for the mock harness that has just reported. Returns its token id.
+async fn online_worker(app: &TestApp, worker_id: &str) -> Uuid {
+    let harnesses = ["mock".to_string()];
+    let issued = orbit_security::issue_worker_token();
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            None,
+            worker_id,
+            &issued.prefix,
+            &issued.hash,
+            &harnesses,
+        )
+        .await
+        .unwrap();
+    let worker_id = format!("{worker_id}-{}", app.org_id);
+    assert!(app
+        .store
+        .upsert_worker_heartbeat(app.org_id, token.id, &worker_id, &harnesses, "local", None)
+        .await
+        .unwrap());
+    token.id
+}
+
+/// ADR 0032: a run that no online worker can take does not keep its agent from starting
+/// another. They may not pile up, and once workers come online the agent still runs only
+/// as many at a time as its limit allows.
+#[tokio::test]
+async fn a_run_without_a_worker_does_not_block_its_agent() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let agent = bound_agent(&app, owner.id, None, None).await;
+    let path = format!("/api/v1/agents/{agent}/executions");
+    let start = || {
+        send(
+            &app.router,
+            auth_post(&path, "test-token", json!({ "task": "t" })),
+        )
+    };
+
+    for _ in 0..orbit_domain::MAX_RUNS_WITHOUT_WORKER {
+        let (status, body) = start().await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    }
+    let (status, body) = start().await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("no online worker can take them"),
+        "{message}"
+    );
+
+    // A worker comes online: what waits can be taken, so it counts again.
+    let token = online_worker(&app, "late-worker").await;
+    let load = app.store.agent_load(app.org_id, agent, 60).await.unwrap();
+    assert_eq!((load.active, load.without_worker), (10, 0));
+    let (status, body) = start().await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert!(body.to_string().contains("maxConcurrentExecutions is 1"));
+
+    // Many claims at once still give the agent one run at a time, every time.
+    let harnesses = ["mock".to_string()];
+    let agents = [agent];
+    for _ in 0..3 {
+        let claims = (0..8).map(|index| {
+            let (store, org, harnesses, agents) =
+                (app.store.clone(), app.org_id, &harnesses, &agents);
+            async move {
+                store
+                    .claim_next_queued(
+                        org,
+                        &format!("w{index}"),
+                        harnesses,
+                        "local",
+                        agents,
+                        None,
+                        None,
+                    )
+                    .await
+                    .unwrap()
+            }
+        });
+        let taken: Vec<_> = futures::future::join_all(claims)
+            .await
+            .into_iter()
+            .flatten()
+            .collect();
+        assert_eq!(taken.len(), 1);
+        // A launch for one execution keeps to the limit too.
+        let waiting: Uuid = sqlx::query_scalar(
+            "SELECT id FROM executions WHERE agent_id = $1 AND status = 'queued' LIMIT 1",
+        )
+        .bind(agent)
+        .fetch_one(&raw_pool().await)
+        .await
+        .unwrap();
+        assert!(matches!(
+            app.store
+                .claim_execution_for_launch(waiting, "launched", token)
+                .await,
+            Err(orbit_store::StoreError::Conflict(_))
+        ));
+        sqlx::query("UPDATE executions SET status = 'succeeded' WHERE id = $1")
+            .bind(taken[0].id)
+            .execute(&raw_pool().await)
+            .await
+            .unwrap();
+    }
+}
+
+/// A follow-up keeps which run it continues, and may only name a run of the same agent.
+#[tokio::test]
+async fn a_follow_up_keeps_the_run_it_continues() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let agent = bound_agent(&app, owner.id, None, None).await;
+    let other = bound_agent(&app, owner.id, None, None).await;
+    let start = |agent: Uuid, body: Value| {
+        let router = app.router.clone();
+        async move {
+            let path = format!("/api/v1/agents/{agent}/executions");
+            send(&router, auth_post(&path, "test-token", body)).await
+        }
+    };
+    let (_, first) = start(agent, json!({ "task": "first" })).await;
+    let (status, next) = start(agent, json!({ "task": "next", "continues": first["id"] })).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{next}");
+    assert_eq!(next["input"]["continues"], first["id"]);
+    assert!(first["input"].get("continues").is_none());
+    for (agent, earlier) in [(other, first["id"].clone()), (agent, json!(Uuid::now_v7()))] {
+        let (status, body) = start(agent, json!({ "task": "x", "continues": earlier })).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+}
+
 /// #433: the concurrency limit and the hourly quota are counted and inserted under one
 /// per-agent lock, so a burst of parallel requests cannot all pass the count.
 #[tokio::test]
@@ -464,6 +604,9 @@ async fn parallel_requests_respect_agent_concurrency_and_quota() {
         futures::future::join_all(requests).await
     }
 
+    // With a worker online a queued run counts against the limit.
+    online_worker(&app, "burst-worker").await;
+
     // maxConcurrentExecutions: 1 (the default definition).
     let single = bound_agent(&app, owner.id, None, None).await;
     let statuses = burst(&app, single, 20).await;
@@ -481,9 +624,10 @@ async fn parallel_requests_respect_agent_concurrency_and_quota() {
     );
     assert_eq!(
         app.store
-            .count_active_executions_for_agent(app.org_id, single)
+            .agent_load(app.org_id, single, 60)
             .await
-            .unwrap(),
+            .unwrap()
+            .active,
         1
     );
 
@@ -1274,6 +1418,20 @@ async fn github_preview_distinguishes_broker_and_cli_for_agent_and_team() {
             assert_eq!(row["createPr"], "deny");
         }
     }
+    // A connection that only reads keeps its credential from `gh`, whatever the worker
+    // setup allows (ADR 0031), and offers no writes.
+    sqlx::query("UPDATE connections SET scopes = '{issues.get}' WHERE id = $1")
+        .bind(conn.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    for body in [json!({"agentId":agent.id}), json!({"teamId":team.id})] {
+        let (status, result) = send(&app.router, post("/api/v1/github-preview", body)).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result[0]["directCli"], false, "{result}");
+        assert_eq!(result[0]["readIssue"], "allow", "{result}");
+        assert_eq!(result[0]["push"], "deny", "{result}");
+    }
 }
 
 #[tokio::test]
@@ -1613,6 +1771,12 @@ async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
         FireOutcome::Started(_)
     ));
     assert_eq!(streak().await.unwrap(), 0);
+    // No worker took that run, so the next tick waits for it instead of adding one.
+    assert_eq!(
+        fire_trigger(&app.state, t.clone()).await.unwrap(),
+        FireOutcome::Skipped("previous_run_queued")
+    );
+    assert_eq!(execution_count(store.pool(), app.agent_id).await, 1);
     let user = owner_user(&app).await;
     let team = store
         .create_agent_team(
@@ -1659,7 +1823,7 @@ async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
             .unwrap()
             .0
             .len(),
-        2
+        3
     );
 }
 
@@ -1671,6 +1835,8 @@ async fn occurrence_recovery_reuses_runs_and_drains_a_crashed_batch() {
     };
     let store = &app.store;
     let org = app.org_id;
+    // Online, so the runs that wait count against the agent's limit.
+    online_worker(&app, "recovery-worker").await;
     let user = owner_user(&app).await;
     let team = store
         .create_agent_team(
@@ -1918,7 +2084,9 @@ async fn agent_list_filters_counts_and_activity() {
     let failing = create_demo_agent(&app.store, app.org_id, owner.id).await;
     let waiting = create_demo_agent(&app.store, app.org_id, owner.id).await;
     let quiet = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    let asking = create_demo_agent(&app.store, app.org_id, owner.id).await;
     for (id, name, description) in [
+        (asking, "Asking publisher", "Pauses for a person"),
         (failing, "Failing nightly", "Ships 100% of builds"),
         (waiting, "Waiting deployer", "Needs a person"),
         (quiet, "Quiet reporter", "Writes the weekly report"),
@@ -1945,6 +2113,19 @@ async fn agent_list_filters_counts_and_activity() {
     set_status(run, "failed").await;
     let run = new_execution(&app, waiting).await;
     set_status(run, "awaiting_approval").await;
+    // A worker keeps its run `running` while an action waits for a person: it needs one too.
+    let run = new_execution(&app, asking).await;
+    set_status(run, "running").await;
+    sqlx::query(
+        "INSERT INTO approvals (id, org_id, execution_id, requested_action) \
+         VALUES ($1, $2, $3, '{}'::jsonb)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(app.org_id)
+    .bind(run)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
     // The quiet agent's latest run failed, but it was archived: the run before it counts.
     let run = new_execution(&app, quiet).await;
     set_status(run, "succeeded").await;
@@ -1973,7 +2154,7 @@ async fn agent_list_filters_counts_and_activity() {
 
     let (status, body) = send(&app.router, get("/api/v1/agents?attention=true")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(ids(&body), sorted(vec![failing, waiting]));
+    assert_eq!(ids(&body), sorted(vec![failing, waiting, asking]));
 
     let (status, body) = send(&app.router, get("/api/v1/agents?limit=100")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -1994,14 +2175,23 @@ async fn agent_list_filters_counts_and_activity() {
     let waiting_item = item(waiting);
     assert_eq!(waiting_item["activity"]["awaitingApproval"], 1);
     assert_eq!(waiting_item["activity"]["needsAttention"], true);
+    let asking_item = item(asking);
+    assert_eq!(asking_item["activity"]["lastRun"]["status"], "running");
+    assert_eq!(
+        asking_item["activity"]["lastRun"]["waitingForApproval"],
+        true
+    );
+    assert_eq!(asking_item["activity"]["running"], 0);
+    assert_eq!(asking_item["activity"]["awaitingApproval"], 1);
+    assert_eq!(asking_item["activity"]["needsAttention"], true);
     let quiet_item = item(quiet);
     assert_eq!(quiet_item["activity"]["lastRun"]["status"], "succeeded");
     assert_eq!(quiet_item["activity"]["needsAttention"], false);
 
     let (status, counts) = send(&app.router, get("/api/v1/agents/counts")).await;
     assert_eq!(status, StatusCode::OK, "{counts}");
-    assert_eq!(counts["attention"], 2);
-    assert!(counts["active"].as_i64().unwrap() >= 3);
+    assert_eq!(counts["attention"], 3);
+    assert!(counts["active"].as_i64().unwrap() >= 4);
     let (_, narrowed) = send(&app.router, get("/api/v1/agents/counts?q=nightly")).await;
     assert_eq!(narrowed["active"], 1);
     assert_eq!(narrowed["attention"], 1);
@@ -2402,4 +2592,225 @@ async fn an_overlong_idempotency_key_is_refused() {
         StatusCode::UNPROCESSABLE_ENTITY,
         "validation_error",
     );
+}
+
+/// The Overview, the menu and the executions list count the same runs: running, queued and
+/// waiting apart; and the list narrows by text and period (#966).
+#[tokio::test]
+async fn counts_and_filters_of_runs_agree() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut value = definition();
+    value["spec"]["resources"]["maxConcurrentExecutions"] = json!(3);
+    let definition: orbit_domain::AgentDefinition = serde_json::from_value(value).unwrap();
+    let owner = owner_user(&app).await;
+    let (agent, _) = app
+        .store
+        .create_agent(app.org_id, Some(owner.id), &definition)
+        .await
+        .unwrap();
+    app.store
+        .set_agent_status(app.org_id, agent.id, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    let path = format!("/api/v1/agents/{}/executions", agent.id);
+    let mut runs = Vec::new();
+    for task in ["count queued", "count running", "count 100% waiting"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                &path,
+                json!({ "task": task, "name": format!("Named {task}") }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        runs.push(Uuid::parse_str(body["id"].as_str().unwrap()).unwrap());
+    }
+    for id in &runs[1..] {
+        app.store.claim_execution(*id, "test-worker").await.unwrap();
+        app.store.mark_execution_running(*id, None).await.unwrap();
+    }
+    let approval = app
+        .store
+        .create_approval(
+            app.org_id,
+            runs[2],
+            json!({ "capability": "x" }),
+            Some(chrono::Utc::now() + chrono::Duration::seconds(600)),
+        )
+        .await
+        .unwrap();
+
+    let (_, body) = send(&app.router, get("/api/v1/dashboard/summary")).await;
+    let summary = body["summary"].clone();
+    for (count, query) in [
+        ("queuedExecutions", "status=queued"),
+        (
+            "runningExecutions",
+            "status=dispatched,running&waiting=false",
+        ),
+        ("waitingExecutions", "waiting=true"),
+    ] {
+        let (status, list) = send(
+            &app.router,
+            get(&format!("/api/v1/executions?archived=false&{query}")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(summary[count], 1, "{count}: {summary}");
+        assert_eq!(list["total"], summary[count], "{count}");
+    }
+
+    let total = |query: String| {
+        let router = app.router.clone();
+        async move {
+            let (status, list) = send(&router, get(&format!("/api/v1/executions?{query}"))).await;
+            assert_eq!(status, StatusCode::OK, "{list}");
+            list["total"].as_i64().unwrap()
+        }
+    };
+    assert_eq!(total("q=COUNT".into()).await, 3);
+    assert_eq!(total("q=named%20count%20running".into()).await, 1);
+    // `%` is a character, not a wildcard.
+    assert_eq!(total("q=100%25".into()).await, 1);
+    assert_eq!(total("q=0%25w".into()).await, 0);
+    let soon = (chrono::Utc::now() + chrono::Duration::minutes(5))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    assert_eq!(total(format!("q=count&since={soon}")).await, 0);
+    assert_eq!(total(format!("q=count&until={soon}")).await, 3);
+
+    // The request says what the run was asked, by whom, and with which version.
+    let (_, body) = send(&app.router, get("/api/v1/approvals?status=pending")).await;
+    let row = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == approval.id.to_string())
+        .unwrap();
+    assert_eq!(row["task"], "count 100% waiting");
+    assert_eq!(row["agentVersion"], 1);
+    assert!(row["requestedByEmail"].as_str().unwrap().contains('@'));
+
+    // A role that decides but may not see people gets the same card without the name.
+    let decider = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("decider-{}@example.test", Uuid::now_v7()),
+            "Decider",
+            orbit_domain::UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Decider {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["agents:read", "executions:read", "approvals:decide"].map(String::from),
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, decider.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, decider.id, "decider").await;
+    for path in [
+        "/api/v1/approvals?status=pending".to_string(),
+        format!("/api/v1/executions?q=count&agentId={}", agent.id),
+    ] {
+        let (status, body) = send(&app.router, auth_get(&path, &token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for row in body["items"].as_array().unwrap() {
+            assert!(row["requestedByEmail"].is_null(), "{path}: {row}");
+        }
+    }
+
+    // Rejected, and the run ends well all the same: it says an action was not done.
+    app.store
+        .decide_approval(app.org_id, approval.id, "rejected", owner.id, None)
+        .await
+        .unwrap();
+    for id in &runs[1..] {
+        app.store
+            .finish_execution(
+                *id,
+                orbit_domain::ExecutionStatus::Succeeded,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    for (id, expected) in [(runs[1], false), (runs[2], true)] {
+        let (_, run) = send(&app.router, get(&format!("/api/v1/executions/{id}"))).await;
+        assert_eq!(run["status"], "succeeded");
+        assert_eq!(run["actionNotDone"], expected, "{run}");
+        assert_eq!(run["agentVersion"], 1);
+    }
+
+    // Refused by policy, or left unanswered past its time, reads the same; a request that
+    // was withdrawn because the run ended does not.
+    for (case, expected) in [
+        ("refused", true),
+        ("unanswered", true),
+        ("withdrawn", false),
+    ] {
+        let (status, body) = send(&app.router, post(&path, json!({ "task": case }))).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+        app.store.claim_execution(id, "test-worker").await.unwrap();
+        app.store.mark_execution_running(id, None).await.unwrap();
+        if case == "refused" {
+            app.store
+                .append_execution_event(
+                    app.org_id,
+                    id,
+                    "tool_call",
+                    orbit_domain::LogLevel::Warn,
+                    "denied",
+                    &json!({ "decision": "deny" }),
+                )
+                .await
+                .unwrap();
+        } else {
+            let seconds = if case == "unanswered" { -5 } else { 600 };
+            app.store
+                .create_approval(
+                    app.org_id,
+                    id,
+                    json!({ "capability": "x" }),
+                    Some(chrono::Utc::now() + chrono::Duration::seconds(seconds)),
+                )
+                .await
+                .unwrap();
+        }
+        app.store
+            .finish_execution(
+                id,
+                orbit_domain::ExecutionStatus::Succeeded,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        let (_, run) = send(&app.router, get(&format!("/api/v1/executions/{id}"))).await;
+        assert_eq!(run["actionNotDone"], expected, "{case}: {run}");
+    }
+
+    // A paused agent can still be run by hand; only its schedules are skipped.
+    app.store
+        .set_agent_status(app.org_id, agent.id, orbit_domain::AgentStatus::Paused)
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, post(&path, json!({ "task": "by hand" }))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
 }

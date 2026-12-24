@@ -46,7 +46,7 @@ pub(crate) async fn provider_used_by(
                    OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(tm.definition -> 'steps') = 'array' THEN tm.definition -> 'steps' ELSE '[]'::jsonb END) s WHERE s -> 'model' ->> 'provider' = t.name)
                    OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(tm.definition -> 'workflow' -> 'nodes') = 'array' THEN tm.definition -> 'workflow' -> 'nodes' ELSE '[]'::jsonb END) n WHERE n -> 'model' ->> 'provider' = t.name))
             UNION
-            SELECT 'worker profile ' || p.name
+            SELECT 'worker setup ' || p.name
             FROM worker_profiles p, target t
             WHERE p.org_id = $1 AND p.provider = t.name
             UNION
@@ -56,7 +56,7 @@ pub(crate) async fn provider_used_by(
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(e.mappings) = 'array' THEN e.mappings ELSE '[]'::jsonb END) m
                     WHERE t.secret_ref IN (m->>'secretRef',m->>'secretKey'))
             UNION
-            SELECT 'worker profile ' || p.name
+            SELECT 'worker setup ' || p.name
             FROM worker_profiles p, target t
             WHERE p.org_id = $1 AND $4
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m
@@ -107,7 +107,7 @@ pub(crate) async fn connection_used_by(
                     WHERE m ->> 'connectionId' = $2::text
                        OR (SELECT credential_ref FROM connections WHERE id=$2 AND org_id=$1) IN (m->>'secretRef',m->>'secretKey'))
             UNION
-            SELECT 'worker profile ' || p.name
+            SELECT 'worker setup ' || p.name
             FROM worker_profiles p
             WHERE p.org_id = $1
               AND EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.env_mappings) = 'array' THEN p.env_mappings ELSE '[]'::jsonb END) m
@@ -145,7 +145,7 @@ pub(crate) async fn env_mapping_used_by(
             FROM agent_teams tm
             WHERE tm.org_id = $1 AND tm.definition -> 'envMappingIds' ? $2::text
             UNION
-            SELECT 'worker profile ' || p.name
+            SELECT 'worker setup ' || p.name
             FROM worker_profiles p
             JOIN worker_profile_env_mappings link ON link.profile_id = p.id
             WHERE p.org_id = $1 AND link.env_mapping_id = $2
@@ -178,7 +178,7 @@ pub(crate) async fn agent_used_by(
               AND (EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(tm.definition -> 'steps') = 'array' THEN tm.definition -> 'steps' ELSE '[]'::jsonb END) s WHERE s ->> 'agentId' = $2::text)
                    OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(tm.definition -> 'workflow' -> 'nodes') = 'array' THEN tm.definition -> 'workflow' -> 'nodes' ELSE '[]'::jsonb END) n WHERE n ->> 'agentId' = $2::text))
             UNION
-            SELECT 'worker profile ' || p.name
+            SELECT 'worker setup ' || p.name
             FROM worker_profiles p
             WHERE p.org_id = $1 AND $2 = ANY(p.agent_ids)
             UNION

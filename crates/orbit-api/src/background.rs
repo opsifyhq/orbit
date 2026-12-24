@@ -751,11 +751,23 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
         .await?;
     let spec: orbit_domain::AgentSpec = serde_json::from_value(version.spec.clone())?;
 
-    let active = state
+    // A schedule never has two runs waiting: without a worker they would only pile up.
+    if state.store.trigger_run_is_queued(trigger.id).await? {
+        tracing::info!(trigger_id = %trigger.id, "scheduled trigger skipped: its previous run is still queued");
+        return Ok(FireOutcome::Skipped("previous_run_queued"));
+    }
+    let load = state
         .store
-        .count_active_executions_for_agent(trigger.org_id, agent.id)
+        .agent_load(
+            trigger.org_id,
+            agent.id,
+            crate::handlers::catalog::LIVE_WORKER_SECS,
+        )
         .await?;
-    if active >= spec.resources.max_concurrent_executions as i64 {
+    if load
+        .may_start(spec.resources.max_concurrent_executions)
+        .is_err()
+    {
         tracing::info!(agent_id = %agent.id, "scheduled trigger skipped: concurrency limit");
         return Ok(FireOutcome::Skipped("concurrency"));
     }

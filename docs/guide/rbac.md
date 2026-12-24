@@ -9,7 +9,7 @@ their own team roles (Manager, Contributor, Read-only), described in
 ## What each role can do
 
 Every person has one role: a built-in one (Owner, Admin, Operator or Viewer) or a
-[custom role](#custom-roles-enterprise). **Access → Roles** shows this same table for the
+[custom role](#custom-roles-enterprise). **Settings → Access → Roles** shows this same table for the
 built-in roles.
 
 | Can they… | Owner | Admin | Operator | Viewer |
@@ -73,7 +73,7 @@ rejects proposed changes to agents and skills ([change review](change-review.md)
 launches and worker tokens, agent team create/update/delete, notifications, tool policies,
 worker variables, creating, renaming and deleting access teams, changing a resource's
 visibility (`/sharing`), API tokens (create and revoke), custom roles, the access policy
-and sign-in group mappings under **Access → Policy**, and the settings under **Settings**
+and sign-in group mappings under **Settings → Access → Policy**, and the settings under **Settings**
 (sign-in, default harness, approvals policy). The
 built-in Admin and Operator roles cannot do these things; owners can, and so can a custom
 role that includes `settings:write`. Per-resource manage checks (owner, team Manager,
@@ -91,7 +91,7 @@ evaluates them from the stored role; custom roles carry an explicit permission a
 
 ## Custom roles (enterprise)
 
-**Access → Roles** lists the built-in roles with what each can do, and the organization's
+**Settings → Access → Roles** lists the built-in roles with what each can do, and the organization's
 custom roles with their permissions grouped by area (agents and runs; models, harnesses and
 connections; administration). Creating and editing custom roles needs the `custom_roles`
 license feature; without it the page says custom roles are a licensed feature. You cannot
@@ -119,13 +119,13 @@ narrows their existing tokens. Minting a token with a scope you do not hold is r
 ## OIDC group mapping
 
 `roleClaim` + `groupRoles` map IdP groups to built-in roles; `syncRoles` re-evaluates on
-login. Edit them under **Access → Policy → Sign-in group mappings**
+login. Edit them under **Settings → Access → Policy → Sign-in group mappings**
 ([People](people.md#access-policy)); they apply after the API restarts. See
 [docs/development/oidc.md](../development/oidc.md).
 
 ## Access teams and resource sharing (enterprise)
 
-Access teams (`/api/v1/teams`, **Access → Access teams**) are available with the `teams`
+Access teams (`/api/v1/teams`, **Settings → Access → Access teams**) are available with the `teams`
 license feature. Members are Manager (`lead`), Contributor (`member`) or Read-only
 (`viewer`); the creator becomes Manager. The **Default** team cannot be deleted, and every
 user joins it when created (owners and admins as Manager, others as Contributor). These are distinct from **Agent Teams** (workflows).

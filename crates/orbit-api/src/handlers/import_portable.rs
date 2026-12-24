@@ -491,7 +491,7 @@ async fn translate(
         PortableKind::WorkerProfile => {
             let spec: WorkerProfileSpec = found.spec(doc)?;
             if nonempty(&name).is_none() {
-                found.issue("metadata.name", "worker profile name is required");
+                found.issue("metadata.name", "worker setup name is required");
             }
             if let Err(issue) =
                 crate::preflight::parse_harness_issue("spec.harnessKind", &spec.harness_kind)
@@ -582,6 +582,7 @@ async fn translate(
                     env_mappings: Value::Null,
                     env_mapping_ids,
                     resources: spec.resources,
+                    replicas: spec.replicas.unwrap_or(1),
                     allow_web_search: spec.allow_web_search,
                     allow_web_fetch: spec.allow_web_fetch,
                     allow_glab: spec.allow_glab,
@@ -789,6 +790,7 @@ async fn translate(
                 skills: spec.skills,
                 harness: spec.harness,
                 connection_ids,
+                native_subagent_connections: spec.native_subagent_connections,
                 env_mapping_ids,
                 triggers: spec.triggers,
                 timeout_seconds: spec.timeout_seconds,
@@ -1356,7 +1358,7 @@ async fn apply_item(
             // Import replaces the document's fields; the PATCH handler now accepts a JSON
             // overlay, so send the complete request as that overlay (#443).
             let patch = serde_json::to_value(request)
-                .map_err(|error| ApiError::internal(format!("invalid worker profile: {error}")))?;
+                .map_err(|error| ApiError::internal(format!("invalid worker setup: {error}")))?;
             let _ =
                 crate::handlers::worker_profiles::update_profile(s, a, Path(id), ApiJson(patch))
                     .await?;

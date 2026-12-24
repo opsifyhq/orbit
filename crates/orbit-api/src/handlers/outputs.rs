@@ -110,6 +110,8 @@ pub struct OutputDeliveryView {
     /// The run it reports on, only when the caller may see it.
     pub execution_id: Option<Uuid>,
     pub team_run_id: Option<Uuid>,
+    /// It announced an action that waited for approval, not a finished run.
+    pub approval: bool,
     pub task: Option<String>,
     pub agent_name: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
@@ -120,6 +122,7 @@ impl OutputDeliveryView {
     fn from_delivery(delivery: OutputDelivery, with_run: bool) -> Self {
         Self {
             id: delivery.id,
+            approval: delivery.approval_id.is_some(),
             next_attempt_at: (delivery.status == "pending").then_some(delivery.next_attempt_at),
             status: delivery.status,
             attempts: delivery.attempts,
@@ -225,7 +228,7 @@ fn validated(
         return Err(ApiError::validation(issues));
     };
     let mut events = if body.events.is_empty() {
-        OutputEvent::ALL
+        OutputEvent::FINISHED
             .iter()
             .map(|event| (*event).to_string())
             .collect()
@@ -299,7 +302,7 @@ async fn require_target_manage(
     }
     if agent_ids.is_empty() && team_id.is_none() && !access.is_privileged() {
         return Err(ApiError::forbidden(
-            "only an Owner can manage an organisation-wide output",
+            "only an Owner can manage an organization-wide output",
         ));
     }
     Ok(())
@@ -406,7 +409,7 @@ pub async fn deliveries(
         return Err(ApiError::not_found("output"));
     }
     // An agent or team output only reports on runs of a target the caller can see. An
-    // organisation-wide one reports on every agent's runs, so only an admin sees which.
+    // organization-wide one reports on every agent's runs, so only an admin sees which.
     let with_run =
         access.is_privileged() || !output.agent_ids.is_empty() || output.team_id.is_some();
     let rows = state

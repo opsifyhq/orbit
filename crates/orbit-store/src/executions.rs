@@ -23,6 +23,23 @@ pub(crate) async fn expire_pending_approvals(
     Ok(())
 }
 
+/// Narrowing of the executions list. Every field is optional and all are ANDed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ExecutionFilter<'a> {
+    /// One status or a comma-separated set.
+    pub status: Option<&'a str>,
+    pub agent_id: Option<Uuid>,
+    pub archived: Option<bool>,
+    /// Literal, case-insensitive text in the agent's name, the run's own name or the task.
+    pub q: Option<&'a str>,
+    /// Created at or after.
+    pub since: Option<DateTime<Utc>>,
+    /// Created before.
+    pub until: Option<DateTime<Utc>>,
+    /// Whether the run waits for a person to decide an action.
+    pub waiting: Option<bool>,
+}
+
 /// Optional, presentation-driven narrowing of the event list. All fields are ANDed;
 /// text fields are literal case-insensitive substrings (no SQL wildcard injection).
 #[derive(Debug, Clone, Default)]
@@ -74,7 +91,8 @@ pub struct NewExecution<'a> {
 }
 
 /// `total` for [`Store::list_executions`]. `$1` org, `$2` comma-separated statuses,
-/// `$3` agent, `$4` archived filter, `$5..$8` the access binds. For the default list
+/// `$3` agent, `$4` archived filter, `$5..$8` the access binds, `$9` text, `$10` and `$11`
+/// the period, `$12` whether it waits for a person. For the default list
 /// (`$4 = false`) the partial index `executions_unarchived_idx` (migration 0067) answers
 /// it with an index-only scan, so the cost follows the retention window rather than
 /// all history. `archived = true` or unset still counts every matching row (#209).
@@ -90,6 +108,12 @@ pub const LIST_EXECUTIONS_TOTAL_SQL: &str = r#"
                 THEN a.owner_team_id = ANY($7)
                 ELSE a.visibility = 'org'
                      OR (a.visibility = 'team' AND a.owner_team_id = ANY($7)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $6 AND lm.role = 'lead') END)
+      AND ($9::text IS NULL OR position(lower($9) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', ''))) > 0)
+      AND ($10::timestamptz IS NULL OR e.created_at >= $10)
+      AND ($11::timestamptz IS NULL OR e.created_at < $11)
+      AND ($12::boolean IS NULL OR $12 = (e.status = 'awaiting_approval' OR (
+           e.status IN ('dispatched', 'running') AND EXISTS (
+               SELECT 1 FROM approvals p WHERE p.execution_id = e.id AND p.status = 'pending'))))
 "#;
 
 /// The retention job's archive step (`$1` cutoff), across all organizations. The partial
@@ -102,6 +126,23 @@ pub const ARCHIVE_EXECUTIONS_SQL: &str = r#"
       AND finished_at < $1
       AND status IN ('succeeded', 'failed', 'timed_out', 'cancelled', 'rejected')
 "#;
+
+/// Whether the agent of the row `executions` (with its version as `v`) may have one more
+/// run with a worker. Team steps and the ticks of a 24/7 runtime have no such limit, so
+/// they always pass and are not counted. The row itself is left out of the count.
+pub(crate) const AGENT_HAS_ROOM: &str = r#"(
+    executions.team_run_id IS NOT NULL
+    OR executions.input #>> '{provenance,source}' IS NOT DISTINCT FROM 'runtime'
+    OR (
+        SELECT COUNT(*) FROM executions other
+        WHERE other.org_id = executions.org_id
+          AND other.agent_id = executions.agent_id
+          AND other.id <> executions.id
+          AND other.status IN ('dispatched', 'running', 'awaiting_approval')
+          AND other.team_run_id IS NULL
+          AND other.input #>> '{provenance,source}' IS DISTINCT FROM 'runtime'
+    ) < COALESCE((v.spec #>> '{resources,maxConcurrentExecutions}')::int, 1)
+)"#;
 
 impl Store {
     /// Insert a queued execution. When `idempotency_key` is supplied, a duplicate request
@@ -221,7 +262,9 @@ impl Store {
     ) -> StoreResult<ExecutionRecord> {
         sqlx::query_as::<_, ExecutionRecord>(
             "SELECT e.*, EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = e.id \
-             AND p.status = 'pending') AS waiting_for_approval \
+             AND p.status = 'pending') AS waiting_for_approval, \
+             (SELECT v.version FROM agent_versions v WHERE v.id = e.agent_version_id) AS agent_version, \
+             (SELECT u.email FROM users u WHERE u.id = e.requested_by) AS requested_by_email \
              FROM executions e WHERE e.org_id = $1 AND e.id = $2",
         )
         .bind(org_id)
@@ -260,6 +303,39 @@ impl Store {
         archived: Option<bool>,
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<(Vec<ExecutionRecord>, Option<String>, i64)> {
+        self.list_executions_matching(
+            org_id,
+            limit,
+            cursor,
+            &ExecutionFilter {
+                status,
+                agent_id,
+                archived,
+                ..Default::default()
+            },
+            access,
+        )
+        .await
+    }
+
+    /// [`Self::list_executions`] with every filter of the executions list.
+    pub async fn list_executions_matching(
+        &self,
+        org_id: Uuid,
+        limit: i64,
+        cursor: Option<&str>,
+        filter: &ExecutionFilter<'_>,
+        access: Option<&crate::access::ResourceAccess>,
+    ) -> StoreResult<(Vec<ExecutionRecord>, Option<String>, i64)> {
+        let ExecutionFilter {
+            status,
+            agent_id,
+            archived,
+            q,
+            since,
+            until,
+            waiting,
+        } = *filter;
         let (cursor_ts, cursor_id) = match cursor {
             Some(raw) => match decode_cursor(raw)? {
                 Some((ts, id)) => (Some(ts), Some(id)),
@@ -271,7 +347,9 @@ impl Store {
         let rows = sqlx::query_as::<_, ExecutionRecord>(
             r#"
             SELECT e.*, EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = e.id
-                                AND p.status = 'pending') AS waiting_for_approval
+                                AND p.status = 'pending') AS waiting_for_approval,
+                   (SELECT v.version FROM agent_versions v WHERE v.id = e.agent_version_id) AS agent_version,
+                   (SELECT u.email FROM users u WHERE u.id = e.requested_by) AS requested_by_email
             FROM executions e
             JOIN agents a ON a.id = e.agent_id
             WHERE e.org_id = $1
@@ -284,6 +362,12 @@ impl Store {
                         THEN a.owner_team_id = ANY($10)
                         ELSE a.visibility = 'org'
                              OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $9 AND lm.role = 'lead') END)
+              AND ($12::text IS NULL OR position(lower($12) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', ''))) > 0)
+              AND ($13::timestamptz IS NULL OR e.created_at >= $13)
+              AND ($14::timestamptz IS NULL OR e.created_at < $14)
+              AND ($15::boolean IS NULL OR $15 = (e.status = 'awaiting_approval' OR (
+                   e.status IN ('dispatched', 'running') AND EXISTS (
+                       SELECT 1 FROM approvals p WHERE p.execution_id = e.id AND p.status = 'pending'))))
             ORDER BY e.created_at DESC, e.id DESC
             LIMIT $7
             "#,
@@ -299,6 +383,10 @@ impl Store {
         .bind(user_id)
         .bind(&team_ids)
         .bind(isolation)
+        .bind(q)
+        .bind(since)
+        .bind(until)
+        .bind(waiting)
         .fetch_all(&self.pool)
         .await?;
 
@@ -311,6 +399,10 @@ impl Store {
             .bind(user_id)
             .bind(&team_ids)
             .bind(isolation)
+            .bind(q)
+            .bind(since)
+            .bind(until)
+            .bind(waiting)
             .fetch_one(&self.pool)
             .await?;
 
@@ -417,7 +509,16 @@ impl Store {
                 session_ref = COALESCE($6, session_ref),
                 finished_at = now(),
                 updated_at = now(),
-                execution_lease_until = NULL
+                execution_lease_until = NULL,
+                -- An unanswered request counts; one withdrawn because the run ended does not.
+                action_not_done = EXISTS (
+                    SELECT 1 FROM approvals p WHERE p.execution_id = executions.id
+                      AND (p.status = 'rejected'
+                           OR (p.status = 'expired' AND p.decided_at >= p.expires_at)
+                           OR (p.status = 'pending' AND p.expires_at <= now())))
+                  OR EXISTS (
+                    SELECT 1 FROM execution_events ev WHERE ev.execution_id = executions.id
+                      AND ev.kind = 'tool_call' AND ev.data->>'decision' = 'deny')
             WHERE id = $1
               AND status = ANY($7)
             RETURNING *
@@ -761,22 +862,103 @@ impl Store {
         Ok(query.build_query_as().fetch_all(&self.pool).await?)
     }
 
-    pub async fn count_active_executions_for_agent(
+    /// The agent's unfinished runs, split by whether an online worker has them or can take
+    /// them (ADR 0032). "Can take" follows the claim's own conditions, except those on a
+    /// worker's guarantees: when only those are missing the run still counts as active.
+    pub async fn agent_load(
         &self,
         org_id: Uuid,
         agent_id: Uuid,
-    ) -> StoreResult<i64> {
-        Ok(sqlx::query_scalar(
+        live_worker_secs: i64,
+    ) -> StoreResult<orbit_domain::AgentLoad> {
+        let broker_connectors: Vec<String> = orbit_contracts::BROKER_CONNECTORS
+            .iter()
+            .map(|connector| (*connector).to_string())
+            .collect();
+        let (active, without_worker): (i64, i64) = sqlx::query_as(
             r#"
-            SELECT COUNT(*) FROM executions
-            WHERE org_id = $1 AND agent_id = $2
-              AND status IN ('queued', 'dispatched', 'running', 'awaiting_approval')
+            SELECT COUNT(*) FILTER (WHERE NOT stranded), COUNT(*) FILTER (WHERE stranded)
+            FROM (
+                SELECT e.status = 'queued' AND NOT EXISTS (
+                    SELECT 1 FROM worker_heartbeats h
+                    LEFT JOIN worker_tokens t ON t.id = h.token_id
+                    LEFT JOIN worker_profiles p ON p.id = t.profile_id
+                    WHERE h.org_id = e.org_id
+                      AND h.last_heartbeat_at > now() - make_interval(secs => $3::float8)
+                      AND t.revoked_at IS NULL
+                      AND (t.expires_at IS NULL OR t.expires_at > now())
+                      AND e.harness_kind = ANY(h.harnesses)
+                      AND (e.placement = 'auto' OR e.placement = h.target)
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM jsonb_array_elements(
+                              COALESCE(v.spec->'connectors', '[]'::jsonb)
+                          ) AS binding
+                          WHERE binding->>'connector' = ANY($4::text[])
+                            AND NOT (binding->>'connector' = ANY(h.connectors))
+                      )
+                      AND e.required_tools <@ ARRAY(
+                          SELECT tool->>'slug' FROM jsonb_array_elements(h.tools) AS tool
+                      )
+                      AND (p.id IS NULL OR (
+                          p.enabled
+                          AND (p.agent_scope <> 'selected' OR e.agent_id = ANY(p.agent_ids))
+                          AND (a.visibility = 'org' OR a.owner_team_id = p.owner_team_id)
+                      ))
+                ) AS stranded
+                FROM executions e
+                JOIN agents a ON a.id = e.agent_id
+                JOIN agent_versions v ON v.id = e.agent_version_id
+                WHERE e.org_id = $1 AND e.agent_id = $2
+                  AND e.status IN ('queued', 'dispatched', 'running', 'awaiting_approval')
+            ) runs
             "#,
         )
         .bind(org_id)
         .bind(agent_id)
+        .bind(live_worker_secs as f64)
+        .bind(broker_connectors)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(orbit_domain::AgentLoad {
+            active,
+            without_worker,
+        })
+    }
+
+    /// Whether a run this trigger started is still in the queue.
+    pub async fn trigger_run_is_queued(&self, trigger_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM executions WHERE trigger_id = $1 AND status = 'queued')",
+        )
+        .bind(trigger_id)
         .fetch_one(&self.pool)
         .await?)
+    }
+
+    /// Keep an agent at its limit where a run leaves the queue: several runs may have
+    /// waited while no worker was online (ADR 0032). Called in the transaction that has
+    /// just claimed `execution`; `false` means the caller must roll the claim back.
+    /// Claims for one agent take turns on the lock, and the count that follows sees what
+    /// the previous claim committed.
+    pub(crate) async fn claim_is_within_agent_limit(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        execution: &ExecutionRecord,
+    ) -> StoreResult<bool> {
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('agent-claims:' || $1::text), 0)")
+            .bind(execution.agent_id)
+            .execute(&mut **tx)
+            .await?;
+        let sql = format!(
+            "SELECT {AGENT_HAS_ROOM} FROM executions
+             JOIN agent_versions v ON v.id = executions.agent_version_id
+             WHERE executions.id = $1"
+        );
+        // Safe: the fragment is a constant; the value is bound.
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(execution.id)
+            .fetch_one(&mut **tx)
+            .await?)
     }
 
     pub async fn count_executions_since(
@@ -1032,6 +1214,8 @@ impl Store {
                   -- what the policy asks of it (ADR 0020, #703). Work without one has
                   -- no requirement and every worker covers it.
                   AND executions.required_guarantees <@ $11::text[]
+                  -- The agent's own limit; checked again under a lock below.
+                  AND {AGENT_HAS_ROOM}
                   {team_filter}
                 ORDER BY executions.created_at ASC
                 LIMIT 1
@@ -1040,26 +1224,40 @@ impl Store {
             RETURNING *
             "#
         );
-        // Safe: `team_filter` is one of three static strings; all values are bound.
-        let mut query = sqlx::query_as::<_, ExecutionRecord>(sqlx::AssertSqlSafe(sql))
-            .bind(org_id)
-            .bind(worker_id)
-            .bind(harnesses)
-            .bind(worker_target)
-            .bind(agent_ids)
-            .bind(worker_token_id)
-            .bind(worker_connectors)
-            .bind(worker_version)
-            .bind(broker_connectors)
-            .bind(worker_tools)
-            .bind(worker_guarantees)
-            .bind(declaration);
-        if visibility_scoped {
-            if let Some(team_id) = team_id {
-                query = query.bind(team_id);
+        // A claim that another worker's claim for the same agent overtook is rolled back;
+        // the next round no longer sees that agent's queue. A few rounds find other work.
+        for _ in 0..4 {
+            let mut tx = self.begin().await?;
+            // Safe: `team_filter` is one of three static strings and the limit a constant;
+            // all values are bound.
+            let mut query = sqlx::query_as::<_, ExecutionRecord>(sqlx::AssertSqlSafe(sql.clone()))
+                .bind(org_id)
+                .bind(worker_id)
+                .bind(harnesses)
+                .bind(worker_target)
+                .bind(agent_ids)
+                .bind(worker_token_id)
+                .bind(worker_connectors)
+                .bind(worker_version)
+                .bind(&broker_connectors)
+                .bind(worker_tools)
+                .bind(worker_guarantees)
+                .bind(declaration);
+            if visibility_scoped {
+                if let Some(team_id) = team_id {
+                    query = query.bind(team_id);
+                }
             }
+            let Some(claimed) = query.fetch_optional(&mut *tx).await? else {
+                return Ok(None);
+            };
+            if Self::claim_is_within_agent_limit(&mut tx, &claimed).await? {
+                tx.commit().await?;
+                return Ok(Some(claimed));
+            }
+            tx.rollback().await?;
         }
-        Ok(query.fetch_optional(&self.pool).await?)
+        Ok(None)
     }
 
     /// Undo a claim the API could not hand to the worker because of a transient error

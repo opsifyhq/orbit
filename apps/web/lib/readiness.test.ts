@@ -157,7 +157,7 @@ test("a worker that may not take the work says why and what to change", () => {
   );
   assert.match(keychain, /an operating system keychain/);
   const stale = workerReason({ ...worker, live: false, missingTools: ["cargo", "node"] }, "github");
-  assert.match(stale, /heartbeat stopped/);
+  assert.match(stale, /It is offline/);
   assert.match(stale, /lacks cargo and node/);
   assert.equal(findingLabel({ kind: "new_kind", codeHosts: [], location: "X" }), "new_kind (X)");
 });

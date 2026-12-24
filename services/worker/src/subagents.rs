@@ -85,6 +85,7 @@ pub async fn materialize(
     models: &BTreeMap<Uuid, String>,
     autonomy: AutonomyLevel,
     web: WebTools,
+    connector_tools: &[(String, String)],
 ) -> anyhow::Result<Vec<String>> {
     let Some(team) = input.get("team") else {
         return Ok(Vec::new());
@@ -150,6 +151,28 @@ pub async fn materialize(
         }
         // Last, so no allow above can override them.
         rules.push_str(&web_denials(web));
+        // Per-agent connector scope: OpenCode actions for ORBIT MCP tools are
+        // `orbit_<tool>`. Allow this subagent's own bindings (and shared team
+        // connections), deny every other binding served in this execution. The
+        // primary agent's root rule denies tools outside its own bindings, so the
+        // allow here is what restores this subagent's own tools after it.
+        if let Some(allowed) = subagent
+            .get("allowedToolPrefixes")
+            .and_then(Value::as_array)
+        {
+            let allowed: std::collections::BTreeSet<&str> =
+                allowed.iter().filter_map(Value::as_str).collect();
+            for (tool_name, prefix) in connector_tools {
+                let effect = if allowed.contains(prefix.as_str()) {
+                    "allow"
+                } else {
+                    "deny"
+                };
+                rules.push_str(&format!(
+                    "  - action: orbit_{tool_name}\n    resource: \"*\"\n    effect: {effect}\n"
+                ));
+            }
+        }
         if !rules.is_empty() {
             document.push_str("permissions:\n");
             document.push_str(&rules);
@@ -204,9 +227,16 @@ mod tests {
             }
         });
         let models = BTreeMap::from([(agent_id, "corp/docs-model".to_string())]);
-        materialize(&input, &dir, &models, AutonomyLevel::AUTONOMOUS, WEB_ON)
-            .await
-            .unwrap();
+        materialize(
+            &input,
+            &dir,
+            &models,
+            AutonomyLevel::AUTONOMOUS,
+            WEB_ON,
+            &[],
+        )
+        .await
+        .unwrap();
         let body = tokio::fs::read_to_string(dir.join(".opencode/agents/docs-agent.md"))
             .await
             .unwrap();
@@ -243,6 +273,7 @@ mod tests {
             &BTreeMap::new(),
             AutonomyLevel::AUTONOMOUS,
             WEB_ON,
+            &[],
         )
         .await
         .unwrap();
@@ -275,6 +306,7 @@ mod tests {
             &BTreeMap::new(),
             AutonomyLevel::AUTONOMOUS,
             WEB_ON,
+            &[],
         )
         .await
         .unwrap();
@@ -290,6 +322,7 @@ mod tests {
             &BTreeMap::new(),
             AutonomyLevel::RECOMMEND,
             WEB_ON,
+            &[],
         )
         .await
         .unwrap();
@@ -301,6 +334,70 @@ mod tests {
         assert!(low.contains("effect: deny"));
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
+    #[tokio::test]
+    async fn subagent_frontmatter_allows_only_its_own_connector_tools() {
+        let dir = std::env::temp_dir().join(format!("orbit-subagents-{}", Uuid::now_v7()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let input = json!({
+            "team": {
+                "mode": "native",
+                "subagents": [{
+                    "slug": "prod-helper",
+                    "name": "Prod helper",
+                    "description": "reads prod",
+                    "allowedToolPrefixes": ["kubernetes_prod"]
+                }]
+            }
+        });
+        let tools = vec![
+            (
+                "kubernetes_prod_pods_list".to_string(),
+                "kubernetes_prod".to_string(),
+            ),
+            (
+                "kubernetes_prod_pods_get".to_string(),
+                "kubernetes_prod".to_string(),
+            ),
+            (
+                "kubernetes_staging_pods_list".to_string(),
+                "kubernetes_staging".to_string(),
+            ),
+            ("github_issues_list".to_string(), "github".to_string()),
+        ];
+        materialize(
+            &input,
+            &dir,
+            &BTreeMap::new(),
+            AutonomyLevel::AUTONOMOUS,
+            WEB_ON,
+            &tools,
+        )
+        .await
+        .unwrap();
+        let body = tokio::fs::read_to_string(dir.join(".opencode/agents/prod-helper.md"))
+            .await
+            .unwrap();
+        let front = body.split("---").nth(1).unwrap();
+        for tool in ["kubernetes_prod_pods_list", "kubernetes_prod_pods_get"] {
+            assert!(
+                front.contains(&format!(
+                    "  - action: orbit_{tool}\n    resource: \"*\"\n    effect: allow\n"
+                )),
+                "{front}"
+            );
+        }
+        for tool in ["kubernetes_staging_pods_list", "github_issues_list"] {
+            assert!(
+                front.contains(&format!(
+                    "  - action: orbit_{tool}\n    resource: \"*\"\n    effect: deny\n"
+                )),
+                "{front}"
+            );
+        }
+        assert!(!front.contains("orbit_kubernetes_staging_*"), "{front}");
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
     /// #451: a subagent's own `*` allow must not re-open a web tool the profile forbids.
     #[tokio::test]
     async fn subagents_repeat_the_profile_web_denials_after_any_allow() {
@@ -322,7 +419,7 @@ mod tests {
         ] {
             let dir = std::env::temp_dir().join(format!("orbit-subagents-{}", Uuid::now_v7()));
             tokio::fs::create_dir_all(&dir).await.unwrap();
-            materialize(&input, &dir, &BTreeMap::new(), autonomy, off)
+            materialize(&input, &dir, &BTreeMap::new(), autonomy, off, &[])
                 .await
                 .unwrap();
             let body = tokio::fs::read_to_string(dir.join(".opencode/agents/worker.md"))
@@ -346,7 +443,7 @@ mod tests {
                 search: false,
                 fetch: true,
             };
-            materialize(&input, &dir, &BTreeMap::new(), autonomy, fetch_only)
+            materialize(&input, &dir, &BTreeMap::new(), autonomy, fetch_only, &[])
                 .await
                 .unwrap();
             let body = tokio::fs::read_to_string(dir.join(".opencode/agents/worker.md"))

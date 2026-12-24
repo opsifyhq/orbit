@@ -89,7 +89,7 @@ fn container_statuses(pod: &Value) -> Vec<&Value> {
 
 fn oom_message(pod: &Value) -> String {
     format!(
-        "worker container was OOMKilled (memory limit {}); increase the worker profile memory limit",
+        "worker container was OOMKilled (memory limit {}); increase the worker setup memory limit",
         memory_limit(pod)
     )
 }
@@ -454,17 +454,52 @@ pub fn map_kubernetes_at(items: &[Value], now: DateTime<Utc>) -> Mapped {
         // status while the ReplicaSet's replacement is live.
         let replacement_live = current.iter().any(|pod| !is_terminal_pod(pod));
         let mut best = Mapped::new("starting", None);
+        let mut first_failure: Option<Mapped> = None;
+        let mut failed = 0usize;
+        let mut running = 0usize;
+        let mut starting = false;
         for pod in current
             .into_iter()
             .filter(|pod| !replacement_live || !is_terminal_pod(pod))
         {
             let mapped = map_pod(pod, true, now);
             match mapped.status {
-                "failed" => return mapped,
-                "running" => best = mapped,
-                _ if best.status != "running" => best = mapped,
-                _ => {}
+                "failed" => {
+                    failed += 1;
+                    if first_failure.is_none() {
+                        first_failure = Some(mapped);
+                    }
+                }
+                "running" => {
+                    running += 1;
+                    best = mapped;
+                }
+                _ => {
+                    starting = true;
+                    if best.status != "running" {
+                        best = mapped;
+                    }
+                }
             }
+        }
+        // With replicas, one unhealthy pod does not take the healthy replicas down.
+        if running > 0 {
+            let hint = if failed > 0 {
+                Some(format!(
+                    "{failed} worker replica(s) failed while {running} are running"
+                ))
+            } else {
+                best.error.clone()
+            };
+            return Mapped::new("running", hint);
+        }
+        if let Some(failure) = first_failure {
+            if starting {
+                // Another replica is still starting; keep the launch live and say why
+                // one replica is not healthy yet.
+                return Mapped::new("starting", failure.error);
+            }
+            return failure;
         }
         return best;
     }
@@ -503,6 +538,47 @@ pub fn map_kubernetes_at(items: &[Value], now: DateTime<Utc>) -> Mapped {
     Mapped::new("stopped", None)
 }
 
+/// Map a Deployment or Job whose pods the launcher may not read. A ready Deployment is
+/// running. One that is not ready stays `starting` with the condition that explains it:
+/// without the pods, a slow image pull and a crash look the same, so it never fails here.
+pub fn map_workload_without_pods(workload: &Value) -> Mapped {
+    if kind(workload) == "Job" {
+        return map_job(workload, &[], Utc::now());
+    }
+    let ready = workload
+        .pointer("/status/readyReplicas")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    if ready > 0 {
+        return Mapped::new("running", None);
+    }
+    let conditions = workload
+        .pointer("/status/conditions")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    // ReplicaFailure: pods are refused (quota, admission). Progressing=False: none became
+    // ready within the progress deadline.
+    let blocked = [("ReplicaFailure", "True"), ("Progressing", "False")]
+        .iter()
+        .find_map(|(name, status)| {
+            conditions.iter().find(|condition| {
+                str_at(condition, "/type") == Some(name)
+                    && str_at(condition, "/status") == Some(status)
+            })
+        });
+    Mapped::new(
+        "starting",
+        blocked.map(|condition| {
+            format!(
+                "worker is not ready: {}: {}",
+                str_at(condition, "/reason").unwrap_or("unknown"),
+                str_at(condition, "/message").unwrap_or("no message")
+            )
+        }),
+    )
+}
+
 /// Parsed `docker inspect` state for one worker container.
 pub struct DockerState<'a> {
     pub status: &'a str,
@@ -528,7 +604,7 @@ pub fn map_docker(state: DockerState<'_>) -> Mapped {
         };
     if state.oom_killed {
         return Mapped::failed(
-            "worker container was OOMKilled (Docker memory limit); increase the worker profile memory limit"
+            "worker container was OOMKilled (Docker memory limit); increase the worker setup memory limit"
                 .into(),
             docker_termination(WorkerTerminationReason::WorkerOom, Some("OOMKilled".into())),
         );
@@ -636,7 +712,7 @@ mod tests {
             error.contains("SIGKILL") && error.contains("not an out-of-memory"),
             "{error}"
         );
-        assert!(!error.contains("increase the worker profile memory limit"));
+        assert!(!error.contains("increase the worker setup memory limit"));
         // The API keys OOM handling off the word "oom": make sure "not an out-of-memory"
         // does not trip it.
         assert!(!error.to_lowercase().contains("oom"), "{error}");
@@ -873,6 +949,23 @@ mod tests {
     }
 
     #[test]
+    fn one_failed_replica_does_not_fail_running_replicas() {
+        let running = pod(json!({ "state": { "running": {} } }));
+        let crash = pod(
+            json!({ "restartCount": 2, "state": { "waiting": { "reason": "CrashLoopBackOff" } } }),
+        );
+        let mapped = map_kubernetes(&[deployment(), running, crash.clone()]);
+        assert_eq!(mapped.status, "running");
+        assert!(mapped.termination.is_none());
+        assert!(mapped.error.unwrap().contains("1 worker replica(s) failed"));
+        // One failed and one still starting keeps the launch live.
+        let creating = pod(json!({ "state": { "waiting": { "reason": "ContainerCreating" } } }));
+        let mapped = map_kubernetes(&[deployment(), crash, creating]);
+        assert_eq!(mapped.status, "starting");
+        assert!(mapped.termination.is_none());
+    }
+
+    #[test]
     fn evicted_deployment_pod_alone_is_failed_evicted() {
         let mapped = map_kubernetes(&[deployment(), evicted_deployment_pod()]);
         assert_eq!(mapped.status, "failed");
@@ -951,6 +1044,32 @@ mod tests {
     #[test]
     fn gone_workload_is_stopped() {
         assert_eq!(map_kubernetes(&[]).status, "stopped");
+    }
+
+    #[test]
+    fn a_deployment_without_readable_pods_is_judged_by_its_own_status() {
+        let map = |status: Value| {
+            map_workload_without_pods(&json!({ "kind": "Deployment", "status": status }))
+        };
+        assert_eq!(map(json!({ "readyReplicas": 1 })).status, "running");
+        assert_eq!(map(json!({})), Mapped::new("starting", None));
+
+        let refused = map(json!({ "conditions": [
+            { "type": "Progressing", "status": "True", "reason": "NewReplicaSetCreated" },
+            { "type": "ReplicaFailure", "status": "True", "reason": "FailedCreate", "message": "exceeded quota" }
+        ]}));
+        assert_eq!(refused.status, "starting");
+        assert_eq!(
+            refused.error.as_deref(),
+            Some("worker is not ready: FailedCreate: exceeded quota")
+        );
+
+        let stuck = map(json!({ "conditions": [
+            { "type": "Progressing", "status": "False", "reason": "ProgressDeadlineExceeded" }
+        ]}));
+        assert_eq!(stuck.status, "starting");
+        assert!(stuck.error.unwrap().contains("ProgressDeadlineExceeded"));
+        assert!(stuck.termination.is_none());
     }
 
     fn docker(status: &str, oom_killed: bool, exit_code: i64) -> Mapped {

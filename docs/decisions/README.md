@@ -33,3 +33,6 @@ new decision; do not edit an accepted one, supersede it.
 - [0028 — Completion is decided from records and kept](0028-completion-decisions.md) (proposed)
 - [0029 — Typed artifacts, stored once with where they came from](0029-typed-artifacts.md) (proposed)
 - [0030 — One vocabulary for the interface and the handbook](0030-interface-vocabulary.md)
+- [0031 — A connection limits what agents do through it](0031-connection-limits.md)
+- [0032 — A run without a worker does not use the agent's limit](0032-runs-without-a-worker.md)
+- [0033 — Native team subagents use their own connector bindings](0033-native-subagent-connector-bindings.md)

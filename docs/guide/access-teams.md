@@ -5,7 +5,7 @@ Teams (workflows); see [agent-teams.md](agent-teams.md).
 
 ## Teams
 
-- **Access → Access teams** (`/access/teams`) lists access teams; the old `/teams` and
+- **Settings → Access → Access teams** (`/access/teams`) lists access teams; the old `/teams` and
   `/teams/{id}` addresses redirect there. Choose **New team**, then add members with a team
   role (see [Team roles](#team-roles)). The creator becomes the team's Manager.
 - The **Default** team is created with the organization and cannot be deleted. Existing
@@ -63,7 +63,7 @@ stays readable if a license expires — only new team/share writes are blocked.
 
 ## Strict team isolation
 
-Enabled by default (**Access → Policy → Strict team isolation**, which shows the impact and
+Enabled by default (**Settings → Access → Policy → Strict team isolation**, which shows the impact and
 asks for confirmation before it changes; API `GET/PUT /api/v1/settings/access`). Changing
 it needs an Owner, or a role with every permission: `settings:write` alone is not enough.
 When enabled, non-admin users see resources they own, resources owned by their access
@@ -100,7 +100,7 @@ the IdP group instead.
 
 ## Team access overview
 
-Open a team from **Access → Access teams** (or visit `/access/teams/{id}`) to see its access overview. The page uses
+Open a team from **Settings → Access → Access teams** (or visit `/access/teams/{id}`) to see its access overview. The page uses
 `GET /api/v1/teams/{team_id}/resources?type=...&cursor=...&limit=...`, one read endpoint that
 returns the summary and a page of rows together. Do not assemble this view from the resource
 list endpoints: the server applies `AccessScope` to every row.

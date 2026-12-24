@@ -4,7 +4,7 @@
 # the worker (an init container on Kubernetes, a one-shot container on Docker).
 # Versions and checksums come from versions.json (`workerTools`); keep them in sync with
 # `node scripts/sync-external-versions.mjs`.
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS fetch
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS fetch
 ARG TARGETARCH
 ARG YQ_VERSION=4.54.3
 ARG YQ_SHA256_AMD64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
@@ -48,7 +48,7 @@ RUN set -eu; \
     /opt/orbit/tools/helm/helm version --short; \
     /opt/orbit/tools/tofu/tofu version
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 COPY --from=fetch /opt/orbit/tools /opt/orbit/tools
 COPY deploy/docker/orbit-copy-tools.sh /usr/local/bin/orbit-copy-tools
 # /opt/orbit/bin belongs to the worker user, so a new Docker volume mounted there (which

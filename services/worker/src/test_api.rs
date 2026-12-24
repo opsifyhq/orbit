@@ -52,6 +52,7 @@ pub async fn serve(
         cors_origins: vec!["*".into()],
         launcher_url: None,
         launcher_token: None,
+        launcher_target: None,
         worker_api_url: "http://localhost:8080".into(),
         ca_secret_name: None,
         ca_secret_key: "ca-bundle.crt".into(),

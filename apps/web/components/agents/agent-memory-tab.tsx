@@ -227,7 +227,7 @@ export function AgentMemoryTab({ agentId, canManage }: { agentId: string; canMan
                 className="min-h-[96px]"
                 value={content}
                 onChange={(event) => setContent(event.target.value)}
-                placeholder="Always report amounts in EUR. The staging cluster runs in eu-west-1."
+                placeholder="For example: Always report amounts in EUR. The staging cluster runs in eu-west-1."
               />
             </Field>
           </div>

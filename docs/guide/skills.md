@@ -2,7 +2,8 @@
 
 A skill is a reusable set of instructions, with optional files and scripts, that you give
 to agents. Write a procedure once, for example how to cut a release, and attach it to
-every agent that needs it. Open **Skills** in the Build group of the sidebar (`/skills`).
+every agent that needs it. Open **Agents** in the sidebar and choose the
+**Skills** tab (`/skills`).
 Creating and changing skills needs `agents:write`.
 
 When a run starts, the worker copies the agent's skills into the run's workspace and tells

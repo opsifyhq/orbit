@@ -24,16 +24,17 @@ import {
 import { DialogOverlay, DialogPortal, useRestoreFocus } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { AgentStatusBadge } from "@/components/ui/status-badge";
-import { START_WORK_PERMISSION, navGroupsFor } from "@/components/shell/nav";
+import { PAGE_ICONS } from "@/components/shell/nav";
 import { hasPermission } from "@/lib/access";
 import { api } from "@/lib/api";
 import { listOutputs } from "@/lib/outputs";
 import { useAllAgents, useMe, unwrap } from "@/lib/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { listAgentTeams } from "@/lib/teams";
+import { START_WORK_PERMISSION, searchPagesFor } from "@/lib/navigation";
 import { confirmNavigation } from "@/lib/navigation-guard";
 import { useTheme } from "@/lib/theme";
-import { cn } from "@/lib/utils";
+import { cn, plural } from "@/lib/utils";
 
 interface Command {
   id: string;
@@ -140,17 +141,15 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
         ? [{ id: "act-agent", group: "Actions", label: "New agent", keywords: "create add guided setup agent studio", icon: Plus, run: go("/agents/new") }]
         : []),
     ];
-    const pages: Command[] = navGroupsFor(permissions).flatMap((group) =>
-      group.items.map((item) => ({
-        id: `nav-${item.href}`,
-        group: "Go to",
-        label: item.label,
-        hint: group.label ?? undefined,
-        keywords: item.keywords,
-        icon: item.icon,
-        run: go(item.href),
-      })),
-    );
+    const pages: Command[] = searchPagesFor(permissions).map(({ page, under }) => ({
+      id: `nav-${page.href}`,
+      group: "Go to",
+      label: page.label,
+      hint: under,
+      keywords: `${under ?? ""} ${page.keywords ?? ""}`,
+      icon: PAGE_ICONS[page.href],
+      run: go(page.href),
+    }));
     const agentCommands: Command[] = (agents.data?.items ?? []).map((agent) => ({
       id: `agent-${agent.id}`,
       group: "Agents",
@@ -284,8 +283,8 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
             <DialogPrimitive.Title className="sr-only">Search and commands</DialogPrimitive.Title>
             <div className="flex items-center gap-2.5 border-b px-4">
               <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
+              {/* The dialog focuses this field itself, after it has noted what to return to. */}
               <input
-                autoFocus
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={onKeyDown}
@@ -302,7 +301,7 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
               <Kbd className="hidden sm:inline-flex">Esc</Kbd>
             </div>
             <p className="sr-only" role="status">
-              {results.length === 0 ? `Nothing matches ${query}` : `${results.length} results`}
+              {results.length === 0 ? `Nothing matches ${query}` : plural(results.length, "result")}
             </p>
             <div
               ref={listRef}

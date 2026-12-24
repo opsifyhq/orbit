@@ -1,69 +1,26 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 
-import { InstallationTab } from "@/components/settings/installation-tab";
+import { SettingsDetailPage } from "@/components/settings/detail-page";
 import { GeneralTab } from "@/components/settings/general-tab";
-import { SignInTab } from "@/components/settings/sign-in-tab";
-import { Callout } from "@/components/ui/callout";
-import { PageHeader } from "@/components/ui/page-header";
-import { Skeleton } from "@/components/ui/skeleton";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { ACCESS_ROUTES, hasPermission } from "@/lib/access";
-import { useMe } from "@/lib/queries";
-import { useHashTab } from "@/lib/use-hash-tab";
-
-const TABS = [
-  { id: "general", label: "General", permission: "settings:read" },
-  // Reading the sign-in settings needs settings:write (GET /settings/oidc).
-  { id: "sign-in", label: "Sign-in", permission: "settings:write" },
-  { id: "installation", label: "License and installation", permission: "settings:read" },
-] as const;
-type TabId = (typeof TABS)[number]["id"];
-const TAB_IDS = TABS.map((tab) => tab.id);
-
-/** Tab names from before the Access area and Your account existed. */
-const TAB_ALIASES: Record<string, TabId> = {
-  sso: "sign-in",
-  platform: "installation",
-  policies: "general",
-};
-
-/** Old tabs that moved to another page. */
-const MOVED: Record<string, string> = {
-  account: "/account",
-  tokens: "/account#tokens",
-  members: ACCESS_ROUTES.people,
-  audit: "/logs",
-  "auto-mode": "/settings/auto-mode",
-  "self-learning": "/settings/self-learning",
-};
+import { settingsHashTarget } from "@/lib/settings-links";
 
 export default function SettingsPage() {
   const router = useRouter();
-  const me = useMe();
-  const permissions = me.data?.permissions ?? [];
-  const [tab, selectTab] = useHashTab<TabId>(TAB_IDS, "general", TAB_ALIASES);
-  // Kept here, not in the form, so "restart the API" survives switching tabs.
-  const [oidcSavedAt, setOidcSavedAt] = useState<Date | null>(null);
 
-  // Old links (#account, #tokens, #members) point at tabs that moved; hashes never reach
-  // the server, so redirect here. Old tab names are rewritten to the current ones.
+  // Links from when the settings were tabs of this page (#sign-in, #tokens, #members).
+  // Hashes never reach the server, so redirect here.
   useEffect(() => {
     let timer: number | undefined;
     const redirect = () => {
-      const hash = window.location.hash.slice(1);
-      const moved = MOVED[hash];
-      const alias = TAB_ALIASES[hash];
-      if (!moved && !alias) return;
+      const target = settingsHashTarget(window.location.hash.slice(1));
+      if (!target) return;
       // Deferred, and through the router: the app router settles its own history entry
       // after this page's effects run, and a bare history.replaceState would be undone.
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        if (moved) router.replace(moved);
-        else router.replace(`/settings#${alias}`, { scroll: false });
-      }, 0);
+      timer = window.setTimeout(() => router.replace(target), 0);
     };
     redirect();
     window.addEventListener("hashchange", redirect);
@@ -73,45 +30,13 @@ export default function SettingsPage() {
     };
   }, [router]);
 
-  const visibleTabs = TABS.filter((item) => hasPermission(permissions, item.permission));
-  const activeTab = visibleTabs.some((item) => item.id === tab) ? tab : visibleTabs[0]?.id;
-
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Settings"
-        description="How this installation works: general policies, how people sign in, and the license."
-      />
-
-      {me.isLoading ? (
-        <Skeleton className="h-64 rounded-xl" />
-      ) : !activeTab ? (
-        <Callout tone="neutral" title="Nothing to show">
-          Your role cannot view installation settings. Ask an owner if you need access.
-        </Callout>
-      ) : (
-        <Tabs value={activeTab} onValueChange={selectTab}>
-          <TabsList aria-label="Settings sections">
-            {visibleTabs.map((item) => (
-              <TabsTrigger key={item.id} value={item.id}>
-                {item.label}
-              </TabsTrigger>
-            ))}
-          </TabsList>
-
-          <TabsContent value="general">
-            <GeneralTab />
-          </TabsContent>
-          {hasPermission(permissions, "settings:write") ? (
-            <TabsContent value="sign-in">
-              <SignInTab savedAt={oidcSavedAt} onSaved={setOidcSavedAt} />
-            </TabsContent>
-          ) : null}
-          <TabsContent value="installation">
-            <InstallationTab />
-          </TabsContent>
-        </Tabs>
-      )}
-    </div>
+    <SettingsDetailPage
+      title="General settings"
+      description="What applies to the whole installation: the default harness, tool call policies and change review."
+      permission="settings:read"
+    >
+      <GeneralTab />
+    </SettingsDetailPage>
   );
 }

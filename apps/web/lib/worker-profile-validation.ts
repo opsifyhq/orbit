@@ -20,6 +20,7 @@ export type ProfileField =
   | "memoryRequest"
   | "memoryLimit"
   | "workspaceSize"
+  | "replicas"
   | "envMappings"
   | "nativeTools"
   | "agents";
@@ -39,6 +40,7 @@ export const FIELD_SECTION: Record<ProfileField, ProfileSection> = {
   memoryRequest: "resources",
   memoryLimit: "resources",
   workspaceSize: "resources",
+  replicas: "resources",
   envMappings: "environment",
   nativeTools: "permissions",
   agents: "scope",
@@ -399,6 +401,7 @@ const PATH_FIELDS: Record<string, ProfileField> = {
   nativeToolPermissions: "nativeTools",
   agentIds: "agents",
   agentScope: "agents",
+  replicas: "replicas",
 };
 
 /**

@@ -92,6 +92,7 @@ async fn main() -> anyhow::Result<()> {
         cors_origins: config.cors_origins.clone(),
         launcher_url: config.launcher_url.clone(),
         launcher_token: config.launcher_token.clone(),
+        launcher_target: config.launcher_target.clone(),
         worker_api_url: config.worker_api_url.clone(),
         ca_secret_name: config.ca_secret_name.clone(),
         ca_secret_key: config.ca_secret_key.clone(),
