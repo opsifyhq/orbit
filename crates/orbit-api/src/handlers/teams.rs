@@ -1102,7 +1102,7 @@ pub async fn get_team(
     Ok(Json(require_team_view(&state, &auth, team_id).await?))
 }
 
-#[utoipa::path(delete, path = "/api/v1/agent-teams/{team_id}", tag = "agent-teams", responses((status = 204)))]
+#[utoipa::path(delete, path = "/api/v1/agent-teams/{team_id}", tag = "agent-teams", responses((status = 204), (status = 409, description = "A responsibility that is not retired acts through the team; `details` lists them (path `usedBy`). Nothing was stopped", body = crate::error::ErrorEnvelope)))]
 pub async fn delete_team(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -1110,6 +1110,11 @@ pub async fn delete_team(
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     require_team_manage(&state, &auth, team_id).await?;
+    // Before anything is stopped: a refused delete must leave the team's work running.
+    state
+        .store
+        .check_delete_agent_team(auth.org_id, team_id)
+        .await?;
     // Deleting the team detaches its executions (`team_run_id` is ON DELETE SET NULL),
     // so ask live ones to stop first; nothing would stop them afterwards (#299). The runs
     // are marked cancelled before the sweep, so a step starting meanwhile stops its own

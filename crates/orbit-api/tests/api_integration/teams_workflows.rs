@@ -1225,6 +1225,37 @@ async fn deleting_a_team_stops_its_executions() {
     );
 }
 
+/// #997: a refused delete changes nothing, so the team's work goes on.
+#[tokio::test]
+async fn a_team_that_a_responsibility_uses_keeps_its_runs() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "delete-team").await;
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let run = start_run(&app, team).await;
+    let spec = crate::responsibilities::with(
+        crate::responsibilities::report("Hourly", app.agent_id, &[], owner.id),
+        "/actor",
+        json!({ "kind": "team", "id": team }),
+    );
+    let (status, body) = crate::responsibilities::create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, body) = send(
+        &app.router,
+        auth_delete(&format!("/api/v1/agent-teams/{team}"), &token),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    assert!(body.to_string().contains("Hourly"), "{body}");
+    let run = app.store.get_team_run(app.org_id, run).await.unwrap();
+    assert_eq!(run.status, "running");
+    let (_, status, cancel_requested) = run_execution(run.id).await;
+    assert_eq!((status.as_str(), cancel_requested), ("queued", false));
+}
+
 // ---------------------------------------------------------------------------
 // #216 memory retention and #215 launch archive guard
 // ---------------------------------------------------------------------------
