@@ -1862,6 +1862,87 @@ async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
     );
 }
 
+/// #997: a limit that clears by itself skips a team's tick, like an agent's. Counted as a
+/// failure it switched the schedule off for good after five ticks.
+#[tokio::test]
+async fn a_temporary_limit_skips_a_team_schedule_without_a_failure() {
+    use orbit_api::background::{fire_trigger, FireOutcome};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let user = owner_user(&app).await;
+    let mut limited = app.state.clone();
+    limited.license = LicenseHandle::from_status(licensed(&[], json!({ "executionsPerDay": 0 })));
+    let spent = bound_agent(&app, user.id, None, Some(1)).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{spent}/executions"),
+            json!({ "task": "uses the hour's only run" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let cases = [
+        (&limited, app.agent_id, json!({}), "license_limit"),
+        (&app.state, spent, json!({}), "hourly_quota"),
+        (
+            &app.state,
+            app.agent_id,
+            json!({ "harness": "opencode" }),
+            "harness_unavailable",
+        ),
+    ];
+    sqlx::query(
+        "INSERT INTO harnesses (id, org_id, kind, name, description, enabled, \
+         implementation_status, capabilities, config) \
+         VALUES ($1, $2, 'opencode', 'OpenCode', '', false, 'available', '{}', '{}')",
+    )
+    .bind(Uuid::now_v7())
+    .bind(app.org_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    for (state, agent, mut definition, reason) in cases {
+        definition["steps"] = json!([{ "agentId": agent }]);
+        let team = store
+            .create_agent_team(app.org_id, reason, "", &definition, Some(user.id))
+            .await
+            .unwrap();
+        let trigger = store
+            .create_team_trigger(
+                app.org_id,
+                team.id,
+                "schedule",
+                json!({ "cron": "* * * * *" }),
+                true,
+            )
+            .await
+            .unwrap();
+        for _ in 0..5 {
+            assert_eq!(
+                fire_trigger(state, trigger.clone()).await.unwrap(),
+                FireOutcome::Skipped(reason)
+            );
+        }
+        let trigger = store.get_trigger(app.org_id, trigger.id).await.unwrap();
+        assert!(trigger.enabled, "{reason}");
+        let failures: i32 =
+            sqlx::query_scalar("SELECT consecutive_failures FROM triggers WHERE id = $1")
+                .bind(trigger.id)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(failures, 0, "{reason}");
+        let (runs, _, _) = store
+            .list_team_runs(app.org_id, None, Some(team.id), None, None, 50, None)
+            .await
+            .unwrap();
+        assert!(runs.is_empty(), "{reason}: a skipped tick leaves no run");
+    }
+}
+
 #[tokio::test]
 async fn occurrence_recovery_reuses_runs_and_drains_a_crashed_batch() {
     use orbit_api::background::{dispatch_pending, fire_trigger, FireOutcome};

@@ -40,6 +40,8 @@ pub struct ApiError {
     /// Caused by a storage failure a retry can clear (#436). Not serialized; lets callers
     /// keep work queued instead of failing it for good.
     transient: bool,
+    /// See [`ApiError::delay`]. Not serialized.
+    delay: Option<&'static str>,
 }
 
 /// The code of [`ApiError::upstream_unavailable`].
@@ -53,6 +55,7 @@ impl ApiError {
             message: message.into(),
             details: Vec::new(),
             transient: false,
+            delay: None,
         }
     }
 
@@ -71,6 +74,7 @@ impl ApiError {
             message,
             details: issues,
             transient: false,
+            delay: None,
         }
     }
 
@@ -126,6 +130,24 @@ impl ApiError {
     /// timeout or a dropped connection, not from the request or the stored data.
     pub fn is_transient(&self) -> bool {
         self.transient
+    }
+
+    /// Why a background start should wait instead of counting as failed: a harness nobody
+    /// can use now, or a limit that clears by itself. One of the bounded reasons a skipped
+    /// schedule reports.
+    pub(crate) fn delay(&self) -> Option<&'static str> {
+        self.delay.or(match self.code {
+            "license_limit" => Some("license_limit"),
+            "rate_limited" => Some("hourly_quota"),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn with_delay(self, reason: &'static str) -> Self {
+        Self {
+            delay: Some(reason),
+            ..self
+        }
     }
 }
 

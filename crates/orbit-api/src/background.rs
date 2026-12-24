@@ -1045,6 +1045,25 @@ async fn fire_team_trigger(
     start_scheduled_team(state, trigger.id, run, &definition).await
 }
 
+/// A tick held back by a limit or a harness is skipped like an agent's (see
+/// [`audit_license_skip`]); any other error fails it.
+async fn skip_delayed(
+    state: &AppState,
+    run: &orbit_store::TeamRun,
+    trigger_id: Uuid,
+    error: crate::error::ApiError,
+) -> anyhow::Result<FireOutcome> {
+    let Some(reason) = error.delay() else {
+        return Err(error.into());
+    };
+    if reason == "license_limit" {
+        audit_license_skip(state, run.org_id, "trigger", trigger_id, &error.message).await;
+    } else {
+        tracing::info!(%trigger_id, team_id = %run.team_id, reason, error = %error.message, "scheduled team trigger skipped");
+    }
+    Ok(FireOutcome::Skipped(reason))
+}
+
 async fn start_scheduled_team(
     state: &AppState,
     trigger_id: Uuid,
@@ -1065,6 +1084,10 @@ async fn start_scheduled_team(
         {
             return Err(error.into());
         }
+        // A run that started nothing is taken away, so a skipped tick leaves none behind.
+        if error.delay().is_some() && state.store.delete_stepless_team_run(run.id).await? {
+            return skip_delayed(state, &run, trigger_id, error).await;
+        }
         if let Ok(cancelled) = state
             .store
             .request_team_run_cancel(run.org_id, run.id)
@@ -1076,7 +1099,7 @@ async fn start_scheduled_team(
             .store
             .update_team_run(run.id, "failed", None, Some(&error.message))
             .await;
-        return Err(error.into());
+        return skip_delayed(state, &run, trigger_id, error).await;
     }
     tracing::info!(
         team_id = %run.team_id,

@@ -1011,6 +1011,7 @@ pub(crate) async fn start_step_with(
                     "harness",
                     "no team harness, legacy agent harness or default harness is configured",
                 )])
+                .with_delay("no_harness")
             })?,
         },
     };
@@ -1046,7 +1047,9 @@ pub(crate) async fn start_step_with(
         crate::preflight::BackgroundVerdict::Delayed(_, error) if contract.is_some() => {
             return Err(ApiError::rate_limited(error.message));
         }
-        crate::preflight::BackgroundVerdict::Delayed(_, error) => return Err(error),
+        crate::preflight::BackgroundVerdict::Delayed(reason, error) => {
+            return Err(error.with_delay(reason.as_str()));
+        }
     }
     let native = definition.mode == "native";
     if native {

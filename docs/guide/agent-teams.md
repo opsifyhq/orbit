@@ -69,6 +69,9 @@ team schedule saved earlier with a seconds field runs at most once a minute unti
 edited.
 
 - A team with a live run skips that tick instead of stacking overlapping runs.
+- A tick is also skipped when the harness is not available, the hourly quota of the first
+  step's agent is used up or the license's daily limit is reached. A skipped tick does not
+  count as a failure, so the schedule stays on.
 - The scheduler evaluates the team owner's current access to the team, its step agents,
   connections and providers before starting the run.
 - Team triggers are schedule-only today. Webhook and event delivery is a separate slice.

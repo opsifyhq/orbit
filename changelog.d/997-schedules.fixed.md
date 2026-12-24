@@ -1,3 +1,6 @@
 - A short database failure while ORBIT checks whether a scheduled run, a runtime, a team
   step or assigned work may start no longer counts as a refusal. Before, it could stop a
   runtime, fail a team run or end the work for good (#997).
+- A team schedule is skipped, not failed, while the license's daily limit or an agent's
+  hourly quota is reached or the harness is not available. Before, five such ticks switched
+  the schedule off for good (#997).

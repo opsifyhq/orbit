@@ -547,6 +547,16 @@ pub enum DelayReason {
     HourlyQuota,
 }
 
+impl DelayReason {
+    /// The reason a skipped schedule reports.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::HarnessUnavailable => "harness_unavailable",
+            Self::HourlyQuota => "hourly_quota",
+        }
+    }
+}
+
 /// The outcome of [`evaluate_background`]. Callers decide what each verdict means for
 /// them (fail and audit, halt, skip the tick, retry later).
 #[derive(Debug)]
