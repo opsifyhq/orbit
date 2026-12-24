@@ -53,6 +53,7 @@ pub async fn beat(state: &WorkerState) {
             active_execution_ids: &active_execution_ids,
             guarantees: &crate::isolation::remembered().declaration,
             isolation: &crate::isolation::remembered().findings,
+            concurrency: state.concurrency,
         })
         .await
     {
@@ -104,6 +105,7 @@ mod tests {
             registry: Arc::new(orbit_harness::HarnessRegistry::builtin()),
             workspace_root: std::env::temp_dir(),
             harnesses: vec!["mock".into()],
+            concurrency: 4,
             execution_driver: "process".into(),
             target: "docker".into(),
             profile_agent_ids: vec![],
@@ -185,6 +187,7 @@ mod tests {
             serde_json::json!([execution_id])
         );
         assert_eq!(bodies[0]["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(bodies[0]["concurrency"], 4);
         assert_eq!(
             bodies[0]["connectors"],
             serde_json::json!(orbit_contracts::BROKER_CONNECTORS)

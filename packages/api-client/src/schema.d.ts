@@ -3741,6 +3741,11 @@ export interface components {
             updatedAt: string;
             /** @description `private`, `team` or `org`. */
             visibility: string;
+            /**
+             * @description The effects beyond reading that its allowed capabilities have: `write`,
+             *     `external_side_effect`. Below autonomy level 3 the platform refuses them.
+             */
+            writeEffects: string[];
         };
         AgentTeam: {
             a2aEnabled: boolean;
@@ -4024,6 +4029,11 @@ export interface components {
             requestedByEmail?: string | null;
             /** @description What the run was asked to do, so requests of one agent can be told apart. */
             task?: string | null;
+            /**
+             * Format: uuid
+             * @description The agent team run the run is a step of.
+             */
+            teamRunId?: string | null;
             /** @description How the run started: `manual`, `schedule`, `api` and so on. */
             triggerSource?: string | null;
         };
@@ -6156,6 +6166,11 @@ export interface components {
                 requestedByEmail?: string | null;
                 /** @description What the run was asked to do, so requests of one agent can be told apart. */
                 task?: string | null;
+                /**
+                 * Format: uuid
+                 * @description The agent team run the run is a step of.
+                 */
+                teamRunId?: string | null;
                 /** @description How the run started: `manual`, `schedule`, `api` and so on. */
                 triggerSource?: string | null;
             })[];
@@ -6899,6 +6914,12 @@ export interface components {
                 agentScope: string;
                 /** @description Broker connector kinds the worker advertised. */
                 connectors: string[];
+                /**
+                 * Format: int64
+                 * @description How many more runs it can take now: the limit it reported less the runs it holds.
+                 *     Absent for a worker that does not report its limit.
+                 */
+                freeSlots?: number | null;
                 /**
                  * @description What the worker declared it guarantees per code host (ADR 0020, #703):
                  *     `{"version": 2, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
@@ -8117,6 +8138,11 @@ export interface components {
             teamId: string;
             /** Format: date-time */
             updatedAt: string;
+            /**
+             * @description A step of the run waits for a person to decide an action. The run stays `running`
+             *     meanwhile.
+             */
+            waitingForApproval?: boolean;
         };
         TeamRunDetail: {
             run: components["schemas"]["TeamRun"];
@@ -8188,6 +8214,12 @@ export interface components {
             error?: string | null;
             /** Format: uuid */
             executionId?: string | null;
+            /**
+             * Format: date-time
+             * @description When a worker started the step's execution. Filled when steps are listed; a
+             *     pipeline step has no `startedAt` of its own.
+             */
+            executionStartedAt?: string | null;
             /** Format: date-time */
             finishedAt?: string | null;
             /** Format: uuid */
@@ -8237,6 +8269,11 @@ export interface components {
             stepIndex: number;
             /** Format: date-time */
             updatedAt: string;
+            /**
+             * @description The step's execution waits for a person to decide an action. Filled when steps are
+             *     listed.
+             */
+            waitingForApproval?: boolean;
         };
         /**
          * @description One incoming workflow edge that activated a team step. `step` is `null` for an
@@ -8845,6 +8882,12 @@ export interface components {
             agentScope: string;
             /** @description Broker connector kinds the worker advertised. */
             connectors: string[];
+            /**
+             * Format: int64
+             * @description How many more runs it can take now: the limit it reported less the runs it holds.
+             *     Absent for a worker that does not report its limit.
+             */
+            freeSlots?: number | null;
             /**
              * @description What the worker declared it guarantees per code host (ADR 0020, #703):
              *     `{"version": 2, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a

@@ -129,11 +129,13 @@ async function main() {
     });
   }
   const { token } = await created("worker-tokens", { name: "outcomes", harnesses: ["claude_code"] });
-  start("target/debug/orbit-worker", [], {
+  const worker = start("target/debug/orbit-worker", [], {
     ORBIT_API_URL: ROLES.owner.api,
     ORBIT_WORKER_TOKEN: token,
     ORBIT_WORKER_HARNESSES: "claude_code",
     ORBIT_WORKER_POLL_MS: "150",
+    // One slot, so a run that waits for a person fills the worker.
+    ORBIT_WORKER_CONCURRENCY: "1",
   });
   const connection = await created("connections", {
     name: "GitHub fixture",
@@ -173,14 +175,12 @@ async function main() {
       return TERMINAL.includes(body.status) ? body : null;
     }, "the end of " + id);
   const begin = async (id, task) => (await created("agents/" + id + "/executions", { task })).id;
+  const asked = (id) =>
+    until(async () => (await request("approvals?status=pending&executionId=" + id)).body.items[0], "an approval request");
   /** Start a run whose write needs a decision, and approve it. */
   const approved = async (task) => {
     const id = await begin(asking, task);
-    const { body } = await until(async () => {
-      const pending = await request("approvals?status=pending&executionId=" + id);
-      return pending.body.items.length ? pending : null;
-    }, "an approval request");
-    await created("approvals/" + body.items[0].id + "/approve", {});
+    await created("approvals/" + (await asked(id)).id + "/approve", {});
     return ended(id);
   };
 
@@ -199,6 +199,27 @@ async function main() {
   const row = (page, id) => main(page).locator(`a[href="/executions/${id}"]`).first();
   const NOT_DONE = "An action was not done";
   const NOT_CONFIRMED = "An action is not confirmed";
+
+  /** The page at phone, tablet and desktop width: no sideways scroll, no serious axe finding. */
+  const fits = async (path, text) => {
+    await owner.goto(path);
+    await sees(owner, text);
+    for (const width of [320, 390, 768, 1440]) {
+      await owner.setViewportSize({ width, height: 860 });
+      await sleep(300);
+      const label = path + " at " + width;
+      const wide = await owner.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      assert.ok(wide <= 0, label + " scrolls sideways by " + wide);
+      await owner.evaluate(axe);
+      const found = await owner.evaluate(async () =>
+        // The account button's name is a finding of its own in #989.
+        (await window.axe.run({ rules: { "label-content-name-mismatch": { enabled: false } } })).violations
+          .filter(({ impact }) => ["serious", "critical"].includes(impact))
+          .map(({ id, nodes }) => id + ": " + nodes.map((node) => node.target.join(" ")).join(", ")),
+      );
+      assert.deepEqual(found, [], label);
+    }
+  };
 
   // A comment that was posted while its answer got lost: nobody can say it was not done.
   write = "lose";
@@ -274,6 +295,10 @@ async function main() {
   }
   console.log("PASS an approved write says what became of it on the run and in Recent decisions");
 
+  // While the runs above are the newest: the Overview shows only a few.
+  for (const path of ["/executions/" + lost.id, "/executions", "/"]) await fits(path, NOT_CONFIRMED);
+  await fits("/approvals", "Approved, not confirmed");
+
   // Words are not actions, and a retry that worked leaves nothing open.
   write = "ok";
   const claimed = await ended(await begin(writer, "Correct issue 42 " + script([], "I posted the comment.")));
@@ -293,26 +318,63 @@ async function main() {
   await never(owner, /"text"/);
   console.log("PASS a claim, a retry and an empty answer are shown as what they are");
 
-  // The pages above at phone, tablet and desktop width.
-  for (const path of ["/executions/" + lost.id, "/executions", "/", "/approvals"]) {
-    await owner.goto(path);
-    await sees(owner, path === "/approvals" ? "Approved, not confirmed" : NOT_CONFIRMED);
-    for (const width of [320, 390, 768, 1440]) {
-      await owner.setViewportSize({ width, height: 860 });
-      await sleep(300);
-      const label = path + " at " + width;
-      const wide = await owner.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-      assert.ok(wide <= 0, label + " scrolls sideways by " + wide);
-      await owner.evaluate(axe);
-      const found = await owner.evaluate(async () =>
-        // The account button's name is a finding of its own in #989.
-        (await window.axe.run({ rules: { "label-content-name-mismatch": { enabled: false } } })).violations
-          .filter(({ impact }) => ["serious", "critical"].includes(impact))
-          .map(({ id, nodes }) => id + ": " + nodes.map((node) => node.target.join(" ")).join(", ")),
-      );
-      assert.deepEqual(found, [], label);
-    }
+  // A team whose second step asks: every page says who is waited for, and they link.
+  const team = await created("agent-teams", {
+    name: "Issue team",
+    mode: "pipeline",
+    instructions: "Correct the issue",
+    steps: [writer, asking].map((agentId) => ({ agentId })),
+  });
+  await owner.goto("/agent-teams/" + team.id);
+  await until(async () => (await main(owner).getByText("Can change data").count()) === 2, "both agents marked");
+  const teamRun = (
+    await created("agent-teams/" + team.id + "/runs", { harness: "claude_code", task: "Correct issue 42 " + script([comment()]) })
+  ).run.id;
+  await owner.goto("/agent-teams/runs/" + teamRun);
+  const steps = async () => (await request("team-runs/" + teamRun)).body.steps;
+  const second = await until(async () => (await steps())[1]?.executionId, "the second step");
+  const question = await asked(second);
+  // The page asks every 1.5 seconds; the rest is room for a slow machine.
+  await main(owner).getByText('Paused: "Careful writer" waits for approval').waitFor({ timeout: 3000 });
+  await never(owner, /no step has started yet/);
+  for (const page of [owner, viewer]) {
+    await page.goto("/agent-teams/runs");
+    await main(page).locator("li", { has: page.locator(`a[href="/agent-teams/runs/${teamRun}"]`) }).getByText("Waiting for approval").first().waitFor();
+    await page.goto("/agent-teams/runs/" + teamRun);
+    await main(page).getByRole("link", { name: "Open the step" }).click();
+    await page.waitForURL("**/executions/" + second);
+    await main(page).getByRole("link", { name: "Open team run" }).click();
+    await page.waitForURL("**/agent-teams/runs/" + teamRun);
   }
+  await owner.goto("/approvals");
+  await main(owner).getByRole("link", { name: "a team run" }).click();
+  await owner.waitForURL("**/agent-teams/runs/" + teamRun);
+  console.log("PASS a waiting team run says so, and its step and request link to it and back");
+
+  // That step holds the only slot: now, and only now, the worker is busy.
+  const queued = await begin(asking, "Correct issue 42 " + script([comment()]));
+  await owner.goto("/executions/" + queued);
+  await sees(owner, /1 matching worker is online and busy/);
+  await created("approvals/" + question.id + "/approve", {});
+  const next = await asked(queued);
+  await sees(owner, "Paused: waiting for approval");
+  await never(owner, "Waiting for a worker");
+  await created("approvals/" + next.id + "/reject", {});
+  await ended(queued);
+  await until(async () => (await request("team-runs/" + teamRun)).body.run.status === "succeeded", "the team run");
+
+  // Killed, it says nothing any more: it counts as online for a minute, and is not busy.
+  worker.kill("SIGKILL");
+  const orphan = await begin(writer, "Correct issue 42 " + script([comment()]));
+  await owner.goto("/executions/" + orphan);
+  await sees(owner, /1 matching worker was last seen .* ago/);
+  await never(owner, /busy/);
+  await main(owner).getByRole("link", { name: "Open Workers" }).waitFor();
+  console.log("PASS a queued run says busy only while every slot is in use");
+
+  await fits("/agent-teams/" + team.id, "Can change data");
+  await fits("/agent-teams/runs/" + teamRun, "Careful writer");
+  await fits("/executions/" + orphan, "Waiting for a worker");
   console.log("PASS no sideways scroll and no serious axe finding from 320 to 1440 px");
   await browser.close();
 }

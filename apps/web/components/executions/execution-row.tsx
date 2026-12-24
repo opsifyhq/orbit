@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Status, executionStatusMeta, type StatusMeta } from "@/components/ui/status";
+import { WAITING_FOR_APPROVAL } from "@/components/ui/status-badge";
 import { cn, formatDuration, relativeTime, titleCase } from "@/lib/utils";
 import { actionMarkers } from "@/lib/run-view";
 import type { ExecutionRecord } from "@/lib/types";
@@ -47,7 +48,7 @@ export function ExecutionRow({
   const waits =
     active && (waitingForApproval || execution.waitingForApproval || execution.status === "awaiting_approval");
   const status: StatusMeta = waits
-    ? { label: "Waiting for approval", tone: "warning", shape: "paused" }
+    ? WAITING_FOR_APPROVAL
     : executionStatusMeta(execution.status);
   // The run ended well or not; either way something it asked for did not happen, or may have.
   const markers = actionMarkers(execution, active);

@@ -84,6 +84,7 @@ impl Demo {
             registry: Arc::new(orbit_harness::HarnessRegistry::builtin()),
             workspace_root: workspaces.path().to_path_buf(),
             harnesses: vec!["mock".into()],
+            concurrency: 4,
             execution_driver: "process".into(),
             target: "local".into(),
             profile_agent_ids: Vec::new(),

@@ -1,4 +1,6 @@
 import { HARNESS_NAMES } from "./harness-names.ts";
+import { relativeTime } from "./utils.ts";
+import { joinTools, unmetRequirement, type ToolReport } from "./worker-tools.ts";
 
 /**
  * What a run needs before a worker can take it (#950 U2): a harness, a worker that is
@@ -688,4 +690,82 @@ export function rerunWithoutWorkerWords(
     confirmLabel: "Run and wait",
     cancelLabel: "Do not run",
   };
+}
+
+type QueuedRun = { harnessKind: string; placement?: string | null; requiredTools?: string[] | null };
+type QueueWorker = WorkerLike & {
+  tools?: ToolReport[] | null;
+  lastHeartbeatAt: string;
+  /** How many more runs it can take. Missing for a worker that does not report its limit. */
+  freeSlots?: number | null;
+};
+
+/** The live workers that offer a queued run's harness where the run is placed. */
+export function matchingWorkers<T extends QueueWorker>(run: QueuedRun, workers: readonly T[]): T[] {
+  return workers.filter(
+    (worker) =>
+      worker.live && worker.harnesses.includes(run.harnessKind) && placementAllows(run.placement, worker.target),
+  );
+}
+
+/** The tools a queued run is waiting for, when no matching live worker has them all. */
+export function missingToolsFor(run: QueuedRun, workers: readonly QueueWorker[]): string[] | null {
+  const matching = matchingWorkers(run, workers);
+  if (!matching.length) return null;
+  return unmetRequirement(run.requiredTools ?? [], matching)?.missing ?? null;
+}
+
+/** What a queued run needs and what the online workers can do for it now. */
+export function queuedHint(
+  run: QueuedRun,
+  workers: readonly QueueWorker[],
+  loading: boolean,
+  role: { canManageWorkers: boolean; roleKnown: boolean; ask: string },
+): string {
+  const required = run.requiredTools ?? [];
+  const harness = harnessLabel(run.harnessKind);
+  const need = `It needs ${aWorker(harness)}${
+    run.placement && run.placement !== "auto" ? ` on ${run.placement}` : ""
+  }${required.length ? ` with ${joinTools(required)}` : ""}.`;
+  if (loading) return `${need} Checking which workers are online.`;
+  const matching = matchingWorkers(run, workers);
+  const missing = missingToolsFor(run, workers);
+  if (missing) {
+    const who =
+      matching.length === 1
+        ? `The online ${harness} worker lacks ${joinTools(missing)}.`
+        : `None of the ${matching.length} online ${harness} workers has them all; the closest lacks ${joinTools(missing)}.`;
+    const them = missing.length === 1 ? "it" : "them";
+    const fix = role.canManageWorkers
+      ? `Add ${them} to a worker setup under Extra command-line tools, or to the worker image.`
+      : role.roleKnown
+        ? `Ask ${role.ask} to add ${them} to a worker setup.`
+        : "";
+    return `${need} ${who} ${fix}`.trimEnd();
+  }
+  // With requirements, only workers that have every tool count as able to run it.
+  const capable = matching.filter((worker) => !unmetRequirement(required, [worker]));
+  if (capable.length > 0) {
+    // Busy is only said when it is known: a worker without a free slot says 0.
+    const open = capable.filter((worker) => worker.freeSlots !== 0);
+    if (!open.length) {
+      return `${need} ${capable.length} matching worker${capable.length === 1 ? " is" : "s are"} online and busy; it starts when a slot frees up.`;
+    }
+    const seen = relativeTime(open.map((worker) => worker.lastHeartbeatAt).sort((a, b) => Date.parse(b) - Date.parse(a))[0]);
+    return open.length === 1
+      ? `${need} 1 matching worker was last seen ${seen}.`
+      : `${need} ${open.length} matching workers are online, the latest last seen ${seen}.`;
+  }
+  const liveWorkers = workers.filter((worker) => worker.live);
+  if (liveWorkers.length === 0) {
+    // The same words as before a run is started, without the part about Queued: it is queued.
+    const fix = role.canManageWorkers ? "" : role.roleKnown ? `Ask ${role.ask} to add a worker.` : "";
+    return `${need} No workers are online. ${fix}`.trimEnd();
+  }
+  const online = liveWorkers
+    .map((worker) => `${worker.target}: ${worker.harnesses.map((kind) => harnessLabel(kind)).join(", ")}`)
+    .join("; ");
+  return liveWorkers.length === 1
+    ? `${need} The one worker that is online cannot run it (${online}).`
+    : `${need} None of the ${liveWorkers.length} online workers can run it (${online}).`;
 }

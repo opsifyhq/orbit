@@ -169,7 +169,7 @@ query string (path `path` or `query`) is a 422.
 | `GET/POST /api/v1/agent-teams/{id}/queue` | list / enqueue work items |
 | `POST /api/v1/agent-teams/{id}/queue/{item_id}/{run,retry,requeue,cancel}` | queue item actions |
 | `GET /api/v1/team-runs` | paged team runs (`archived`, `teamId`, `q`, `limit`, `cursor`) |
-| `GET /api/v1/team-runs/{id}` | one team run with its steps |
+| `GET /api/v1/team-runs/{id}` | one team run with its steps; `waitingForApproval` on the run and on a step says that a person has to decide |
 | `POST /api/v1/team-runs/{id}/cancel` | cancel a running team run and request cancellation of its executions |
 | `POST /api/v1/team-runs/{id}/rerun` | start a new run from a terminal run's input and definition snapshot (201); 409 while the run is active |
 | **Build** | |
@@ -193,7 +193,7 @@ query string (path `path` or `query`) is a 422.
 | `GET/POST /api/v1/outputs`, `PATCH/DELETE /api/v1/outputs/{id}`, `POST …/test`, `GET …/deliveries` | outputs (webhook, Slack, Mattermost, Telegram, S3, SMTP) |
 | `GET/POST /api/v1/env-mappings`, `PATCH/DELETE /api/v1/env-mappings/{id}` | environment mappings |
 | **Infrastructure** | |
-| `GET /api/v1/workers` | worker heartbeats. `live` means it reported within the last minute and its token still works. Each worker carries `agentScope`: `all`, `selected` (its worker profile names the agents) or `none` (its profile is disabled). A worker whose profile the caller cannot see is listed without host, token, profile and isolation details, but with `agentScope` |
+| `GET /api/v1/workers` | worker heartbeats. `live` means it reported within the last minute and its token still works. Each worker carries `agentScope`: `all`, `selected` (its worker profile names the agents) or `none` (its profile is disabled), and `freeSlots`, how many more runs it can take now (absent when the worker does not report its limit). A worker whose profile the caller cannot see is listed without host, token, profile and isolation details, but with `agentScope` |
 | `GET /api/v1/worker-tools` | the worker tool catalogue and whether the installer's allowlist (`ORBIT_WORKER_TOOLS`) allows each tool |
 | `GET/POST /api/v1/worker-profiles`, `GET/PATCH/DELETE /api/v1/worker-profiles/{id}` | worker profiles |
 | `POST /api/v1/worker-profiles/{id}/{enable,disable,token,launch}` | profile lifecycle |

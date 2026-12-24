@@ -17,6 +17,7 @@ import { DeliveryBadge, DeliveryPanel } from "@/components/teams/delivery-result
 import { IssueSyncPanel } from "@/components/teams/issue-sync";
 import { StepNumber, agentLookup, teamMode } from "@/components/teams/team-parts";
 import { WorkflowView } from "@/components/teams/workflow/workflow-view";
+import type { TeamStep } from "@/lib/types";
 import type { Workflow } from "@/lib/workflow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -50,6 +51,9 @@ function duration(start?: string | null, end?: string | null): string | null {
   if (!Number.isFinite(ms) || ms < 0) return null;
   return formatDuration(start, end);
 }
+
+/** A pipeline step has no start of its own: its execution's counts. */
+const stepStart = (step: TeamStep) => step.startedAt ?? step.executionStartedAt;
 
 /** One team run: progress, each step and its execution. Refreshes until the run ends. */
 export default function TeamRunPage() {
@@ -163,7 +167,10 @@ export default function TeamRunPage() {
   const resultStep = ownOutput ? null : teamResultStep(steps);
   const stepOutput = resultStep?.output ?? null;
   const result = ownOutput ?? stepOutput;
-  const firstStart = steps.map((step) => step.startedAt).find(Boolean);
+  const firstStart = steps.map(stepStart).find(Boolean);
+  const noStepYet = !firstStart && !steps.some((step) => DONE_STEP.has(step.status));
+  // Steps whose agent asked a person and waits for the answer.
+  const asking = ended ? [] : steps.filter((step) => step.waitingForApproval && step.executionId);
 
   async function confirmStop() {
     const confirmed = await confirm({
@@ -216,11 +223,11 @@ export default function TeamRunPage() {
         title={<span className="line-clamp-3">{task}</span>}
         meta={
           <>
-            <ExecutionStatusBadge status={detail.status} />
+            <ExecutionStatusBadge status={detail.status} waitingForApproval={asking.length > 0} />
             <DeliveryBadge result={detail.delivery?.result} codeHost={resultCodeHost(detail.delivery)} />
             <span className="text-[13px] text-muted-foreground">
               {firstStart ? `Started ${relativeTime(firstStart)}` : `Created ${relativeTime(detail.createdAt)}`}
-              {!firstStart && !ended ? ", no step has started yet" : total ? `, ${ended ? "took" : "running for"} ${total}` : ""}
+              {noStepYet && !ended ? ", no step has started yet" : total ? `, ${ended ? "took" : "running for"} ${total}` : ""}
             </span>
           </>
         }
@@ -231,6 +238,22 @@ export default function TeamRunPage() {
           {problem.message}
         </ActionNotice>
       ) : null}
+
+      {asking.map((step) => (
+        <Callout
+          key={step.id}
+          tone="warning"
+          title={`Paused: "${step.name}" waits for approval`}
+          action={
+            <Button asChild size="sm" variant="outline">
+              <Link href={`/executions/${step.executionId}`}>Open the step</Link>
+            </Button>
+          }
+        >
+          Its agent asked to change something outside ORBIT. The step goes on when someone approves or rejects the
+          request.
+        </Callout>
+      ))}
 
       {waiting.length && detail.status === "running" ? (
         <Callout
@@ -356,7 +379,7 @@ export default function TeamRunPage() {
             {steps.length ? (
               <ol className="divide-y border-t">
                 {steps.map((step) => {
-                  const took = duration(step.startedAt, step.finishedAt);
+                  const took = duration(stepStart(step), step.finishedAt);
                   const node = workflow?.nodes.find((candidate) => candidate.id === step.nodeId);
                   const waits = step.status === "needs_attention" && detail.status === "running";
                   // A chosen outcome carries no data and no artifacts, so a step that
@@ -416,7 +439,7 @@ export default function TeamRunPage() {
                         </div>
                       </div>
                       <div className="ml-9 flex flex-wrap items-center gap-2 sm:ml-auto">
-                        <ExecutionStatusBadge status={step.status} />
+                        <ExecutionStatusBadge status={step.status} waitingForApproval={step.waitingForApproval} />
                         {choices.length && canRun ? (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>

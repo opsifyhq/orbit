@@ -15997,6 +15997,7 @@
           "currentVersion",
           "labels",
           "connectorCount",
+          "writeEffects",
           "visibility",
           "skills",
           "requiredTools",
@@ -16093,6 +16094,13 @@
           "visibility": {
             "type": "string",
             "description": "`private`, `team` or `org`."
+          },
+          "writeEffects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The effects beyond reading that its allowed capabilities have: `write`,\n`external_side_effect`. Below autonomy level 3 the platform refuses them."
           }
         }
       },
@@ -16861,6 +16869,14 @@
                   "null"
                 ],
                 "description": "What the run was asked to do, so requests of one agent can be told apart."
+              },
+              "teamRunId": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid",
+                "description": "The agent team run the run is a step of."
               },
               "triggerSource": {
                 "type": [
@@ -22837,6 +22853,14 @@
                       ],
                       "description": "What the run was asked to do, so requests of one agent can be told apart."
                     },
+                    "teamRunId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "uuid",
+                      "description": "The agent team run the run is a step of."
+                    },
                     "triggerSource": {
                       "type": [
                         "string",
@@ -24773,6 +24797,14 @@
                     "type": "string"
                   },
                   "description": "Broker connector kinds the worker advertised."
+                },
+                "freeSlots": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "How many more runs it can take now: the limit it reported less the runs it holds.\nAbsent for a worker that does not report its limit."
                 },
                 "guarantees": {
                   "type": [
@@ -28080,6 +28112,10 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "waitingForApproval": {
+            "type": "boolean",
+            "description": "A step of the run waits for a person to decide an action. The run stays `running`\nmeanwhile."
           }
         }
       },
@@ -28251,6 +28287,14 @@
             ],
             "format": "uuid"
           },
+          "executionStartedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a worker started the step's execution. Filled when steps are listed; a\npipeline step has no `startedAt` of its own."
+          },
           "finishedAt": {
             "type": [
               "string",
@@ -28340,6 +28384,10 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "waitingForApproval": {
+            "type": "boolean",
+            "description": "The step's execution waits for a person to decide an action. Filled when steps are\nlisted."
           }
         }
       },
@@ -30127,6 +30175,14 @@
               "type": "string"
             },
             "description": "Broker connector kinds the worker advertised."
+          },
+          "freeSlots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many more runs it can take now: the limit it reported less the runs it holds.\nAbsent for a worker that does not report its limit."
           },
           "guarantees": {
             "type": [

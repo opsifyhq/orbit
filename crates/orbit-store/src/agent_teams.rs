@@ -352,7 +352,11 @@ impl Store {
     }
 
     pub async fn get_team_run(&self, org_id: Uuid, run_id: Uuid) -> StoreResult<TeamRun> {
-        sqlx::query_as::<_, TeamRun>("SELECT * FROM team_runs WHERE org_id = $1 AND id = $2")
+        sqlx::query_as::<_, TeamRun>(
+            "SELECT r.*, EXISTS (SELECT 1 FROM approvals p JOIN executions e ON e.id = p.execution_id \
+             WHERE e.team_run_id = r.id AND p.status = 'pending') AS waiting_for_approval \
+             FROM team_runs r WHERE r.org_id = $1 AND r.id = $2",
+        )
             .bind(org_id)
             .bind(run_id)
             .fetch_optional(&self.pool)
@@ -381,7 +385,9 @@ impl Store {
         };
         let rows = sqlx::query_as::<_, TeamRun>(
             r#"
-            SELECT r.* FROM team_runs r
+            SELECT r.*, EXISTS (SELECT 1 FROM approvals p JOIN executions e ON e.id = p.execution_id
+                                WHERE e.team_run_id = r.id AND p.status = 'pending') AS waiting_for_approval
+            FROM team_runs r
             JOIN agent_teams t ON t.id = r.team_id AND t.org_id = r.org_id
             WHERE r.org_id = $1
               AND ($7::uuid IS NULL OR r.team_id = $7)
@@ -940,8 +946,11 @@ impl Store {
 
     pub async fn list_team_steps(&self, run_id: Uuid) -> StoreResult<Vec<TeamStep>> {
         Ok(sqlx::query_as::<_, TeamStep>(
-            "SELECT s.*, a.name AS agent_name FROM team_steps s \
+            "SELECT s.*, a.name AS agent_name, e.started_at AS execution_started_at, \
+             EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = s.execution_id \
+             AND p.status = 'pending') AS waiting_for_approval FROM team_steps s \
              LEFT JOIN agents a ON a.id = s.agent_id AND a.org_id = s.org_id \
+             LEFT JOIN executions e ON e.id = s.execution_id \
              WHERE s.run_id = $1 ORDER BY s.step_index ASC",
         )
         .bind(run_id)

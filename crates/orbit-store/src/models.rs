@@ -662,6 +662,9 @@ pub struct ApprovalWithExecution {
     /// Who started the run, when a person or their API token did.
     #[sqlx(default)]
     pub requested_by_email: Option<String>,
+    /// The agent team run the run is a step of.
+    #[sqlx(default)]
+    pub team_run_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -795,6 +798,11 @@ pub struct TeamRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<orbit_contracts::delivery::DeliveryResult>)]
     pub delivery: Option<serde_json::Value>,
+    /// A step of the run waits for a person to decide an action. The run stays `running`
+    /// meanwhile.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub waiting_for_approval: bool,
 }
 
 /// One incoming workflow edge that activated a team step. `step` is `null` for an
@@ -844,6 +852,16 @@ pub struct TeamStep {
     /// stays when the step's execution failed afterwards; `outcome` is then `null`.
     pub reported_outcome: Option<String>,
     pub reported_at: Option<DateTime<Utc>>,
+    /// The step's execution waits for a person to decide an action. Filled when steps are
+    /// listed.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub waiting_for_approval: bool,
+    /// When a worker started the step's execution. Filled when steps are listed; a
+    /// pipeline step has no `startedAt` of its own.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub execution_started_at: Option<DateTime<Utc>>,
     /// The object the step reported with that label, for a step that declares an
     /// `outputSchema`. Its shape was checked when it was stored; what it says is the
     /// agent's statement.

@@ -2455,6 +2455,153 @@ async fn worker_memory_requires_a_bound_execution_and_uses_its_agent() {
     assert_eq!(body["error"]["code"], "payload_too_large");
 }
 
+/// #989: a queued run's page says "busy" only for a worker whose slots are all in use.
+#[tokio::test]
+async fn the_worker_list_says_how_many_more_runs_a_worker_takes() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let token = worker_token(&app.store, app.org_id, "hb-slots").await;
+    let worker_id = format!("slots-worker-{}", Uuid::now_v7());
+    let listed = || async {
+        let (status, body) = send(&app.router, get("/api/v1/workers")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|worker| worker["workerId"] == worker_id)
+            .cloned()
+    };
+    let beat = |concurrency: Value| {
+        let mut body = json!({ "workerId": worker_id, "harnesses": ["mock"], "target": "local" });
+        if !concurrency.is_null() {
+            body["concurrency"] = concurrency;
+        }
+        send(
+            &app.router,
+            worker_request("POST", "/api/v1/worker/heartbeat", &token, Some(body)),
+        )
+    };
+    let free = |worker: Option<Value>| worker.expect("listed")["freeSlots"].clone();
+
+    assert!(listed().await.is_none(), "no worker yet");
+    assert_eq!(beat(json!(2)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(free(listed().await), 2);
+
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let mut held = Vec::new();
+    for left in [1, 0] {
+        let run = start_run(&app, team).await;
+        let step = app.store.current_team_step(run).await.unwrap().unwrap();
+        let execution = step.execution_id.unwrap();
+        app.store
+            .claim_execution(execution, &worker_id)
+            .await
+            .unwrap();
+        held.push(execution);
+        assert_eq!(free(listed().await), left);
+    }
+    // A lower limit than the runs it holds is a full worker, not a negative one.
+    assert_eq!(beat(json!(1)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(free(listed().await), 0);
+    assert_eq!(beat(json!(2)).await.0, StatusCode::NO_CONTENT);
+    app.store
+        .finish_execution(
+            held[0],
+            orbit_domain::ExecutionStatus::Failed,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(free(listed().await), 1);
+
+    // An older worker says nothing, and a limit of none is no limit it reported.
+    for unknown in [Value::Null, json!(0)] {
+        assert_eq!(beat(unknown).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(free(listed().await), Value::Null);
+    }
+}
+
+/// #989: a worker keeps a run "running" while it waits for a person, so the team run, its
+/// step and the approval have to say who is waited for and point at each other.
+#[tokio::test]
+async fn a_team_run_says_which_step_waits_for_approval() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id, app.agent_id], json!({})).await;
+    let run = start_run(&app, team).await;
+    let detail = || async {
+        let (status, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+    let in_list = || async {
+        let uri = format!("/api/v1/team-runs?teamId={team}");
+        let (status, body) = send(&app.router, get(&uri)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["items"][0].clone()
+    };
+    let before = detail().await;
+    assert_eq!(
+        before["steps"][0]["executionStartedAt"],
+        Value::Null,
+        "{before}"
+    );
+    assert_eq!(before["run"]["waitingForApproval"], false, "{before}");
+
+    let step = app.store.current_team_step(run).await.unwrap().unwrap();
+    let execution = step.execution_id.unwrap();
+    app.store
+        .claim_execution(execution, "test-worker")
+        .await
+        .unwrap();
+    app.store
+        .mark_execution_running(execution, None)
+        .await
+        .unwrap();
+    let approval = app
+        .store
+        .create_approval(
+            app.org_id,
+            execution,
+            json!({ "connector": "github", "capability": "issues.comment", "effect": "write" }),
+            Some(Utc::now() + Duration::seconds(600)),
+        )
+        .await
+        .unwrap();
+
+    let waiting = detail().await;
+    assert_eq!(waiting["run"]["status"], "running", "{waiting}");
+    assert_eq!(waiting["run"]["waitingForApproval"], true, "{waiting}");
+    assert_eq!(waiting["steps"][0]["waitingForApproval"], true, "{waiting}");
+    assert!(
+        waiting["steps"][0]["executionStartedAt"].is_string(),
+        "{waiting}"
+    );
+    assert_eq!(in_list().await["waitingForApproval"], true);
+    let (_, approvals) = send(&app.router, get("/api/v1/approvals?status=pending")).await;
+    let card = approvals["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == approval.id.to_string())
+        .expect("listed");
+    assert_eq!(card["teamRunId"], run.to_string(), "{card}");
+
+    let approve = format!("/api/v1/approvals/{}/approve", approval.id);
+    let (status, body) = send(&app.router, post(&approve, json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let after = detail().await;
+    assert_eq!(after["run"]["waitingForApproval"], false, "{after}");
+    assert_eq!(after["steps"][0]["waitingForApproval"], false, "{after}");
+    assert_eq!(in_list().await["waitingForApproval"], false);
+}
+
 #[tokio::test]
 async fn worker_heartbeat_reports_tools_and_the_list_shows_them_sanitized() {
     let Some(app) = test_app(true).await else {

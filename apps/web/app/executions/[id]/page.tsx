@@ -5,7 +5,7 @@ export const dynamicParams = true;
 
 import { useCan } from "@/components/role-gate";
 import { ConcurrencyNotice, useWorkerReadiness } from "@/components/worker-readiness";
-import { aWorker, cancelDialogWords, concurrencyRefusal, rerunWithoutWorkerWords, type StartRefusal } from "@/lib/worker-readiness";
+import { cancelDialogWords, concurrencyRefusal, matchingWorkers, missingToolsFor, queuedHint, rerunWithoutWorkerWords, type StartRefusal } from "@/lib/worker-readiness";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -61,7 +61,6 @@ import { ApprovalDetails } from "@/components/approvals/approval-details";
 import { ExecutionProposals } from "@/components/execution-proposals";
 import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
-import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
 import { guaranteeWait } from "@/lib/readiness";
 import { actionMarkers, continuedRunId, hasOutput, runContinuing, runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
 
@@ -426,12 +425,23 @@ function ExecutionDetail() {
 
   // Workers are added and started by a role that can change settings; others read who to ask.
   const workerStep = readiness.nextStep(execution.harnessKind, execution.placement, execution.agentId);
+  // With a matching worker online the next step is to look at it, not to add another.
+  const step = matchingWorkers(execution, workers.data ?? []).length
+    ? { label: "Open Workers", href: "/workers" }
+    : workerStep;
   const workersButton = readiness.canManageWorkers ? (
     <Button asChild size="sm" variant="outline">
-      <Link href={workerStep.href}>{workerStep.label}</Link>
+      <Link href={step.href}>{step.label}</Link>
     </Button>
   ) : undefined;
 
+  const openTeamRun = execution.teamRunId ? (
+    <Button asChild variant="outline">
+      <Link href={`/agent-teams/runs/${execution.teamRunId}`}>
+        <Workflow /> Open team run
+      </Link>
+    </Button>
+  ) : null;
   // The notice above says what a queued run waits for; the timeline starts with its first event.
   const timeline = execution.status === "queued" && events.length <= 1 ? null : (
     <div className="space-y-2">
@@ -504,7 +514,9 @@ function ExecutionDetail() {
         }
         actions={
           active ? (
-            !canCancel.allowed ? null : (
+            <>
+            {openTeamRun}
+            {!canCancel.allowed ? null : (
             <Button
               variant="outline"
               className="text-destructive hover:border-destructive/50 hover:bg-destructive/10"
@@ -517,15 +529,12 @@ function ExecutionDetail() {
             >
               <Ban /> Cancel
             </Button>
-            )
-          ) : execution.teamRunId ? (
+            )}
+            </>
+          ) : openTeamRun ? (
             // A team step ran with its team's connections and environment; on its own it
             // would not be the same run. The team run is what can be repeated.
-            <Button asChild variant="outline">
-              <Link href={`/agent-teams/runs/${execution.teamRunId}`}>
-                <Workflow /> Open team run
-              </Link>
-            </Button>
+            openTeamRun
           ) : task && canRun.allowed ? (
             <div className="flex flex-wrap gap-2">
               <RunAgentDialog
@@ -736,7 +745,7 @@ function ExecutionDetail() {
         </Callout>
       ) : null}
 
-      {execution.status === "queued" && guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.waiting ? (
+      {waitingOnPerson ? null : execution.status === "queued" && guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.waiting ? (
         // A run under a completion policy that no online worker may take (#703).
         <Callout
           tone="warning"
@@ -972,71 +981,4 @@ function silentSince(execution: ExecutionRecord, events: ExecutionEventRecord[])
   const last = events.at(-1)?.createdAt ?? execution.startedAt ?? execution.createdAt;
   if (!last) return null;
   return Date.now() - Date.parse(last) > 120_000 ? last : null;
-}
-
-/** The tools a queued run is waiting for, when no matching live worker has them all. */
-function missingToolsFor(
-  execution: ExecutionRecord,
-  workers: Array<{ live: boolean; harnesses: string[]; target: string; tools?: ToolReport[] | null }>,
-): string[] | null {
-  const matching = workers.filter(
-    (worker) =>
-      worker.live &&
-      worker.harnesses.includes(execution.harnessKind) &&
-      (!execution.placement || execution.placement === "auto" || worker.target === execution.placement),
-  );
-  if (!matching.length) return null;
-  return unmetRequirement(execution.requiredTools ?? [], matching)?.missing ?? null;
-}
-
-function queuedHint(
-  execution: ExecutionRecord,
-  workers: Array<{ live: boolean; harnesses: string[]; target: string; tools?: ToolReport[] | null }>,
-  loading: boolean,
-  role: { canManageWorkers: boolean; roleKnown: boolean; ask: string },
-): string {
-  const required = execution.requiredTools ?? [];
-  const need = `It needs ${aWorker(brandName(execution.harnessKind))}${
-    execution.placement && execution.placement !== "auto" ? ` on ${execution.placement}` : ""
-  }${required.length ? ` with ${joinTools(required)}` : ""}.`;
-  if (loading) return `${need} Checking which workers are online.`;
-  const liveWorkers = workers.filter((worker) => worker.live);
-  const matching = liveWorkers.filter(
-    (worker) =>
-      worker.harnesses.includes(execution.harnessKind) &&
-      (!execution.placement || execution.placement === "auto" || worker.target === execution.placement),
-  );
-  const missing = missingToolsFor(execution, workers);
-  if (missing) {
-    const count = matching.length;
-    const who =
-      count === 1
-        ? `The online ${brandName(execution.harnessKind)} worker lacks ${joinTools(missing)}.`
-        : `None of the ${count} online ${brandName(execution.harnessKind)} workers has them all; the closest lacks ${joinTools(missing)}.`;
-    const them = missing.length === 1 ? "it" : "them";
-    const fix = role.canManageWorkers
-      ? `Add ${them} to a worker setup under Extra command-line tools, or to the worker image.`
-      : role.roleKnown
-        ? `Ask ${role.ask} to add ${them} to a worker setup.`
-        : "";
-    return `${need} ${who} ${fix}`.trimEnd();
-  }
-  // With requirements, only workers that have every tool count as able to run it.
-  const capable = matching.filter((worker) => !unmetRequirement(required, [worker]));
-  if (capable.length > 0) {
-    return `${need} ${capable.length} matching worker${capable.length === 1 ? " is" : "s are"} online and busy; it starts when a slot frees up.`;
-  }
-  if (liveWorkers.length === 0) {
-    // The same words as before a run is started, without the part about Queued: it is queued.
-    const fix = role.canManageWorkers
-      ? ""
-      : role.roleKnown
-        ? `Ask ${role.ask} to add a worker.`
-        : "";
-    return `${need} No workers are online. ${fix}`.trimEnd();
-  }
-  const online = liveWorkers.map((worker) => `${worker.target}: ${worker.harnesses.map(brandName).join(", ")}`).join("; ");
-  return liveWorkers.length === 1
-    ? `${need} The one worker that is online cannot run it (${online}).`
-    : `${need} None of the ${liveWorkers.length} online workers can run it (${online}).`;
 }

@@ -435,7 +435,19 @@ function ApprovalCard({
               className="font-medium text-foreground underline-offset-4 hover:underline"
             >
               {approval.agentName}
-            </Link>{" "}
+            </Link>
+            {approval.teamRunId ? (
+              <>
+                , a step of{" "}
+                <Link
+                  href={`/agent-teams/runs/${approval.teamRunId}`}
+                  className="font-medium text-foreground underline-offset-4 hover:underline"
+                >
+                  a team run
+                </Link>
+                ,
+              </>
+            ) : null}{" "}
             {relativeTime(approval.createdAt)}
             {approval.expiresAt && !settled ? (
               <>

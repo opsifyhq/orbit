@@ -151,6 +151,10 @@ pub struct HeartbeatRequest {
     /// Where the worker found a code-host credential its harness could reach (#703).
     #[serde(default)]
     pub isolation: Vec<orbit_contracts::IsolationFinding>,
+    /// How many runs the worker takes at once (`ORBIT_WORKER_CONCURRENCY`). Absent on
+    /// older workers.
+    #[serde(default)]
+    pub concurrency: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -580,6 +584,9 @@ pub async fn heartbeat(
                 .map(|declared| serde_json::json!(declared))
                 .as_ref(),
             &serde_json::json!(orbit_contracts::sanitize_isolation(&body.isolation)),
+            body.concurrency
+                .and_then(|runs| i32::try_from(runs).ok())
+                .filter(|runs| *runs > 0),
         )
         .await?;
     // The lease is refreshed on every heartbeat, independently of the boot change. A

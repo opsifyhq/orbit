@@ -609,7 +609,8 @@ export function useTeamRun(runId: string) {
     // A finished run keeps refreshing while its delivery result is still being decided.
     refetchInterval: (query) => {
       const run = query.state.data?.run;
-      if (!run || !TERMINAL_RUN.has(run.status)) return 3_000;
+      // Under two seconds, so a step that waits for a person shows while it is news (#989).
+      if (!run || !TERMINAL_RUN.has(run.status)) return 1_500;
       return run.delivery?.result === "pending" ? 5_000 : false;
     },
   });

@@ -83,6 +83,14 @@ export function effectTone(
   return EFFECT_LABELS[effect]?.tone ?? "safe";
 }
 
+/**
+ * What an agent may change, in the words the connection page uses. Below Prepare (level 3)
+ * the platform refuses every write, whatever the agent's capabilities are.
+ */
+export function mayChange(effects: readonly string[], level: number | null | undefined): string[] {
+  return (level ?? 0) >= 3 ? effects.map(effectLabel) : [];
+}
+
 /** The level's name as defined once in `@orbit/contracts` (Observe, Recommend, ...). */
 export function autonomyName(level: number | null | undefined): string {
   if (level === null || level === undefined) return "Autonomy";

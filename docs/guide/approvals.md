@@ -95,7 +95,8 @@ expires. The arguments are shown in full up to 64 KiB. A longer call shows only 
 start and its end, with an "Arguments truncated" warning that gives the full size; approving
 it allows the whole call, so reject it if you need to see the rest. The card names where the
 action happens (the repository, the issue number, the chat or channel) above **Full
-arguments**, and **Open the run** shows the run that asked. Choose **Approve** or
+arguments**, and **Open the run** shows the run that asked. A request from a step of an agent
+team also links to its **team run**. Choose **Approve** or
 **Reject**; both are at the bottom of the card, after everything there is to read. Either
 one asks once before it is sent: the question repeats the action and its target, says that
 the decision cannot be undone, and takes an optional **Note** (for a rejection, a

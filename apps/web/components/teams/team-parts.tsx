@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
 import type { TeamModel } from "@/lib/teams";
 import type { AgentSummary, AgentTeam } from "@/lib/types";
+import { mayChange } from "@/lib/presentation";
 import { cn } from "@/lib/utils";
 
 export type TeamMode = "pipeline" | "native" | "workflow";
@@ -34,7 +35,17 @@ export function agentLookup(agents: AgentSummary[]) {
   const map = new Map(agents.map((agent) => [agent.id, agent]));
   return (id: string) => {
     const agent = map.get(id);
-    return { id, name: agent?.name ?? id.slice(0, 8), harness: agent?.harness ?? null, known: Boolean(agent) };
+    return {
+      id,
+      name: agent?.name ?? id.slice(0, 8),
+      harness: agent?.harness ?? null,
+      known: Boolean(agent),
+      /** What it may change as a step of `team`: a fixed team level goes before its own. */
+      changes: (team: AgentTeam) => {
+        const autonomy = team.definition.autonomy;
+        return mayChange(agent?.writeEffects ?? [], autonomy?.mode === "fixed" ? autonomy.level : agent?.autonomyLevel);
+      },
+    };
   };
 }
 
@@ -59,7 +70,7 @@ export function AgentSteps({
   agent,
 }: {
   team: AgentTeam;
-  agent: (id: string) => { id: string; name: string; harness: string | null; known: boolean };
+  agent: ReturnType<typeof agentLookup>;
 }) {
   const steps = team.definition.steps ?? [];
   const mode = teamMode(team);
@@ -84,6 +95,11 @@ export function AgentSteps({
                   <span className="min-w-0 truncate text-sm font-medium">{info.name}</span>
                 )}
                 {index === 0 ? <Badge>Primary</Badge> : mode === "native" ? <Badge variant="secondary">Subagent</Badge> : null}
+                {info.changes(team).map((change) => (
+                  <Badge key={change} variant="warning">
+                    {change}
+                  </Badge>
+                ))}
               </p>
               <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
                 {info.harness ? <span className="font-mono">{info.harness}</span> : <span>Harness per run</span>}

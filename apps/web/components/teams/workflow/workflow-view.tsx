@@ -27,6 +27,7 @@ import { WorkflowCanvas, WorkflowLegend, portColor, type WorkflowSelection } fro
 export function WorkflowView({
   workflow,
   agentName,
+  changes,
   steps,
   failed,
   onSelectStep,
@@ -34,6 +35,8 @@ export function WorkflowView({
 }: {
   workflow: Workflow;
   agentName: (id: string) => string;
+  /** What an agent may change outside ORBIT, said with its step. */
+  changes?: (id: string) => string[];
   /** The steps of a run, to show its progress on the graph. */
   steps?: WorkflowStepRun[];
   /** The run failed: mark a step that had used all its runs when it was due again. */
@@ -122,6 +125,7 @@ export function WorkflowView({
                   <span className="font-medium">{node.name}</span>{" "}
                   <span className="text-muted-foreground">
                     · {agentName(node.agentId)}
+                    {changes?.(node.agentId).map((change) => ` · ${change.toLowerCase()}`)}
                     {startsRun(workflow, node.id) ? " · starts the run" : ""}
                     {state
                       ? ` · ${state.limitReached ? "reached its limit" : state.status}${state.runs > 1 ? `, ran ${state.runs} times` : ""}`

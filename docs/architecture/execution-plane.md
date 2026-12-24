@@ -46,7 +46,10 @@ worker starts the harness without system or global Git configuration and without
 terminal prompt.
 
 - **Long-lived mode** (the default): a worker polls and runs up to
-  `ORBIT_WORKER_CONCURRENCY` executions (default 4).
+  `ORBIT_WORKER_CONCURRENCY` executions (default 4). It reports that limit with its
+  heartbeat (`concurrency`), and `GET /api/v1/workers` gives `freeSlots`: the limit less the
+  executions it holds. A worker that does not report it has no `freeSlots`, which means
+  unknown, not full.
 - **Single-execution mode**: when `ORBIT_SINGLE_EXECUTION_ID` is set, the worker runs that
   one execution, reports `offline` and exits. It handles SIGTERM as a cancel, because it
   is PID 1 in its container.

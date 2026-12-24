@@ -226,6 +226,12 @@ async fn main() -> anyhow::Result<()> {
         registry: registry.clone(),
         workspace_root: std::path::PathBuf::from(&config.workspace_root),
         harnesses,
+        // A worker started for one execution takes no other.
+        concurrency: if std::env::var_os("ORBIT_SINGLE_EXECUTION_ID").is_some() {
+            1
+        } else {
+            config.concurrency
+        },
         execution_driver,
         target,
         profile_agent_ids: session.agent_ids.clone(),

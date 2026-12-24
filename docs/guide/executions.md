@@ -157,8 +157,7 @@ To repeat a finished run, choose **Run again**. ORBIT queues a new execution wit
 task, input and harness and opens it. When the run changed something through a connection,
 or may have (**Not confirmed**), ORBIT asks first and names that action and its target,
 because the new run can do it a second time. Only finished runs can be run again. A step of an
-agent team run cannot be run again on its own (409); the page shows **Open team run**
-instead, and you start a new team run from the team.
+agent team run cannot be run again on its own (409); its page keeps **Open team run**, and you start a new team run from the team.
 
 ## Statuses and retention
 
@@ -224,6 +223,11 @@ start and finish times and "Auto-approved" when the run was started with auto-ap
 step with its agent, status, duration and an **Open execution** link; the first step is
 marked "Primary". Steps that have not started show "Up next". If a team run failed, the
 page shows "The run failed" with the error.
+
+When a step asks for an approval, the team run, that step and the list read **Waiting for
+approval**, and the page says which step is paused, with **Open the step**. The step's own
+page has **Open team run** while it is active and after it ended, and the request in
+**Approvals** links to the team run too.
 
 While a team run is running, its page has **Stop run** (needs `executions:cancel` and use
 of the team). After you confirm, the run ends as cancelled, its running step executions

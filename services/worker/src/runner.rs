@@ -27,6 +27,8 @@ pub struct WorkerState {
     pub workspace_root: std::path::PathBuf,
     /// Harness kinds this worker is allowed to claim.
     pub harnesses: Vec<String>,
+    /// How many runs it takes at once.
+    pub concurrency: usize,
     /// `process` or `docker` (per-execution container).
     pub execution_driver: String,
     /// Worker target class (`local`, `docker`, `kubernetes`).
@@ -1935,6 +1937,7 @@ mod tests {
             registry: Arc::new(orbit_harness::HarnessRegistry::builtin()),
             workspace_root: std::env::temp_dir(),
             harnesses: vec!["mock".into()],
+            concurrency: 4,
             execution_driver: "process".into(),
             target: "local".into(),
             profile_agent_ids: vec![],
@@ -2497,6 +2500,7 @@ mod cleanup_tests {
             registry: Arc::new(HarnessRegistry::builtin()),
             workspace_root: workspace_root.clone(),
             harnesses: vec!["mock".into()],
+            concurrency: 4,
             execution_driver: "process".into(),
             target: "local".into(),
             profile_agent_ids: Vec::new(),
@@ -2706,6 +2710,7 @@ mod lifecycle_tests {
             registry: Arc::new(orbit_harness::HarnessRegistry::builtin()),
             workspace_root: root,
             harnesses: vec!["mock".into()],
+            concurrency: 4,
             execution_driver: "process".into(),
             target: "local".into(),
             profile_agent_ids: vec![],

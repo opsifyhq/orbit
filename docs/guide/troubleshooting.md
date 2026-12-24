@@ -11,7 +11,7 @@ is one of these:
 
 | Title | Text under it |
 |---|---|
-| "Waiting for a worker" | "It needs a ... worker." followed by "No workers are online. Start one in Workers." (or whom to ask, when your role cannot add workers), or "None of the N online workers can run it", or "N matching workers are online and busy; it starts when a slot frees up." |
+| "Waiting for a worker" | "It needs a ... worker." followed by "No workers are online. Start one in Workers." (or whom to ask, when your role cannot add workers), or "None of the N online workers can run it", or "N matching workers are online and busy; it starts when a slot frees up", or "1 matching worker was last seen 40 seconds ago" when a worker has room or does not report its limit. |
 | "No worker has the tools this run needs" | The command-line tools the online workers lack. |
 | "No worker may take this run" | Why no online worker may take work under the team's completion policy. |
 
@@ -23,7 +23,10 @@ you have:
   online.
 - **All workers are busy.** A worker runs a fixed number of executions at a time (four
   by default, `ORBIT_WORKER_CONCURRENCY` on the worker). The run starts when a slot is
-  free.
+  free. The notice says "busy" only when no matching worker has a free slot.
+- **The worker went away.** A worker counts as online for a minute after its last report.
+  When the notice says when it was last seen and that time keeps growing, the worker has
+  stopped: look at it in **Workers**.
 - **A tool is missing.** The agent or one of its skills names a command-line tool that no
   matching worker reported.
 - **The worker may not take this agent.** A worker setup limited to selected agents takes

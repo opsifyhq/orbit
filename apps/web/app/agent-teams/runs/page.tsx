@@ -109,7 +109,7 @@ export default function TeamRunsPage() {
                       </p>
                     </>
                   }
-                  status={<ExecutionStatusBadge status={run.status} />}
+                  status={<ExecutionStatusBadge status={run.status} waitingForApproval={run.waitingForApproval} />}
                   details={<p className="truncate">{team}</p>}
                   updated={relativeTime(run.createdAt)}
                 />
