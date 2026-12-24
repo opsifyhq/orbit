@@ -203,8 +203,8 @@ impl Store {
             let rows = sqlx::query_as::<_, ExecutionRecord>(
                 r#"
                 UPDATE executions e
-                SET status = 'failed',
-                    error = $4::jsonb,
+                SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'failed' END,
+                    error = CASE WHEN e.cancel_requested THEN e.error ELSE $4::jsonb END,
                     finished_at = now(),
                     updated_at = now(),
                     execution_lease_until = NULL
@@ -306,8 +306,9 @@ impl Store {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Mark executions whose worker heartbeat expired as failed and expire their pending
-    /// approvals. Returns the affected executions so the caller can emit events.
+    /// End executions whose worker heartbeat expired and expire their pending approvals: as
+    /// `cancelled` when a cancel was requested, else as `failed`, like every other way in
+    /// which the platform ends a run. Returns them so the caller can emit events.
     ///
     /// This is deliberately conservative: orphaned work is failed, not re-run, to avoid
     /// duplicate side effects. Retries become a separate, idempotency-aware feature.
@@ -342,8 +343,8 @@ impl Store {
         let rows = sqlx::query_as::<_, ExecutionRecord>(
             r#"
             UPDATE executions e
-            SET status = 'failed',
-                error = $3,
+            SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'failed' END,
+                error = CASE WHEN e.cancel_requested THEN e.error ELSE $3::jsonb END,
                 finished_at = now(),
                 updated_at = now()
             WHERE e.status IN ('dispatched', 'running', 'awaiting_approval')
@@ -471,12 +472,15 @@ impl Store {
         let rows = sqlx::query_as::<_, ExecutionRecord>(
             r#"
             UPDATE executions e
-            SET status = 'timed_out',
-                error = jsonb_build_object(
-                    'code', 'execution_timeout',
-                    'message', 'execution exceeded its timeout and was not reported finished by its worker',
-                    'retryable', true
-                ),
+            SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'timed_out' END,
+                error = CASE
+                    WHEN e.cancel_requested THEN e.error
+                    ELSE jsonb_build_object(
+                        'code', 'execution_timeout',
+                        'message', 'execution exceeded its timeout and was not reported finished by its worker',
+                        'retryable', true
+                    )
+                END,
                 finished_at = now(),
                 updated_at = now()
             WHERE e.status = 'running'
@@ -529,8 +533,8 @@ impl Store {
         let rows = sqlx::query_as::<_, ExecutionRecord>(
             r#"
             UPDATE executions e
-            SET status = 'failed',
-                error = $2::jsonb,
+            SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'failed' END,
+                error = CASE WHEN e.cancel_requested THEN e.error ELSE $2::jsonb END,
                 finished_at = now(),
                 updated_at = now(),
                 execution_lease_until = NULL

@@ -536,6 +536,72 @@ async fn cancelled_work_stops_its_run_and_a_cancelled_run_cancels_its_work() {
     drain(&app).await;
 }
 
+/// A cancelled run whose worker is replaced before it confirmed the cancel is cancelled,
+/// not failed: a failure would start the work again.
+#[tokio::test]
+async fn cancelled_work_stays_cancelled_when_its_worker_restarts() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Lose the worker", 2).await;
+    tick(&app.state).await.unwrap();
+    let execution = runs_of(&app, duty.agent).await[0].0;
+    let (token, worker_id) = worker(&app, "restarting").await;
+    while claim_as(&app, &token, &worker_id).await != Some(execution) {}
+    app.store
+        .mark_execution_running(execution, None)
+        .await
+        .unwrap();
+    let beat = |active: Vec<Uuid>| {
+        let request = worker_request(
+            "POST",
+            "/api/v1/worker/heartbeat",
+            &token,
+            Some(json!({
+                "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+                "bootId": Uuid::now_v7(), "startedAt": chrono::Utc::now(),
+                "activeExecutionIds": active,
+            })),
+        );
+        send(&app.router, request)
+    };
+    assert_eq!(beat(vec![execution]).await.0, StatusCode::NO_CONTENT);
+    app.store
+        .request_execution_cancel(app.org_id, execution)
+        .await
+        .unwrap();
+    assert_eq!(beat(vec![]).await.0, StatusCode::NO_CONTENT);
+
+    let run = app
+        .store
+        .get_execution(app.org_id, execution)
+        .await
+        .unwrap();
+    assert_eq!((run.status.as_str(), run.error), ("cancelled", None));
+    let events = app
+        .store
+        .list_execution_events(app.org_id, execution, 0, 100)
+        .await
+        .unwrap();
+    let last = events.last().unwrap();
+    assert!(
+        last.message.starts_with("execution cancelled"),
+        "{}",
+        last.message
+    );
+    assert!(last.data.get("code").is_none(), "{}", last.data);
+
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled");
+    tick(&app.state).await.unwrap();
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
+}
+
 #[tokio::test]
 async fn work_is_checked_again_when_it_starts() {
     let Some(app) = delivery_app().await else {

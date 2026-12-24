@@ -6362,6 +6362,111 @@ async fn worker_boot_change_fails_executions_from_the_previous_boot() {
     );
 }
 
+/// Whichever way the platform ends a run that was asked to cancel, it was cancelled: a
+/// failure would start assigned work again.
+#[tokio::test]
+async fn a_run_asked_to_cancel_ends_cancelled_however_its_worker_is_lost() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Cancelled Lost Agent"))
+        .await
+        .unwrap();
+    let token = worker_token(&store, org, "cancelled-lost").await;
+    let boot = uuid::Uuid::now_v7();
+    let beat = |worker: String, boot: uuid::Uuid| {
+        let store = &store;
+        async move {
+            store
+                .upsert_worker_heartbeat_with_boot(
+                    org,
+                    token.id,
+                    &worker,
+                    &["mock".into()],
+                    "local",
+                    None,
+                    Some(boot),
+                    None,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let running = |name: &'static str| {
+        let (store, agent, version) = (&store, &agent, &version);
+        async move {
+            let worker = format!("{name}-{}", uuid::Uuid::now_v7());
+            let run = queued_execution(store, org, user, agent, version).await;
+            store
+                .claim_execution_for_launch(run.id, &worker, token.id)
+                .await
+                .unwrap()
+                .unwrap();
+            store.mark_execution_running(run.id, None).await.unwrap();
+            store.request_execution_cancel(org, run.id).await.unwrap();
+            (run.id, worker)
+        }
+    };
+    let age = |id: uuid::Uuid| {
+        let store = &store;
+        async move {
+            sqlx::query(
+                "UPDATE executions SET started_at = now() - interval '2 days', \
+                 running_started_at = now() - interval '2 days' WHERE id = $1",
+            )
+            .bind(id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        }
+    };
+
+    let (lost, _) = running("lost").await;
+    age(lost).await;
+    store
+        .reap_orphaned_executions_for_org(org, 60)
+        .await
+        .unwrap();
+
+    let (late, _) = running("late").await;
+    age(late).await;
+    store
+        .reap_timed_out_executions(Some(org), 300)
+        .await
+        .unwrap();
+
+    let (unreported, worker) = running("unreported").await;
+    store
+        .touch_execution_leases(org, token.id, &worker, None, None, &[unreported], -60)
+        .await
+        .unwrap();
+    beat(worker, boot).await;
+    store.reap_expired_execution_leases(60).await.unwrap();
+
+    let (restarted, worker) = running("restarted").await;
+    store
+        .touch_execution_leases(org, token.id, &worker, Some(boot), None, &[restarted], 60)
+        .await
+        .unwrap();
+    beat(worker.clone(), boot).await;
+    let restart = beat(worker, uuid::Uuid::now_v7()).await;
+    assert_eq!(restart.failed_executions.len(), 1);
+
+    for (id, ending) in [
+        (lost, "worker lost"),
+        (late, "timed out"),
+        (unreported, "lease expired"),
+        (restarted, "worker restarted"),
+    ] {
+        let run = store.get_execution(org, id).await.unwrap();
+        assert_eq!(run.status, "cancelled", "{ending}");
+        assert_eq!(run.error, None, "{ending}");
+        assert!(run.finished_at.is_some(), "{ending}");
+    }
+}
+
 /// #395: during a rolling update the terminating pod keeps heartbeating under the same
 /// worker id. Its older boot must not fail the executions of the newer boot.
 #[tokio::test]

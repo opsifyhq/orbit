@@ -1217,7 +1217,7 @@ async fn reap(state: &AppState) -> bool {
                 let data = execution.error.clone().unwrap_or_else(
                     || serde_json::json!({ "code": "worker_did_not_start", "retryable": true }),
                 );
-                report_ended_execution(state, &execution, message, &data).await;
+                record_ended_execution(state, &execution, message, &data).await;
             }
         }
         Err(error) => {
@@ -1297,6 +1297,20 @@ pub(crate) async fn report_ended_execution(
     let code = data.get("code").and_then(serde_json::Value::as_str);
     let worker_terminated = code
         .and_then(orbit_contracts::WorkerTerminationReason::parse)
+) {
+    if execution.status == ExecutionStatus::Cancelled.as_str() {
+        let message = "execution cancelled; its worker was gone before it confirmed the cancel";
+        record_ended_execution(state, execution, message, &serde_json::json!({})).await;
+    } else {
+        record_ended_execution(state, execution, message, data).await;
+    }
+}
+
+async fn record_ended_execution(
+    state: &AppState,
+    execution: &orbit_store::ExecutionRecord,
+    message: &str,
+    data: &serde_json::Value,
         .is_some_and(orbit_contracts::WorkerTerminationReason::ends_without_retry);
     if worker_terminated || matches!(code, Some("harness_unresponsive")) {
         if let Err(error) = crate::team_runs::fail_team_run_for_execution(state, execution).await {
