@@ -21,7 +21,7 @@ pub(crate) struct WorkSourceConnector {
     pub(crate) connection_config: Value,
     pub(crate) base_url: String,
     pub(crate) token: Option<String>,
-    pub(crate) client: reqwest::Client,
+    pub(crate) client: orbit_security::GuardedHttp,
 }
 
 /// After this long, give up retrying source-side side effects (labels/comments) and just
@@ -642,7 +642,7 @@ pub(crate) async fn connector_for_team(
         connection_config: connection.config.clone(),
         base_url,
         token,
-        client: orbit_security::guarded_client_with_policy(
+        client: orbit_security::GuardedHttp::new(
             std::time::Duration::from_secs(20),
             state.outbound.clone(),
         ),

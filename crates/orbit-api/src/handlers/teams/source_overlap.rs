@@ -89,10 +89,8 @@ async fn reported_host(
     orbit_security::check_outbound_url(base, &state.outbound)
         .await
         .map_err(anyhow::Error::msg)?;
-    let client = orbit_security::guarded_client_with_policy(
-        std::time::Duration::from_secs(5),
-        state.outbound.clone(),
-    );
+    let client =
+        orbit_security::GuardedHttp::new(std::time::Duration::from_secs(5), state.outbound.clone());
     // Never ask anonymously for a connection that names a credential the secret store
     // no longer has.
     let credential = match &c.credential_ref {

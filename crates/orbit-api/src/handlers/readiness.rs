@@ -484,7 +484,7 @@ pub async fn get_readiness(
                 if harness.is_none() {
                     harness = state
                         .default_harness()
-                        .await
+                        .await?
                         .map(|kind| kind.as_str().to_owned());
                 }
                 if harness.as_deref() == Some("mock") {
@@ -769,7 +769,7 @@ fn setup_refusal(
 /// not been checked against a live GitLab instance.
 async fn probe(
     host: CodeHostKind,
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base: &str,
     token: Option<&str>,
     target: Option<&str>,
@@ -809,20 +809,26 @@ async fn probe(
     let writes = goal == Some(GoalKind::TestedChange);
     let request = match host {
         CodeHostKind::Github => client
-            .get(format!("{base}/repos/{target}"))
+            .request(reqwest::Method::GET, format!("{base}/repos/{target}"))
             .bearer_auth(token)
             .header(reqwest::header::ACCEPT, "application/vnd.github+json"),
         CodeHostKind::Gitlab if group => client
-            .get(format!(
-                "{base}/groups/{}",
-                crate::work_sources::encode_segment(target)
-            ))
+            .request(
+                reqwest::Method::GET,
+                format!(
+                    "{base}/groups/{}",
+                    crate::work_sources::encode_segment(target)
+                ),
+            )
             .header("PRIVATE-TOKEN", token),
         CodeHostKind::Gitlab => client
-            .get(format!(
-                "{base}/projects/{}",
-                crate::work_sources::encode_segment(target)
-            ))
+            .request(
+                reqwest::Method::GET,
+                format!(
+                    "{base}/projects/{}",
+                    crate::work_sources::encode_segment(target)
+                ),
+            )
             .header("PRIVATE-TOKEN", token),
     }
     .header(reqwest::header::USER_AGENT, "orbit-agent-platform");

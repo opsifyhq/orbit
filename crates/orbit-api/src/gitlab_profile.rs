@@ -153,7 +153,7 @@ async fn qualify(
         let read = |url: String| async move {
             let response = connector
                 .client
-                .get(url)
+                .request(reqwest::Method::GET, url)
                 .header("PRIVATE-TOKEN", token)
                 .send()
                 .await

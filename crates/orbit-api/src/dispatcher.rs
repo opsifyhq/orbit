@@ -1182,7 +1182,7 @@ async fn start_queue_item(
 }
 
 async fn claim_github(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     source: &WorkSourceDefinition,
@@ -1202,7 +1202,7 @@ async fn claim_github(
 }
 
 async fn claim_gitlab(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     source: &WorkSourceDefinition,
