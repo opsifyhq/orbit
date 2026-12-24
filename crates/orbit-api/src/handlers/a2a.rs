@@ -436,13 +436,12 @@ async fn send(
         .filter(|value| !value.trim().is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| Uuid::now_v7().to_string());
-    let context_id = message
+    let named_context = message
         .get("contextId")
         .or_else(|| message.get("context_id"))
         .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| Uuid::now_v7().to_string());
+        .filter(|value| !value.trim().is_empty());
+    let context_id = named_context.map_or_else(|| Uuid::now_v7().to_string(), str::to_string);
     let text = message_text(&message);
     if text.trim().is_empty() {
         return Err(ApiError::bad_request("A2A message needs a text part"));
@@ -463,13 +462,15 @@ async fn send(
         )]));
     }
     let idempotency_key = format!("{prefix}{message_id}");
-    let session_ref = if kind == "agent" {
-        state
-            .store
-            .find_a2a_context_session(auth.org_id, resource_id, &context_id)
-            .await?
-    } else {
-        None
+    // Only a context the client names can have an earlier run.
+    let session_ref = match named_context {
+        Some(context_id) if kind == "agent" => {
+            state
+                .store
+                .find_a2a_context_session(auth.org_id, resource_id, context_id)
+                .await?
+        }
+        _ => None,
     };
     if kind == "agent" {
         let (_, Json(execution)) = crate::handlers::executions::execute_agent(
