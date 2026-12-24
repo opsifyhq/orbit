@@ -271,7 +271,7 @@ people do, not what ORBIT stores, and it has seven entries:
 | Entry | Its pages, as tabs |
 |---|---|
 | Overview | |
-| Executions | Executions, Team runs |
+| Executions | Executions, Team runs, Schedules |
 | Review | Approvals, Changes; only for a role that can decide |
 | Agents | Agents, Agent teams, Skills |
 | Connections | Connections, Model providers, Notifications |
