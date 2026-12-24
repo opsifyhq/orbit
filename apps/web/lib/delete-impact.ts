@@ -14,6 +14,15 @@ export function stillUsedMessage(noun: string, usedBy: string[]): string {
   return `This ${noun} is still used by ${usedBy.join(", ")}. Remove it there first.`;
 }
 
+/**
+ * What the question before a delete says about use, when the page knows of no user. It promises
+ * nothing: the API refuses the delete for anything that uses the item, also what is hidden here.
+ */
+export function deleteQuestion(noun: string, usageKnown: boolean): string {
+  const seen = usageKnown ? `Nothing you can see uses this ${noun}.` : `ORBIT could not check what uses this ${noun}.`;
+  return `${seen} If something still does, it is not deleted. Deleting cannot be undone.`;
+}
+
 /** The message for a failed delete: the dependants when the API listed them, else `fallback`. */
 export function deleteFailureMessage(noun: string, error: unknown, fallback: string): string {
   const usedBy = usedByFromError(error);

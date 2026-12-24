@@ -235,7 +235,7 @@ These are the acceptance steps for approvals of GitHub writes.
 | Create | Opens `/skills/<id>`; its SKILL.md frontmatter has `name: <slug>` and the description from the form |
 | Skill page | Formatted / SKILL.md views, bundled files expand to their contents, **Used by** lists agents and teams with links |
 | A skill whose SKILL.md name or description differs (e.g. imported or older) | Warning on the skill page; Edit shows what Save will change; one Save fixes it and keeps other frontmatter keys |
-| Delete a skill an agent uses | The confirmation names the agent; afterwards Agent Studio shows “A selected skill no longer exists” with a remove button, and the agent page marks it missing |
+| Delete a skill an agent uses | Refused before any question: a message names the agent and says to remove the skill there first |
 | Run an agent with the skill | Script is materialized and executable in the workspace |
 
 ## Flow 13 — Workers, launches, and env mappings (4 min)
@@ -247,7 +247,7 @@ These are the acceptance steps for approvals of GitHub writes.
 | Env variable mappings | Add row, choose connection, set the env var name; saved and reloaded |
 | `/environments` (and `/environment-mappings` redirects) | Same layout as Agents: search, **All / In use / Unused / Needs attention** filter with counts, columns Variable set · Status · Used by · Updated, row checkboxes with **Change access** |
 | **New variable set** | A form with Details / Variables / Access control; saving with no name, no variable, a bad or duplicate name, or a variable without a source opens the section and lists why |
-| Variable set page | Variables with their source, **Used by** with **Attach to a worker** (opens the profile with it ticked), **Edit**, ⋯ **Duplicate** (opens a prefilled copy) and **Delete** (names the profiles that use it) |
+| Variable set page | Variables with their source, **Used by** with **Attach to a worker** (opens the profile with it ticked), **Edit**, ⋯ **Duplicate** (opens a prefilled copy) and **Delete** (refused while a worker setup uses it, and the message names the setup) |
 | A variable whose connection was removed | Status **Needs attention**, a callout naming the variable, and the editor says to choose another connection |
 | Enable + Launch | Launch appears in Launches; Pod/Job created when a launcher is configured |
 | Without a launcher | Clear error: no worker launcher configured |
