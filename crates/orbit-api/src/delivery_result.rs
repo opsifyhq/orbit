@@ -35,6 +35,15 @@ pub(crate) struct Decided {
     pub pull: Option<u64>,
 }
 
+/// Whether the run is an attempt at assigned work under a contract this build runs. The
+/// work's own decision (ADR 0028) says whether it was delivered: the run claims nothing.
+pub(crate) fn decided_by_its_work(run: &TeamRun) -> bool {
+    use orbit_contracts::work_contract::{admit, Support, RUN_INPUT_KEY};
+    run.input
+        .get(RUN_INPUT_KEY)
+        .is_some_and(|value| admit(value, &Support::of_this_build()).is_ok())
+}
+
 fn stored(run: &TeamRun) -> Option<DeliveryResult> {
     serde_json::from_value(run.delivery.clone()?).ok()
 }
@@ -49,7 +58,8 @@ fn run_status(status: &str) -> ExecutionStatus {
 }
 
 /// Decide, store and return the delivery result of a terminal run. `None` means the
-/// run has no completion snapshot: legacy behaviour applies and no result is claimed.
+/// run has no completion snapshot, or its work decides ([`decided_by_its_work`]): legacy
+/// behaviour applies and no result is claimed.
 pub(crate) async fn decide(
     state: &AppState,
     run: &TeamRun,
@@ -91,6 +101,10 @@ async fn decide_with(
     retry_allowed: bool,
     fresh: bool,
 ) -> anyhow::Result<Option<Decided>> {
+    // Before the stored result: earlier releases stored a wrong one for such a run.
+    if decided_by_its_work(run) {
+        return Ok(None);
+    }
     // One classifier for every reader of a run's contract (#695): a version 2 run is
     // never taken for a run without a policy.
     let contract = RunContract::of_run(run.id, &run.input);

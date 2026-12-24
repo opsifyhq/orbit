@@ -319,12 +319,15 @@ fn pull_json(pull: &RemotePull) -> Value {
 
 /// Compare the run's receipts with GitHub and store the result. `None` means the
 /// run declares no pull request to verify: no snapshot (legacy, GitLab, direct
-/// starts) or a read-only goal.
+/// starts, assigned work) or a read-only goal.
 pub(crate) async fn verify_run(
     state: &AppState,
     run: &TeamRun,
 ) -> anyhow::Result<Option<GithubDeliveryVerification>> {
     use DeliveryVerification::*;
+    if crate::delivery_result::decided_by_its_work(run) {
+        return Ok(None);
+    }
     let save = |status: DeliveryVerification, reason: String, observed: Value| async move {
         state
             .store

@@ -2964,6 +2964,19 @@ async fn a_teams_report_runs_through_its_steps_and_completes_when_its_output_was
     turn(&app, run).await;
     assert_eq!(team_runs_of(&app, team.team).await[0].1, "succeeded");
 
+    // Its work decides whether it was delivered: the run claims nothing of its own (#997).
+    reconcile_own_outcomes(&app).await.unwrap();
+    let ended = app.store.get_team_run(app.org_id, run).await.unwrap();
+    assert_eq!(ended.delivery, None);
+    let verified: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM github_delivery_verifications WHERE team_run_id = $1",
+    )
+    .bind(run)
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(verified, 0);
+
     // The run's success alone completes nothing: the evidence is the delivery.
     tick(&app.state).await.unwrap();
     assert_eq!(only_work(&app, &duty).await["state"], "active");
