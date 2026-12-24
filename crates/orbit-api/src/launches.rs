@@ -30,6 +30,8 @@ struct LauncherRequest {
     api_url: String,
     worker_token: String,
     worker_id: String,
+    /// Fixed replica count for a long-lived Kubernetes Deployment; 1 for Jobs/Docker.
+    replicas: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     ca_secret_name: Option<String>,
     ca_secret_key: String,
@@ -256,7 +258,16 @@ async fn fail_worker_executions(
     launch: &WorkerLaunch,
     termination: &orbit_contracts::WorkerTermination,
 ) {
-    let Some(worker_id) = launch.worker_id.as_deref() else {
+    // A Kubernetes Deployment gives every pod its own worker id (the pod name), while
+    // the launch records the launch-wide id. The termination names the pod that ended.
+    let kubernetes_deployment =
+        launch.target == "kubernetes" && launch.single_execution_id.is_none();
+    let worker_id = if kubernetes_deployment {
+        Some(termination.worker_name.as_str())
+    } else {
+        launch.worker_id.as_deref()
+    };
+    let Some(worker_id) = worker_id else {
         return;
     };
     let executions = match state
@@ -421,9 +432,17 @@ pub(crate) async fn launch_profile_internal(
             return Ok(existing);
         }
     }
-    // Count running workers installation-wide. Held through the launch insert so two
-    // concurrent launches (manual, team run or dispatcher) cannot exceed the seat count.
-    let worker_limit = state.worker_limit_guard().await?;
+    let replicas = if single_execution_id.is_some() {
+        1
+    } else {
+        profile
+            .replicas
+            .clamp(1, crate::handlers::worker_profiles::MAX_WORKER_REPLICAS)
+    };
+    // Count running workers installation-wide, including each replica. Held through the
+    // launch insert so two concurrent launches (manual, team run or dispatcher) cannot
+    // exceed the seat count.
+    let worker_limit = state.worker_limit_guard(replicas as i64).await?;
     let issued =
         crate::worker_tokens::issue_profile_token(state, auth.org_id, &profile, false).await?;
     let image_tag = if profile.image_tag.trim().is_empty() {
@@ -434,7 +453,7 @@ pub(crate) async fn launch_profile_internal(
     let image = format!("{}:{}", profile.image, image_tag);
     let launch = match state
         .store
-        .create_worker_launch(
+        .create_worker_launch_with_replicas(
             auth.org_id,
             profile.id,
             &profile.name,
@@ -443,6 +462,7 @@ pub(crate) async fn launch_profile_internal(
             Some(issued.token_id),
             Some(auth.user_id),
             single_execution_id.is_some(),
+            replicas,
         )
         .await
     {
@@ -525,6 +545,7 @@ pub(crate) async fn launch_profile_internal(
         api_url: state.worker_api_url.clone(),
         worker_token: issued.token,
         worker_id: worker_id.clone(),
+        replicas,
         ca_secret_name: state.ca_secret_name.clone(),
         ca_secret_key: state.ca_secret_key.clone(),
         single_execution_id,

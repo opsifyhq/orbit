@@ -130,6 +130,7 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 | `envMappings` | Connection/secret → env mappings (inline). References only (`envVar` plus `connectionId`, `secretKey` or `secretRef`); other keys are rejected |
 | `envMappingIds` | Variable sets shared across setups; see [Worker variables](#worker-variables) |
 | `resources` | CPU/memory requests + limits and workspace size |
+| `replicas` | Fixed number of worker pods for a long-lived Kubernetes setup (1–20, default 1). Above 1 requires `target: kubernetes` and is ignored for single-execution Jobs; Docker and local setups must use 1 |
 | `allowWebSearch` / `allowWebFetch` | Allow the built-in web search and web fetch tools of OpenCode and Claude Code. Both are off by default for headless runs. Switched off, a Claude Code run does not have the tool at all, in subagents either |
 | `allowGlab` / `allowGh` | Inject GitLab or GitHub CLI tokens; see [CLI tools](cli-tools.md) |
 | `nativeToolPermissions` | OpenCode per-tool `allow`/`ask`/`deny` map; see [below](#native-opencode-tool-permissions) |
@@ -139,6 +140,17 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 Provider and model are chosen on the **agent or team**, not on the worker setup. Older
 setups may still contain a provider/model pair; it is ignored and migration `0070` clears
 those values. The harness auth secret remains a setup field.
+
+### Replicas
+
+A long-lived Kubernetes setup can run a fixed number of pods with `replicas` (1–20;
+default 1). The launcher renders that count on the Deployment and every pod takes its
+worker id from its own pod name, so replicas never replace one another's heartbeat. All
+pods share the launch token: stop or relaunch removes the Deployment and revokes the token
+for every replica. One failing pod does not end the launch while another replica is
+running; the launch fails only when no replica is healthy. The licence's `workers` limit
+counts each replica, not the launch. Single-execution Jobs always run one pod.
+Autoscaling (HPA/KEDA) is not built in yet.
 
 ### Updating `env`
 

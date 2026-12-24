@@ -19,12 +19,39 @@ impl Store {
         created_by: Option<Uuid>,
         single_execution: bool,
     ) -> StoreResult<WorkerLaunch> {
+        self.create_worker_launch_with_replicas(
+            org_id,
+            profile_id,
+            name,
+            target,
+            image,
+            worker_token_id,
+            created_by,
+            single_execution,
+            1,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_worker_launch_with_replicas(
+        &self,
+        org_id: Uuid,
+        profile_id: Uuid,
+        name: &str,
+        target: &str,
+        image: &str,
+        worker_token_id: Option<Uuid>,
+        created_by: Option<Uuid>,
+        single_execution: bool,
+        replicas: i32,
+    ) -> StoreResult<WorkerLaunch> {
         sqlx::query_as::<_, WorkerLaunch>(
             r#"
             INSERT INTO worker_launches
                 (id, org_id, profile_id, name, target, image, worker_token_id, created_by,
-                 single_execution)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 single_execution, replicas)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             RETURNING *
             "#,
         )
@@ -37,6 +64,7 @@ impl Store {
         .bind(worker_token_id)
         .bind(created_by)
         .bind(single_execution)
+        .bind(replicas)
         .fetch_one(&self.pool)
         .await
         .map_err(Into::into)
@@ -533,12 +561,13 @@ impl Store {
         .await?)
     }
 
-    /// Installation-wide count of workers actually in flight. Disabled/enabled profiles
-    /// are configuration, not running workers, so they do not consume worker seats.
+    /// Installation-wide count of workers actually in flight, counting each replica of a
+    /// multi-replica launch. Disabled/enabled profiles are configuration, not running
+    /// workers, so they do not consume worker seats.
     pub async fn count_active_worker_launches_installation(&self) -> StoreResult<i64> {
         Ok(sqlx::query_scalar(
             r#"
-            SELECT COUNT(*) FROM worker_launches
+            SELECT COALESCE(SUM(replicas), 0)::bigint FROM worker_launches
             WHERE archived_at IS NULL
               AND status IN ('pending', 'starting', 'running')
             "#,

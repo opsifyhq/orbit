@@ -4848,6 +4848,11 @@ export interface components {
             name: string;
             /** @description Native harness tool name -> allow|ask|deny (OpenCode permission map). */
             nativeToolPermissions?: unknown;
+            /**
+             * Format: int32
+             * @description Fixed number of worker pods for a long-lived Kubernetes setup (1..=20, default 1).
+             */
+            replicas?: number;
             resources?: unknown;
             target?: string;
             /**
@@ -6738,6 +6743,11 @@ export interface components {
                 /** Format: uuid */
                 profileId: string;
                 relaunchRequired: boolean;
+                /**
+                 * Format: int32
+                 * @description Worker replicas this launch asks for; 1 for single-execution Jobs and Docker.
+                 */
+                replicas: number;
                 runtimeId?: string | null;
                 /** Format: date-time */
                 startedAt?: string | null;
@@ -6800,6 +6810,11 @@ export interface components {
                 /** Format: uuid */
                 ownerUserId?: string | null;
                 provider?: string | null;
+                /**
+                 * Format: int32
+                 * @description Fixed number of worker pods for a long-lived Kubernetes setup (1..=20).
+                 */
+                replicas: number;
                 resources: unknown;
                 target: string;
                 /** @description Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018). */
@@ -8667,6 +8682,11 @@ export interface components {
             /** Format: uuid */
             profileId: string;
             relaunchRequired: boolean;
+            /**
+             * Format: int32
+             * @description Worker replicas this launch asks for; 1 for single-execution Jobs and Docker.
+             */
+            replicas: number;
             runtimeId?: string | null;
             /** Format: date-time */
             startedAt?: string | null;
@@ -8715,6 +8735,11 @@ export interface components {
             /** Format: uuid */
             ownerUserId?: string | null;
             provider?: string | null;
+            /**
+             * Format: int32
+             * @description Fixed number of worker pods for a long-lived Kubernetes setup (1..=20).
+             */
+            replicas: number;
             resources: unknown;
             target: string;
             /** @description Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018). */
@@ -16846,6 +16871,11 @@ export interface operations {
                     name?: string;
                     /** @description Native harness tool name -> allow|ask|deny (OpenCode permission map). */
                     nativeToolPermissions?: unknown;
+                    /**
+                     * Format: int32
+                     * @description Fixed number of worker pods for a long-lived Kubernetes setup (1..=20, default 1).
+                     */
+                    replicas?: number;
                     resources?: unknown;
                     target?: string;
                     /**

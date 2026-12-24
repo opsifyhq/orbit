@@ -319,6 +319,7 @@ pub(crate) async fn build_document(
                 "agents": agents,
                 "envMappings": env_mappings,
                 "resources": profile.resources,
+                "replicas": profile.replicas,
                 "allowWebSearch": profile.allow_web_search,
                 "allowWebFetch": profile.allow_web_fetch,
                 "allowGlab": profile.allow_glab,

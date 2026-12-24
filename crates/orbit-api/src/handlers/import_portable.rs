@@ -582,6 +582,7 @@ async fn translate(
                     env_mappings: Value::Null,
                     env_mapping_ids,
                     resources: spec.resources,
+                    replicas: spec.replicas.unwrap_or(1),
                     allow_web_search: spec.allow_web_search,
                     allow_web_fetch: spec.allow_web_fetch,
                     allow_glab: spec.allow_glab,

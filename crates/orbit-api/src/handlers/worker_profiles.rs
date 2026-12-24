@@ -50,6 +50,9 @@ pub struct CreateWorkerProfileRequest {
     pub env_mapping_ids: Vec<Uuid>,
     #[serde(default)]
     pub resources: serde_json::Value,
+    /// Fixed number of worker pods for a long-lived Kubernetes setup (1..=20, default 1).
+    #[serde(default = "default_replicas")]
+    pub replicas: i32,
     /// Allow OpenCode's built-in Web Search tool. Default false for headless runs.
     #[serde(default)]
     pub allow_web_search: bool,
@@ -68,6 +71,29 @@ pub struct CreateWorkerProfileRequest {
     #[serde(default)]
     pub tools: Vec<String>,
 }
+
+/// Validation for the fixed replica count of a worker setup.
+pub(crate) fn replicas_issue(target: &str, replicas: i32) -> Option<ValidationIssue> {
+    if !(1..=MAX_WORKER_REPLICAS).contains(&replicas) {
+        return Some(ValidationIssue::new(
+            "replicas",
+            format!("replicas must be between 1 and {MAX_WORKER_REPLICAS}"),
+        ));
+    }
+    if replicas > 1 && target != "kubernetes" {
+        return Some(ValidationIssue::new(
+            "replicas",
+            "replicas above 1 requires target kubernetes",
+        ));
+    }
+    None
+}
+
+fn default_replicas() -> i32 {
+    1
+}
+
+pub const MAX_WORKER_REPLICAS: i32 = 20;
 
 async fn require_profile_manage(
     state: &AppState,
@@ -757,6 +783,7 @@ struct ResolvedProfile {
     harness: HarnessKind,
     image: String,
     image_tag: String,
+    replicas: i32,
     agent_scope: String,
     resources: serde_json::Value,
 }
@@ -785,6 +812,9 @@ async fn resolve_profile(
         issues.push(ValidationIssue::new("name", "name is required"));
     }
     issues.extend(orbit_domain::name_length_issue("name", &body.name));
+    if let Some(issue) = replicas_issue(&body.target, body.replicas) {
+        issues.push(issue);
+    }
     for agent_id in &body.agent_ids {
         match state.store.get_agent(auth.org_id, *agent_id).await {
             Ok(agent)
@@ -816,6 +846,7 @@ async fn resolve_profile(
         harness,
         image,
         image_tag,
+        replicas: body.replicas,
         agent_scope,
         resources,
     })
@@ -857,6 +888,7 @@ pub async fn create_profile(
         harness,
         image,
         image_tag,
+        replicas,
         agent_scope,
         resources,
     } = resolve_profile(&state, &auth, &access, &body).await?;
@@ -884,6 +916,10 @@ pub async fn create_profile(
             body.allow_gh,
             &body.native_tool_permissions,
         )
+        .await?;
+    let profile = state
+        .store
+        .set_worker_profile_replicas(auth.org_id, profile.id, replicas)
         .await?;
     let profile = state
         .store
@@ -935,6 +971,7 @@ fn stored_profile_request(profile: &WorkerProfile, env_mapping_ids: &[Uuid]) -> 
         "envMappings": profile.env_mappings,
         "envMappingIds": env_mapping_ids,
         "resources": profile.resources,
+        "replicas": profile.replicas,
         "allowWebSearch": profile.allow_web_search,
         "allowWebFetch": profile.allow_web_fetch,
         "allowGlab": profile.allow_glab,
@@ -1013,6 +1050,7 @@ pub async fn update_profile(
         harness,
         image,
         image_tag,
+        replicas,
         agent_scope,
         resources,
     } = resolve_profile(&state, &auth, &access, &body).await?;
@@ -1054,6 +1092,10 @@ pub async fn update_profile(
         })?;
     let profile = state
         .store
+        .set_worker_profile_replicas(auth.org_id, profile.id, replicas)
+        .await?;
+    let profile = state
+        .store
         .set_worker_profile_tools(auth.org_id, profile.id, &tools)
         .await?;
     state
@@ -1080,6 +1122,7 @@ pub async fn update_profile(
         || existing.env != profile.env
         || existing.env_mappings != profile.env_mappings
         || existing.resources != profile.resources
+        || existing.replicas != profile.replicas
         || existing.tools != profile.tools;
     if restart_required {
         let marked = state
@@ -1474,7 +1517,7 @@ metadata:
   name: {name}
   namespace: orbit
 spec:
-  replicas: 1
+  replicas: {replicas}
   selector:
     matchLabels:
       app.kubernetes.io/name: {name}
@@ -1522,7 +1565,8 @@ spec:
         cpu_request = cpu_request,
         memory_request = memory_request,
         cpu_limit = cpu_limit,
-        memory_limit = memory_limit
+        memory_limit = memory_limit,
+        replicas = profile.replicas
     );
 
     let mut notes = vec![
@@ -1871,5 +1915,27 @@ mod bootstrap_api_url_tests {
         assert_eq!(urls.container, "orbit.example.com");
         assert!(!urls.host_gateway);
         assert_eq!(urls.kubernetes, "http://api:8080");
+    }
+}
+
+#[cfg(test)]
+mod replica_tests {
+    use super::replicas_issue;
+
+    #[test]
+    fn replicas_are_bounded_and_kubernetes_only() {
+        assert!(replicas_issue("kubernetes", 1).is_none());
+        assert!(replicas_issue("kubernetes", 20).is_none());
+        assert_eq!(
+            replicas_issue("kubernetes", 0).unwrap().message,
+            "replicas must be between 1 and 20"
+        );
+        assert_eq!(
+            replicas_issue("kubernetes", 21).unwrap().message,
+            "replicas must be between 1 and 20"
+        );
+        assert!(replicas_issue("docker", 1).is_none());
+        assert!(replicas_issue("docker", 2).is_some());
+        assert!(replicas_issue("local", 2).is_some());
     }
 }

@@ -219,6 +219,18 @@ The launcher adds `imagePullSecrets` to every pod it creates.
   `ORBIT_DOCKER_USER`, `ORBIT_DOCKER_PIDS_LIMIT` and `ORBIT_DOCKER_HOST_GATEWAY` below.
 - The launcher never exposes kubectl or the Docker socket to the API or web app.
 
+## Replicas and worker identity
+
+A long-lived Kubernetes Deployment renders the setup's `replicas` count (1–20). Every
+Deployment pod gets `ORBIT_WORKER_ID` from its pod name via the downward API, while a
+single-execution Job keeps the launch id used by its claim. All replicas use the launch's
+token; stop, relaunch and revocation cover every replica. A pod failure does not fail the
+launch while another replica is running, and a launch fails only when no replica is
+healthy. The worker licence limit sums replicas across active launches. Docker and local
+targets refuse more than one replica. Autoscaling is not built in; workers currently
+cancel in-flight runs on SIGTERM, so graceful drain and a usable per-harness queue metric
+must come first.
+
 ## Custom CA certificates
 
 When `caCertificates.enabled=true`, the chart passes the CA Secret name/key to the API

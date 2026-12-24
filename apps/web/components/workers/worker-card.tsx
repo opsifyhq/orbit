@@ -150,7 +150,8 @@ export function WorkerCard({
             </p>
           ) : null}
           <p className="text-[13px] text-muted-foreground">
-            {brandName(profile.harnessKind)} · {targetLabel(profile.target)} ·{" "}
+            {brandName(profile.harnessKind)} · {targetLabel(profile.target)}
+            {profile.replicas > 1 ? ` · ${profile.replicas} replicas` : ""} ·{" "}
             {profile.executionDriver === "docker" ? "container per execution" : "long-lived process"}
             <span className="hidden sm:inline"> · Updated {relativeTime(profile.updatedAt)}</span>
           </p>

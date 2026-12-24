@@ -194,6 +194,23 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("worker setup".into()))
     }
 
+    pub async fn set_worker_profile_replicas(
+        &self,
+        org_id: Uuid,
+        profile_id: Uuid,
+        replicas: i32,
+    ) -> StoreResult<WorkerProfile> {
+        sqlx::query_as::<_, WorkerProfile>(
+            "UPDATE worker_profiles SET replicas = $3, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING *",
+        )
+        .bind(org_id)
+        .bind(profile_id)
+        .bind(replicas)
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("worker setup".into()))
+    }
+
     pub async fn set_worker_profile_enabled(
         &self,
         org_id: Uuid,

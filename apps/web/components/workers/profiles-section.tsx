@@ -17,7 +17,7 @@ import { listAccessTeams } from "@/lib/access-teams";
 import type { useWorkerProfiles } from "@/lib/queries";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
 import { lastLaunchByProfile } from "@/lib/worker-launches";
-import { workersWithoutLaunch } from "@/lib/worker-state";
+import { launchAccountsWorker, workersWithoutLaunch } from "@/lib/worker-state";
 import { errorMessage } from "@orbit/api-client";
 
 import type { SectionId } from "./editor-sections";
@@ -53,6 +53,7 @@ export function ProfilesSection({
     live: boolean;
     profileId?: string | null;
     workerId: string;
+    tokenId?: string | null;
     lastHeartbeatAt: string;
     tokenRevokedAt?: string | null;
   }>;
@@ -94,11 +95,11 @@ export function ProfilesSection({
   );
   const activityFor = (profile: WorkerProfile): ProfileActivity[] => {
     const active = launches.filter((item) => item.profileId === profile.id && isActive(item));
-    const launched = active.map((launch) => ({
-      key: launch.id,
-      launch,
-      worker: liveWorkers.find((worker) => worker.workerId === launch.workerId),
-    }));
+    const launched: ProfileActivity[] = active.flatMap((launch) => {
+      const matched = liveWorkers.filter((worker) => launchAccountsWorker(launch, worker));
+      if (matched.length === 0) return [{ key: launch.id, launch, worker: undefined }];
+      return matched.map((worker): ProfileActivity => ({ key: `${launch.id}:${worker.workerId}`, launch, worker }));
+    });
     const others = workersWithoutLaunch(
       liveWorkers.filter((worker) => worker.profileId === profile.id),
       active,

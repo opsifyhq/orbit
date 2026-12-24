@@ -860,6 +860,9 @@ pub struct WorkerLaunch {
     pub status: String,
     pub runtime_id: Option<String>,
     pub image: String,
+    /// Worker replicas this launch asks for; 1 for single-execution Jobs and Docker.
+    #[sqlx(default)]
+    pub replicas: i32,
     pub worker_id: Option<String>,
     pub worker_token_id: Option<Uuid>,
     pub error: Option<String>,
@@ -978,6 +981,9 @@ pub struct WorkerProfile {
     pub execution_driver: String,
     pub image: String,
     pub image_tag: String,
+    /// Fixed number of worker pods for a long-lived Kubernetes setup (1..=20).
+    #[sqlx(default)]
+    pub replicas: i32,
     #[sqlx(default)]
     pub agent_scope: String,
     pub agent_ids: Vec<Uuid>,
@@ -1175,6 +1181,7 @@ mod redaction_tests {
             execution_driver: "process".into(),
             image: "i".into(),
             image_tag: "".into(),
+            replicas: 1,
             agent_scope: "all".into(),
             agent_ids: vec![],
             provider: None,

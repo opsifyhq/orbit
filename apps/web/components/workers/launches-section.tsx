@@ -74,7 +74,8 @@ function LaunchRow({
             {item.archivedAt ? <Badge variant="secondary">Archived</Badge> : null}
           </div>
           <p className="text-[13px] text-muted-foreground">
-            {targetLabel(item.target)} ·{" "}
+            {targetLabel(item.target)}
+            {item.replicas > 1 ? ` · ${item.replicas} replicas` : ""} ·{" "}
             {item.workerId ? (
               <>
                 worker <span className="break-all font-mono text-xs">{item.workerId}</span>

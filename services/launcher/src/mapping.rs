@@ -454,17 +454,52 @@ pub fn map_kubernetes_at(items: &[Value], now: DateTime<Utc>) -> Mapped {
         // status while the ReplicaSet's replacement is live.
         let replacement_live = current.iter().any(|pod| !is_terminal_pod(pod));
         let mut best = Mapped::new("starting", None);
+        let mut first_failure: Option<Mapped> = None;
+        let mut failed = 0usize;
+        let mut running = 0usize;
+        let mut starting = false;
         for pod in current
             .into_iter()
             .filter(|pod| !replacement_live || !is_terminal_pod(pod))
         {
             let mapped = map_pod(pod, true, now);
             match mapped.status {
-                "failed" => return mapped,
-                "running" => best = mapped,
-                _ if best.status != "running" => best = mapped,
-                _ => {}
+                "failed" => {
+                    failed += 1;
+                    if first_failure.is_none() {
+                        first_failure = Some(mapped);
+                    }
+                }
+                "running" => {
+                    running += 1;
+                    best = mapped;
+                }
+                _ => {
+                    starting = true;
+                    if best.status != "running" {
+                        best = mapped;
+                    }
+                }
             }
+        }
+        // With replicas, one unhealthy pod does not take the healthy replicas down.
+        if running > 0 {
+            let hint = if failed > 0 {
+                Some(format!(
+                    "{failed} worker replica(s) failed while {running} are running"
+                ))
+            } else {
+                best.error.clone()
+            };
+            return Mapped::new("running", hint);
+        }
+        if let Some(failure) = first_failure {
+            if starting {
+                // Another replica is still starting; keep the launch live and say why
+                // one replica is not healthy yet.
+                return Mapped::new("starting", failure.error);
+            }
+            return failure;
         }
         return best;
     }
@@ -911,6 +946,23 @@ mod tests {
             map_kubernetes(&[deployment(), evicted_deployment_pod(), pending]).status,
             "starting"
         );
+    }
+
+    #[test]
+    fn one_failed_replica_does_not_fail_running_replicas() {
+        let running = pod(json!({ "state": { "running": {} } }));
+        let crash = pod(
+            json!({ "restartCount": 2, "state": { "waiting": { "reason": "CrashLoopBackOff" } } }),
+        );
+        let mapped = map_kubernetes(&[deployment(), running, crash.clone()]);
+        assert_eq!(mapped.status, "running");
+        assert!(mapped.termination.is_none());
+        assert!(mapped.error.unwrap().contains("1 worker replica(s) failed"));
+        // One failed and one still starting keeps the launch live.
+        let creating = pod(json!({ "state": { "waiting": { "reason": "ContainerCreating" } } }));
+        let mapped = map_kubernetes(&[deployment(), crash, creating]);
+        assert_eq!(mapped.status, "starting");
+        assert!(mapped.termination.is_none());
     }
 
     #[test]

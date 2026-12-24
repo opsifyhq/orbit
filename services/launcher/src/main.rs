@@ -87,6 +87,9 @@ struct LaunchRequest {
     api_url: String,
     worker_token: String,
     worker_id: String,
+    /// Fixed replica count for a long-lived Kubernetes Deployment; 1 for Jobs/Docker.
+    #[serde(default = "one_replica")]
+    replicas: i32,
     #[serde(default)]
     ca_secret_name: Option<String>,
     #[serde(default = "default_ca_key")]
@@ -126,6 +129,7 @@ impl std::fmt::Debug for LaunchRequest {
             .field("api_url", &self.api_url)
             .field("worker_token", &"[redacted]")
             .field("worker_id", &self.worker_id)
+            .field("replicas", &self.replicas)
             .field("ca_secret_name", &self.ca_secret_name)
             .field("ca_secret_key", &self.ca_secret_key)
             .field("single_execution_id", &self.single_execution_id)
@@ -133,6 +137,10 @@ impl std::fmt::Debug for LaunchRequest {
             .field("tools", &self.tools)
             .finish()
     }
+}
+
+fn one_replica() -> i32 {
+    1
 }
 
 /// Deadline for single-execution Jobs whose request carries no timeout (older API).
@@ -783,6 +791,9 @@ fn kubernetes_tools(image: &str, tools: &[String]) -> (Value, Value, Value) {
 }
 
 async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Result<LaunchStatus> {
+    if request.single_execution_id.is_none() && request.replicas > 1 {
+        anyhow::bail!("worker replicas above 1 require the kubernetes target");
+    }
     let tools_image = tools_for_launch(state, request)?;
     // Before anything is removed or started: a limit that does not parse fails the launch.
     let limit_args = docker_limit_args(&worker_resources(&request.resources))?;
@@ -1044,6 +1055,19 @@ fn kubernetes_resources(resources: &orbit_domain::WorkerResources) -> Option<Val
 /// `secretKeyRef`, so they never appear in Job/Deployment specs. Profile env comes first
 /// and the worker token last: of two entries with one name the later wins, so the
 /// launcher's values always do. Returns the env list and the Secret `stringData`.
+/// Long-lived Deployment pods take their worker id from the pod name so replicas never
+/// share—or replace—one identity. A single-execution Job keeps the claimed launch id.
+fn worker_id_env(request: &LaunchRequest) -> Value {
+    if request.single_execution_id.is_some() {
+        json!({ "name": "ORBIT_WORKER_ID", "value": request.worker_id })
+    } else {
+        json!({
+            "name": "ORBIT_WORKER_ID",
+            "valueFrom": { "fieldRef": { "fieldPath": "metadata.name" } }
+        })
+    }
+}
+
 fn kubernetes_env(
     request: &LaunchRequest,
     secret_name: &str,
@@ -1064,7 +1088,7 @@ fn kubernetes_env(
         json!({ "name": "ORBIT_WORKER_HARNESSES", "value": request.harness_kind }),
         json!({ "name": "ORBIT_WORKER_TARGET", "value": request.target }),
         json!({ "name": "ORBIT_EXECUTION_DRIVER", "value": request.execution_driver }),
-        json!({ "name": "ORBIT_WORKER_ID", "value": request.worker_id }),
+        worker_id_env(request),
         json!({ "name": "ORBIT_WORKSPACE_ROOT", "value": "/tmp/orbit-workspaces" }),
         json!({ "name": "HOME", "value": "/home/orbit" }),
     ]);
@@ -1160,6 +1184,9 @@ async fn launch_kubernetes(
     request: &LaunchRequest,
 ) -> anyhow::Result<LaunchStatus> {
     check_auth_secret(&state.auth_secrets, request)?;
+    if request.single_execution_id.is_none() && !(1..=20).contains(&request.replicas) {
+        anyhow::bail!("worker replicas must be between 1 and 20");
+    }
     let tools_image = tools_for_launch(state, request)?;
     let name = pod_name(request.launch_id);
     let secret_name = format!("{name}-env");
@@ -1320,7 +1347,11 @@ async fn launch_kubernetes(
             "kind": "Deployment",
             "metadata": { "name": name, "namespace": state.namespace, "labels": labels },
             "spec": {
-                "replicas": 1,
+                "replicas": if request.single_execution_id.is_some() {
+                    1
+                } else {
+                    request.replicas.clamp(1, 20)
+                },
                 "selector": { "matchLabels": labels },
                 "template": {
                     "metadata": { "labels": labels },
@@ -1835,6 +1866,7 @@ mod credential_tests {
             api_url: "http://api:8080".into(),
             worker_token: "orbit_wk_supersecret".into(),
             worker_id: "w1".into(),
+            replicas: 1,
             ca_secret_name: None,
             ca_secret_key: default_ca_key(),
             single_execution_id: single,
@@ -2048,6 +2080,19 @@ mod credential_tests {
             secret["metadata"]["labels"]["orbit.launch-id"],
             req.launch_id.to_string()
         );
+    }
+
+    #[test]
+    fn long_lived_kubernetes_pods_take_worker_id_from_pod_name() {
+        let long_lived = request(json!({}), None);
+        let env = worker_id_env(&long_lived);
+        assert_eq!(env["name"], "ORBIT_WORKER_ID");
+        assert_eq!(env["valueFrom"]["fieldRef"]["fieldPath"], "metadata.name");
+        assert!(env.get("value").is_none());
+
+        let single = request(json!({}), Some(Uuid::now_v7()));
+        let env = worker_id_env(&single);
+        assert_eq!(env["value"], "w1");
     }
 
     #[test]

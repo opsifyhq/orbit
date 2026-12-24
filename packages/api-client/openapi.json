@@ -14450,6 +14450,11 @@
                   "nativeToolPermissions": {
                     "description": "Native harness tool name -> allow|ask|deny (OpenCode permission map)."
                   },
+                  "replicas": {
+                    "type": "integer",
+                    "format": "int32",
+                    "description": "Fixed number of worker pods for a long-lived Kubernetes setup (1..=20, default 1)."
+                  },
                   "resources": {},
                   "target": {
                     "type": "string"
@@ -19133,6 +19138,11 @@
           },
           "nativeToolPermissions": {
             "description": "Native harness tool name -> allow|ask|deny (OpenCode permission map)."
+          },
+          "replicas": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Fixed number of worker pods for a long-lived Kubernetes setup (1..=20, default 1)."
           },
           "resources": {},
           "target": {
@@ -24328,6 +24338,7 @@
                 "target",
                 "status",
                 "image",
+                "replicas",
                 "relaunchRequired",
                 "createdAt",
                 "updatedAt"
@@ -24377,6 +24388,11 @@
                 },
                 "relaunchRequired": {
                   "type": "boolean"
+                },
+                "replicas": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Worker replicas this launch asks for; 1 for single-execution Jobs and Docker."
                 },
                 "runtimeId": {
                   "type": [
@@ -24461,6 +24477,7 @@
                 "executionDriver",
                 "image",
                 "imageTag",
+                "replicas",
                 "agentScope",
                 "agentIds",
                 "resources",
@@ -24568,6 +24585,11 @@
                     "string",
                     "null"
                   ]
+                },
+                "replicas": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Fixed number of worker pods for a long-lived Kubernetes setup (1..=20)."
                 },
                 "resources": {},
                 "target": {
@@ -29591,6 +29613,7 @@
           "target",
           "status",
           "image",
+          "replicas",
           "relaunchRequired",
           "createdAt",
           "updatedAt"
@@ -29640,6 +29663,11 @@
           },
           "relaunchRequired": {
             "type": "boolean"
+          },
+          "replicas": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Worker replicas this launch asks for; 1 for single-execution Jobs and Docker."
           },
           "runtimeId": {
             "type": [
@@ -29698,6 +29726,7 @@
           "executionDriver",
           "image",
           "imageTag",
+          "replicas",
           "agentScope",
           "agentIds",
           "resources",
@@ -29805,6 +29834,11 @@
               "string",
               "null"
             ]
+          },
+          "replicas": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Fixed number of worker pods for a long-lived Kubernetes setup (1..=20)."
           },
           "resources": {},
           "target": {
