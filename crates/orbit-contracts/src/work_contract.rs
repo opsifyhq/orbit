@@ -795,6 +795,28 @@ impl WorkContract {
                 if self.actions.iter().any(changes) {
                     return Err(invalid("an investigation changes nothing"));
                 }
+                // Effect is supplied by the contract author. Only known reads
+                // can be requested for an investigation of a Deployment.
+                if matches!(&self.subject, SubjectRef::ClusterResource { resource }
+                    if resource.group == "apps" && resource.kind == "Deployment")
+                    && self.actions.iter().any(|action| {
+                        !matches!(
+                            action.capability.as_str(),
+                            "kubernetes.deployments.get"
+                                | "kubernetes.deployments.inventory"
+                                | "kubernetes.workloads.inventory"
+                                | "kubernetes.pods.revision_signals"
+                                | "kubernetes.pods.list"
+                                | "kubernetes.pods.get"
+                                | "kubernetes.pods.logs"
+                                | "kubernetes.events.list"
+                        )
+                    })
+                {
+                    return Err(invalid(
+                        "a Deployment investigation permits only diagnostic reads",
+                    ));
+                }
                 if !requires(Evaluator::ResourceRead) {
                     return Err(invalid(
                         "an investigation requires the platform's own read of the subject",

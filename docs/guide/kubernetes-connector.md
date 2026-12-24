@@ -128,6 +128,28 @@ Do not grant `pods/exec`, port-forward, arbitrary create/patch or cluster-wide a
 `secrets` read permissions only for agents that explicitly need `secrets.get`; a Secret
 read can expose every key in that Secret.
 
+### Minimum access for a Deployment investigation
+
+Use separate identities in an existing namespace. Check the effective grants
+of each identity before enabling it. This matrix describes prerequisites.
+A valid contract alone does not establish worker isolation or enable dispatch.
+
+| Identity | Allowed access | Refuse or disable when |
+| --- | --- | --- |
+| Launcher | Only the configured worker lifecycle permissions | A workload would inherit launcher credentials |
+| Observer | List and watch Deployments, pods and warning events in scope. Read ReplicaSets if resolving ownership | Access is denied, the cursor is stale or ownership cannot be established |
+| Investigator | Get the named Deployment, list and get pods, list events, optionally get pods/log | No isolated reader, wildcard namespace or ambient kubeconfig |
+| Recovery | No credential in this path | Always disabled during diagnosis |
+
+Use a dedicated execution profile without a mounted service-account token,
+host paths, credential helpers, privileged containers or unrestricted tools.
+Restrict egress to the required services. Verify these controls with the
+platform owner. Kubernetes list access can expose every object of that type
+in a namespace. A label selector is not an authorization boundary. Omit log
+access unless needed and keep raw logs, event messages, environment values
+and credentials out of evidence. A denied read leaves coverage incomplete.
+Never retry it with the launcher or recovery identity.
+
 ## Verification
 
 `crates/orbit-kubernetes/tests/live.rs` has opt-in tests for a real cluster. These two need

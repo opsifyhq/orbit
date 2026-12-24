@@ -1,0 +1,1 @@
+- Deployment investigation contracts reject writes and unrelated capabilities even if labelled as reads (#750).

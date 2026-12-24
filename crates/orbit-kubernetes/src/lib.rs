@@ -1877,6 +1877,36 @@ users:
     }
 
     #[tokio::test]
+    async fn revoked_observer_cannot_leak_diagnostics_or_fall_back_to_another_scope() {
+        use crate::observation::{NamespaceReader, Resource};
+        use orbit_contracts::{intake::SourceReader, work_decision::ReadAnswer};
+        let (server, client) = MockApiServer::start(
+            |_| (403, json!({"message":"PRIVATE-CANARY"})),
+            json!({"namespaces":["demo"],"allowedResources":["deployments"]}),
+        )
+        .await;
+        let id = uuid::Uuid::now_v7();
+        let mut reader =
+            NamespaceReader::new(client.clone(), id, "demo", Resource::Deployments, "").unwrap();
+        assert!(
+            NamespaceReader::new(client.clone(), id, "other", Resource::Deployments, "").is_err()
+        );
+        assert!(NamespaceReader::new(client, id, "demo", Resource::Pods, "").is_err());
+        assert!(server.requests().is_empty());
+        let error = reader.read(None, 1).await.expect_err("denial");
+        assert_eq!(error.0, "source access denied");
+        assert!(matches!(
+            reader.read_identity(uuid::Uuid::now_v7(), "api").await,
+            ReadAnswer::Refused
+        ));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert!(requests
+            .iter()
+            .all(|(line, _)| line.starts_with("GET /apis/apps/v1/namespaces/demo/deployments")));
+    }
+
+    #[tokio::test]
     async fn watch_observes_replacement_and_reconciles_after_a_gap() {
         use crate::observation::{NamespaceReader, Resource};
         use orbit_contracts::intake::{testing::ReferenceAdmission, turn, SourceReader, Turn};
