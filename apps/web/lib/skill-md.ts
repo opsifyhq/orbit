@@ -130,6 +130,21 @@ export function slugError(slug: string): string | null {
 export const SCRIPT_EXTENSIONS = [".sh", ".bash", ".py", ".js", ".ts", ".rb", ".pl", ".go"];
 export const MAX_FILES = 50;
 
+export interface BundledFile {
+  path: string;
+  content: string;
+}
+
+/** The files with the uploaded ones added; one with the same path takes the old one's place. */
+export function mergeFiles(files: BundledFile[], uploaded: BundledFile[]): BundledFile[] {
+  const merged = [...files];
+  for (const file of uploaded) {
+    const at = merged.findIndex((item) => item.path === file.path);
+    merged[at < 0 ? merged.length : at] = file;
+  }
+  return merged;
+}
+
 /** Why a bundled file path would be refused, or null. Mirrors the API's checks. */
 export function filePathError(path: string): string | null {
   if (!path.trim()) return "Enter a path.";

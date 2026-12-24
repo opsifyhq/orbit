@@ -37,9 +37,11 @@ import {
   SCRIPT_EXTENSIONS,
   composeSkill,
   filePathError,
+  mergeFiles,
   parseSkill,
   slugError,
   slugify,
+  type BundledFile,
 } from "@/lib/skill-md";
 import type { Skill } from "@/lib/types";
 import { cn, plural } from "@/lib/utils";
@@ -73,11 +75,6 @@ export interface SkillInput {
   files: Record<string, string>;
   /** Command-line tools a worker must have to use the skill (ADR 0018). */
   requiredTools: string[];
-}
-
-interface BundledFile {
-  path: string;
-  content: string;
 }
 
 interface Draft {
@@ -207,7 +204,7 @@ export function SkillForm({
   const [draft, setDraft] = useState<Draft>(() =>
     draftFrom(skill, skill || !initial ? undefined : {
       name: initial.name,
-      slug: initial.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60),
+      slug: slugify(initial.name),
       description: initial.description,
       body: initial.content,
       extra: "",
@@ -222,6 +219,9 @@ export function SkillForm({
   const [bodyView, setBodyView] = useState<"write" | "preview">("write");
   const accessRef = useRef<ResourceAccessHandle>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
+  // Reading an upload takes a while, and the form can be edited in that time.
+  const latestFiles = useRef(draft.files);
+  latestFiles.current = draft.files;
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }));
 
   // What the stored SKILL.md said, to explain a save that brings it back in line.
@@ -242,26 +242,18 @@ export function SkillForm({
   }
   async function upload(list: FileList | null) {
     if (!list?.length) return;
-    const files = [...draft.files];
+    const read: BundledFile[] = [];
     const refused: string[] = [];
-    let last = selectedFile;
     for (const file of Array.from(list)) {
       const text = await readText(file);
-      if (text === null) {
-        refused.push(file.name);
-        continue;
-      }
-      const existing = files.findIndex((item) => item.path === file.name);
-      if (existing >= 0) {
-        files[existing] = { path: file.name, content: text };
-        last = existing;
-      } else {
-        files.push({ path: file.name, content: text });
-        last = files.length - 1;
-      }
+      if (text === null) refused.push(file.name);
+      else read.push({ path: file.name, content: text });
     }
-    setDraft((current) => ({ ...current, files }));
-    setSelectedFile(last);
+    if (read.length) {
+      const files = mergeFiles(latestFiles.current, read);
+      set("files", files);
+      setSelectedFile(files.findIndex((file) => file.path === read[read.length - 1].path));
+    }
     if (refused.length) {
       toast.error(`${refused.join(", ")} ${refused.length === 1 ? "is not a text file" : "are not text files"}. Only text files can be bundled.`);
     }
