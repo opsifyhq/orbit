@@ -9,11 +9,11 @@ import { Bot, ChevronDown, FileCode2, FileUp, Plus, RotateCcw, SlidersHorizontal
 import { toast } from "sonner";
 
 import { useCan } from "@/components/role-gate";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { BulkActionsBar } from "@/components/bulk-actions-bar";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
-import { Callout } from "@/components/ui/callout";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -326,20 +326,11 @@ function Agents() {
         }}
       />
 
+      <StaleNotice what="This list" query={agents} />
       {agents.isLoading ? (
         <ListSkeleton />
-      ) : agents.isError && !agents.data ? (
-        <Callout
-          tone="danger"
-          title="Agents could not be loaded"
-          action={
-            <Button size="sm" variant="outline" onClick={() => void agents.refetch()} loading={agents.isFetching}>
-              Try again
-            </Button>
-          }
-        >
-          {errorMessage(agents.error)}
-        </Callout>
+      ) : agents.isLoadingError ? (
+        <LoadError title="Agents could not be loaded" query={agents} />
       ) : visible.length ? (
         <>
           <ListCard

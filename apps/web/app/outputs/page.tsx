@@ -6,7 +6,7 @@ import { Megaphone, Plus } from "lucide-react";
 
 import { useCan } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import {
@@ -167,9 +167,10 @@ export default function OutputsPage() {
         />
       </ListToolbar>
 
+      <StaleNotice what="This list" query={outputs} />
       {outputs.isLoading ? (
         <ListSkeleton />
-      ) : outputs.isError ? (
+      ) : outputs.isLoadingError ? (
         <LoadError title="Notifications could not be loaded" query={outputs} />
       ) : visible.length ? (
         <>

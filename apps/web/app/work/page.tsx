@@ -785,7 +785,7 @@ function WorkComposer() {
                   <Skeleton className="h-16 rounded-lg" />
                   <Skeleton className="h-16 rounded-lg" />
                 </div>
-              ) : agents.isError ? (
+              ) : agents.isLoadingError ? (
                 <LoadError title="Agents could not be loaded" query={agents} />
               ) : agentOptions.length ? (
                 <WhoPicker
@@ -814,7 +814,7 @@ function WorkComposer() {
                 <Skeleton className="h-16 rounded-lg" />
                 <Skeleton className="h-16 rounded-lg" />
               </div>
-            ) : teams.isError ? (
+            ) : teams.isLoadingError ? (
               <LoadError title="Agent teams could not be loaded" query={teams} />
             ) : (teams.data ?? []).length ? (
               <WhoPicker

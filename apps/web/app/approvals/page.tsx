@@ -11,7 +11,7 @@ import { RoleGate, useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -195,9 +195,10 @@ function ApprovalsQueue() {
       />
 
       <Section title="Waiting for a decision" count={pending.data?.length}>
+        <StaleNotice what="This list" query={pending} />
         {pending.isLoading ? (
           <Skeleton className="h-40 rounded-xl" />
-        ) : pending.isError ? (
+        ) : pending.isLoadingError ? (
           <LoadError title="Approvals could not be loaded" query={pending} />
         ) : cards.length ? (
           <>
@@ -245,9 +246,10 @@ function ApprovalsQueue() {
       </Section>
 
       <Section title="Recent decisions">
+        <StaleNotice what="This list" query={decided} />
         {decided.isLoading ? (
           <Skeleton className="h-24 rounded-xl" />
-        ) : decided.isError && !decided.data ? (
+        ) : decided.isLoadingError ? (
           <LoadError title="Decisions could not be loaded" query={decided} />
         ) : history.length ? (
           <Card className="overflow-hidden">

@@ -19,7 +19,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -161,11 +161,16 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
             </Button>
           ) : null}
         </CardHeader>
+        {queue.isRefetchError ? (
+          <CardContent>
+            <StaleNotice what="The queue" query={queue} />
+          </CardContent>
+        ) : null}
         {queue.isLoading ? (
           <CardContent>
             <Skeleton className="h-14" />
           </CardContent>
-        ) : queue.isError ? (
+        ) : queue.isLoadingError ? (
           <CardContent>
             <LoadError title="The queue could not be loaded" query={queue} />
           </CardContent>

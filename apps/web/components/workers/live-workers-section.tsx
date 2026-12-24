@@ -2,6 +2,7 @@ import { Ban, Server } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -80,24 +81,15 @@ export function LiveWorkersSection({
       count={workers.data ? workerList.length : undefined}
       description="Workers that have reported a heartbeat. A worker is stale when its heartbeat stops, and offline when its token no longer works, as after Stop."
     >
+      <StaleNotice what="This list" query={workers} />
       {workers.isLoading ? (
         <Card className="overflow-hidden">
           <div className="px-5 py-4">
             <Skeleton className="h-10" />
           </div>
         </Card>
-      ) : workers.isError ? (
-        <Callout
-          tone="danger"
-          title="Workers could not be loaded"
-          action={
-            <Button size="sm" variant="outline" onClick={() => void workers.refetch()}>
-              Try again
-            </Button>
-          }
-        >
-          {errorMessage(workers.error)}
-        </Callout>
+      ) : workers.isLoadingError ? (
+        <LoadError title="Workers could not be loaded" query={workers} />
       ) : !workerList.length ? (
         <EmptyState
           icon={<Server />}

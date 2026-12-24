@@ -8,7 +8,7 @@ import { KeyRound, Plus } from "lucide-react";
 import { useCan } from "@/components/role-gate";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { Button } from "@/components/ui/button";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -176,9 +176,10 @@ export default function EnvironmentsPage() {
         }}
       />
 
+      <StaleNotice what="This list" query={mappings} />
       {mappings.isLoading ? (
         <ListSkeleton />
-      ) : mappings.isError ? (
+      ) : mappings.isLoadingError ? (
         <LoadError title="Worker variables could not be loaded" query={mappings} />
       ) : visible.length ? (
         <>

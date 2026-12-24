@@ -13,7 +13,7 @@ import { useCan } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { ListCount, ListSkeleton, SearchField } from "@/components/ui/resource-list";
 import { useConfirm } from "@/components/ui/confirm";
@@ -110,9 +110,10 @@ export default function SchedulesPage() {
         }
       />
 
+      <StaleNotice what="This list" query={triggers} />
       {triggers.isLoading ? (
         <ListSkeleton />
-      ) : triggers.isError ? (
+      ) : triggers.isLoadingError ? (
         <LoadError title="Schedules could not be loaded" query={triggers} />
       ) : rows.length ? (
         <>

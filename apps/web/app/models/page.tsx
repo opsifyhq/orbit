@@ -11,7 +11,7 @@ import { useCan } from "@/components/role-gate";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
 import { Button } from "@/components/ui/button";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -310,9 +310,10 @@ function ModelsList() {
         }}
       />
 
+      <StaleNotice what="This list" query={providers} />
       {providers.isLoading ? (
         <ListSkeleton />
-      ) : providers.isError && !providers.data ? (
+      ) : providers.isLoadingError ? (
         <LoadError title="Providers could not be loaded" query={providers} />
       ) : visible.length ? (
         <>

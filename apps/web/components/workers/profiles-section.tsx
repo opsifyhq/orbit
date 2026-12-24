@@ -4,8 +4,8 @@ import { useQuery } from "@tanstack/react-query";
 
 import { useCan } from "@/components/role-gate";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select } from "@/components/ui/select";
 import { SelectAllButton, SelectionBar, toggleShown } from "@/components/ui/resource-list";
@@ -18,7 +18,6 @@ import type { useWorkerProfiles } from "@/lib/queries";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
 import { lastLaunchByProfile } from "@/lib/worker-launches";
 import { launchAccountsWorker, workersWithoutLaunch } from "@/lib/worker-state";
-import { errorMessage } from "@orbit/api-client";
 
 import type { SectionId } from "./editor-sections";
 import { isActive } from "./shared";
@@ -122,6 +121,7 @@ export function ProfilesSection({
           : "Each worker setup is one worker definition. Launch starts a worker from it."
       }
     >
+      <StaleNotice what="This list" query={profiles} />
       {profiles.isLoading ? (
         <Card className="overflow-hidden">
           {Array.from({ length: 2 }).map((_, index) => (
@@ -130,18 +130,8 @@ export function ProfilesSection({
             </div>
           ))}
         </Card>
-      ) : profiles.isError ? (
-        <Callout
-          tone="danger"
-          title="Setups could not be loaded"
-          action={
-            <Button size="sm" variant="outline" onClick={() => void profiles.refetch()}>
-              Try again
-            </Button>
-          }
-        >
-          {errorMessage(profiles.error)}
-        </Callout>
+      ) : profiles.isLoadingError ? (
+        <LoadError title="Setups could not be loaded" query={profiles} />
       ) : !profiles.data?.length ? (
         <EmptyState
           icon={<Server />}

@@ -13,7 +13,7 @@ import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
 import { MODE_LABEL, agentLookup, teamMode } from "@/components/teams/team-parts";
 import { Button } from "@/components/ui/button";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Checkbox } from "@/components/ui/checkbox";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -225,9 +225,10 @@ export default function AgentTeamsPage() {
         }}
       />
 
+      <StaleNotice what="This list" query={teams} />
       {teams.isLoading ? (
         <ListSkeleton />
-      ) : teams.isError ? (
+      ) : teams.isLoadingError ? (
         <LoadError title="Agent teams could not be loaded" query={teams} />
       ) : visible.length ? (
         <>

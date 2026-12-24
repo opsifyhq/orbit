@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, UserMinus, Users } from "lucide-react";
 import { toast } from "sonner";
 
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card } from "@/components/ui/card";
@@ -129,14 +130,13 @@ export function TeamMembers({
       ) : null}
 
       <Section title="Members" count={members.data?.length}>
+        <StaleNotice what="This list" query={members} />
         {members.isLoading ? (
           <Card className="p-5">
             <Skeleton className="h-24" />
           </Card>
-        ) : members.isError ? (
-          <Callout tone="danger" title="Could not load members">
-            {errorMessage(members.error)}
-          </Callout>
+        ) : members.isLoadingError ? (
+          <LoadError title="Members could not be loaded" query={members} />
         ) : members.data?.length ? (
           <Card className="overflow-hidden">
             <ul className="divide-y">

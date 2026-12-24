@@ -7,6 +7,7 @@ import { Plus } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage } from "@orbit/api-client";
 
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card } from "@/components/ui/card";
@@ -131,6 +132,7 @@ export function CustomRoles() {
         </Callout>
       ) : null}
 
+      <StaleNotice what="This list" query={roles} />
       {roles.isLoading ? (
         <Card className="overflow-hidden" aria-busy="true">
           {[0, 1].map((index) => (
@@ -140,18 +142,8 @@ export function CustomRoles() {
             </div>
           ))}
         </Card>
-      ) : roles.isError ? (
-        <Callout
-          tone="danger"
-          title="Could not load custom roles"
-          action={
-            <Button variant="outline" size="sm" loading={roles.isFetching} onClick={() => void roles.refetch()}>
-              Try again
-            </Button>
-          }
-        >
-          {errorMessage(roles.error)}
-        </Callout>
+      ) : roles.isLoadingError ? (
+        <LoadError title="Custom roles could not be loaded" query={roles} />
       ) : roles.data?.length ? (
         <Card className="overflow-hidden">
           <ul>

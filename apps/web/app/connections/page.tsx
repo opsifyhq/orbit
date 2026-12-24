@@ -9,6 +9,7 @@ import { ArrowUpRight, Cable, CircleHelp, Eye, PencilLine, Plus, RotateCcw, Slid
 import { useCan } from "@/components/role-gate";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -355,20 +356,11 @@ function Connections() {
             </Callout>
           ) : null}
 
+          <StaleNotice what="This list" query={connections} />
           {connections.isLoading ? (
             <ListSkeleton />
-          ) : connections.isError ? (
-            <Callout
-              tone="danger"
-              title="Connections could not be loaded"
-              action={
-                <Button size="sm" variant="outline" onClick={() => void connections.refetch()} loading={connections.isFetching}>
-                  Try again
-                </Button>
-              }
-            >
-              {errorMessage(connections.error)}
-            </Callout>
+          ) : connections.isLoadingError ? (
+            <LoadError title="Connections could not be loaded" query={connections} />
           ) : visible.length ? (
             <>
               <ListCard

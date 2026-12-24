@@ -10,6 +10,7 @@ import { useCan } from "@/components/role-gate";
 import { BulkActionsBar } from "@/components/bulk-actions-bar";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -53,7 +54,6 @@ import {
 import { usageSummary, useSkillUsage, type SkillUser } from "@/lib/skill-usage";
 import type { Skill } from "@/lib/types";
 import { cn, relativeTime } from "@/lib/utils";
-import { errorMessage } from "@orbit/api-client";
 
 const HEALTH: Record<SkillHealth, StatusMeta> = {
   needs_description: { label: "Needs description", tone: "warning", shape: "alert" },
@@ -318,20 +318,11 @@ function Skills() {
         }}
       />
 
+      <StaleNotice what="This list" query={skills} />
       {skills.isLoading || (usageFilterPending && usage.isLoading) ? (
         <ListSkeleton />
-      ) : skills.isError ? (
-        <Callout
-          tone="danger"
-          title="Skills could not be loaded"
-          action={
-            <Button size="sm" variant="outline" onClick={() => void skills.refetch()} loading={skills.isFetching}>
-              Try again
-            </Button>
-          }
-        >
-          {errorMessage(skills.error)}
-        </Callout>
+      ) : skills.isLoadingError ? (
+        <LoadError title="Skills could not be loaded" query={skills} />
       ) : usageFilterPending ? null : visible.length ? (
         <>
           <ListCard columns={["Skill", "Status", "Used by", "Updated"]} accessColumn="Team & access" selectable={canSelect}>
