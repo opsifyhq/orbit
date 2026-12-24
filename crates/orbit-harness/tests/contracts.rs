@@ -1,16 +1,23 @@
 use std::sync::Arc;
 
-use orbit_domain::HarnessKind;
+use orbit_domain::{HarnessKind, ImplementationStatus};
 use orbit_harness::registry::HarnessRegistry;
 use orbit_harness::testing::{
     assert_adapter_contract, assert_fails_closed, assert_instances_fail_closed,
 };
 
 #[tokio::test]
-async fn mock_adapter_satisfies_contract() {
+async fn every_adapter_satisfies_the_contract() {
     let registry = HarnessRegistry::builtin();
-    let adapter = registry.require(HarnessKind::Mock).unwrap();
-    assert_adapter_contract(adapter).await;
+    let mut checked = Vec::new();
+    for kind in registry.kinds() {
+        let adapter = registry.require(kind).unwrap();
+        if adapter.descriptor().implementation_status != ImplementationStatus::Planned {
+            assert_adapter_contract(adapter).await;
+            checked.push(kind);
+        }
+    }
+    assert!(checked.contains(&HarnessKind::Mock), "{checked:?}");
 }
 
 #[tokio::test]

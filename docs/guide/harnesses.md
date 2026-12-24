@@ -16,7 +16,7 @@ shows a card for the available ones and names the others under **Not usable yet*
 
 | Status | Meaning | Harnesses |
 |---|---|---|
-| **Available** | Covered by contract tests and verified against the real harness CLI | mock, OpenCode, Pi, Claude Code |
+| **Available** | Covered by contract and process tests and verified against the real harness CLI | mock, OpenCode, Pi, Claude Code |
 | **Scaffolded** | Implemented, with contract and process tests passing, but not yet verified against the real harness CLI; run it only for testing | none at the moment |
 | **Planned** | Registered so it can be named; execution fails closed | generic |
 

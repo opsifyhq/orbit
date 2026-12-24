@@ -117,7 +117,9 @@ command or a developer's default context.
 2. Implement `HarnessAdapter` in `crates/orbit-harness/src/<name>.rs`.
 3. Add a descriptor with accurate `HarnessCapabilities` and `ImplementationStatus`.
 4. Register it in `HarnessRegistry::builtin()`.
-5. Pass `orbit_harness::testing::assert_adapter_contract` in `crates/orbit-harness/tests`.
+5. Pass the tests in `crates/orbit-harness/tests` that run for every registered adapter:
+   `contracts.rs` (descriptor, default settings, health) and `process_supervision.rs` (a stub
+   program that fails, is cancelled or times out). Add stub tests there for its own output.
 6. Add a compliance test against the real harness binary/container and document the
    tested version in `docs/architecture/runtime-contract.md`.
 7. Never hardcode provider names or model inventories.

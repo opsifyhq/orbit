@@ -31,7 +31,7 @@ publish hostnames, file paths, raw logs or identifiers from private deployments.
 | Layer | Command | What it covers |
 |---|---|---|
 | Rust unit tests | `cargo test --workspace` | Domain rules, autonomy and tool-policy matrices, state transitions, security helpers, launcher status mapping, worker git and skill handling, OIDC and licence logic |
-| Harness contracts | `cargo test -p orbit-harness` | Every registered adapter passes the shared contract suite (`crates/orbit-harness/tests/contracts.rs`). `process_supervision.rs` runs OpenCode and Pi against shell-script stubs: exit codes, process-group cleanup, symlink-safe workspace writes (Unix only) |
+| Harness contracts | `cargo test -p orbit-harness` | Every registered adapter that is not planned passes the shared contract suite (`crates/orbit-harness/tests/contracts.rs`): descriptor, default settings and health check; it runs and cancels the mock only. `process_supervision.rs` runs every other adapter against shell-script stubs: a failed program, cancel, timeout and process-group cleanup, and for OpenCode and Pi more outcomes and symlink-safe workspace writes (Unix only) |
 | Store | `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-store` | CRUD, organization scoping, optimistic version conflicts, execution claim compare-and-set, OIDC identity linking (`crates/orbit-store/tests/`) |
 | API | `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api` | Router with `tower::ServiceExt::oneshot`: authentication, error envelope, pagination, agent lifecycle, executions, SSE replay, access isolation, portable export and import (`crates/orbit-api/tests/`) |
 | OpenAPI drift | part of `cargo test -p orbit-api` | See "OpenAPI drift gates" below |

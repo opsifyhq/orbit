@@ -1,6 +1,6 @@
 //! Adapter-level behaviour against shell-script stub harnesses (Unix only).
 //!
-//! These cover what the unit tests cannot: that both adapters report the right outcome
+//! These cover what the unit tests cannot: that the adapters report the right outcome
 //! for a misbehaving harness, never leave the harness' process group running, and never
 //! write through symlinks shipped by a cloned repository. They do not replace the
 //! `#[ignore]`d tests against the real CLIs.
@@ -8,9 +8,11 @@
 
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
-use orbit_domain::ExecutionStatus;
+use orbit_domain::{ExecutionStatus, HarnessKind, ImplementationStatus};
+use orbit_harness::registry::HarnessRegistry;
 use orbit_harness::testing::execution_request;
 use orbit_harness::{ExecutionOutcome, HarnessAdapter, OpenCodeHarnessAdapter, PiHarnessAdapter};
 
@@ -18,12 +20,13 @@ use orbit_harness::{ExecutionOutcome, HarnessAdapter, OpenCodeHarnessAdapter, Pi
 /// stub-based tests run one at a time.
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// The stub names a version that is new enough for every adapter.
 fn write_stub(dir: &Path, body: &str) -> String {
     let path = dir.join("stub-harness.sh");
     std::fs::write(
         &path,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo stub-1.0; exit 0; fi\n{body}\n"
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 999.0.0; exit 0; fi\n{body}\n"
         ),
     )
     .unwrap();
@@ -161,23 +164,38 @@ async fn cancel_case(adapter: &dyn HarnessAdapter, ws: &Path, stub_dir: &Path, n
     assert_gone(pid).await;
 }
 
+/// Every registered adapter that starts a program. A new one has to pass these tests too;
+/// they need only the setting `binary`.
+fn adapters() -> Vec<Arc<dyn HarnessAdapter>> {
+    let registry = HarnessRegistry::builtin();
+    let adapters: Vec<_> = registry
+        .descriptors()
+        .into_iter()
+        .filter(|descriptor| {
+            descriptor.kind != HarnessKind::Mock
+                && descriptor.implementation_status != ImplementationStatus::Planned
+        })
+        .map(|descriptor| registry.require(descriptor.kind).unwrap())
+        .collect();
+    assert!(adapters.len() >= 3);
+    adapters
+}
+
 #[tokio::test]
 async fn cancel_leaves_no_process_from_the_harness_group() {
     let _serial = SERIAL.lock().await;
-    let stubs = tempfile::tempdir().unwrap();
-    let ws = tempfile::tempdir().unwrap();
-    cancel_case(&OpenCodeHarnessAdapter, ws.path(), stubs.path(), "opencode").await;
-    let ws = tempfile::tempdir().unwrap();
-    cancel_case(&PiHarnessAdapter, ws.path(), stubs.path(), "pi").await;
+    for adapter in adapters() {
+        let stubs = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let name = adapter.kind().to_string();
+        cancel_case(adapter.as_ref(), ws.path(), stubs.path(), &name).await;
+    }
 }
 
 #[tokio::test]
 async fn timeout_leaves_no_process_from_the_harness_group() {
     let _serial = SERIAL.lock().await;
-    for adapter in [
-        Box::new(OpenCodeHarnessAdapter) as Box<dyn HarnessAdapter>,
-        Box::new(PiHarnessAdapter),
-    ] {
+    for adapter in adapters() {
         let stubs = tempfile::tempdir().unwrap();
         let ws = tempfile::tempdir().unwrap();
         let mut request = execution_request(adapter.as_ref(), "go");
@@ -188,6 +206,26 @@ async fn timeout_leaves_no_process_from_the_harness_group() {
         let outcome = adapter.execute(request).await.unwrap();
         assert_eq!(outcome.status, ExecutionStatus::TimedOut);
         assert_gone(background_pid(ws.path()).await).await;
+    }
+}
+
+/// The program ends with an error and says why on stderr only.
+#[tokio::test]
+async fn a_failed_program_fails_the_run_and_says_why() {
+    let _serial = SERIAL.lock().await;
+    for adapter in adapters() {
+        let stubs = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let mut request = execution_request(adapter.as_ref(), "go");
+        request.workspace.root = ws.path().to_string_lossy().into_owned();
+        request.harness_config = serde_json::json!({
+            "binary": write_stub(stubs.path(), "echo 'the disk is full' >&2\nexit 3")
+        });
+        let outcome = adapter.execute(request).await.unwrap();
+        let name = adapter.kind();
+        assert_eq!(outcome.status, ExecutionStatus::Failed, "{name}");
+        let message = outcome.error.unwrap().message;
+        assert!(message.contains("the disk is full"), "{name}: {message}");
     }
 }
 

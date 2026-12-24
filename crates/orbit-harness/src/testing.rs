@@ -1,7 +1,9 @@
 //! Shared contract test harness.
 //!
-//! Every registered adapter should pass [`assert_adapter_contract`]. This prevents a new
-//! harness from silently violating cancellation, descriptor or outcome invariants.
+//! `tests/contracts.rs` runs [`assert_adapter_contract`] for every registered adapter that
+//! is not planned. It runs and cancels the mock only: what an adapter does with the program
+//! it starts (exit codes, cancel, timeout) is tested with stubs in
+//! `tests/process_supervision.rs`.
 
 pub mod anthropic;
 
@@ -51,7 +53,8 @@ pub fn execution_request(_adapter: &dyn HarnessAdapter, task: &str) -> Execution
     }
 }
 
-/// Verify descriptor integrity and basic execute/cancel behaviour.
+/// Verify the descriptor, the default settings and the health check of an adapter, and for
+/// the mock also that it runs, streams and cancels.
 pub async fn assert_adapter_contract(adapter: Arc<dyn HarnessAdapter>) {
     let descriptor = adapter.descriptor();
     assert_eq!(descriptor.kind, adapter.kind(), "descriptor kind mismatch");
@@ -71,9 +74,12 @@ pub async fn assert_adapter_contract(adapter: Arc<dyn HarnessAdapter>) {
         kind: adapter.kind(),
         settings: serde_json::json!({}),
     };
-    // Validation must not panic and must be self-consistent for an empty config.
     let report = adapter.validate_config(&config).await;
-    let _ = report.issues.len();
+    assert!(
+        report.is_valid(),
+        "an adapter must work without settings: {:?}",
+        report.issues
+    );
 
     let health = adapter.health(&config).await;
     assert!(
