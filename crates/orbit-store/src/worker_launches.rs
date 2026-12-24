@@ -494,6 +494,28 @@ impl Store {
 }
 
 impl Store {
+    /// Whether this API replica (`holder`) is the one that updates workers to its image.
+    /// The one that started last is: while a rollout runs, replicas of two releases would
+    /// otherwise undo each other's updates. One that has not renewed for five minutes is gone.
+    pub async fn lead_worker_updates(&self, holder: Uuid, starting: bool) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            INSERT INTO platform_settings (key, value)
+            VALUES ('worker_updates_holder', to_jsonb($1::text))
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+            WHERE $2 OR platform_settings.value = EXCLUDED.value
+               OR platform_settings.updated_at < now() - interval '5 minutes'
+            "#,
+        )
+        .bind(holder.to_string())
+        .bind(starting)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+}
+
+impl Store {
     /// Flag every live launch of a profile as needing a relaunch after a profile update.
     pub async fn mark_profile_launches_relaunch_required(
         &self,

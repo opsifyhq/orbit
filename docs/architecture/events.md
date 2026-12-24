@@ -163,8 +163,11 @@ database or the event bus directly.
 - **Worker termination** (every 15s) refreshes live worker launches through the launcher
   and fails the in-flight work of a runtime-terminated worker: see above.
 - **Worker image updates** (every 60s) relaunch workers whose profile follows the
-  platform version after an upgrade: the old token is revoked, running executions drain,
-  then the launcher replaces the worker.
+  platform version after an upgrade. A worker with another image gets no new runs, keeps its
+  token and finishes the runs it has; then the launcher replaces it, one pass later at the
+  earliest. Launches for a single run are left alone. Of several API replicas only the one
+  that started last does this, and another takes over when it has been silent for five
+  minutes.
 - **License** (every 60s) reloads the installed license.
 - **Memory pruner** (hourly) deletes expired agent memory entries.
 - **Retention** (every 6h) archives terminal executions, team runs and worker launches

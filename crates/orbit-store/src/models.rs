@@ -753,6 +753,9 @@ pub struct WorkerTokenRecord {
     pub expires_at: Option<DateTime<Utc>>,
     pub last_used_at: Option<DateTime<Utc>>,
     pub revoked_at: Option<DateTime<Utc>>,
+    /// See [`Self::is_draining`].
+    #[serde(default)]
+    pub draining_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 

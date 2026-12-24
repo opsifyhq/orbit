@@ -187,10 +187,25 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
     handles.push(supervise("worker_tags", &state, |tag_state| async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let holder = Uuid::now_v7();
+        let mut starting = true;
         loop {
             ticker.tick().await;
             let tick = Tick::start(&tag_state, "worker_tags");
-            let result = reconcile_worker_tags(&tag_state).await;
+            let result = async {
+                if tag_state.launcher_url.is_some()
+                    && tag_state
+                        .store
+                        .lead_worker_updates(holder, starting)
+                        .await?
+                {
+                    starting = false;
+                    let tag = crate::images::image_tag();
+                    reconcile_worker_tags_in(&tag_state, None, &tag).await?;
+                }
+                anyhow::Ok(())
+            }
+            .await;
             tick.done(result.is_ok());
             if let Err(error) = result {
                 tracing::warn!(%error, "worker tag reconciliation failed");
@@ -1362,16 +1377,24 @@ pub async fn reconcile_startup(state: &AppState) {
     tracing::info!(ok, "startup execution reconciliation completed");
 }
 
-/// Relaunch platform-follow worker profiles when ORBIT_IMAGE_TAG changes. The old token
-/// is revoked first (no new claims), active executions drain, then the launcher stops and
-/// replaces the worker.
-async fn reconcile_worker_tags(state: &AppState) -> anyhow::Result<()> {
+/// Replace the workers of platform-follow setups that run another image than `tag`. A
+/// worker first finishes the runs it has while it gets no new ones; only then is it stopped,
+/// which revokes its token. Tests pass their own organization (see
+/// `refresh_active_launches_in`).
+#[doc(hidden)]
+pub async fn reconcile_worker_tags_in(
+    state: &AppState,
+    org_id: Option<Uuid>,
+    tag: &str,
+) -> anyhow::Result<()> {
     if state.launcher_url.is_none() {
         return Ok(());
     }
-    let tag = crate::images::image_tag();
     let profiles = state.store.list_platform_follow_profiles().await?;
     for profile in profiles {
+        if org_id.is_some_and(|org_id| org_id != profile.org_id) {
+            continue;
+        }
         let Some(user_id) = profile.owner_user_id else {
             continue;
         };
@@ -1386,11 +1409,12 @@ async fn reconcile_worker_tags(state: &AppState) -> anyhow::Result<()> {
             scopes: Vec::new(),
             token_id: None,
         };
-        let launches = state
+        // A launch for a single run is not replaced: it ends with its run.
+        let Some(launch) = state
             .store
-            .active_launches_for_profile(profile.org_id, profile.id)
-            .await?;
-        if launches.is_empty() {
+            .find_live_launch_for_profile(profile.org_id, profile.id)
+            .await?
+        else {
             // A failed old-version launch can leave a platform-follow profile with no live
             // launch. Relaunch it once on the desired tag; if the new launch fails too its
             // image already equals `desired`, so this does not loop.
@@ -1438,60 +1462,56 @@ async fn reconcile_worker_tags(state: &AppState) -> anyhow::Result<()> {
                 }
             }
             continue;
+        };
+        if launch.image == desired {
+            continue;
         }
-        for launch in launches
-            .into_iter()
-            .filter(|launch| launch.image != desired)
-        {
-            if let Some(token_id) = launch.worker_token_id {
-                let _ = state
+        if let Some(token_id) = launch.worker_token_id {
+            // A claim that came in just before the drain may still be taking a run, so
+            // the worker is stopped no earlier than in the next pass.
+            let draining = state.store.drain_worker_token(token_id).await?;
+            if !draining
+                || state
                     .store
-                    .revoke_worker_token(profile.org_id, token_id)
-                    .await;
-            }
-            if let Some(worker_id) = &launch.worker_id {
-                if state
-                    .store
-                    .has_active_executions_for_worker(profile.org_id, worker_id)
+                    .worker_token_has_open_executions(profile.org_id, token_id)
                     .await?
-                {
-                    tracing::info!(profile = %profile.name, %worker_id, "worker update waiting for drain");
-                    continue;
-                }
+            {
+                tracing::info!(profile = %profile.name, launch_id = %launch.id, "worker update waits until its runs have finished");
+                continue;
             }
-            let old_image = launch.image.clone();
-            match crate::launches::stop_launch_internal(state, &auth, launch).await {
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::warn!(profile = %profile.name, %error, "could not stop old worker");
-                    continue;
-                }
+        }
+        let old_image = launch.image.clone();
+        match crate::launches::stop_launch_internal(state, &auth, launch).await {
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(profile = %profile.name, %error, "could not stop old worker");
+                continue;
             }
-            match crate::launches::launch_profile_internal(state, &auth, profile.id, None).await {
-                Ok(new_launch) => {
-                    tracing::info!(
-                        profile = %profile.name,
-                        old = %old_image,
-                        new = %new_launch.image,
-                        "worker auto-relaunched for platform tag"
-                    );
-                    crate::audit::record(
-                        state,
-                        &auth,
-                        "worker.auto_relaunched",
-                        Some("worker_profile"),
-                        Some(profile.id),
-                        serde_json::json!({
-                            "oldImage": old_image,
-                            "newImage": new_launch.image,
-                            "launchId": new_launch.id,
-                        }),
-                    )
-                    .await;
-                }
-                Err(error) => {
-                    tracing::error!(profile = %profile.name, %error, "worker auto-relaunch failed");
-                }
+        }
+        match crate::launches::launch_profile_internal(state, &auth, profile.id, None).await {
+            Ok(new_launch) => {
+                tracing::info!(
+                    profile = %profile.name,
+                    old = %old_image,
+                    new = %new_launch.image,
+                    "worker auto-relaunched for platform tag"
+                );
+                crate::audit::record(
+                    state,
+                    &auth,
+                    "worker.auto_relaunched",
+                    Some("worker_profile"),
+                    Some(profile.id),
+                    serde_json::json!({
+                        "oldImage": old_image,
+                        "newImage": new_launch.image,
+                        "launchId": new_launch.id,
+                    }),
+                )
+                .await;
+            }
+            Err(error) => {
+                tracing::error!(profile = %profile.name, %error, "worker auto-relaunch failed");
             }
         }
     }

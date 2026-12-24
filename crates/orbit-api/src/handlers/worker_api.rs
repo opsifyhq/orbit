@@ -626,7 +626,10 @@ pub async fn claim(
         Some(profile) => vec![profile.harness_kind.clone()],
         None => intersect_harnesses(&auth, &body.harnesses),
     };
-    if harnesses.is_empty() || profile.as_ref().is_some_and(profile_serves_no_agent) {
+    if auth.draining
+        || harnesses.is_empty()
+        || profile.as_ref().is_some_and(profile_serves_no_agent)
+    {
         return Ok(Json(ClaimResponse { execution: None }));
     }
     let agent_ids = profile

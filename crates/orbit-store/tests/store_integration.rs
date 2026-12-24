@@ -3267,6 +3267,53 @@ async fn aborted_unclaimed_launch_is_not_live_and_token_is_revoked() {
     assert!(store.revoke_worker_token(org, token.id).await.is_err());
 }
 
+/// Replicas of two releases run side by side during a rollout. Only one updates workers:
+/// the one that started last, or another once that one has gone quiet.
+#[tokio::test]
+async fn one_replica_at_a_time_updates_workers() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (old, new) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+    assert!(store.lead_worker_updates(old, true).await.unwrap());
+    assert!(store.lead_worker_updates(old, false).await.unwrap());
+    assert!(store.lead_worker_updates(new, true).await.unwrap());
+    assert!(!store.lead_worker_updates(old, false).await.unwrap());
+    assert!(store.lead_worker_updates(new, false).await.unwrap());
+    sqlx::query(
+        "UPDATE platform_settings SET updated_at = now() - interval '6 minutes' \
+         WHERE key = 'worker_updates_holder'",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert!(store.lead_worker_updates(old, false).await.unwrap());
+}
+
+/// A drain that nobody renews ends by itself, so a rollback leaves no idle worker.
+#[tokio::test]
+async fn a_drain_ends_when_it_is_not_renewed() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _) = seed_org(&store).await;
+    let token = worker_token(&store, org, "drain").await;
+    assert!(!token.is_draining());
+    assert!(!store.drain_worker_token(token.id).await.unwrap());
+    assert!(store.drain_worker_token(token.id).await.unwrap());
+    let read = || async { store.get_worker_token(org, token.id).await.unwrap() };
+    assert!(read().await.is_draining());
+    sqlx::query(
+        "UPDATE worker_tokens SET draining_at = now() - interval '6 minutes' WHERE id = $1",
+    )
+    .bind(token.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert!(!read().await.is_draining());
+    assert!(!store.drain_worker_token(token.id).await.unwrap());
+}
+
 #[tokio::test]
 async fn terminal_launch_cannot_regress_and_error_is_kept() {
     let Some(store) = test_store().await else {

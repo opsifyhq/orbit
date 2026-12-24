@@ -8634,6 +8634,188 @@ async fn stopping_a_launch_that_is_still_being_created_leaves_no_worker() {
     assert!(launch_token_revoked(&app, &launch).await);
 }
 
+/// A launcher that notes what it is asked for: the launch requests and the stopped ids.
+/// It refuses the first `refused_stops` stops, and every launch when `fails` is set.
+struct NotingLauncher {
+    launches: Arc<std::sync::Mutex<Vec<Value>>>,
+    stops: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+async fn noting_launcher(app: &mut TestApp, fails: bool, refused_stops: usize) -> NotingLauncher {
+    use axum::routing::{get, post};
+    let launches = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stops = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (launched, stopped) = (launches.clone(), stops.clone());
+    let mock = axum::Router::new()
+        .route(
+            "/launches",
+            post(move |axum::Json(request): axum::Json<Value>| {
+                launched.lock().unwrap().push(request);
+                async move {
+                    if fails {
+                        return Err(StatusCode::BAD_GATEWAY);
+                    }
+                    Ok(axum::Json(json!({ "status": "running" })))
+                }
+            }),
+        )
+        .route(
+            "/launches/{id}",
+            get(|| async { axum::Json(json!({ "status": "running" })) }),
+        )
+        .route(
+            "/launches/{id}/stop",
+            post(
+                move |axum::extract::Path(id): axum::extract::Path<String>| {
+                    let mut stopped = stopped.lock().unwrap();
+                    stopped.push(id);
+                    let refused = stopped.len() <= refused_stops;
+                    async move {
+                        if refused {
+                            return Err(StatusCode::BAD_GATEWAY);
+                        }
+                        Ok(axum::Json(json!({ "status": "stopped" })))
+                    }
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    app.state.launcher_url = Some(format!("http://{addr}"));
+    app.state.launcher_token = Some("launcher-token".into());
+    app.router = build_router(app.state.clone());
+    NotingLauncher { launches, stops }
+}
+
+/// An enabled setup without an image tag, so its workers follow the platform version.
+async fn following_setup(app: &TestApp) -> String {
+    let (status, profile) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({ "name": "Following worker", "harnessKind": "mock", "target": "kubernetes" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{profile}");
+    let id = profile["id"].as_str().unwrap().to_string();
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/worker-profiles/{id}/enable"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    id
+}
+
+/// After an upgrade a worker finishes the runs it has before it is replaced. It takes no
+/// new ones meanwhile.
+#[tokio::test]
+async fn a_worker_finishes_its_runs_before_an_upgrade_replaces_it() {
+    let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let launcher = noting_launcher(&mut app, false, 0).await;
+    let setup = following_setup(&app).await;
+    let (status, launch) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/worker-profiles/{setup}/launch"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{launch}");
+    let request = launcher.launches.lock().unwrap()[0].clone();
+    let token = request["workerToken"].as_str().unwrap().to_string();
+    let worker_id = request["workerId"].as_str().unwrap().to_string();
+    // A launch for one run of the same setup is not part of the update.
+    let single = app
+        .store
+        .create_worker_launch(
+            app.org_id,
+            setup.parse().unwrap(),
+            "single",
+            "kubernetes",
+            "orbit-worker:old",
+            None,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+
+    let running = queue_execution(&app, "before the upgrade").await;
+    assert_eq!(claim_as(&app, &token, &worker_id).await, Some(running));
+    app.store
+        .mark_execution_running(running, None)
+        .await
+        .unwrap();
+    let user = app.state.dev_identity.as_ref().unwrap().user_id;
+    let second_agent = create_demo_agent(&app.store, app.org_id, user).await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/agents/{second_agent}/executions"),
+            "test-token",
+            json!({ "task": "after the upgrade" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+
+    let upgrade = || async {
+        orbit_api::background::reconcile_worker_tags_in(&app.state, Some(app.org_id), "next")
+            .await
+            .unwrap();
+    };
+    for _ in 0..3 {
+        upgrade().await;
+        let beat = json!({
+            "workerId": worker_id, "harnesses": ["mock"], "target": "kubernetes",
+            "activeExecutionIds": [running],
+        });
+        let (status, body) = send(
+            &app.router,
+            worker_request("POST", "/api/v1/worker/heartbeat", &token, Some(beat)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        assert_eq!(claim_as(&app, &token, &worker_id).await, None);
+        assert!(launcher.stops.lock().unwrap().is_empty());
+    }
+
+    let (status, body) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/executions/{running}/complete"),
+            &token,
+            Some(json!({ "status": "succeeded", "output": { "text": "done" } })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    upgrade().await;
+    assert_eq!(
+        *launcher.stops.lock().unwrap(),
+        [launch["id"].as_str().unwrap()]
+    );
+    let launches = launcher.launches.lock().unwrap().clone();
+    assert_eq!(launches.len(), 2, "the worker is replaced");
+    let replacement = launches[1]["workerToken"].as_str().unwrap();
+    let next_worker = launches[1]["workerId"].as_str().unwrap();
+    assert!(claim_as(&app, replacement, next_worker).await.is_some());
+    let single = app
+        .store
+        .get_worker_launch(app.org_id, single.id)
+        .await
+        .unwrap();
+    assert_eq!(single.status, "pending");
+}
+
 /// #950: Stop revokes the worker's token, and a worker that can take no work is not live,
 /// however recent its last heartbeat.
 #[tokio::test]

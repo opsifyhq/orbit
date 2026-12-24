@@ -1,3 +1,10 @@
+- After an upgrade, workers that follow the platform version finish their runs before they
+  are replaced. Their token was revoked first, so work in progress was lost and later ended
+  as `worker_lost`. A worker that waits takes no new runs, so new work of that setup starts
+  when its last run has ended (#997).
+  **Upgrade:** the release you upgrade from still replaces workers the old way while its
+  API pods run. Let running work finish before you start this upgrade; later upgrades do
+  not need it.
 - A cancelled run whose worker is lost, restarted or stops reporting ends as cancelled
   instead of failed, so assigned work and team queues do not start it again (#997).
 - Running work survives a restart of the API or an outage of the database longer than 90
