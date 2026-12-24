@@ -68,7 +68,8 @@ done"""
         readinessProbe={
             "exec": {"command": ["test", "-f", "/state/ready"]},
             "periodSeconds": 2,
-            "failureThreshold": 1,
+            "timeoutSeconds": 3,
+            "failureThreshold": 2,
         },
         securityContext=dict(
             readOnlyRootFilesystem=True,
