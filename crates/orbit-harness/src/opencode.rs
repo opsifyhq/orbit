@@ -446,7 +446,7 @@ fn write_open_code_policy_plugin(workspace: &Path) -> std::io::Result<()> {
     crate::paths::write_workspace_file(
         workspace,
         POLICY_PLUGIN_FILE,
-        &[
+        [
             crate::process::BROKER_POST_TS,
             r#"import { Plugin } from "@opencode/plugin"
 import { createHash } from "node:crypto"

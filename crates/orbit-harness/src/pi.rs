@@ -239,7 +239,7 @@ fn write_policy_extension(workspace: &Path) -> std::io::Result<PathBuf> {
     crate::paths::write_workspace_file(
         workspace,
         rel,
-        &[
+        [
             crate::process::BROKER_POST_TS,
             r#"import { createHash } from "node:crypto";
 
