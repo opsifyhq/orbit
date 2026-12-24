@@ -533,7 +533,7 @@ a GitLab connector binding with `repo.checkout`, and a harness with the tool bro
 ORBIT can verify the delivery in one GitLab setup, which was
 [tested against a live instance](../development/provider-conformance.md#live-project-qualification-762-701).
 You turn it on yourself: set `"deliveryProfile": "gitlab-ce-19.6.4-project-v1"` in the
-connection's configuration (**Advanced config** or the API). It applies only when all of this
+connection's configuration (**Advanced** on the connection's form, or the API). It applies only when all of this
 is true:
 
 - The instance is GitLab Community Edition, version 19.6.4 exactly, and the connection has
@@ -542,8 +542,8 @@ is true:
   `allowedProjects`, the project is in it.
 - The project is private and not archived, its default branch is `main`, and issues, merge
   requests and the automatic closing of referenced issues are on.
-- The connection's token has the Developer role on the project itself, and no access through
-  a group.
+- The connection's token has exactly the Developer role on the project itself (not a higher
+  one), and no access through a group.
 - The completion policy is a tested change with target `main`, branch prefix `orbit/` and only
   the check `node-test-v1`.
 

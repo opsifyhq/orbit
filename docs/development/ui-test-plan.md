@@ -193,6 +193,7 @@ These are the acceptance steps for approvals of GitHub writes.
 | Who → **One agent** or **An agent team** | Active and draft agents (drafts marked); teams are listed. With more than six, a search field and **Show N more** |
 | Who → **Set everything myself** / **New team** | Opens the normal Studio. Saving returns to `/work`, restores what you typed and selects the new resource. Cancel also returns without losing the draft. No run starts automatically |
 | Who → **Guided setup** | Opens in a dialog; closing it after you typed something asks first |
+| Resource lists | Agents, teams, connections, providers, skills, variable sets, worker setups and notifications all show the owning or target team and visibility; team and visibility filters and **Select all** are present where bulk actions apply |
 | What | Task and an optional name. **Repository** only when the agent or team has a GitHub or GitLab connection. A schedule only carries its task |
 | More options → When → **Now** | Default; **Start work** queues one execution |
 | More options → When → **On a schedule** | The part moves into the form itself. Schedule picker: Minutes, Hourly, Daily, Weekly, Monthly or Custom, with only the controls that frequency needs, a time zone (yours by default), a plain-English summary, the next three runs and the cron it stores. The button reads **Create schedule**; saving adds a schedule trigger with this task and time zone to the agent (new version) and opens the agent, where it reads e.g. “Every weekday at 09:00 Amsterdam time”. Disabled for an agent team |
