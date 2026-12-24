@@ -7,3 +7,6 @@
 - Saving an agent or team whose schedule was switched off by failures no longer starts the
   run it missed at once. The schedule continues with its next time (#997).
 - The last run of a schedule stays visible when it was more than 30 days ago (#997).
+- The Schedules page shows **Pause** and **Resume** only to who may do it, and says who can resume
+  a schedule that somebody else made. Before, the button was there for everyone whose role changes
+  schedules and could be refused. A trigger in the API has `canPause` and `canResume` (#997).

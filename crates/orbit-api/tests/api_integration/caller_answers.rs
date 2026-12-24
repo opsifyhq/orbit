@@ -162,3 +162,142 @@ async fn team_runs_are_listed_by_id_without_the_large_fields() {
         assert_eq!(body["error"]["details"][0]["path"], "ids", "{body}");
     }
 }
+
+/// Pausing and resuming a schedule have different rules, so a schedule carries both
+/// answers, and the routes give the same ones.
+#[tokio::test]
+async fn a_trigger_says_who_may_pause_and_who_may_resume_it() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let people = People::new(&app, "answers-triggers").await;
+    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    people.give(&app, "agent_teams", team_id).await;
+    let agent_id = create_demo_agent(&app.store, app.org_id, people.get("owner").id).await;
+    people.give(&app, "agents", agent_id).await;
+    let cron = json!({ "cron": "0 5 * * *" });
+    let of_agent = app
+        .store
+        .create_trigger(app.org_id, agent_id, "schedule", None, cron.clone(), true)
+        .await
+        .unwrap()
+        .id;
+    let of_team = app
+        .store
+        .create_team_trigger(app.org_id, team_id, "schedule", cron, true)
+        .await
+        .unwrap()
+        .id;
+    // The schedules are the member's own, shared with everyone who sees what they run.
+    for id in [of_agent, of_team] {
+        app.store
+            .assign_resource_owner(app.org_id, "triggers", id, people.get("member").id)
+            .await
+            .unwrap();
+        share_org(&app, "triggers", id).await;
+    }
+
+    for (who, can_pause, can_resume) in [
+        // Manages what the schedule runs: may stop it, but not run it in the member's name.
+        ("owner", true, false),
+        ("lead", true, false),
+        ("member", true, true),
+        ("viewer", false, false),
+        ("admin", true, true),
+    ] {
+        let token = &people.get(who).token;
+        let (status, all) = send(&app.router, auth_get("/api/v1/triggers", token)).await;
+        assert_eq!(status, StatusCode::OK, "{all}");
+        let (status, agent) = send(
+            &app.router,
+            auth_get(&format!("/api/v1/agents/{agent_id}"), token),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{agent}");
+        // The agent's own page, which also has a schedule from the agent's settings. That one
+        // belongs to nobody, so whoever manages the agent manages it.
+        let listed = json!({ "items": agent["triggers"] });
+        let on_agent = item(&listed, of_agent);
+        let managed = agent["triggers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|trigger| trigger["ownerUserId"].is_null())
+            .unwrap();
+        let manages = matches!(who, "owner" | "lead" | "admin");
+        assert_eq!(managed["canPause"], manages, "{who}: {managed}");
+        assert_eq!(managed["canResume"], manages, "{who}: {managed}");
+        for trigger in [item(&all, of_agent), item(&all, of_team), on_agent] {
+            assert_eq!(trigger["canPause"], can_pause, "{who}: {trigger}");
+            assert_eq!(trigger["canResume"], can_resume, "{who}: {trigger}");
+        }
+        for id in [of_agent, of_team] {
+            for (enabled, allowed) in [(false, can_pause), (true, can_resume)] {
+                let (status, body) = send(
+                    &app.router,
+                    auth_patch(
+                        &format!("/api/v1/triggers/{id}"),
+                        token,
+                        json!({ "enabled": enabled }),
+                    ),
+                )
+                .await;
+                let expected = if allowed {
+                    StatusCode::OK
+                } else {
+                    StatusCode::FORBIDDEN
+                };
+                assert_eq!(status, expected, "{who} enabled={enabled}: {body}");
+                if allowed {
+                    assert_eq!(body["canPause"], can_pause, "{who}: {body}");
+                    assert_eq!(body["canResume"], can_resume, "{who}: {body}");
+                }
+            }
+        }
+    }
+
+    // Its owner may always stop a schedule, also once they no longer see what it runs.
+    app.store
+        .remove_team_member(people.team, people.get("member").id)
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &format!("/api/v1/triggers/{of_agent}"),
+            &people.get("member").token,
+            json!({ "enabled": false }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["canPause"], true, "{body}");
+    assert_eq!(body["canResume"], false, "{body}");
+}
+
+#[tokio::test]
+async fn a_new_trigger_says_what_its_creator_may_do() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let people = People::new(&app, "answers-new-trigger").await;
+    let agent_id = create_demo_agent(&app.store, app.org_id, people.get("owner").id).await;
+    people.give(&app, "agents", agent_id).await;
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/triggers",
+            &people.get("member").token,
+            json!({ "agentId": agent_id, "kind": "schedule", "config": { "cron": "0 5 * * *" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        body["ownerUserId"],
+        people.get("member").id.to_string(),
+        "{body}"
+    );
+    assert_eq!(body["canPause"], true, "{body}");
+    assert_eq!(body["canResume"], true, "{body}");
+}

@@ -269,6 +269,7 @@ pub(crate) async fn load_agent_detail(
         .store
         .list_triggers(auth.org_id, Some(agent.id), None)
         .await?;
+    let triggers = triggers::trigger_views(state, auth.org_id, &access, triggers).await?;
     let (executions, _, _) = state
         .store
         .list_executions(auth.org_id, 5, None, None, Some(agent.id), None, None)

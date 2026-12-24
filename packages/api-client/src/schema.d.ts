@@ -3600,7 +3600,7 @@ export interface components {
             slug: string;
             spec: components["schemas"]["AgentSpec"];
             status: string;
-            triggers: components["schemas"]["Trigger"][];
+            triggers: components["schemas"]["TriggerView"][];
             /** Format: date-time */
             updatedAt: string;
             /** Format: date-time */
@@ -6721,49 +6721,20 @@ export interface components {
          * @description The shared list envelope. `total` counts the items available to this request after
          *     access filtering; sources that cap their query report the size of that window.
          */
-        Page_Trigger: {
+        Page_TriggerView: {
             /** @description Items on this page, in the endpoint's documented order. */
-            items: {
-                /** Format: uuid */
-                agentId?: string | null;
-                /** Format: uuid */
-                agentTeamId?: string | null;
-                config: unknown;
-                /** Format: date-time */
-                createdAt: string;
-                enabled: boolean;
-                harnessKind?: string | null;
-                /** Format: uuid */
-                id: string;
-                kind: string;
-                /** Format: date-time */
-                lastFiredAt?: string | null;
+            items: (components["schemas"]["Trigger"] & {
                 /**
-                 * Format: date-time
-                 * @description The occurrence that started it. `last_fired_at` also moves when one is skipped.
+                 * @description Whether the caller may pause or delete it: whoever manages the trigger, or the
+                 *     agent or team it runs.
                  */
-                lastRunAt?: string | null;
+                canPause: boolean;
                 /**
-                 * Format: uuid
-                 * @description The latest run it started: an execution, or a team run for a team's schedule. Filled
-                 *     by the trigger lists.
+                 * @description Whether the caller may turn it on. A trigger that a person owns fires as that
+                 *     person, so managing only the agent or team it runs is not enough.
                  */
-                lastRunId?: string | null;
-                lastRunStatus?: string | null;
-                /** @description That run waits for a person to decide an action. */
-                lastRunWaitingForApproval?: boolean;
-                /** Format: date-time */
-                nextRunAt?: string | null;
-                /** Format: uuid */
-                orgId: string;
-                /** Format: uuid */
-                ownerTeamId?: string | null;
-                /** Format: uuid */
-                ownerUserId?: string | null;
-                /** Format: date-time */
-                updatedAt: string;
-                visibility: string;
-            }[];
+                canResume: boolean;
+            })[];
             /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
             nextCursor?: string | null;
             /**
@@ -8474,6 +8445,22 @@ export interface components {
         } | {
             /** @enum {string} */
             type: "manual";
+        };
+        /**
+         * @description A trigger, with what the caller may do with it. The role's permission
+         *     (`triggers:write`) is checked apart from both answers.
+         */
+        TriggerView: components["schemas"]["Trigger"] & {
+            /**
+             * @description Whether the caller may pause or delete it: whoever manages the trigger, or the
+             *     agent or team it runs.
+             */
+            canPause: boolean;
+            /**
+             * @description Whether the caller may turn it on. A trigger that a person owns fires as that
+             *     person, so managing only the agent or team it runs is not enough.
+             */
+            canResume: boolean;
         };
         UnresolvedReference: {
             /** @description Referenced kind, for example `skill`, `agent`, `connection`, `connector`. */
@@ -16176,7 +16163,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_Trigger"];
+                    "application/json": components["schemas"]["Page_TriggerView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -16206,7 +16193,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Trigger"];
+                    "application/json": components["schemas"]["TriggerView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -16264,7 +16251,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Trigger"];
+                    "application/json": components["schemas"]["TriggerView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

@@ -8,8 +8,9 @@ use uuid::Uuid;
 use orbit_security::{AuthContext, Permission};
 use orbit_store::Trigger;
 
+use crate::access::AccessScope;
 use crate::audit;
-use crate::dto::{CreateTriggerRequest, UpdateTriggerRequest};
+use crate::dto::{CreateTriggerRequest, TriggerView, UpdateTriggerRequest};
 use crate::error::ApiError;
 use crate::paging::{Page, PageQuery};
 use crate::state::AppState;
@@ -32,14 +33,14 @@ impl TriggerListQuery {
     }
 }
 
-#[utoipa::path(get, path = "/api/v1/triggers", tag = "triggers", params(TriggerListQuery), responses((status = 200, body = Page<Trigger>)))]
+#[utoipa::path(get, path = "/api/v1/triggers", tag = "triggers", params(TriggerListQuery), responses((status = 200, body = Page<TriggerView>)))]
 pub async fn list_triggers(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Query(query): Query<TriggerListQuery>,
-) -> Result<Json<Page<Trigger>>, ApiError> {
+) -> Result<Json<Page<TriggerView>>, ApiError> {
     auth.require(Permission::AgentsRead)?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let access = AccessScope::load(&state, &auth).await?;
     let triggers = match (query.agent_id, query.team_id) {
         (Some(_), Some(_)) => {
             return Err(ApiError::bad_request(
@@ -59,15 +60,20 @@ pub async fn list_triggers(
                 .await?
         }
     };
-    Ok(Json(Page::from_vec(triggers, &query.page(), 100)?))
+    let page = Page::from_vec(triggers, &query.page(), 100)?;
+    Ok(Json(Page {
+        items: trigger_views(&state, auth.org_id, &access, page.items).await?,
+        next_cursor: page.next_cursor,
+        total: page.total,
+    }))
 }
 
-#[utoipa::path(post, path = "/api/v1/triggers", tag = "triggers", request_body = CreateTriggerRequest, responses((status = 201, body = Trigger)))]
+#[utoipa::path(post, path = "/api/v1/triggers", tag = "triggers", request_body = CreateTriggerRequest, responses((status = 201, body = TriggerView)))]
 pub async fn create_trigger(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateTriggerRequest>,
-) -> Result<(StatusCode, Json<Trigger>), ApiError> {
+) -> Result<(StatusCode, Json<TriggerView>), ApiError> {
     auth.require(Permission::TriggersWrite)?;
     if body.agent_id.is_some() == body.team_id.is_some() {
         return Err(ApiError::validation(vec![
@@ -131,7 +137,7 @@ pub async fn create_trigger(
         return Err(ApiError::validation(issues));
     }
 
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let access = AccessScope::load(&state, &auth).await?;
     let trigger = if let Some(team_id) = body.team_id {
         // A team trigger makes its owner run the whole team, so creation needs use rights
         // on the team and on every step agent it will execute.
@@ -221,11 +227,67 @@ pub async fn create_trigger(
         .await;
         trigger
     };
-    Ok((StatusCode::CREATED, Json(trigger)))
+    // Read again: the owner was set after the insert.
+    let trigger = state.store.get_trigger(auth.org_id, trigger.id).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(trigger_view(&state, &auth, trigger).await?),
+    ))
 }
 
-/// A trigger the caller may change. As in the trigger list, the caller must see the
-/// trigger and the agent or team it runs, or the trigger is not found.
+/// Each trigger with what the caller may do with it, from the check the routes make.
+pub(crate) async fn trigger_views(
+    state: &AppState,
+    org_id: Uuid,
+    access: &AccessScope,
+    triggers: Vec<Trigger>,
+) -> Result<Vec<TriggerView>, ApiError> {
+    let agents: Vec<Uuid> = triggers.iter().filter_map(|t| t.agent_id).collect();
+    let teams: Vec<Uuid> = triggers.iter().filter_map(|t| t.agent_team_id).collect();
+    let mut targets = state
+        .store
+        .resource_ownerships(org_id, "agents", &agents)
+        .await?;
+    targets.extend(
+        state
+            .store
+            .resource_ownerships(org_id, "agent_teams", &teams)
+            .await?,
+    );
+    Ok(triggers
+        .into_iter()
+        .map(|trigger| {
+            let target = trigger
+                .agent_id
+                .or(trigger.agent_team_id)
+                .and_then(|id| targets.get(&id));
+            let may = |stops| check_trigger_manage(access, &trigger, target, stops).is_ok();
+            TriggerView {
+                can_pause: may(true),
+                can_resume: may(false),
+                trigger,
+            }
+        })
+        .collect())
+}
+
+async fn trigger_view(
+    state: &AppState,
+    auth: &AuthContext,
+    trigger: Trigger,
+) -> Result<TriggerView, ApiError> {
+    let access = AccessScope::load(state, auth).await?;
+    trigger_views(state, auth.org_id, &access, vec![trigger])
+        .await?
+        .pop()
+        .ok_or_else(|| ApiError::not_found("trigger"))
+}
+
+/// Who owns the agent or team a trigger runs, which team it belongs to, and its visibility.
+type Target = (Option<Uuid>, Option<Uuid>, String);
+
+/// Whether the caller may change this trigger. As in the trigger list, the caller must see
+/// the trigger and the agent or team it runs, or the trigger is not found.
 ///
 /// A trigger a user owns fires as that user, so turning it on takes manage rights on the
 /// trigger itself. Stopping it (`stops`: disable or delete) also needs only manage on
@@ -233,6 +295,37 @@ pub async fn create_trigger(
 /// a trigger there needed only use. A spec-managed trigger has no owner of its own: the
 /// agent's or team's manager manages it. A trigger's owner who no longer sees what it
 /// runs may still stop it, but not turn it on again.
+fn check_trigger_manage(
+    access: &AccessScope,
+    trigger: &Trigger,
+    target: Option<&Target>,
+    stops: bool,
+) -> Result<(), ApiError> {
+    if !access.can_view(
+        trigger.owner_user_id,
+        trigger.owner_team_id,
+        &trigger.visibility,
+    ) {
+        return Err(ApiError::not_found("trigger"));
+    }
+    let sees_target =
+        target.is_none_or(|(user, team, visibility)| access.can_view(*user, *team, visibility));
+    if !sees_target {
+        if stops && trigger.owner_user_id == Some(access.user_id) {
+            return Ok(());
+        }
+        return Err(ApiError::not_found("trigger"));
+    }
+    let manages_trigger = access.can_manage(trigger.owner_user_id, trigger.owner_team_id);
+    let manages_target = (trigger.owner_user_id.is_none() || stops)
+        && target.is_some_and(|(user, team, _)| access.can_manage(*user, *team));
+    if !manages_trigger && !manages_target {
+        return Err(ApiError::forbidden("you cannot manage this trigger"));
+    }
+    Ok(())
+}
+
+/// A trigger the caller may change ([`check_trigger_manage`]).
 async fn require_trigger_manage(
     state: &AppState,
     auth: &AuthContext,
@@ -240,7 +333,7 @@ async fn require_trigger_manage(
     stops: bool,
 ) -> Result<Trigger, ApiError> {
     let trigger = state.store.get_trigger(auth.org_id, trigger_id).await?;
-    let access = crate::access::AccessScope::load(state, auth).await?;
+    let access = AccessScope::load(state, auth).await?;
     let target = match (trigger.agent_id, trigger.agent_team_id) {
         (Some(agent_id), _) => {
             let agent = state.store.get_agent(auth.org_id, agent_id).await?;
@@ -252,40 +345,17 @@ async fn require_trigger_manage(
         }
         (None, None) => None,
     };
-    if !access.can_view(
-        trigger.owner_user_id,
-        trigger.owner_team_id,
-        &trigger.visibility,
-    ) {
-        return Err(ApiError::not_found("trigger"));
-    }
-    let sees_target = target
-        .as_ref()
-        .is_none_or(|(user, team, visibility)| access.can_view(*user, *team, visibility));
-    if !sees_target {
-        if stops && trigger.owner_user_id == Some(auth.user_id) {
-            return Ok(trigger);
-        }
-        return Err(ApiError::not_found("trigger"));
-    }
-    let manages_trigger = access.can_manage(trigger.owner_user_id, trigger.owner_team_id);
-    let manages_target = (trigger.owner_user_id.is_none() || stops)
-        && target
-            .as_ref()
-            .is_some_and(|(user, team, _)| access.can_manage(*user, *team));
-    if !manages_trigger && !manages_target {
-        return Err(ApiError::forbidden("you cannot manage this trigger"));
-    }
+    check_trigger_manage(&access, &trigger, target.as_ref(), stops)?;
     Ok(trigger)
 }
 
-#[utoipa::path(patch, path = "/api/v1/triggers/{trigger_id}", tag = "triggers", request_body = UpdateTriggerRequest, responses((status = 200, body = Trigger)))]
+#[utoipa::path(patch, path = "/api/v1/triggers/{trigger_id}", tag = "triggers", request_body = UpdateTriggerRequest, responses((status = 200, body = TriggerView)))]
 pub async fn update_trigger(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(trigger_id): Path<Uuid>,
     crate::extract::ApiJson(body): crate::extract::ApiJson<UpdateTriggerRequest>,
-) -> Result<Json<Trigger>, ApiError> {
+) -> Result<Json<TriggerView>, ApiError> {
     auth.require(Permission::TriggersWrite)?;
     let trigger =
         require_trigger_manage(&state, &auth, trigger_id, body.enabled != Some(true)).await?;
@@ -315,7 +385,7 @@ pub async fn update_trigger(
         serde_json::json!({ "enabled": trigger.enabled }),
     )
     .await;
-    Ok(Json(trigger))
+    Ok(Json(trigger_view(&state, &auth, trigger).await?))
 }
 
 #[utoipa::path(delete, path = "/api/v1/triggers/{trigger_id}", tag = "triggers", responses((status = 204)))]

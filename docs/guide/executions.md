@@ -60,8 +60,9 @@ for more.
 **Executions → Schedules** (`/schedules`) lists every schedule of the agents and agent teams
 you can see, the next one first: what it runs, how often and the next run. **Last run** opens
 the latest run it started and shows that run's status. You need
-`agents:read`. With `triggers:write` you can **Pause** a schedule and **Resume** it here.
-Pausing asks first. It stops new runs only: a run the schedule already started goes on, and
+`agents:read`. With `triggers:write` you can **Pause** a schedule here when it is yours or when
+you manage the agent or team it runs. A schedule that a person made runs as that person, so only
+its owner, a lead of its team, an Owner or an Admin can **Resume** it. Pausing asks first. It stops new runs only: a run the schedule already started goes on, and
 you cancel that on its own page.
 Saving the agent or team does not resume a schedule that a person paused.
 

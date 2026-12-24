@@ -182,7 +182,7 @@ query string (path `path` or `query`) is a 422.
 | `POST /api/v1/skills/{id}/versions/{version}/restore`, `POST /api/v1/skills/{id}/proposals` | restore an earlier version / propose a change |
 | `POST /api/v1/skills/bulk/delete` | bulk permanent delete (1–500 deduped ids, `dryRun`, per-id failures); skills have no archive state (ADR 0013) |
 | `GET/POST /api/v1/tool-policies`, `PATCH/DELETE /api/v1/tool-policies/{id}` | tool policies |
-| `GET/POST /api/v1/triggers`, `PATCH/DELETE /api/v1/triggers/{id}` | triggers (only `manual` and `schedule` fire today). `lastRunId`, `lastRunAt`, `lastRunStatus` and `lastRunWaitingForApproval` in the list are the latest run it started: an execution, or a team run for a team's schedule |
+| `GET/POST /api/v1/triggers`, `PATCH/DELETE /api/v1/triggers/{id}` | triggers (only `manual` and `schedule` fire today). `lastRunId`, `lastRunAt`, `lastRunStatus` and `lastRunWaitingForApproval` in the list are the latest run it started: an execution, or a team run for a team's schedule. `canPause` and `canResume` say whether the caller may turn it off and on |
 | `POST /api/v1/import`, `POST /api/v1/import/opencode` | import portable resources / an OpenCode configuration |
 | `GET /api/v1/export/{resource}/{id}` | portable export of one resource |
 | **Connect** | |

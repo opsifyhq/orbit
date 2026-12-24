@@ -21,8 +21,10 @@ import { Status, type StatusMeta } from "@/components/ui/status";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { api } from "@/lib/api";
 import { queryKeys, unwrap, useAgentTeams, useAllAgents, useTriggers } from "@/lib/queries";
+import { ownerOnlySentence } from "@/lib/role-can";
 import { describeSchedule } from "@/lib/schedule";
 import { lastRun, scheduleConfig, scheduleRows, type ScheduleState } from "@/lib/schedule-list";
+import type { Trigger } from "@/lib/types";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -81,12 +83,14 @@ export default function SchedulesPage() {
     },
   });
 
-  async function change(id: string, name: string, enabled: boolean) {
+  async function change({ id, enabled: on, canResume }: Trigger, name: string) {
+    const enabled = !on;
     if (!enabled) {
       const confirmed = await confirm({
         title: `Pause the schedule of ${name}?`,
-        description:
-          "It starts nothing until someone resumes it. A run it already started goes on: cancel that on its own page.",
+        description: `It starts nothing until someone resumes it. ${
+          canResume ? "" : `${ownerOnlySentence("resume this schedule")} `
+        }A run it already started goes on: cancel that on its own page.`,
         confirmLabel: "Pause schedule",
       });
       if (!confirmed) return;
@@ -136,6 +140,9 @@ export default function SchedulesPage() {
                           <p className="line-clamp-2 break-words text-[13px] text-muted-foreground">{config.task}</p>
                         ) : null}
                         {state.note ? <p className="text-[13px] text-warning">{state.note}</p> : null}
+                        {canWrite.allowed && !trigger.enabled && trigger.canPause && !trigger.canResume ? (
+                          <p className="text-[13px] text-muted-foreground">{ownerOnlySentence("resume this schedule")}</p>
+                        ) : null}
                       </div>
                       <div className="shrink-0 text-[13px] text-muted-foreground sm:text-right">
                         <p>{state.nextRunAt ? `Next ${formatDateTime(state.nextRunAt)}` : "No next run"}</p>
@@ -150,14 +157,14 @@ export default function SchedulesPage() {
                           <p>{trigger.lastFiredAt ? `Last ${relativeTime(trigger.lastFiredAt)}` : "Has not run yet"}</p>
                         )}
                       </div>
-                      {canWrite.allowed ? (
+                      {canWrite.allowed && (trigger.enabled ? trigger.canPause : trigger.canResume) ? (
                         <Button
                           size="sm"
                           variant="outline"
                           className="self-start sm:self-center"
                           aria-label={`${trigger.enabled ? "Pause" : "Resume"} the schedule of ${name}`}
                           loading={toggle.isPending && toggle.variables.id === trigger.id}
-                          onClick={() => void change(trigger.id, name, !trigger.enabled)}
+                          onClick={() => void change(trigger, name)}
                         >
                           {trigger.enabled ? <Pause /> : <Play />} {trigger.enabled ? "Pause" : "Resume"}
                         </Button>

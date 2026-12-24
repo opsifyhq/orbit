@@ -1463,7 +1463,7 @@ async fn apply_item(
         (Translated::Trigger(request), None) => {
             let (_, Json(trigger)) =
                 crate::handlers::triggers::create_trigger(s, a, ApiJson(request)).await?;
-            trigger.id
+            trigger.trigger.id
         }
         (Translated::Trigger(request), Some(id)) => {
             let _ = crate::handlers::triggers::update_trigger(

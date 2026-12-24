@@ -12980,7 +12980,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_Trigger"
+                  "$ref": "#/components/schemas/Page_TriggerView"
                 }
               }
             }
@@ -13028,7 +13028,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Trigger"
+                  "$ref": "#/components/schemas/TriggerView"
                 }
               }
             }
@@ -13130,7 +13130,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Trigger"
+                  "$ref": "#/components/schemas/TriggerView"
                 }
               }
             }
@@ -15722,7 +15722,7 @@
           "triggers": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Trigger"
+              "$ref": "#/components/schemas/TriggerView"
             }
           },
           "updatedAt": {
@@ -24303,7 +24303,7 @@
           }
         }
       },
-      "Page_Trigger": {
+      "Page_TriggerView": {
         "type": "object",
         "description": "The shared list envelope. `total` counts the items available to this request after\naccess filtering; sources that cap their query report the size of that window.",
         "required": [
@@ -24314,119 +24314,29 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "orgId",
-                "visibility",
-                "kind",
-                "enabled",
-                "config",
-                "createdAt",
-                "updatedAt"
-              ],
-              "properties": {
-                "agentId": {
-                  "type": [
-                    "string",
-                    "null"
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Trigger"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "canPause",
+                    "canResume"
                   ],
-                  "format": "uuid"
-                },
-                "agentTeamId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid"
-                },
-                "config": {},
-                "createdAt": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "enabled": {
-                  "type": "boolean"
-                },
-                "harnessKind": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "id": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "kind": {
-                  "type": "string"
-                },
-                "lastFiredAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "lastRunAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time",
-                  "description": "The occurrence that started it. `last_fired_at` also moves when one is skipped."
-                },
-                "lastRunId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid",
-                  "description": "The latest run it started: an execution, or a team run for a team's schedule. Filled\nby the trigger lists."
-                },
-                "lastRunStatus": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "lastRunWaitingForApproval": {
-                  "type": "boolean",
-                  "description": "That run waits for a person to decide an action."
-                },
-                "nextRunAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "orgId": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "ownerTeamId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid"
-                },
-                "ownerUserId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid"
-                },
-                "updatedAt": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "visibility": {
-                  "type": "string"
+                  "properties": {
+                    "canPause": {
+                      "type": "boolean",
+                      "description": "Whether the caller may pause or delete it: whoever manages the trigger, or the\nagent or team it runs."
+                    },
+                    "canResume": {
+                      "type": "boolean",
+                      "description": "Whether the caller may turn it on. A trigger that a person owns fires as that\nperson, so managing only the agent or team it runs is not enough."
+                    }
+                  }
                 }
-              }
+              ],
+              "description": "A trigger, with what the caller may do with it. The role's permission\n(`triggers:write`) is checked apart from both answers."
             },
             "description": "Items on this page, in the endpoint's documented order."
           },
@@ -28989,6 +28899,31 @@
             }
           }
         ]
+      },
+      "TriggerView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Trigger"
+          },
+          {
+            "type": "object",
+            "required": [
+              "canPause",
+              "canResume"
+            ],
+            "properties": {
+              "canPause": {
+                "type": "boolean",
+                "description": "Whether the caller may pause or delete it: whoever manages the trigger, or the\nagent or team it runs."
+              },
+              "canResume": {
+                "type": "boolean",
+                "description": "Whether the caller may turn it on. A trigger that a person owns fires as that\nperson, so managing only the agent or team it runs is not enough."
+              }
+            }
+          }
+        ],
+        "description": "A trigger, with what the caller may do with it. The role's permission\n(`triggers:write`) is checked apart from both answers."
       },
       "UnresolvedReference": {
         "type": "object",

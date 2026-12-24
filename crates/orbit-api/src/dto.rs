@@ -374,7 +374,7 @@ pub struct AgentDetail {
     pub definition_yaml: String,
     pub version_id: Uuid,
     pub version_created_at: DateTime<Utc>,
-    pub triggers: Vec<Trigger>,
+    pub triggers: Vec<TriggerView>,
     pub a2a_enabled: bool,
     pub recent_executions: Vec<ExecutionRecord>,
     /// Whether the caller may change, pause, archive or delete this agent: its owner, a
@@ -795,6 +795,21 @@ pub struct ConnectionUsage {
 }
 
 // ----------------------------------------------------------------- triggers
+
+/// A trigger, with what the caller may do with it. The role's permission
+/// (`triggers:write`) is checked apart from both answers.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerView {
+    #[serde(flatten)]
+    pub trigger: Trigger,
+    /// Whether the caller may pause or delete it: whoever manages the trigger, or the
+    /// agent or team it runs.
+    pub can_pause: bool,
+    /// Whether the caller may turn it on. A trigger that a person owns fires as that
+    /// person, so managing only the agent or team it runs is not enough.
+    pub can_resume: bool,
+}
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
