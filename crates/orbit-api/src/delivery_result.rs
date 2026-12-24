@@ -1,4 +1,4 @@
-//! The delivery result of a queue-started GitHub run (#658, ADR 0019).
+//! The delivery result of a queue-started run (#658, ADR 0019; GitLab: ADR 0020).
 //!
 //! Collects control-plane records for one attempt (write receipts, the remote
 //! verification, check receipts, reviewer decisions) and hands them to the one
@@ -443,9 +443,10 @@ async fn decide_with(
 ///
 /// The evidence is the run's version 2 write receipts, the stored comparison of
 /// those receipts with the code host (#698), and the check receipts of this attempt
-/// on the commit the code host confirmed (#696). No GitLab result is a verified
-/// completion yet: the result names the guarantees that are still missing, and
-/// every requirement shows what the records prove.
+/// on the commit the code host confirmed (#696). A GitLab result is a verified
+/// completion only with the qualified project profile (#762). Without it the result
+/// names the guarantees that are missing, and every requirement shows what the records
+/// prove.
 async fn decide_bound(
     state: &AppState,
     run: &TeamRun,

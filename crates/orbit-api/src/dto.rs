@@ -102,7 +102,7 @@ pub struct TeamResourceCounts {
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamAccessSummary {
-    /// Member counts by team role. Decimal role names avoid colliding with reserved words.
+    /// Member counts by team role.
     pub roles: TeamRoleCounts,
     /// Visible resources relevant to this team, grouped by resource type.
     pub resources: TeamResourceCounts,

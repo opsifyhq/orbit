@@ -1,4 +1,4 @@
-//! Worker launch lifecycle: calls to the optional `orb-launcher` service, launch status
+//! Worker launch lifecycle: calls to the optional `orbit-launcher` service, launch status
 //! refresh and the executions a terminated launch leaves behind.
 //!
 //! The API stores launch intent and status, but never receives Docker socket or
@@ -441,7 +441,6 @@ pub async fn refresh_active_launches_in(state: &AppState, org_id: Option<Uuid>) 
     }
 }
 
-#[utoipa::path(post, path = "/api/v1/worker-profiles/{profile_id}/launch", tag = "workers", responses((status = 201, body = WorkerLaunch)))]
 pub(crate) async fn launch_profile_internal(
     state: &AppState,
     auth: &AuthContext,

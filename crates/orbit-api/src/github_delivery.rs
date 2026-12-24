@@ -338,8 +338,8 @@ pub(crate) async fn verify_run(
     };
     let snapshot = match GithubCompletionSnapshot::from_run_input(&run.input) {
         // No version 1 snapshot: a run without a policy, or one bound to another code
-        // host (ADR 0020), whose change request is not GitHub's to show. Reading a
-        // GitLab merge request back is #698.
+        // host (ADR 0020), whose change request is not GitHub's to show:
+        // `gitlab_delivery` reads a GitLab merge request back.
         Ok(None) => return Ok(None),
         Ok(Some(snapshot)) => snapshot,
         Err(_) => {

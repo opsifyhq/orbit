@@ -190,9 +190,8 @@ impl<'a> Names<'a> {
     }
 }
 
-/// Build the portable document for a stored resource. Returns the document and the
-/// raw name used for file naming. Referenced resources the caller cannot view are
-/// written by id, never by name.
+/// Build the portable document for a stored resource. Referenced resources the caller
+/// cannot view are written by id, never by name.
 pub(crate) async fn build_document(
     state: &AppState,
     org_id: Uuid,

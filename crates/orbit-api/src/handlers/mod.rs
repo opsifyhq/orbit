@@ -134,8 +134,6 @@ pub(crate) fn parse_spec(version: &AgentVersion) -> Result<AgentSpec, ApiError> 
     })
 }
 
-/// Existing keyed-list endpoints use the same limit range as `PageQuery`: an
-/// out-of-range `limit` is a bad request, never silently clamped (#443).
 /// Read a stored credential that a request is about to send. A reference whose secret
 /// is gone is an error, not a reason to send the request without its credential.
 pub(crate) async fn stored_credential(
@@ -167,6 +165,8 @@ pub(crate) fn read_failed(error: anyhow::Error, what: &str) -> ApiError {
     }
 }
 
+/// Keyed-list endpoints use the same limit range as `PageQuery`: an out-of-range `limit` is
+/// a bad request, never silently clamped (#443).
 pub(crate) fn limit(value: Option<u32>) -> Result<i64, ApiError> {
     let limit = value.unwrap_or(25);
     if !(1..=crate::paging::MAX_PAGE_LIMIT as u32).contains(&limit) {

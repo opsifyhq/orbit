@@ -1167,11 +1167,6 @@ fn kubernetes_resources(resources: &orbit_domain::WorkerResources) -> Option<Val
     (!spec.is_empty()).then_some(Value::Object(spec))
 }
 
-/// Container env for a worker pod. Non-secret values stay inline; the worker token and
-/// all worker-profile env values go into a per-launch Secret referenced with
-/// `secretKeyRef`, so they never appear in Job/Deployment specs. Profile env comes first
-/// and the worker token last: of two entries with one name the later wins, so the
-/// launcher's values always do. Returns the env list and the Secret `stringData`.
 /// Long-lived Deployment pods take their worker id from the pod name so replicas never
 /// share—or replace—one identity. A single-execution Job keeps the claimed launch id.
 fn worker_id_env(request: &LaunchRequest) -> Value {
@@ -1185,6 +1180,11 @@ fn worker_id_env(request: &LaunchRequest) -> Value {
     }
 }
 
+/// Container env for a worker pod. Non-secret values stay inline; the worker token and
+/// all worker-profile env values go into a per-launch Secret referenced with
+/// `secretKeyRef`, so they never appear in Job/Deployment specs. Profile env comes first
+/// and the worker token last: of two entries with one name the later wins, so the
+/// launcher's values always do. Returns the env list and the Secret `stringData`.
 fn kubernetes_env(
     request: &LaunchRequest,
     secret_name: &str,

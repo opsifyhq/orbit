@@ -532,8 +532,9 @@ pub async fn responsibility_tick(state: &AppState, org: Option<Uuid>) -> anyhow:
 
 /// Decide one occurrence of a responsibility and record what became of it.
 ///
-/// Nothing is started: see `responsibilities::occurrence_gate`. When storage is away
-/// the occurrence is left as it is and decided on a later tick.
+/// One that passes `responsibilities::occurrence_decision` is admitted as work, which
+/// `work_runs` starts. When storage is away the occurrence is left as it is and decided on
+/// a later tick.
 pub async fn dispatch_occurrence(
     state: &AppState,
     mut pending: orbit_store::responsibilities::PendingOccurrence,

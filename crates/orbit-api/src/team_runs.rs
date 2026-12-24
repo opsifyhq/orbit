@@ -466,7 +466,6 @@ pub(crate) struct StepStart<'a> {
     pub workflow: Option<WorkflowStepStart<'a>>,
 }
 
-/// Start step `step_index` of a pipeline or native run.
 /// A step agent whose current policy is stricter than the team's authorised elevation, so
 /// the step runs with the stricter policy (#385).
 pub(crate) struct AutonomyClamp {

@@ -24,6 +24,6 @@ the source of truth, and `/readyz` no longer depends on bus health. The text abo
 the original intent.
 
 ## Consequences
-- Local dev and tests need no external broker; production gets at-least-once delivery.
+- Local dev and tests need no external broker; production gets at-least-once delivery (not implemented, see the update above).
 - The memory driver is explicitly non-durable and refuses to start when
   `ORBIT_ENV=production`.

@@ -7,9 +7,10 @@
 ```rust
 #[async_trait]
 pub trait EventBus: Send + Sync {
-    async fn publish(&self, event: &OrbitEvent) -> Result<(), EventBusError>;
+    async fn publish(&self, event: OrbitEvent) -> Result<(), EventBusError>;
     async fn subscribe(&self, filter: SubjectFilter) -> Result<EventStream, EventBusError>;
     async fn health(&self) -> Result<(), EventBusError>;
+    fn driver(&self) -> &'static str;
 }
 ```
 

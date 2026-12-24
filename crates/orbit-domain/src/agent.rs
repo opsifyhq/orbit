@@ -167,7 +167,7 @@ pub struct ConnectorBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
     /// Explicit capability allowlist (`issues.list`, `messages.send`, …).
-    /// Empty means "manifest default read capabilities only" (never write).
+    /// Empty grants nothing: the agent gets no tool of this connection.
     #[serde(default)]
     pub capabilities: Vec<String>,
 }

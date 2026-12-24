@@ -885,7 +885,7 @@ fn stored(error: orbit_store::StoreError) -> ApiError {
 /// `reconciled` needs the attempt's change request to be there with the authorized
 /// commit, its issue link and its checks; the item then closes as succeeded and the
 /// issue gets the done label and the comment. Not available where ORBIT cannot verify
-/// a delivery yet (GitLab). `absence` needs no open or merged change request and no
+/// a delivery (GitLab without the qualified project profile). `absence` needs no open or merged change request and no
 /// branch (closed ones are recorded); the hold lifts and new work is allowed.
 /// `closed` records that an operator dealt with the attempt outside ORBIT: what could
 /// be read is stored as it was, nothing is verified, nothing is written to the code

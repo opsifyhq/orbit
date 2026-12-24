@@ -36,7 +36,7 @@ impl ApprovalListQuery {
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalDecisionRequest {
-    /// For a GitHub change approval: the confirmation `reviewed <object ID>`.
+    /// For a Git change approval (GitHub or GitLab): the confirmation `reviewed <object ID>`.
     #[serde(default)]
     pub comment: Option<String>,
     /// The reviewer's own words, kept with the decision. At most 2000 characters.
@@ -219,7 +219,7 @@ async fn require_decider(
     Ok(execution)
 }
 
-#[utoipa::path(get, path = "/api/v1/approvals/{approval_id}/review", tag = "approvals", params(ReviewQuery), responses((status = 200, body = ApprovalReview), (status = 404, description = "The approval has no GitHub change proposal")))]
+#[utoipa::path(get, path = "/api/v1/approvals/{approval_id}/review", tag = "approvals", params(ReviewQuery), responses((status = 200, body = ApprovalReview), (status = 404, description = "The approval has no Git change proposal")))]
 pub async fn review(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,

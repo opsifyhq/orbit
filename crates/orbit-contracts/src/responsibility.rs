@@ -13,8 +13,9 @@
 //! A specification names things by id only. It holds no credential, no address of a
 //! connection and no token: secrets stay in connections.
 //!
-//! This build stores responsibilities and records their occurrences. It runs none:
-//! `orbit_contracts::work_contract::NOT_RUN`.
+//! An occurrence is admitted as work. This build runs the contracts
+//! `work_contract::Support::of_this_build` names and closes other work with
+//! `work_contract::NOT_RUN`.
 
 use std::collections::BTreeSet;
 

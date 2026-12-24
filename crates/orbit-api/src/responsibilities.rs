@@ -207,27 +207,16 @@ pub async fn escalation_targets(
     Ok(Ok(()))
 }
 
-/// Why this build starts nothing for an occurrence that passed every check.
+/// The reason an occurrence, or the work made of it, is closed with when its contract asks
+/// for something this build does not run (`work_contract::Support::of_this_build`).
 pub const NOT_RUN: &str = "work_contracts_not_run";
 
-/// What becomes of one occurrence of a responsibility: the reason it is skipped.
+/// What becomes of one occurrence of a responsibility: the reason it is skipped, or
+/// [`NOT_RUN`] with the specification when every check passed. The caller then admits it
+/// as work; [`NOT_RUN`] stays its answer only when this build cannot run that work.
 ///
 /// The checks run in the order a person would ask them: does the duty still stand,
-/// is the frozen version readable, may its owner still do this. Only then comes the
-/// honest last answer of this build: a responsibility's work is a work contract (ADR
-/// 0023), and nothing runs one yet, because nothing enforces its permitted actions
-/// for a run. Starting an ordinary run of the agent instead would give the run
-/// everything the agent may do, which is more than the responsibility permits.
-pub async fn occurrence_gate(
-    state: &AppState,
-    org_id: Uuid,
-    id: Uuid,
-    version: i32,
-) -> Result<&'static str, ApiError> {
-    Ok(occurrence_decision(state, org_id, id, version).await?.0)
-}
-
-/// [`occurrence_gate`], and the specification when every check passed.
+/// is the frozen version readable, may its owner still do this.
 pub async fn occurrence_decision(
     state: &AppState,
     org_id: Uuid,

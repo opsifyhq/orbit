@@ -83,10 +83,10 @@ Advertised per adapter and surfaced to the UI (`GET /api/v1/harnesses`):
 | `supports_tool_events` | tool/connector invocations are reported |
 | `supports_usage_reporting` | token/CPU usage is reported after consumption. No adapter enforces a total output token budget across model calls. Agent definitions with `resources.maxOutputTokens` must fail validation and preflight until the field is removed. |
 | `execution_modes` | `[on_demand]`, `[long_running]` or both. Long-running is offered only together with `supports_instances`; check with `HarnessCapabilities::supports_mode` / `require_mode`, never by reading one field. These read the descriptor: a planned harness can describe a mode it cannot run yet, so selection also checks `implementation_status` |
-| `max_timeout_seconds` | upper bound on requested timeouts |
+| `max_timeout_seconds` | the longest timeout the harness is meant for. Shown on the **Harnesses** page, not enforced |
 | `harness_managed_providers` | harness owns provider inventory/auth |
 | `supports_platform_providers` | harness can use a provider configured in ORBIT |
-| `max_memory_mb` | upper bound on requested memory |
+| `max_memory_mb` | the most memory the harness is meant for. Shown on the **Harnesses** page, not enforced |
 
 ## Long-running instances
 
@@ -809,7 +809,7 @@ currently `scaffolded`.
 
 ## Process supervision, workspace and environment
 
-The OpenCode and Pi adapters share the same supervisor, so their behaviour cannot drift.
+The OpenCode, Pi and Claude Code adapters share the same supervisor, so their behaviour cannot drift.
 
 - **Process supervision** (`process.rs`). OpenCode, Pi and Claude Code all start in their own process group.
   On cancel or timeout the supervisor sends SIGTERM to the whole group, waits 3 seconds
