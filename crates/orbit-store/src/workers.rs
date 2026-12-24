@@ -21,6 +21,12 @@ pub struct WorkerHeartbeat {
     /// What the worker found when it looked for credentials its harness could reach (#703).
     #[sqlx(default)]
     pub isolation: Option<serde_json::Value>,
+    /// How many runs it takes at once. `None` for a worker that does not say.
+    #[sqlx(default)]
+    pub capacity: Option<i32>,
+    /// Runs it holds now. Filled when workers are listed.
+    #[sqlx(default)]
+    pub held: i64,
     pub started_at: DateTime<Utc>,
     pub last_heartbeat_at: DateTime<Utc>,
     pub boot_id: Option<Uuid>,
@@ -577,15 +583,17 @@ impl Store {
         token_id: Uuid,
         guarantees: Option<&serde_json::Value>,
         isolation: &serde_json::Value,
+        capacity: Option<i32>,
     ) -> StoreResult<()> {
         sqlx::query(
-            "UPDATE worker_heartbeats SET guarantees = $3, isolation = $4
+            "UPDATE worker_heartbeats SET guarantees = $3, isolation = $4, capacity = $5
              WHERE worker_id = $1 AND token_id = $2",
         )
         .bind(worker_id)
         .bind(token_id)
         .bind(guarantees)
         .bind(isolation)
+        .bind(capacity)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -595,7 +603,10 @@ impl Store {
         Ok(sqlx::query_as::<_, WorkerHeartbeat>(
             r#"
             SELECT h.*, t.profile_id, t.name AS token_name,
-                   t.expires_at AS token_expires_at, t.revoked_at AS token_revoked_at
+                   t.expires_at AS token_expires_at, t.revoked_at AS token_revoked_at,
+                   (SELECT count(*) FROM executions e
+                     WHERE e.worker_id = h.worker_id AND e.org_id = h.org_id
+                       AND e.status IN ('dispatched', 'running', 'awaiting_approval')) AS held
             FROM worker_heartbeats h
             LEFT JOIN worker_tokens t ON t.id = h.token_id
             WHERE h.org_id = $1

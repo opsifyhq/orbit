@@ -160,6 +160,8 @@ pub struct HeartbeatRequest<'a> {
     pub guarantees: &'a orbit_domain::guarantees::WorkerGuarantees,
     /// Where it found a code-host credential its harness could reach.
     pub isolation: &'a [orbit_contracts::IsolationFinding],
+    /// How many runs it takes at once.
+    pub concurrency: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -500,6 +500,12 @@ pub fn guarded_client(timeout: Duration) -> reqwest::Client {
     guarded_client_with_policy(timeout, OutboundPolicy::from_env())
 }
 
+/// Whether a failed request cannot have changed anything at its target: it was refused
+/// here, no connection was made, or the target answered with a redirect that was refused.
+pub fn never_sent(error: &reqwest::Error) -> bool {
+    error.is_builder() || error.is_connect() || error.is_redirect()
+}
+
 /// Classify a failed outbound request into a generic, non-leaky description.
 pub fn describe_request_error(error: &reqwest::Error) -> String {
     let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);

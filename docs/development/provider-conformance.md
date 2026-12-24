@@ -122,8 +122,9 @@ Where the two columns differ, the reason is one of four:
   credential before it spends the approval. The read is refused, so the approval
   stays unspent, no write is recorded and the item is not held: the result is
   `incomplete`. GitHub's path records the push and attempts it. Git is refused, so
-  the push is a write without a confirmed result, as in `push-refused`: the result
-  is `uncertain` and the item is held. While the credential is refused, neither
+  the run says the push was not done. The recorded write stays without a
+  confirmation, as in `push-refused`: the result is `uncertain` and the item is
+  held. While the credential is refused, neither
   can write the outcome label, so the issue keeps its in-progress label until the
   connection works again.
 - **What a binding names** (`renamed` only). GitHub's delivery binding names the

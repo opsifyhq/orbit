@@ -23,6 +23,59 @@ pub(crate) async fn expire_pending_approvals(
     Ok(())
 }
 
+/// How many different targets of one run the search knows. A run that touches more is
+/// still found by its first ones.
+const MAX_ACTION_TARGETS: i32 = 50;
+
+/// Keep what a connector call says about itself where it is read: its target on the run,
+/// for the search, and a failed call's outcome on the approval that allowed it and, when it
+/// may have been applied, on the run. An event without an outcome this build knows (an older
+/// or newer worker) changes nothing.
+async fn record_call(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    execution_id: Uuid,
+    data: &Value,
+) -> StoreResult<()> {
+    use orbit_contracts::CallOutcome;
+    if let Some(target) = orbit_contracts::call_target(&data["arguments"]) {
+        sqlx::query(
+            "UPDATE executions SET action_targets = array_append(action_targets, $2)
+             WHERE id = $1 AND NOT ($2 = ANY(action_targets))
+               AND cardinality(action_targets) < $3",
+        )
+        .bind(execution_id)
+        .bind(target.chars().take(300).collect::<String>())
+        .bind(MAX_ACTION_TARGETS)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let Some(outcome) = data[orbit_contracts::CALL_OUTCOME]
+        .as_str()
+        .and_then(CallOutcome::parse)
+    else {
+        return Ok(());
+    };
+    if outcome == CallOutcome::Unknown {
+        sqlx::query("UPDATE executions SET action_unknown = true WHERE id = $1")
+            .bind(execution_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    // Only an approval of this same run.
+    let approval = data["approvalId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok());
+    if let Some(approval) = approval {
+        sqlx::query("UPDATE approvals SET call_outcome = $1 WHERE id = $2 AND execution_id = $3")
+            .bind(outcome.as_str())
+            .bind(approval)
+            .bind(execution_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Narrowing of the executions list. Every field is optional and all are ANDed.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExecutionFilter<'a> {
@@ -30,7 +83,8 @@ pub struct ExecutionFilter<'a> {
     pub status: Option<&'a str>,
     pub agent_id: Option<Uuid>,
     pub archived: Option<bool>,
-    /// Literal, case-insensitive text in the agent's name, the run's own name or the task.
+    /// Literal, case-insensitive text in the agent's name, the run's own name, the task or
+    /// a target of its connector calls; or the run's ID, whole or from 8 characters on.
     pub q: Option<&'a str>,
     /// Created at or after.
     pub since: Option<DateTime<Utc>>,
@@ -108,7 +162,8 @@ pub const LIST_EXECUTIONS_TOTAL_SQL: &str = r#"
                 THEN a.owner_team_id = ANY($7)
                 ELSE a.visibility = 'org'
                      OR (a.visibility = 'team' AND a.owner_team_id = ANY($7)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $6 AND lm.role = 'lead') END)
-      AND ($9::text IS NULL OR position(lower($9) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', ''))) > 0)
+      AND ($9::text IS NULL OR position(lower($9) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', '') || ' ' || array_to_string(e.action_targets, ' '))) > 0
+           OR (length($9) >= 8 AND starts_with(e.id::text, lower($9))))
       AND ($10::timestamptz IS NULL OR e.created_at >= $10)
       AND ($11::timestamptz IS NULL OR e.created_at < $11)
       AND ($12::boolean IS NULL OR $12 = (e.status = 'awaiting_approval' OR (
@@ -362,7 +417,8 @@ impl Store {
                         THEN a.owner_team_id = ANY($10)
                         ELSE a.visibility = 'org'
                              OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $9 AND lm.role = 'lead') END)
-              AND ($12::text IS NULL OR position(lower($12) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', ''))) > 0)
+              AND ($12::text IS NULL OR position(lower($12) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', '') || ' ' || array_to_string(e.action_targets, ' '))) > 0
+                   OR (length($12) >= 8 AND starts_with(e.id::text, lower($12))))
               AND ($13::timestamptz IS NULL OR e.created_at >= $13)
               AND ($14::timestamptz IS NULL OR e.created_at < $14)
               AND ($15::boolean IS NULL OR $15 = (e.status = 'awaiting_approval' OR (
@@ -519,6 +575,18 @@ impl Store {
                   OR EXISTS (
                     SELECT 1 FROM execution_events ev WHERE ev.execution_id = executions.id
                       AND ev.kind = 'tool_call' AND ev.data->>'decision' = 'deny')
+                  -- A failed call counts unless the same call worked later. One that ended
+                  -- with its approval is counted by the approval above.
+                  OR EXISTS (
+                    SELECT 1 FROM execution_events ev WHERE ev.execution_id = executions.id
+                      AND ev.kind = 'tool_call' AND ev.data->>'callOutcome' = 'not_applied'
+                      AND NOT ev.data ? 'approvalRefused'
+                      AND NOT EXISTS (
+                        SELECT 1 FROM execution_events done
+                        WHERE done.execution_id = ev.execution_id AND done.seq > ev.seq
+                          AND done.kind = 'tool_call'
+                          AND done.data->>'callHash' = ev.data->>'callHash'
+                          AND NOT done.data ? 'callOutcome'))
             WHERE id = $1
               AND status = ANY($7)
             RETURNING *
@@ -758,6 +826,9 @@ impl Store {
         .bind(event_key)
         .fetch_one(&mut *tx)
         .await?;
+        if kind == "tool_call" {
+            record_call(&mut tx, execution_id, data).await?;
+        }
         tx.commit().await?;
         Ok((record, true))
     }

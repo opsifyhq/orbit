@@ -23,7 +23,8 @@ import {
 
 import { DialogOverlay, DialogPortal, useRestoreFocus } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
-import { AgentStatusBadge } from "@/components/ui/status-badge";
+import { executionTitle } from "@/components/executions/execution-row";
+import { AgentStatusBadge, ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { PAGE_ICONS } from "@/components/shell/nav";
 import { hasPermission } from "@/lib/access";
 import { api } from "@/lib/api";
@@ -48,6 +49,8 @@ interface Command {
   searchOnly?: boolean;
   run: () => void;
 }
+
+const RUN_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 const PaletteContext = React.createContext<{ open: () => void } | null>(null);
 
@@ -103,6 +106,15 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
   });
   const agentTeams = useQuery({ ...lookup, queryKey: queryKeys.agentTeams, queryFn: listAgentTeams });
   const outputs = useQuery({ ...lookup, queryKey: ["outputs"], queryFn: listOutputs });
+  // A run's ID, pasted from a log or a colleague: looked up, so only one that exists is offered.
+  const runId = RUN_ID.test(query.trim()) ? query.trim().toLowerCase() : "";
+  const foundRun = useQuery({
+    ...lookup,
+    enabled: open && Boolean(runId),
+    queryKey: queryKeys.execution(runId),
+    queryFn: async () =>
+      unwrap(await api.GET("/api/v1/executions/{execution_id}", { params: { path: { execution_id: runId } } })),
+  });
 
   React.useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -212,7 +224,27 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
         (id) => `/outputs/${id}`,
       ),
     ];
-    return [...actions, ...pages, ...agentCommands, ...resources, ...theme];
+    const found: Command[] =
+      runId && foundRun.data
+        ? [
+            {
+              id: `run-${runId}`,
+              group: "Executions",
+              label: executionTitle(foundRun.data),
+              keywords: runId,
+              icon: PAGE_ICONS["/executions"],
+              trailing: (
+                <ExecutionStatusBadge
+                  status={foundRun.data.status}
+                  waitingForApproval={foundRun.data.waitingForApproval}
+                  className="text-xs"
+                />
+              ),
+              run: go(`/executions/${runId}`),
+            },
+          ]
+        : [];
+    return [...found, ...actions, ...pages, ...agentCommands, ...resources, ...theme];
   }, [
     agents.data?.items,
     agentTeams.data,
@@ -220,6 +252,8 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
     connections.data,
     providers.data,
     outputs.data,
+    runId,
+    foundRun.data,
     permissions,
     router,
     setMode,
@@ -288,11 +322,11 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={onKeyDown}
-                placeholder="Search pages, agents, skills, connections and more"
+                placeholder="Search pages, agents, connections or a run ID"
                 // 16px on phones: iOS zooms the page when a focused field is smaller.
                 className="h-12 w-full bg-transparent text-base outline-none placeholder:text-muted-foreground md:text-[15px]"
                 role="combobox"
-                aria-label="Search pages, agents, skills, connections and more"
+                aria-label="Search pages, agents, skills, connections and more, or paste a run ID"
                 aria-autocomplete="list"
                 aria-expanded
                 aria-controls="command-results"

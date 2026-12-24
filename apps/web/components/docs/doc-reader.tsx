@@ -135,7 +135,7 @@ export function DocReader({ markdown, slug }: { markdown: string; slug: string }
       // Reference tables (permissions, access matrix, settings) are dense: give them room
       // and headers that do not wrap; anything still too wide scrolls inside its frame.
       table: ({ node: _node, ...props }) => (
-        <div className="my-5 overflow-x-auto rounded-lg border">
+        <div tabIndex={0} className="my-5 overflow-x-auto rounded-lg border">
           <table className="w-full border-collapse text-[13px] leading-6 [&_tbody_tr:last-child>td]:border-b-0" {...props} />
         </div>
       ),

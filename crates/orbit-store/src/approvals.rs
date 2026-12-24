@@ -159,7 +159,7 @@ impl Store {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         Ok(sqlx::query_as::<_, ApprovalWithExecution>(
             r#"
-            SELECT ap.*, e.agent_name, e.status AS execution_status, e.agent_id,
+            SELECT ap.*, e.agent_name, e.status AS execution_status, e.agent_id, e.team_run_id,
                    e.input->>'task' AS task, e.trigger_source,
                    (SELECT v.version FROM agent_versions v WHERE v.id = e.agent_version_id) AS agent_version,
                    (SELECT u.email FROM users u WHERE u.id = e.requested_by) AS requested_by_email,

@@ -151,6 +151,10 @@ pub struct HeartbeatRequest {
     /// Where the worker found a code-host credential its harness could reach (#703).
     #[serde(default)]
     pub isolation: Vec<orbit_contracts::IsolationFinding>,
+    /// How many runs the worker takes at once (`ORBIT_WORKER_CONCURRENCY`). Absent on
+    /// older workers.
+    #[serde(default)]
+    pub concurrency: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -580,6 +584,9 @@ pub async fn heartbeat(
                 .map(|declared| serde_json::json!(declared))
                 .as_ref(),
             &serde_json::json!(orbit_contracts::sanitize_isolation(&body.isolation)),
+            body.concurrency
+                .and_then(|runs| i32::try_from(runs).ok())
+                .filter(|runs| *runs > 0),
         )
         .await?;
     // The lease is refreshed on every heartbeat, independently of the boot change. A
@@ -2272,8 +2279,47 @@ pub async fn event(
     // A repeat was already published when it was first stored.
     if inserted {
         publish_event(&state, &execution, &event).await;
+        if body.data[orbit_contracts::CREDENTIAL_REFUSED] == true {
+            if let Err(error) = record_refused_credential(&state, &execution, &body.data).await {
+                tracing::warn!(%execution_id, %error, "could not record a refused credential");
+            }
+        }
     }
     Ok(Json(serde_json::to_value(event).unwrap_or_default()))
+}
+
+/// Fail the last check of the connection whose credential a service refused. Not when the
+/// connection was changed or checked since the run started: the run may hold an older
+/// credential, so its answer says nothing about the current one.
+async fn record_refused_credential(
+    state: &AppState,
+    execution: &ExecutionRecord,
+    data: &serde_json::Value,
+) -> Result<(), ApiError> {
+    let connection_id = data["connectionId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(|| ApiError::bad_request("the event names no connection"))?;
+    ensure_connection_bound(state, execution, connection_id).await?;
+    let connection = state
+        .store
+        .get_connection(execution.org_id, connection_id)
+        .await?;
+    if execution
+        .started_at
+        .is_some_and(|started| connection.updated_at <= started)
+    {
+        state
+            .store
+            .set_connection_check(
+                execution.org_id,
+                connection_id,
+                false,
+                "The service refused the credential (401) during a run.",
+            )
+            .await?;
+    }
+    Ok(())
 }
 
 pub async fn complete(
@@ -2622,6 +2668,36 @@ pub struct ConnectionQuery {
     pub execution_id: Uuid,
 }
 
+/// Refuse a connection that this run was not given.
+async fn ensure_connection_bound(
+    state: &AppState,
+    execution: &ExecutionRecord,
+    connection_id: Uuid,
+) -> Result<(), ApiError> {
+    let version = state
+        .store
+        .get_agent_version_by_id(execution.org_id, execution.agent_version_id)
+        .await?;
+    let mut spec: AgentSpec = super::parse_spec(&version)?;
+    // A run from a work contract is handed credentials only for the connections its
+    // contract names (#739), like the bindings in its context.
+    crate::work_runs::narrow_to_contract(state, execution, &mut spec).await?;
+    let native_connections =
+        native_subagent_connection_ids(state, execution.org_id, execution).await?;
+    if !spec
+        .connectors
+        .iter()
+        .any(|binding| binding.connection_id == Some(connection_id))
+        && !team_ids(execution, "connectionIds").contains(&connection_id)
+        && !native_connections.contains(&connection_id)
+    {
+        return Err(ApiError::forbidden(
+            "connection is not bound to this execution",
+        ));
+    }
+    Ok(())
+}
+
 pub async fn connection(
     State(state): State<AppState>,
     auth: WorkerAuth,
@@ -2629,27 +2705,7 @@ pub async fn connection(
     Query(query): Query<ConnectionQuery>,
 ) -> Result<Json<WorkerConnection>, ApiError> {
     let execution = ensure_execution(&state, &auth, query.execution_id).await?;
-    let version = state
-        .store
-        .get_agent_version_by_id(auth.org_id, execution.agent_version_id)
-        .await?;
-    let mut spec: AgentSpec = super::parse_spec(&version)?;
-    // A run from a work contract is handed credentials only for the connections its
-    // contract names (#739), like the bindings in its context.
-    crate::work_runs::narrow_to_contract(&state, &execution, &mut spec).await?;
-    let native_connections =
-        native_subagent_connection_ids(&state, auth.org_id, &execution).await?;
-    if !spec
-        .connectors
-        .iter()
-        .any(|binding| binding.connection_id == Some(connection_id))
-        && !team_ids(&execution, "connectionIds").contains(&connection_id)
-        && !native_connections.contains(&connection_id)
-    {
-        return Err(ApiError::forbidden(
-            "connection is not bound to this execution",
-        ));
-    }
+    ensure_connection_bound(&state, &execution, connection_id).await?;
     let connection = state
         .store
         .get_connection_with_connector(auth.org_id, connection_id)

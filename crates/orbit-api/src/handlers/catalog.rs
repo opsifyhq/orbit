@@ -1425,6 +1425,9 @@ pub struct WorkerView {
     pub last_heartbeat_at: chrono::DateTime<chrono::Utc>,
     /// The worker reported within the last minute and its token is still valid.
     pub live: bool,
+    /// How many more runs it can take now: the limit it reported less the runs it holds.
+    /// Absent for a worker that does not report its limit.
+    pub free_slots: Option<i64>,
     /// Present when the heartbeat belongs to a worker token.
     pub token_id: Option<Uuid>,
     pub token_name: Option<String>,
@@ -1817,6 +1820,9 @@ pub async fn list_workers(
             }
             .into(),
             live: worker_is_live(&worker, now),
+            free_slots: worker
+                .capacity
+                .map(|capacity| (i64::from(capacity) - worker.held).max(0)),
             worker_id: worker.worker_id,
             harnesses: worker.harnesses,
             version: worker.version,

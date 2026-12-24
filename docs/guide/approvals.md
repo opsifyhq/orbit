@@ -22,7 +22,8 @@ instead of calling a model.
 3. The agent asks to add one note, "Summary of 3 notes". That is a write, and the agent's
    autonomy level is 3 (Prepare), so the platform holds the call and the run waits.
 4. Open **Approvals**. The request shows the call (`notes.create`), the connection
-   ("Demo notes") and the full text of the note.
+   ("Demo notes"), "Simulated, nothing outside ORBIT changes", and the full text of the
+   note.
 5. Choose **Approve**: the note is created and the run ends with "The platform allowed
    the write and the note was created." Choose **Reject**: nothing is written and the
    run ends with "A person rejected it, so nothing was written."
@@ -95,7 +96,8 @@ expires. The arguments are shown in full up to 64 KiB. A longer call shows only 
 start and its end, with an "Arguments truncated" warning that gives the full size; approving
 it allows the whole call, so reject it if you need to see the rest. The card names where the
 action happens (the repository, the issue number, the chat or channel) above **Full
-arguments**, and **Open the run** shows the run that asked. Choose **Approve** or
+arguments**, and **Open the run** shows the run that asked. A request from a step of an agent
+team also links to its **team run**. Choose **Approve** or
 **Reject**; both are at the bottom of the card, after everything there is to read. Either
 one asks once before it is sent: the question repeats the action and its target, says that
 the decision cannot be undone, and takes an optional **Note** (for a rejection, a
@@ -110,7 +112,10 @@ there is one, and a link to the run. Select a decision's title to see exactly wh
 decided: the same summary and arguments the card showed. A request that ended before its deadline, because
 the run ended or the agent changed what it asked for, is shown as **Withdrawn**; **Expired**
 means nobody answered in time. An approved GitHub change also says whether the agent used
-the approval.
+the approval. An approval allows an action; it does not say that it worked. When the approved
+action failed, the entry says **Approved, the write failed** if nothing changed, or
+**Approved, not confirmed** if no usable answer came back and it may have been applied
+([what to do](troubleshooting.md#an-action-is-not-confirmed)).
 
 If someone else decides first, your decision is refused with 409 and the message says what
 happened and who did it, for example "approval was already rejected by ana@example.com".

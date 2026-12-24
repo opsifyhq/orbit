@@ -24,7 +24,7 @@ export function DocView({ slug }: { slug: string }) {
         title="Documentation"
         description="The ORBIT handbook, served by this installation. It works offline."
       />
-      <div className="grid gap-4 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-8">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[15rem_minmax(0,1fr)] lg:gap-8">
         <aside>
           <DocNav
             index={index.data}

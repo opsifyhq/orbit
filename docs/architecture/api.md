@@ -153,7 +153,7 @@ query string (path `path` or `query`) is a 422.
 | **Executions and approvals** | |
 | `POST /api/v1/agents/{id}/executions` | start an execution (202); optional `placement`, `harness`, `idempotencyKey` |
 | `GET /api/v1/agents/{id}/executions` | executions of one agent |
-| `GET /api/v1/executions` | all executions (`status`, `agentId`, `archived`, cursor) |
+| `GET /api/v1/executions` | all executions (`status`, `agentId`, `archived`, `q`, cursor). `q` matches the agent's name, the run's name, the task, what its connector calls were aimed at (`acme/app #42`) and the run's ID, whole or from 8 characters on |
 | `GET /api/v1/executions/{id}` | execution detail with output, error and usage |
 | `GET /api/v1/executions/{id}/events` | stored events (`afterSeq`, `limit`, optional `kind`, `tool`, `q`) |
 | `GET /api/v1/executions/{id}/events/stream` | SSE stream (replay, then tail) |
@@ -169,7 +169,7 @@ query string (path `path` or `query`) is a 422.
 | `GET/POST /api/v1/agent-teams/{id}/queue` | list / enqueue work items |
 | `POST /api/v1/agent-teams/{id}/queue/{item_id}/{run,retry,requeue,cancel}` | queue item actions |
 | `GET /api/v1/team-runs` | paged team runs (`archived`, `teamId`, `q`, `limit`, `cursor`) |
-| `GET /api/v1/team-runs/{id}` | one team run with its steps |
+| `GET /api/v1/team-runs/{id}` | one team run with its steps; `waitingForApproval` on the run and on a step says that a person has to decide |
 | `POST /api/v1/team-runs/{id}/cancel` | cancel a running team run and request cancellation of its executions |
 | `POST /api/v1/team-runs/{id}/rerun` | start a new run from a terminal run's input and definition snapshot (201); 409 while the run is active |
 | **Build** | |
@@ -178,7 +178,7 @@ query string (path `path` or `query`) is a 422.
 | `POST /api/v1/skills/{id}/versions/{version}/restore`, `POST /api/v1/skills/{id}/proposals` | restore an earlier version / propose a change |
 | `POST /api/v1/skills/bulk/delete` | bulk permanent delete (1–500 deduped ids, `dryRun`, per-id failures); skills have no archive state (ADR 0013) |
 | `GET/POST /api/v1/tool-policies`, `PATCH/DELETE /api/v1/tool-policies/{id}` | tool policies |
-| `GET/POST /api/v1/triggers`, `PATCH/DELETE /api/v1/triggers/{id}` | triggers (only `manual` and `schedule` fire today) |
+| `GET/POST /api/v1/triggers`, `PATCH/DELETE /api/v1/triggers/{id}` | triggers (only `manual` and `schedule` fire today). `lastRunId`, `lastRunAt`, `lastRunStatus` and `lastRunWaitingForApproval` in the list are the latest run it started: an execution, or a team run for a team's schedule |
 | `POST /api/v1/import`, `POST /api/v1/import/opencode` | import portable resources / an OpenCode configuration |
 | `GET /api/v1/export/{resource}/{id}` | portable export of one resource |
 | **Connect** | |
@@ -193,7 +193,7 @@ query string (path `path` or `query`) is a 422.
 | `GET/POST /api/v1/outputs`, `PATCH/DELETE /api/v1/outputs/{id}`, `POST …/test`, `GET …/deliveries` | outputs (webhook, Slack, Mattermost, Telegram, S3, SMTP) |
 | `GET/POST /api/v1/env-mappings`, `PATCH/DELETE /api/v1/env-mappings/{id}` | environment mappings |
 | **Infrastructure** | |
-| `GET /api/v1/workers` | worker heartbeats. `live` means it reported within the last minute and its token still works. Each worker carries `agentScope`: `all`, `selected` (its worker profile names the agents) or `none` (its profile is disabled). A worker whose profile the caller cannot see is listed without host, token, profile and isolation details, but with `agentScope` |
+| `GET /api/v1/workers` | worker heartbeats. `live` means it reported within the last minute and its token still works. Each worker carries `agentScope`: `all`, `selected` (its worker profile names the agents) or `none` (its profile is disabled), and `freeSlots`, how many more runs it can take now (absent when the worker does not report its limit). A worker whose profile the caller cannot see is listed without host, token, profile and isolation details, but with `agentScope` |
 | `GET /api/v1/worker-tools` | the worker tool catalogue and whether the installer's allowlist (`ORBIT_WORKER_TOOLS`) allows each tool |
 | `GET/POST /api/v1/worker-profiles`, `GET/PATCH/DELETE /api/v1/worker-profiles/{id}` | worker profiles |
 | `POST /api/v1/worker-profiles/{id}/{enable,disable,token,launch}` | profile lifecycle |

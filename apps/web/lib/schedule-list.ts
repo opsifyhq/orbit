@@ -9,6 +9,10 @@ export interface ScheduleTrigger {
   config: unknown;
   enabled: boolean;
   nextRunAt?: string | null;
+  lastRunId?: string | null;
+  lastRunAt?: string | null;
+  lastRunStatus?: string | null;
+  lastRunWaitingForApproval?: boolean;
 }
 
 export interface ScheduleState {
@@ -26,6 +30,17 @@ export function scheduleState(trigger: ScheduleTrigger, agentStatus: string | un
     return { label: "Skipped", note: `The agent is ${agentStatus === "draft" ? "a draft" : agentStatus}, so nothing starts.`, nextRunAt: null };
   }
   return { label: "On", note: null, nextRunAt: trigger.nextRunAt ?? null };
+}
+
+/** The latest run a schedule started, when it still exists. */
+export function lastRun(trigger: ScheduleTrigger): { href: string; at: string | null; status: string; waiting: boolean } | null {
+  if (!trigger.lastRunId || !trigger.lastRunStatus) return null;
+  return {
+    href: `${trigger.agentTeamId ? "/agent-teams/runs" : "/executions"}/${trigger.lastRunId}`,
+    at: trigger.lastRunAt ?? null,
+    status: trigger.lastRunStatus,
+    waiting: Boolean(trigger.lastRunWaitingForApproval),
+  };
 }
 
 /** Schedules only, the soonest first and the ones that will not run last. */

@@ -22,6 +22,8 @@ export interface EventView {
   badge?: { text: string; tone: "neutral" | "success" | "warning" | "danger" };
   /** Agent prose: rendered as text rather than in the mono log face. */
   prose?: boolean;
+  /** The connection a failed call used, to name it and lead to it. */
+  connectionId?: string;
 }
 
 function data(event: ExecutionEventRecord): Record<string, unknown> {
@@ -287,6 +289,18 @@ export function describeEvent(event: ExecutionEventRecord): EventView {
       const action = `${capabilityLabel(capability)} ${target(args)}`.trim();
       if (failed) {
         const reason = String(d.error ?? event.message);
+        const connectionId = typeof d.connectionId === "string" ? d.connectionId : undefined;
+        if (d.callOutcome === "unknown") {
+          return {
+            label: "Action",
+            tone: "warning",
+            title: `Not confirmed: ${action}`,
+            detail:
+              "No usable answer came back, so it may have been applied. Check the target before you run this again.",
+            badge: { text: "Unknown", tone: "warning" },
+            connectionId,
+          };
+        }
         const refused = /requires approval/.test(reason);
         return {
           label: "Action",
@@ -298,6 +312,7 @@ export function describeEvent(event: ExecutionEventRecord): EventView {
               : "It needed approval and was rejected."
             : oneLine(reason, 200),
           badge: { text: refused ? "Blocked" : "Failed", tone: "danger" },
+          connectionId: refused ? undefined : connectionId,
         };
       }
       const decision = typeof d.decision === "string" ? d.decision : null;
@@ -318,6 +333,8 @@ export function describeEvent(event: ExecutionEventRecord): EventView {
         badge:
           decision === "allow"
             ? { text: d.effect === "read" ? "Allowed (read only)" : "Allowed", tone: "success" }
+            : decision === "require_approval"
+              ? { text: "Approved", tone: "success" }
             : decision
               ? { text: humanizeIdentifier(decision), tone: "neutral" }
               : undefined,
@@ -415,4 +432,80 @@ export function dispatchedModel(events: ExecutionEventRecord[]): string | null {
     return parts.length ? parts.join(" / ") : null;
   }
   return null;
+}
+
+/** What a run did through its connections, read from its events in order. */
+export interface RunActions {
+  /** Writes that went through, each named with its target. */
+  applied: string[];
+  /** Writes that got no usable answer: they may have been applied. */
+  unknown: string[];
+  /** Refused, rejected or failed, and not done by a later try (the rule of `actionNotDone`). */
+  notDone: number;
+  /** A write failed under an older worker, which did not say whether it was applied. */
+  unsaid: boolean;
+}
+
+export function runActions(events: readonly ExecutionEventRecord[]): RunActions {
+  const actions: RunActions = { applied: [], unknown: [], notDone: 0, unsaid: false };
+  const calls = events.filter((event) => event.kind === "tool_call").map((event) => ({ event, d: data(event) }));
+  const worked = new Map(
+    calls.filter(({ d }) => d.callHash && !d.callOutcome).map(({ event, d }) => [d.callHash, event.seq]),
+  );
+  for (const { event, d } of calls) {
+    const args = record(d.arguments);
+    const name = () => `${capabilityLabel(String(d.capability))} ${target(args) || argumentSummary(args) || ""}`.trim();
+    if (/^approval /.test(event.message)) {
+      if (/^approval (rejected|expired) for /.test(event.message)) actions.notDone += 1;
+    } else if (d.decision === "deny") {
+      actions.notDone += 1;
+    } else if (d.callOutcome === "unknown") {
+      actions.unknown.push(name());
+    } else if (d.callOutcome === "not_applied") {
+      if (!d.approvalRefused && !((worked.get(d.callHash) ?? 0) > event.seq)) actions.notDone += 1;
+    } else if (typeof d.capability !== "string" || d.effect === "read") {
+      continue;
+    } else if (event.level === "error") {
+      if (!/requires approval/.test(String(d.error))) actions.unsaid = true;
+    } else {
+      actions.applied.push(name());
+    }
+  }
+  return actions;
+}
+
+/** The line above a run's timeline. Null while there is nothing to say for certain. */
+export function actionCounts({ applied, unknown, notDone, unsaid }: RunActions, ended: boolean): string | null {
+  if (ended && !applied.length && !unknown.length && !unsaid) {
+    const refused = notDone === 1 ? " 1 action was not done." : notDone ? ` ${notDone} actions were not done.` : "";
+    return `No outside change was made through ORBIT.${refused}`;
+  }
+  const counts = [
+    applied.length ? `${applied.length} applied` : null,
+    notDone ? `${notDone} not done` : null,
+    unknown.length ? `${unknown.length} not confirmed` : null,
+  ].filter(Boolean);
+  return counts.length ? `Actions through ORBIT: ${counts.join(", ")}.` : null;
+}
+
+/** The question before a run that changed something, or may have, is started again. */
+export function runAgainWords(
+  { applied, unknown }: RunActions,
+): { title: string; description: string; confirmLabel: string; cancelLabel: string } | null {
+  if (!applied.length && !unknown.length) return null;
+  const named = (names: string[]) => (names.length > 1 ? `${names[0]}, and ${names.length - 1} more` : names[0]);
+  return {
+    title: "Run this again?",
+    description: [
+      unknown.length
+        ? `Not confirmed: ${named(unknown)}. It may have been applied, so check the target first.`
+        : null,
+      applied.length ? `This run already did: ${named(applied)}.` : null,
+      "A new run can do it a second time.",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    confirmLabel: "Run again",
+    cancelLabel: "Do not run",
+  };
 }

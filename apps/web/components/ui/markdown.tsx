@@ -41,12 +41,15 @@ export function Markdown({
             <blockquote className="my-2.5 border-l-2 border-border-strong pl-3 text-muted-foreground" {...props} />
           ),
           hr: () => <hr className="my-4" />,
-          pre: (props) => <pre className="code-block my-2.5 [&>code]:bg-transparent [&>code]:p-0" {...props} />,
+          // Focusable, as tables are, so a keyboard can scroll what is wider than the page.
+          pre: (props) => (
+            <pre tabIndex={0} className="code-block my-2.5 [&>code]:bg-transparent [&>code]:p-0" {...props} />
+          ),
           code: (props) => (
             <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.85em]" {...props} />
           ),
           table: (props) => (
-            <div className="my-2.5 overflow-x-auto rounded-md border">
+            <div tabIndex={0} className="my-2.5 overflow-x-auto rounded-md border">
               {/* The last row drops its bottom border (the wrapper already draws one). */}
               <table className="w-full border-collapse text-[13px] [&_tbody_tr:last-child>td]:border-b-0" {...props} />
             </div>

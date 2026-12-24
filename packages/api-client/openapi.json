@@ -15997,6 +15997,7 @@
           "currentVersion",
           "labels",
           "connectorCount",
+          "writeEffects",
           "visibility",
           "skills",
           "requiredTools",
@@ -16093,6 +16094,13 @@
           "visibility": {
             "type": "string",
             "description": "`private`, `team` or `org`."
+          },
+          "writeEffects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The effects beyond reading that its allowed capabilities have: `write`,\n`external_side_effect`. Below autonomy level 3 the platform refuses them."
           }
         }
       },
@@ -16478,6 +16486,13 @@
           "createdAt"
         ],
         "properties": {
+          "callOutcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the approved action failed: `not_applied` when nothing changed, `unknown`\nwhen it got no usable answer and may have been applied."
+          },
           "comment": {
             "type": [
               "string",
@@ -16744,6 +16759,13 @@
               "createdAt"
             ],
             "properties": {
+              "callOutcome": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Set when the approved action failed: `not_applied` when nothing changed, `unknown`\nwhen it got no usable answer and may have been applied."
+              },
               "comment": {
                 "type": [
                   "string",
@@ -16847,6 +16869,14 @@
                   "null"
                 ],
                 "description": "What the run was asked to do, so requests of one agent can be told apart."
+              },
+              "teamRunId": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid",
+                "description": "The agent team run the run is a step of."
               },
               "triggerSource": {
                 "type": [
@@ -20128,7 +20158,11 @@
         "properties": {
           "actionNotDone": {
             "type": "boolean",
-            "description": "An action the run asked for was refused, rejected or not answered in time. Set when\nthe run ends; the run itself can still have succeeded."
+            "description": "An action the run asked for was refused, failed, rejected or not answered in time.\nSet when the run ends; the run itself can still have succeeded. A failed call that\nwas tried again and then worked does not count."
+          },
+          "actionUnknown": {
+            "type": "boolean",
+            "description": "A write of this run got no usable answer, so it may have been applied. The target\nhas to be checked before the run is repeated."
           },
           "agentId": {
             "type": "string",
@@ -22708,6 +22742,13 @@
                     "createdAt"
                   ],
                   "properties": {
+                    "callOutcome": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Set when the approved action failed: `not_applied` when nothing changed, `unknown`\nwhen it got no usable answer and may have been applied."
+                    },
                     "comment": {
                       "type": [
                         "string",
@@ -22811,6 +22852,14 @@
                         "null"
                       ],
                       "description": "What the run was asked to do, so requests of one agent can be told apart."
+                    },
+                    "teamRunId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "format": "uuid",
+                      "description": "The agent team run the run is a step of."
                     },
                     "triggerSource": {
                       "type": [
@@ -24187,6 +24236,32 @@
                   ],
                   "format": "date-time"
                 },
+                "lastRunAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "The occurrence that started it. `last_fired_at` also moves when one is skipped."
+                },
+                "lastRunId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "The latest run it started: an execution, or a team run for a team's schedule. Filled\nby the trigger lists."
+                },
+                "lastRunStatus": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "lastRunWaitingForApproval": {
+                  "type": "boolean",
+                  "description": "That run waits for a person to decide an action."
+                },
                 "nextRunAt": {
                   "type": [
                     "string",
@@ -24748,6 +24823,14 @@
                     "type": "string"
                   },
                   "description": "Broker connector kinds the worker advertised."
+                },
+                "freeSlots": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "How many more runs it can take now: the limit it reported less the runs it holds.\nAbsent for a worker that does not report its limit."
                 },
                 "guarantees": {
                   "type": [
@@ -28055,6 +28138,10 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "waitingForApproval": {
+            "type": "boolean",
+            "description": "A step of the run waits for a person to decide an action. The run stays `running`\nmeanwhile."
           }
         }
       },
@@ -28226,6 +28313,14 @@
             ],
             "format": "uuid"
           },
+          "executionStartedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a worker started the step's execution. Filled when steps are listed; a\npipeline step has no `startedAt` of its own."
+          },
           "finishedAt": {
             "type": [
               "string",
@@ -28315,6 +28410,10 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "waitingForApproval": {
+            "type": "boolean",
+            "description": "The step's execution waits for a person to decide an action. Filled when steps are\nlisted."
           }
         }
       },
@@ -28598,6 +28697,32 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "lastRunAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The occurrence that started it. `last_fired_at` also moves when one is skipped."
+          },
+          "lastRunId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The latest run it started: an execution, or a team run for a team's schedule. Filled\nby the trigger lists."
+          },
+          "lastRunStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastRunWaitingForApproval": {
+            "type": "boolean",
+            "description": "That run waits for a person to decide an action."
           },
           "nextRunAt": {
             "type": [
@@ -30102,6 +30227,14 @@
               "type": "string"
             },
             "description": "Broker connector kinds the worker advertised."
+          },
+          "freeSlots": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "How many more runs it can take now: the limit it reported less the runs it holds.\nAbsent for a worker that does not report its limit."
           },
           "guarantees": {
             "type": [

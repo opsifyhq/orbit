@@ -166,7 +166,9 @@ function checkPushError(t, expected) {
     "select ev.message from execution_events ev join executions e on e.id=ev.execution_id where e.team_run_id='" +
       t.run + "' and ev.message like 'repo.push failed:%'",
   );
-  assert.equal(message, expected ? "repo.push failed: " + expected : "");
+  // Only the start: git's own words follow, and they differ between its versions.
+  if (expected) assert.ok(message.startsWith("repo.push failed: " + expected), message);
+  else assert.equal(message, "");
 }
 const pending = (run, capability) =>
   sql(
@@ -466,7 +468,7 @@ const table = [
     area: "negative capability, review, write boundary",
     title: "The credential is revoked between the approval and the push (401): no branch, no change request, no completion",
     differs:
-      "GitLab reads the project again under the credential before it spends the approval, so nothing is attempted and nothing is held. GitHub records the push and attempts it; refused, it is a write without a confirmed result, as in push-refused. Neither can write the outcome label while the credential is refused.",
+      "GitLab reads the project again under the credential before it spends the approval, so nothing is attempted and nothing is held. GitHub records the push and attempts it; the run says it was not done, and the recorded write stays without a confirmation, as in push-refused. Neither can write the outcome label while the credential is refused.",
     // The one row where the evidence itself differs, for the reason above.
     unequal: true,
     async run(p) {
@@ -478,7 +480,13 @@ const table = [
         const seen = await observed(t, await ended(t));
         checkPushError(t, p.f.kind === "gitlab"
           ? "GitLab refused the credential. Check the connection before retrying."
-          : "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.");
+          : "GitHub write not done. git push failed: ");
+        // The 401 shows on the connection too, not only on this run (#989).
+        const refused = sql(
+          "select count(*) from execution_events ev join executions e on e.id=ev.execution_id where e.team_run_id='" +
+            t.run + "' and ev.message like 'repo.push failed:%' and ev.data->>'credentialRefused'='true'",
+        );
+        assert.equal(refused, "1");
         seen.restart = await restarts(t);
         return seen;
       } finally {

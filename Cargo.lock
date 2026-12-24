@@ -1739,6 +1739,7 @@ name = "orbit-exchange"
 version = "0.46.0"
 dependencies = [
  "base64 0.23.1",
+ "orbit-contracts",
  "orbit-security",
  "quick-xml",
  "reqwest",
@@ -1838,6 +1839,7 @@ dependencies = [
  "chrono",
  "hex",
  "hmac",
+ "orbit-contracts",
  "orbit-security",
  "quick-xml",
  "reqwest",

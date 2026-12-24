@@ -240,7 +240,11 @@ export default function AgentTeamPage() {
                 <p className="text-[13px] text-muted-foreground">{MODE_HINT[mode]}</p>
               </CardHeader>
               <CardContent>
-                <WorkflowView workflow={definition.workflow} agentName={workflowAgentName} />
+                <WorkflowView
+                  workflow={definition.workflow}
+                  agentName={workflowAgentName}
+                  changes={(id) => agent(id).changes(data)}
+                />
               </CardContent>
             </Card>
           ) : null}
@@ -286,7 +290,7 @@ export default function AgentTeamPage() {
                       href={`/agent-teams/runs/${lastRun.id}`}
                       className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md hover:text-primary"
                     >
-                      <ExecutionStatusBadge status={lastRun.status} />
+                      <ExecutionStatusBadge status={lastRun.status} waitingForApproval={lastRun.waitingForApproval} />
                       <span className="min-w-0 flex-1 truncate text-sm font-medium">
                         {String(lastRun.input.task ?? "") || "Agent team run"}
                       </span>

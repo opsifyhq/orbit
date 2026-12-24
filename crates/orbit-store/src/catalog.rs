@@ -507,6 +507,7 @@ impl Store {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// A new credential also clears the last check, which was about the old one.
     pub async fn update_connection(
         &self,
         org_id: Uuid,
@@ -523,6 +524,9 @@ impl Store {
                 config = COALESCE($4, config),
                 scopes = COALESCE($5, scopes),
                 credential_ref = COALESCE($6, credential_ref),
+                status = CASE WHEN $6 IS NOT NULL AND status = 'error' THEN 'active' ELSE status END,
+                last_checked_at = CASE WHEN $6 IS NULL THEN last_checked_at END,
+                last_check_message = CASE WHEN $6 IS NULL THEN last_check_message END,
                 updated_at = now()
             WHERE org_id = $1 AND id = $2
             RETURNING *

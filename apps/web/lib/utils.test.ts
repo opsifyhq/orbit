@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  formatDateTime,
   formatDuration,
   formatElapsed,
   formatTimeout,
@@ -26,6 +27,18 @@ test("long runs use hours and days", () => {
   assert.equal(formatElapsed(3 * 3_600_000), "3h 0m");
   assert.equal(formatElapsed(3 * 3_600_000 + 12 * 60_000), "3h 12m");
   assert.equal(formatElapsed(26 * 3_600_000), "1d 2h");
+});
+
+test("a date and time names its time zone", () => {
+  const zone = process.env.TZ;
+  try {
+    process.env.TZ = "UTC";
+    assert.match(formatDateTime("2026-01-01T14:03:22Z"), /14:03:22.* UTC$/);
+  } finally {
+    if (zone === undefined) delete process.env.TZ;
+    else process.env.TZ = zone;
+  }
+  assert.equal(formatDateTime(null), "—");
 });
 
 test("durations tolerate missing and invalid dates", () => {

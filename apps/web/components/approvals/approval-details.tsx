@@ -2,11 +2,27 @@
 
 import { Badge } from "@/components/ui/badge";
 import { Callout } from "@/components/ui/callout";
-import { actionRows, approvalArguments, truncationNotice } from "@/lib/approval-arguments";
-import { brandName, effectLabel, effectTone } from "@/lib/presentation";
+import { actionRows, approvalArguments, approvalTitle, truncationNotice } from "@/lib/approval-arguments";
+import { brandName, effectLabel, effectTone, humanizeIdentifier } from "@/lib/presentation";
 import { startedBy } from "@/lib/run-view";
 import { titleCase } from "@/lib/utils";
 import type { ApprovalWithExecution } from "@/lib/types";
+
+/** The action and where it happens, for the question that comes before a decision. */
+export function ActionSubject({ approval }: { approval: Pick<ApprovalWithExecution, "requestedAction"> }) {
+  const action = (approval.requestedAction ?? {}) as { capability?: string; arguments?: unknown };
+  const where = actionRows(action.capability, approvalArguments(action).args, false)[0];
+  return (
+    <>
+      <span className="block font-medium text-foreground">{approvalTitle(action)}</span>
+      {where ? (
+        <span className="block break-words">
+          {humanizeIdentifier(where[0])}: {where[1].length > 120 ? `${where[1].slice(0, 120)}…` : where[1]}
+        </span>
+      ) : null}
+    </>
+  );
+}
 
 export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution }) {
   const action = (approval.requestedAction ?? {}) as {
@@ -54,6 +70,9 @@ export function ApprovalDetails({ approval }: { approval: ApprovalWithExecution 
           </span>
         ) : null}
       </div>
+      {action.connector === "mock" ? (
+        <p className="font-medium">Simulated, nothing outside ORBIT changes</p>
+      ) : null}
       {task ? (
         <div>
           <p className="text-muted-foreground">Task of the run</p>

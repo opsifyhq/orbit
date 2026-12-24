@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { scheduleConfig, scheduleRows, scheduleState } from "./schedule-list.ts";
+import { lastRun, scheduleConfig, scheduleRows, scheduleState } from "./schedule-list.ts";
 
 const base = { id: "1", kind: "schedule", agentId: "a", config: {}, enabled: true, nextRunAt: "2026-01-02T09:00:00Z" };
 
@@ -34,4 +34,20 @@ test("the soonest comes first, other triggers are left out", () => {
 test("a config that is not an object reads as empty", () => {
   assert.deepEqual(scheduleConfig(null), { cron: "", timezone: null, task: "" });
   assert.deepEqual(scheduleConfig({ cron: "0 9 * * *", task: "x" }), { cron: "0 9 * * *", timezone: null, task: "x" });
+});
+
+test("a schedule leads to the last run it started, of an agent or a team", () => {
+  assert.equal(lastRun(base), null);
+  // The run was deleted, or its schedule only skipped so far.
+  assert.equal(lastRun({ ...base, lastRunId: "r1", lastRunStatus: null }), null);
+  assert.deepEqual(lastRun({ ...base, lastRunId: "r1", lastRunAt: "2026-01-01T09:00:00Z", lastRunStatus: "failed" }), {
+    href: "/executions/r1",
+    at: "2026-01-01T09:00:00Z",
+    status: "failed",
+    waiting: false,
+  });
+  assert.deepEqual(
+    lastRun({ ...base, agentId: null, agentTeamId: "t", lastRunId: "r2", lastRunStatus: "running", lastRunWaitingForApproval: true }),
+    { href: "/agent-teams/runs/r2", at: null, status: "running", waiting: true },
+  );
 });

@@ -29,15 +29,18 @@ pub struct S3Error {
     /// HTTP status of the S3 answer, when there was one.
     pub status: Option<u16>,
     pub retryable: bool,
+    /// The request may have reached the endpoint.
+    pub sent: bool,
 }
 
 impl S3Error {
-    /// A permanent error: the request was not sent, or retrying cannot change the answer.
+    /// A permanent error of a request that was not sent.
     pub fn permanent(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             status: None,
             retryable: false,
+            sent: false,
         }
     }
 
@@ -46,6 +49,7 @@ impl S3Error {
             message: message.into(),
             status: None,
             retryable: true,
+            sent: true,
         }
     }
 
@@ -54,6 +58,7 @@ impl S3Error {
             message: message.into(),
             status: Some(status),
             retryable: status_is_retryable(status),
+            sent: true,
         }
     }
 
@@ -63,7 +68,10 @@ impl S3Error {
         if refused {
             Self::permanent(message)
         } else {
-            Self::transient(message)
+            Self {
+                sent: !orbit_security::never_sent(error),
+                ..Self::transient(message)
+            }
         }
     }
 
@@ -71,7 +79,10 @@ impl S3Error {
         let message = format!("S3 endpoint refused ({})", error.category());
         match error {
             // A failed lookup can be a resolver hiccup; a blocked or invalid URL is not.
-            orbit_security::OutboundError::Dns => Self::transient(message),
+            orbit_security::OutboundError::Dns => Self {
+                sent: false,
+                ..Self::transient(message)
+            },
             _ => Self::permanent(message),
         }
     }
@@ -84,6 +95,15 @@ impl std::fmt::Display for S3Error {
 }
 
 impl std::error::Error for S3Error {}
+
+impl From<S3Error> for orbit_contracts::CallError {
+    fn from(error: S3Error) -> Self {
+        match error.status {
+            Some(status) => Self::answered(status, error.message),
+            None => Self::unanswered(!error.sent, error.message),
+        }
+    }
+}
 
 impl From<S3Error> for String {
     fn from(error: S3Error) -> Self {
@@ -724,9 +744,12 @@ async fn ensure_success(response: reqwest::Response, operation: &str) -> Result<
     let response = check_success(response, operation).await?;
     let (body, truncated) = read_limited(response, MAX_LIST_BODY).await?;
     if truncated {
-        return Err(S3Error::permanent(format!(
-            "{operation} answer is larger than {MAX_LIST_BODY} bytes"
-        )));
+        return Err(S3Error {
+            sent: true,
+            ..S3Error::permanent(format!(
+                "{operation} answer is larger than {MAX_LIST_BODY} bytes"
+            ))
+        });
     }
     Ok(body)
 }
@@ -1208,6 +1231,43 @@ mod tests {
         assert!(!S3Error::outbound(&orbit_security::OutboundError::Blocked).retryable);
         assert!(!S3Error::outbound(&orbit_security::OutboundError::Invalid).retryable);
         assert!(S3Error::outbound(&orbit_security::OutboundError::Dns).retryable);
+    }
+
+    /// Whether a write that failed may have been applied, for each way it can fail.
+    #[tokio::test]
+    async fn a_failed_write_says_whether_it_may_have_been_applied() {
+        use orbit_contracts::{CallError, CallOutcome};
+        let put = |address| async move {
+            let error = tool_client(address)
+                .put_object(None, "orbit/a.txt", b"x", "text/plain")
+                .await
+                .unwrap_err();
+            CallError::from(error).outcome
+        };
+        let forbidden = answer_once("HTTP/1.1 403 Forbidden").await;
+        assert_eq!(put(forbidden).await, CallOutcome::NotApplied);
+        let broken = answer_once("HTTP/1.1 503 Slow Down").await;
+        assert_eq!(put(broken).await, CallOutcome::Unknown);
+        // Written, with an answer too large to read.
+        let large = answer_with("HTTP/1.1 200 OK", "x".repeat(MAX_LIST_BODY + 1)).await;
+        assert_eq!(put(large).await, CallOutcome::Unknown);
+        // The connection closes after the request.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let lost = listener.local_addr().unwrap();
+        let closing = tokio::spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let _ = stream.read(&mut [0u8; 8192]).await;
+        });
+        assert_eq!(put(lost).await, CallOutcome::Unknown);
+        closing.await.unwrap();
+        // Nothing listens there any more, so nothing is sent.
+        assert_eq!(put(lost).await, CallOutcome::NotApplied);
+        let outside = tool_client(lost)
+            .put_object(Some("payroll"), "orbit/a.txt", b"x", "text/plain")
+            .await
+            .unwrap_err();
+        assert_eq!(CallError::from(outside).outcome, CallOutcome::NotApplied);
     }
 
     /// One HTTP answer from a throwaway server.

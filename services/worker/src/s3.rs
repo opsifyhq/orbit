@@ -1,6 +1,7 @@
 //! S3 connector tools. The client and SigV4 implementation live in `orbit-s3`.
 
 use base64::Engine;
+use orbit_contracts::CallError;
 use serde_json::{json, Value};
 
 pub struct S3Connector {
@@ -16,7 +17,7 @@ impl S3Connector {
         })
     }
 
-    pub async fn invoke(&self, capability: &str, args: &Value) -> Result<Value, String> {
+    pub async fn invoke(&self, capability: &str, args: &Value) -> Result<Value, CallError> {
         match capability {
             "buckets.list" => {
                 let buckets = self.client.list_buckets().await?;
@@ -73,7 +74,7 @@ impl S3Connector {
                     .await?;
                 Ok(json!({ "status": "copied", "fromKey": from_key, "toKey": to_key }))
             }
-            other => Err(format!("unsupported S3 capability: {other}")),
+            other => Err(format!("unsupported S3 capability: {other}").into()),
         }
     }
 }

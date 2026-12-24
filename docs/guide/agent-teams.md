@@ -417,7 +417,10 @@ completing is refused; recover its queue item first.
   [Executions](executions.md#team-runs).
 - A team page shows Agents, Goal, Latest run, Repository and work, Readiness (for a
   GitHub or GitLab work source; see [Readiness](#readiness)), Worker and limits and
-  skills shared with every agent, and an **In the queue** card.
+  skills shared with every agent, and an **In the queue** card. An agent that may change
+  something through its connections is marked **Can change data** or **Can publish or
+  send**, the words its connection page uses. At Observe and Recommend an agent may not, so
+  it has no mark. In a team of steps you draw, **Steps as text** says it.
 - In the queue, **Add to queue** takes one item per line: `key` or `key|repository`.
   Items with the same key are added once. A pending item has **Run**; **Run N pending**
   starts all pending items. Failed or cancelled items offer **Retry**, **Requeue** and

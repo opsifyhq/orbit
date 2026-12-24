@@ -17,7 +17,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use orbit_contracts::{x_posts_create_input_schema, DecisionOutcome};
+use orbit_contracts::{
+    x_posts_create_input_schema, CallError, CallOutcome, DecisionOutcome, APPROVAL_REFUSED,
+    CALL_HASH, CALL_OUTCOME, CREDENTIAL_REFUSED,
+};
 use orbit_domain::{
     evaluate_capability, evaluate_tool_call, AgentSpec, ApprovalMode, AutonomyLevel,
     CapabilityEffect, GrantedCapability, LogLevel, PolicyDecision, ToolCall, ToolPolicyOutcome,
@@ -1420,7 +1423,7 @@ async fn call_tool(
         let requested = call.arguments.get("repository").and_then(Value::as_str);
         if let Ok((_, id, _)) = state.repo_target(requested, connection.id) {
             if id != connection.id {
-                return tool_error(&state, tool, &call.arguments, FOREIGN_CHECKOUT).await;
+                return tool_error(&state, tool, &call.arguments, None, FOREIGN_CHECKOUT).await;
             }
         }
     }
@@ -1428,7 +1431,7 @@ async fn call_tool(
     if decision == PolicyDecision::RequireApproval {
         let proposal=match github_proposal::prepare(&state,tool,&call.arguments).await{
             Ok(value)=>value,
-            Err(_)=>return tool_error(&state,tool,&call.arguments,if state.binding(tool).slug=="gitlab"{"Cannot assemble complete GitLab review evidence. Check project, staged changes and remote refs."}else{"Cannot assemble complete GitHub review evidence. Check repository, staged changes and remote refs."}).await,
+            Err(_)=>return tool_error(&state,tool,&call.arguments,None,if state.binding(tool).slug=="gitlab"{"Cannot assemble complete GitLab review evidence. Check project, staged changes and remote refs."}else{"Cannot assemble complete GitHub review evidence. Check repository, staged changes and remote refs."}).await,
         };
         if let Some(p) = &proposal {
             github_proposal::upload_evidence(&state, tool, p).await;
@@ -1451,7 +1454,8 @@ async fn call_tool(
                             &state,
                             tool,
                             &call.arguments,
-                            gitlab_proposal::refusal_message(&error).unwrap_or("Approval stale, unavailable or already used. Request a fresh review."),
+                            Some(approval.id),
+                            gitlab_proposal::refusal(&error).unwrap_or_else(|| "Approval stale, unavailable or already used. Request a fresh review.".into()),
                         )
                         .await;
                     }
@@ -1460,7 +1464,10 @@ async fn call_tool(
                 approval_id = Some(approval.id);
             }
             Err(error) => {
-                return tool_error(&state, tool, &call.arguments, &error.to_string()).await;
+                let refused = error.is::<ApprovalRefused>();
+                let error = error.to_string().into();
+                return record_failed_call(&state, tool, &call.arguments, None, &error, refused)
+                    .await;
             }
         }
     }
@@ -1513,6 +1520,7 @@ async fn call_tool(
                     &state,
                     tool,
                     &call.arguments,
+                    approval_id,
                     "Cannot resolve the GitHub write target. Check the repository, branch and commit.",
                 )
                 .await;
@@ -1542,6 +1550,7 @@ async fn call_tool(
             &state,
             tool,
             &call.arguments,
+            approval_id,
             "Cannot reserve GitHub write. Inspect earlier writes before retrying.",
         )
         .await;
@@ -1571,6 +1580,7 @@ async fn call_tool(
                 &state,
                 tool,
                 &call.arguments,
+                approval_id,
                 "Cannot resolve the GitLab write target. Check the project, branch and commit.",
             )
             .await;
@@ -1587,6 +1597,7 @@ async fn call_tool(
                 &state,
                 tool,
                 &call.arguments,
+                approval_id,
                 "Cannot reserve GitLab write. Inspect earlier writes of this run before retrying.",
             )
             .await;
@@ -1602,11 +1613,11 @@ async fn call_tool(
             match state.repo_target(repository, connection.id) {
                 Ok(target) => target,
                 Err(error) => {
-                    return tool_error(&state, tool, &call.arguments, &error).await;
+                    return tool_error(&state, tool, &call.arguments, approval_id, error).await;
                 }
             };
         if tool.capability == "repo.push" && connection_id != connection.id {
-            return tool_error(&state, tool, &call.arguments, FOREIGN_CHECKOUT).await;
+            return tool_error(&state, tool, &call.arguments, approval_id, FOREIGN_CHECKOUT).await;
         }
         let outcome = if tool.capability == "repo.commit" {
             let message = call
@@ -1655,14 +1666,20 @@ async fn call_tool(
                 None => Err(anyhow::anyhow!("branch is required")),
             }
         };
+        // A push says itself when it may have reached the remote; any other error here
+        // is from before it was sent, or from a commit in the workspace.
+        let outcome = outcome.map_err(|error| match error.downcast::<CallError>() {
+            Ok(error) => error,
+            Err(error) => error.to_string().into(),
+        });
         // A GitLab push is confirmed on the recorded project, read by id.
-        let outcome = match (outcome, &bound) {
+        match (outcome, &bound) {
             (Ok(value), Some(target)) => gitlab_receipt::confirm_push(&state, tool, &target.intent)
                 .await
-                .map(|()| value),
+                .map(|()| value)
+                .map_err(|error| CallError::unknown(error.to_string())),
             (outcome, _) => outcome,
-        };
-        outcome.map_err(|error| error.to_string())
+        }
     } else {
         match &state.binding(tool).client {
             ConnectorClient::Github(config) => {
@@ -1705,6 +1722,7 @@ async fn call_tool(
                     tool.capability == "deployments.inventory",
                 )
                 .await
+                .map_err(CallError::from)
             }
             ConnectorClient::Kubernetes(config) => {
                 if tool.capability == "pods.revision_signals" {
@@ -1714,11 +1732,11 @@ async fn call_tool(
                         &call.arguments,
                     )
                     .await
-                    .map_err(String::from)
+                    .map_err(CallError::from)
                 } else if tool.capability == "pods.log_signals" {
                     orbit_worker::telemetry::pod_signals(config, connection.id, &call.arguments)
                         .await
-                        .map_err(String::from)
+                        .map_err(CallError::from)
                 } else {
                     config.invoke(&tool.capability, &call.arguments).await
                 }
@@ -1762,13 +1780,20 @@ async fn call_tool(
                 .await
                 .is_err())
     {
-        return tool_error(
-            &state,
-            tool,
-            &call.arguments,
-            "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.",
-        )
-        .await;
+        // What a proven refusal says is worth reading; everything else stays unconfirmed.
+        let error = match result {
+            Err(error) if error.outcome == CallOutcome::NotApplied => CallError {
+                message: format!(
+                    "GitHub write not done. {}. Inspect the remote branch and PRs before retrying.",
+                    error.message.trim_end_matches('.')
+                ),
+                ..error
+            },
+            _ => CallError::unknown(
+                "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.",
+            ),
+        };
+        return tool_error(&state, tool, &call.arguments, approval_id, error).await;
     }
     // The confirmation is stored once, from what the instance answered by project id.
     // A write that failed, or whose result is not the recorded one, stays unconfirmed:
@@ -1790,18 +1815,23 @@ async fn call_tool(
         };
         if !confirmed {
             let detail = match &result {
-                Err(error) => format!(" {}.", error.trim_end_matches('.')),
+                Err(error) => format!(" {}.", error.message.trim_end_matches('.')),
                 Ok(_) => String::new(),
             };
-            return tool_error(
-                &state,
-                tool,
-                &call.arguments,
-                &format!(
-                    "GitLab write unconfirmed.{detail} Inspect the branch and merge requests of the project before retrying."
+            let (state_of_write, outcome) = match &result {
+                Err(error) if error.outcome == CallOutcome::NotApplied => {
+                    ("not done", CallOutcome::NotApplied)
+                }
+                _ => ("unconfirmed", CallOutcome::Unknown),
+            };
+            let error = CallError {
+                credential_refused: matches!(&result, Err(error) if error.credential_refused),
+                message: format!(
+                    "GitLab write {state_of_write}.{detail} Inspect the branch and merge requests of the project before retrying."
                 ),
-            )
-            .await;
+                outcome,
+            };
+            return tool_error(&state, tool, &call.arguments, approval_id, error).await;
         }
     }
     match result {
@@ -1827,6 +1857,7 @@ async fn call_tool(
                     "approvalId": approval_id,
                     "arguments": truncate_json(&call.arguments, 4000),
                     "result": event_result(&tool.capability, &result),
+                    CALL_HASH: arguments_hash(&tool.name, &call.arguments),
                 }),
             )
             .await;
@@ -1843,7 +1874,7 @@ async fn call_tool(
             .await;
             mcp_text(result, false)
         }
-        Err(message) => tool_error(&state, tool, &call.arguments, &message).await,
+        Err(error) => tool_error(&state, tool, &call.arguments, approval_id, error).await,
     }
 }
 
@@ -2808,29 +2839,79 @@ async fn report_outcome(state: &BrokerState, arguments: &Value) -> axum::respons
 const FOREIGN_CHECKOUT: &str =
     "This repository belongs to another connection. This binding may not push it.";
 
+/// A call that needed an approval and did not get it. The approval says what became of
+/// it, so the failed call that follows is not counted a second time.
+#[derive(Debug)]
+struct ApprovalRefused(String);
+
+impl std::fmt::Display for ApprovalRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ApprovalRefused {}
+
+/// End a call that failed. `error` says whether it may have been applied; a plain message
+/// says it was not.
 async fn tool_error(
     state: &BrokerState,
     tool: &ToolSpec,
     arguments: &Value,
-    message: &str,
+    approval_id: Option<Uuid>,
+    error: impl Into<CallError>,
 ) -> axum::response::Response {
+    let error = error.into();
+    record_failed_call(state, tool, arguments, approval_id, &error, false).await
+}
+
+async fn record_failed_call(
+    state: &BrokerState,
+    tool: &ToolSpec,
+    arguments: &Value,
+    approval_id: Option<Uuid>,
+    error: &CallError,
+    approval_refused: bool,
+) -> axum::response::Response {
+    let message = &error.message;
+    // A read changes nothing, whatever became of its answer.
+    let outcome = match tool.effect {
+        CapabilityEffect::Read => CallOutcome::NotApplied,
+        _ => error.outcome,
+    };
+    let mut data = json!({
+        "capability": tool.capability,
+        "effect": tool.effect.as_str(),
+        "connectionId": state.binding(tool).connection.id,
+        "approvalId": approval_id,
+        "error": message,
+        "arguments": truncate_json(arguments, 2000),
+    });
+    data[CALL_OUTCOME] = json!(outcome);
+    data[CALL_HASH] = json!(arguments_hash(&tool.name, arguments));
+    if approval_refused {
+        data[APPROVAL_REFUSED] = json!(true);
+    }
+    if error.credential_refused {
+        data[CREDENTIAL_REFUSED] = json!(true);
+    }
     record_event(
         state,
         "tool_call",
         LogLevel::Error,
         &format!("{} failed: {}", tool.capability, truncate(message, 300)),
-        json!({
-            "capability": tool.capability,
-            "error": message,
-            "arguments": truncate_json(arguments, 2000),
-        }),
+        data,
     )
     .await;
     record_audit(
         state,
         "tool.call.failed",
         Some(state.binding(tool).connection.id),
-        json!({ "capability": tool.capability, "error": truncate(message, 500) }),
+        json!({
+            "capability": tool.capability,
+            "error": truncate(message, 500),
+            "outcome": outcome,
+        }),
     )
     .await;
     mcp_text(json!({ "error": message }), true)
@@ -2930,9 +3011,10 @@ async fn request_approval_action(
             }),
         )
         .await;
-        anyhow::bail!(
+        return Err(ApprovalRefused(format!(
             "capability '{capability}' requires approval; request rejected (a person already rejected this exact action in this run; do not retry it)"
-        );
+        ))
+        .into());
     }
 
     // Cumulative approval time is capped: once the budget is used up no further pause is
@@ -2954,9 +3036,10 @@ async fn request_approval_action(
             }),
         )
         .await;
-        anyhow::bail!(
+        return Err(ApprovalRefused(format!(
             "capability '{capability}' requires approval; denied because this run has used up its approval wait budget and will time out"
-        );
+        ))
+        .into());
     };
     let approval = state
         .client
@@ -3032,10 +3115,11 @@ async fn request_approval_action(
         anyhow::bail!("approval identity changed")
     }
     if decided.status != "approved" {
-        anyhow::bail!(
+        return Err(ApprovalRefused(format!(
             "capability '{capability}' requires approval; request {}",
             decided.status
-        );
+        ))
+        .into());
     }
     record_audit(
         state,
@@ -3217,17 +3301,45 @@ fn event_result(capability: &str, result: &Value) -> Value {
     truncate_json(result, 8000)
 }
 
-/// Shortened arguments for events and audit payloads. A value over the limit becomes a
-/// string that says it was cut and how large the original was, so a reader never takes a
+/// An object with its long texts cut, each saying so and how long it was.
+fn shortened_texts(value: &Value) -> Value {
+    const TEXT_LIMIT: usize = 500;
+    let mut short = value.clone();
+    for field in short
+        .as_object_mut()
+        .into_iter()
+        .flat_map(|map| map.values_mut())
+    {
+        if let Some(text) = field.as_str().filter(|text| text.len() > TEXT_LIMIT) {
+            *field = json!(format!(
+                "{} [truncated: {} bytes in total]",
+                truncate(text, TEXT_LIMIT),
+                text.len()
+            ));
+        }
+    }
+    short
+}
+
+/// Shortened arguments for events and audit payloads. An object over the limit keeps its
+/// fields with long texts cut; when that is not enough, the value becomes a string that says it was cut and how large the original was, so a reader never takes a
 /// shortened value for the whole one.
 fn truncate_json(value: &Value, limit: usize) -> Value {
     match serde_json::to_string(value) {
         Ok(serialized) if serialized.len() <= limit => value.clone(),
-        Ok(serialized) => json!(format!(
-            "{} [truncated: {} bytes in total]",
-            truncate(&serialized, limit),
-            serialized.len()
-        )),
+        Ok(serialized) => {
+            // Cut only the long texts when that is enough, so a long comment does not
+            // hide which issue it was for.
+            let short = shortened_texts(value);
+            if short.is_object() && short.to_string().len() <= limit {
+                return short;
+            }
+            json!(format!(
+                "{} [truncated: {} bytes in total]",
+                truncate(&serialized, limit),
+                serialized.len()
+            ))
+        }
         Err(_) => Value::Null,
     }
 }
@@ -3321,10 +3433,14 @@ mod tests {
     fn truncated_event_arguments_say_they_are_truncated() {
         let arguments = json!({ "command": "x".repeat(5000) });
         let shown = truncate_json(&arguments, 4000);
-        let text = shown.as_str().unwrap();
-        assert!(text.ends_with(&format!(
+        let text = shown["command"].as_str().unwrap();
+        assert!(text.ends_with("[truncated: 5000 bytes in total]"));
+        // Nothing to cut in it: the whole value becomes a string.
+        let list = json!(vec!["x"; 5000]);
+        let shown = truncate_json(&list, 4000);
+        assert!(shown.as_str().unwrap().ends_with(&format!(
             "[truncated: {} bytes in total]",
-            serde_json::to_string(&arguments).unwrap().len()
+            list.to_string().len()
         )));
         assert_eq!(truncate_json(&json!({ "a": 1 }), 4000), json!({ "a": 1 }));
     }
@@ -4571,6 +4687,7 @@ mod tests {
             archived_at: None,
             waiting_for_approval: false,
             action_not_done: false,
+            action_unknown: false,
             agent_version: None,
             requested_by_email: None,
             last_execution_heartbeat_at: None,
@@ -5328,8 +5445,201 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("request rejected"));
+        // The approval already says it was rejected: the failed call is marked as its
+        // echo, so a run does not count it, nor a request withdrawn by a cancel.
+        let failed = failed_call(&control_plane);
+        assert_eq!(failed["callOutcome"], "not_applied", "{failed}");
+        assert_eq!(failed["approvalRefused"], true, "{failed}");
         let listed = broker_call(&handle, "mock_notes_list", json!({})).await;
         assert_eq!(note_count(&listed), 3);
+    }
+
+    /// The data of the newest failed connector call the broker recorded.
+    fn failed_call(control_plane: &MockControlPlane) -> Value {
+        let events = control_plane.events.lock().unwrap();
+        let failed = events
+            .iter()
+            .rev()
+            .find(|event| event["level"] == "error" && event["data"]["capability"].is_string());
+        failed.expect("a failed call")["data"].clone()
+    }
+
+    /// A service that answers every request with this status and body, or takes the
+    /// request and closes the connection. Returns its address and the requests it got.
+    async fn answering(
+        answer: Option<(u16, &'static str)>,
+    ) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let requests = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = vec![0u8; 16 * 1024];
+                let read = stream.read(&mut request).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..read]).into_owned();
+                requests
+                    .lock()
+                    .unwrap()
+                    .push(text.lines().next().unwrap_or_default().to_string());
+                if let Some((status, body)) = answer {
+                    let response = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(response.as_bytes()).await;
+                }
+            }
+        });
+        (url, seen)
+    }
+
+    /// GitHub, GitLab and X, each way a write can fail, seen by the client alone.
+    #[tokio::test]
+    async fn a_failed_write_says_whether_it_may_have_been_applied() {
+        use CallOutcome::{NotApplied, Unknown};
+        let http = reqwest::Client::new();
+        let refused = json!({ "message": "no" }).to_string().leak() as &'static str;
+        let closed = "http://127.0.0.1:1".to_string();
+        for (answer, outcome) in [
+            (Some((401, refused)), NotApplied),
+            (Some((403, refused)), NotApplied),
+            (Some((404, refused)), NotApplied),
+            (Some((422, refused)), NotApplied),
+            (Some((500, refused)), Unknown),
+            (Some((502, "<html>")), Unknown),
+            (None, Unknown),
+        ] {
+            let (url, seen) = answering(answer).await;
+            for (base, outcome) in [(&url, outcome), (&closed, NotApplied)] {
+                let config = json!({ "baseUrl": base });
+                let token = || Some("t".to_string());
+                let comment = json!({ "owner": "a", "repo": "b", "project": "a/b", "number": 1, "iid": 1, "body": "x" });
+                let github = GitHubClientConfig::from_connection(&config, token());
+                let gitlab = GitLabClientConfig::from_connection(&config, token());
+                let x = XClientConfig::from_connection(&config, token());
+                let errors = [
+                    github::invoke(&http, &github, "issues.comment", &comment).await,
+                    gitlab::invoke(&http, &gitlab, "issues.comment", &comment).await,
+                    x::invoke(&http, &x, "posts.create", &json!({ "text": "x" })).await,
+                ];
+                for error in errors {
+                    let error = error.unwrap_err();
+                    assert_eq!(error.outcome, outcome, "{base} {answer:?}: {error}");
+                }
+            }
+            assert_eq!(seen.lock().unwrap().len(), 3, "each write is sent once");
+        }
+        // Accepted, but the answer does not name the post.
+        let (url, _) = answering(Some((201, "{}"))).await;
+        let x = XClientConfig::from_connection(&json!({ "baseUrl": url }), Some("t".into()));
+        let error = x::invoke(&http, &x, "posts.create", &json!({ "text": "x" })).await;
+        assert_eq!(error.unwrap_err().outcome, Unknown);
+    }
+
+    #[test]
+    fn a_long_text_does_not_hide_what_the_call_was_for() {
+        let args = json!({ "body": "x".repeat(3000), "owner": "example", "number": 42 });
+        let short = truncate_json(&args, 2000);
+        assert_eq!(
+            (&short["owner"], &short["number"]),
+            (&args["owner"], &args["number"])
+        );
+        let body = short["body"].as_str().unwrap();
+        assert!(body.ends_with("[truncated: 3000 bytes in total]"), "{body}");
+        assert_eq!(truncate_json(&args, 4000), args);
+        // Too much of everything else: one string that says it was cut.
+        let many: Vec<_> = (0..2000).collect();
+        assert!(truncate_json(&json!({ "ids": many }), 2000).is_string());
+    }
+
+    /// What the broker records for a failed call, for a read and a write (UX-002).
+    #[tokio::test]
+    async fn a_failed_call_records_its_outcome_and_what_it_was() {
+        let refused = r#"{"message":"no"}"#;
+        for (answer, write) in [
+            (Some((401, refused)), "not_applied"),
+            (Some((403, refused)), "not_applied"),
+            (Some((500, refused)), "unknown"),
+            (None, "unknown"),
+        ] {
+            let (url, seen) = answering(answer).await;
+            let (connection_id, connection) = connection_record(
+                "github",
+                json!({ "baseUrl": url, "allowedRepositories": ["example/docs"] }),
+                json!([
+                    { "id": "issues.get", "effect": "read" },
+                    { "id": "issues.comment", "effect": "write" }
+                ]),
+            );
+            let (client, control_plane) = spawn_control_plane(connection).await;
+            control_plane
+                .quick
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+            let spec: AgentSpec = serde_json::from_value(json!({
+                "instructions": { "system": "test" },
+                "connectors": [{
+                    "connector": "github",
+                    "connectionId": connection_id,
+                    "capabilities": ["issues.get", "issues.comment"]
+                }],
+                "autonomy": { "level": 3, "approvalMode": "auto" }
+            }))
+            .unwrap();
+            let workspace = tempfile::tempdir().unwrap();
+            let handle = start_with_http(
+                client,
+                &spec,
+                &broker_execution(),
+                workspace.path(),
+                &[],
+                BrokerRuntime {
+                    http: reqwest::Client::new(),
+                    pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
+                    cancel: tokio_util::sync::CancellationToken::new(),
+                    attempt: None,
+                },
+            )
+            .await
+            .unwrap()
+            .expect("broker");
+            let call = |tool: &'static str, repo: &str| {
+                let arguments =
+                    json!({ "owner": "example", "repo": repo, "number": 42, "body": "Hello" });
+                let (handle, control_plane) = (&handle, &control_plane);
+                async move {
+                    let answer = broker_call(handle, tool, arguments).await;
+                    assert_eq!(answer["isError"], true, "{answer}");
+                    failed_call(control_plane)
+                }
+            };
+
+            // A read changes nothing, however it failed.
+            let read = call("github_issues_get", "docs").await;
+            assert_eq!(read["callOutcome"], "not_applied", "{answer:?}: {read}");
+            assert_eq!(read["effect"], "read");
+            assert!(read["approvalId"].is_null());
+            // Whoever repairs it has to know which connection it was.
+            assert_eq!(read["connectionId"], json!(connection_id), "{read}");
+            let bad_credential = answer.is_some_and(|(status, _)| status == 401);
+            assert_eq!(read["credentialRefused"] == true, bad_credential, "{read}");
+
+            let comment = call("github_issues_comment", "docs").await;
+            assert_eq!(comment["callOutcome"], write, "{answer:?}: {comment}");
+            assert_eq!(comment["effect"], "write");
+            assert!(comment["approvalId"].is_string(), "{comment}");
+            assert!(comment["approvalRefused"].is_null(), "{comment}");
+            assert_ne!(comment["callHash"], read["callHash"]);
+
+            // Outside the connection's limit: approved, and never sent.
+            assert_eq!(comment["arguments"]["number"], 42);
+            let sent = seen.lock().unwrap().len();
+            let outside = call("github_issues_comment", "other").await;
+            assert_eq!(outside["callOutcome"], "not_applied", "{outside}");
+            assert_ne!(outside["callHash"], comment["callHash"]);
+            assert_eq!(seen.lock().unwrap().len(), sent);
+        }
     }
 
     /// The agent's level and the connection's allowed capabilities decide, not the
@@ -5671,6 +5981,7 @@ mod tests {
         *github.head_repository.lock().unwrap() = "mallory/app".into();
         let foreign = broker_call(&handle, "github_pulls_create", arguments).await;
         assert_eq!(foreign["isError"], true, "{foreign}");
+        assert_eq!(failed_call(&api)["callOutcome"], "unknown");
         let receipts = std::mem::take(&mut *api.receipts.lock().unwrap());
         assert_eq!(receipts.len(), 1, "{receipts:?}");
         assert_eq!(receipts[0]["phase"], "intent");
@@ -6913,6 +7224,7 @@ mod tests {
         let lost = broker_call(&handle, "gitlab_merge_requests_create", merge.clone()).await;
         assert_eq!(lost["isError"], true, "{lost}");
         assert!(text(&lost).contains("GitLab write unconfirmed"), "{lost}");
+        assert_eq!(failed_call(&api)["callOutcome"], "unknown");
         let recorded = receipts();
         assert_eq!((recorded.len(), sent(CREATE)), (5, 2));
         assert_eq!(recorded[4]["phase"], "intent");

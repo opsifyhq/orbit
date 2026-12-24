@@ -3741,6 +3741,11 @@ export interface components {
             updatedAt: string;
             /** @description `private`, `team` or `org`. */
             visibility: string;
+            /**
+             * @description The effects beyond reading that its allowed capabilities have: `write`,
+             *     `external_side_effect`. Below autonomy level 3 the platform refuses them.
+             */
+            writeEffects: string[];
         };
         AgentTeam: {
             a2aEnabled: boolean;
@@ -3878,6 +3883,11 @@ export interface components {
             tokenPrefix: string;
         };
         Approval: {
+            /**
+             * @description Set when the approved action failed: `not_applied` when nothing changed, `unknown`
+             *     when it got no usable answer and may have been applied.
+             */
+            callOutcome?: string | null;
             /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
@@ -3975,6 +3985,11 @@ export interface components {
             tree: string;
         };
         ApprovalWithExecution: {
+            /**
+             * @description Set when the approved action failed: `not_applied` when nothing changed, `unknown`
+             *     when it got no usable answer and may have been applied.
+             */
+            callOutcome?: string | null;
             /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
@@ -4014,6 +4029,11 @@ export interface components {
             requestedByEmail?: string | null;
             /** @description What the run was asked to do, so requests of one agent can be told apart. */
             task?: string | null;
+            /**
+             * Format: uuid
+             * @description The agent team run the run is a step of.
+             */
+            teamRunId?: string | null;
             /** @description How the run started: `manual`, `schedule`, `api` and so on. */
             triggerSource?: string | null;
         };
@@ -5171,10 +5191,16 @@ export interface components {
         };
         ExecutionRecord: {
             /**
-             * @description An action the run asked for was refused, rejected or not answered in time. Set when
-             *     the run ends; the run itself can still have succeeded.
+             * @description An action the run asked for was refused, failed, rejected or not answered in time.
+             *     Set when the run ends; the run itself can still have succeeded. A failed call that
+             *     was tried again and then worked does not count.
              */
             actionNotDone?: boolean;
+            /**
+             * @description A write of this run got no usable answer, so it may have been applied. The target
+             *     has to be checked before the run is repeated.
+             */
+            actionUnknown?: boolean;
             /** Format: uuid */
             agentId: string;
             agentName: string;
@@ -6096,6 +6122,11 @@ export interface components {
         Page_ApprovalWithExecution: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: ({
+                /**
+                 * @description Set when the approved action failed: `not_applied` when nothing changed, `unknown`
+                 *     when it got no usable answer and may have been applied.
+                 */
+                callOutcome?: string | null;
                 /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
                 comment?: string | null;
                 /** Format: date-time */
@@ -6135,6 +6166,11 @@ export interface components {
                 requestedByEmail?: string | null;
                 /** @description What the run was asked to do, so requests of one agent can be told apart. */
                 task?: string | null;
+                /**
+                 * Format: uuid
+                 * @description The agent team run the run is a step of.
+                 */
+                teamRunId?: string | null;
                 /** @description How the run started: `manual`, `schedule`, `api` and so on. */
                 triggerSource?: string | null;
             })[];
@@ -6670,6 +6706,20 @@ export interface components {
                 kind: string;
                 /** Format: date-time */
                 lastFiredAt?: string | null;
+                /**
+                 * Format: date-time
+                 * @description The occurrence that started it. `last_fired_at` also moves when one is skipped.
+                 */
+                lastRunAt?: string | null;
+                /**
+                 * Format: uuid
+                 * @description The latest run it started: an execution, or a team run for a team's schedule. Filled
+                 *     by the trigger lists.
+                 */
+                lastRunId?: string | null;
+                lastRunStatus?: string | null;
+                /** @description That run waits for a person to decide an action. */
+                lastRunWaitingForApproval?: boolean;
                 /** Format: date-time */
                 nextRunAt?: string | null;
                 /** Format: uuid */
@@ -6878,6 +6928,12 @@ export interface components {
                 agentScope: string;
                 /** @description Broker connector kinds the worker advertised. */
                 connectors: string[];
+                /**
+                 * Format: int64
+                 * @description How many more runs it can take now: the limit it reported less the runs it holds.
+                 *     Absent for a worker that does not report its limit.
+                 */
+                freeSlots?: number | null;
                 /**
                  * @description What the worker declared it guarantees per code host (ADR 0020, #703):
                  *     `{"version": 2, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a
@@ -8096,6 +8152,11 @@ export interface components {
             teamId: string;
             /** Format: date-time */
             updatedAt: string;
+            /**
+             * @description A step of the run waits for a person to decide an action. The run stays `running`
+             *     meanwhile.
+             */
+            waitingForApproval?: boolean;
         };
         TeamRunDetail: {
             run: components["schemas"]["TeamRun"];
@@ -8167,6 +8228,12 @@ export interface components {
             error?: string | null;
             /** Format: uuid */
             executionId?: string | null;
+            /**
+             * Format: date-time
+             * @description When a worker started the step's execution. Filled when steps are listed; a
+             *     pipeline step has no `startedAt` of its own.
+             */
+            executionStartedAt?: string | null;
             /** Format: date-time */
             finishedAt?: string | null;
             /** Format: uuid */
@@ -8216,6 +8283,11 @@ export interface components {
             stepIndex: number;
             /** Format: date-time */
             updatedAt: string;
+            /**
+             * @description The step's execution waits for a person to decide an action. Filled when steps are
+             *     listed.
+             */
+            waitingForApproval?: boolean;
         };
         /**
          * @description One incoming workflow edge that activated a team step. `step` is `null` for an
@@ -8319,6 +8391,20 @@ export interface components {
             kind: string;
             /** Format: date-time */
             lastFiredAt?: string | null;
+            /**
+             * Format: date-time
+             * @description The occurrence that started it. `last_fired_at` also moves when one is skipped.
+             */
+            lastRunAt?: string | null;
+            /**
+             * Format: uuid
+             * @description The latest run it started: an execution, or a team run for a team's schedule. Filled
+             *     by the trigger lists.
+             */
+            lastRunId?: string | null;
+            lastRunStatus?: string | null;
+            /** @description That run waits for a person to decide an action. */
+            lastRunWaitingForApproval?: boolean;
             /** Format: date-time */
             nextRunAt?: string | null;
             /** Format: uuid */
@@ -8824,6 +8910,12 @@ export interface components {
             agentScope: string;
             /** @description Broker connector kinds the worker advertised. */
             connectors: string[];
+            /**
+             * Format: int64
+             * @description How many more runs it can take now: the limit it reported less the runs it holds.
+             *     Absent for a worker that does not report its limit.
+             */
+            freeSlots?: number | null;
             /**
              * @description What the worker declared it guarantees per code host (ADR 0020, #703):
              *     `{"version": 2, "codeHosts": {"github": ["check_receipts", …]}}`. Absent for a

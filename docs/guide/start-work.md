@@ -52,7 +52,8 @@ instance; pushes, comments and merge requests are not requested. A connection wi
 Under **Who does the work?**, choose **One agent** or **An agent team**. Then pick
 a card. Agents that are Active or Draft are offered, and a Draft agent carries a "Draft"
 badge: you can run it by hand, but its schedules only fire once it is activated. Each
-agent card shows its harness (or "Any harness") and autonomy level. Archived and Paused
+agent card shows its description, cut to one line, its harness (or "Any harness") and its
+autonomy level; write in the [description](agents.md) what the agent is for. Archived and Paused
 agents are not offered. With more than six, a search field appears and the rest is behind
 **Show more**.
 
@@ -144,8 +145,11 @@ placement.
 
 Choose **Start work**. For an agent, ORBIT creates an execution and opens its live
 timeline ([Executions](executions.md)). Pressing the button twice, or retrying after a
-network error, returns the first run because the page sends an idempotency key. For an
-agent team, ORBIT starts a team run and opens its page.
+network error, returns the first run because the page sends an idempotency key. The page
+keeps that key with your draft, so when you reload before ORBIT has answered and send the
+same form again, the run that already exists opens. Changing who does it, the task, the
+name, the repository, the harness or the place starts another run. For an agent team,
+ORBIT starts a team run and opens its page.
 
 If the agent or the task is missing, the page shows "Fix before starting" there. A choice
 under **More options** that stops the work is named above it, with a button that opens it. If ORBIT refuses the start, "The work was not started" stays at the top of the

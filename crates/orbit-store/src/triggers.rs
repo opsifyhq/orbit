@@ -270,9 +270,20 @@ impl Store {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         Ok(sqlx::query_as::<_, Trigger>(
             r#"
-            SELECT t.* FROM triggers t
+            SELECT t.*, COALESCE(e.id, r.id) AS last_run_id, o.scheduled_at AS last_run_at,
+                   COALESCE(e.status, r.status) AS last_run_status,
+                   EXISTS (SELECT 1 FROM approvals p JOIN executions x ON x.id = p.execution_id
+                           WHERE (x.id = e.id OR x.team_run_id = r.id)
+                             AND p.status = 'pending') AS last_run_waiting_for_approval
+            FROM triggers t
             LEFT JOIN agents a ON a.org_id = t.org_id AND a.id = t.agent_id
             LEFT JOIN agent_teams g ON g.org_id = t.org_id AND g.id = t.agent_team_id
+            LEFT JOIN LATERAL (
+                SELECT run_id, scheduled_at FROM schedule_occurrences o
+                WHERE o.trigger_id = t.id AND o.outcome = 'started'
+                ORDER BY o.scheduled_at DESC LIMIT 1) o ON true
+            LEFT JOIN executions e ON e.org_id = t.org_id AND e.id = o.run_id
+            LEFT JOIN team_runs r ON r.org_id = t.org_id AND r.id = o.run_id
             WHERE t.org_id = $1 AND ($2::uuid IS NULL OR t.agent_id = $2)
               AND ($3::bool OR (
                    (t.owner_user_id = $4

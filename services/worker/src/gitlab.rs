@@ -3,6 +3,7 @@
 //! Supports project issues, group issue boards, merge requests, pipelines and the
 //! project-scoped git workflow. Credentials stay in the worker.
 
+use orbit_contracts::CallError;
 use serde_json::{json, Value};
 
 #[derive(Clone)]
@@ -206,14 +207,28 @@ fn query_string(args: &Value, defaults: &[(&str, &str)]) -> String {
 #[derive(Debug)]
 pub(crate) enum ReviewError {
     Refused(reqwest::StatusCode),
+    /// Not sent.
     Other(String),
+    /// Sent, without an answer that can be read.
+    Unanswered(String),
 }
 
 impl std::fmt::Display for ReviewError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(status) => write!(f, "GitLab API returned {status}"),
-            Self::Other(message) => f.write_str(message),
+            Self::Other(message) | Self::Unanswered(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<ReviewError> for CallError {
+    fn from(error: ReviewError) -> Self {
+        let message = error.to_string();
+        match error {
+            ReviewError::Refused(status) => Self::answered(status.as_u16(), message),
+            ReviewError::Other(_) => message.into(),
+            ReviewError::Unanswered(_) => Self::unknown(message),
         }
     }
 }
@@ -239,10 +254,14 @@ async fn call(
     if let Some(body) = body {
         request = request.json(body);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|_| "GitLab request failed".to_string())?;
+    let response = request.send().await.map_err(|error| {
+        let message = "GitLab request failed".to_string();
+        if orbit_security::never_sent(&error) {
+            ReviewError::Other(message)
+        } else {
+            ReviewError::Unanswered(message)
+        }
+    })?;
     let status = response.status();
     if !status.is_success() {
         return Err(ReviewError::Refused(status));
@@ -250,8 +269,8 @@ async fn call(
     crate::body::json(response)
         .await
         .map_err(|error| match error {
-            crate::body::BodyError::TooLarge => ReviewError::Other(format!("GitLab: {error}")),
-            _ => ReviewError::Other("unreadable GitLab response".into()),
+            crate::body::BodyError::TooLarge => ReviewError::Unanswered(format!("GitLab: {error}")),
+            _ => ReviewError::Unanswered("unreadable GitLab response".into()),
         })
 }
 
@@ -331,7 +350,7 @@ pub(crate) async fn exact_merge_request(
     config: &GitLabClientConfig,
     args: &Value,
     change: &MergeTarget<'_>,
-) -> Result<Value, String> {
+) -> Result<Value, CallError> {
     let stale = "merge request target changed or could not be verified";
     let id = change.repository_id;
     // The project is the reviewed one, by id. A project argument must still name it.
@@ -387,14 +406,15 @@ pub(crate) async fn exact_merge_request(
         format!("{base}/projects/{id}/merge_requests"),
         Some(&payload),
     )
-    .await
-    .map_err(|error| error.to_string())?;
+    .await?;
     let reference = match mr["iid"].as_u64() {
         Some(iid) => format!("!{iid}"),
         None => "the merge request".to_owned(),
     };
     let unconfirmed = |what: &str| {
-        format!("unconfirmed GitLab merge request identity: {reference} was created, but {what}")
+        CallError::unknown(format!(
+            "unconfirmed GitLab merge request identity: {reference} was created, but {what}"
+        ))
     };
     // The head commit is not always known in the answer to the create call.
     for _ in 0..3 {
@@ -452,7 +472,7 @@ pub async fn invoke(
     config: &GitLabClientConfig,
     capability: &str,
     args: &Value,
-) -> Result<Value, String> {
+) -> Result<Value, CallError> {
     let token = config.token(capability)?;
     let base = &config.base_url;
     let (method, url, body) = match capability {
@@ -677,22 +697,28 @@ pub async fn invoke(
                 None,
             )
         }
-        other => return Err(format!("unsupported GitLab capability: {other}")),
+        other => return Err(format!("unsupported GitLab capability: {other}").into()),
     };
 
     let mut request = client.request(method, url).header("PRIVATE-TOKEN", token);
     if let Some(body) = body {
         request = request.json(&body);
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|error| format!("GitLab request failed: {error}"))?;
+    // From here a write may have reached GitLab: no plain message may leave with `?`.
+    let response = request.send().await.map_err(|error| {
+        CallError::unanswered(
+            orbit_security::never_sent(&error),
+            format!("GitLab request failed: {error}"),
+        )
+    })?;
     let status = response.status();
     let body: Value = match crate::body::json(response).await {
         Ok(body) => body,
         Err(error @ crate::body::BodyError::TooLarge) => {
-            return Err(format!("GitLab returned {status}, but {error}"))
+            return Err(CallError::answered(
+                status.as_u16(),
+                format!("GitLab returned {status}, but {error}"),
+            ))
         }
         Err(_) => json!({ "message": "empty GitLab response" }),
     };
@@ -707,9 +733,13 @@ pub async fn invoke(
                 "GitLab API returned 403 Forbidden: {message}. The token needs the 'api' \
                  scope and at least Reporter access to the project (Developer for notes on \
                  protected merge requests); a read_api token cannot write."
-            ));
+            )
+            .into());
         }
-        return Err(format!("GitLab API returned {status}: {message}"));
+        return Err(CallError::answered(
+            status.as_u16(),
+            format!("GitLab API returned {status}: {message}"),
+        ));
     }
 
     Ok(match capability {
@@ -888,7 +918,10 @@ mod tests {
             let error = invoke(&client, &config, capability, &json!({"group": "finance"}))
                 .await
                 .unwrap_err();
-            assert!(error.contains("not the connection's groupId"), "{error}");
+            assert!(
+                error.message.contains("not the connection's groupId"),
+                "{error}"
+            );
         }
     }
 
@@ -910,7 +943,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.contains("larger than"), "{error}");
+        assert!(error.message.contains("larger than"), "{error}");
         let github = crate::github::GitHubClientConfig::from_connection(
             &json!({ "baseUrl": url }),
             Some("fixture".into()),
@@ -923,7 +956,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.contains("larger than"), "{error}");
+        assert!(error.message.contains("larger than"), "{error}");
     }
 
     /// The 403 hint reads as one sentence, without the indentation of the source.
@@ -947,8 +980,8 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(error.contains("needs the 'api' scope"), "{error}");
-        assert!(!error.contains("  "), "{error}");
+        assert!(error.message.contains("needs the 'api' scope"), "{error}");
+        assert!(!error.message.contains("  "), "{error}");
     }
 
     #[test]

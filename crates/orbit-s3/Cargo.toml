@@ -10,6 +10,7 @@ repository.workspace = true
 chrono.workspace = true
 hex.workspace = true
 hmac.workspace = true
+orbit-contracts.workspace = true
 orbit-security.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true

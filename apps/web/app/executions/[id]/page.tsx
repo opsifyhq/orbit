@@ -5,7 +5,7 @@ export const dynamicParams = true;
 
 import { useCan } from "@/components/role-gate";
 import { ConcurrencyNotice, useWorkerReadiness } from "@/components/worker-readiness";
-import { aWorker, cancelDialogWords, concurrencyRefusal, rerunWithoutWorkerWords, type StartRefusal } from "@/lib/worker-readiness";
+import { cancelDialogWords, concurrencyRefusal, matchingWorkers, missingToolsFor, queuedHint, rerunWithoutWorkerWords, type StartRefusal } from "@/lib/worker-readiness";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { executionTask, executionTitle } from "@/components/executions/execution-row";
 import { ActionNotice } from "@/components/action-notice";
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
+import { Badge } from "@/components/ui/badge";
 import { DataPanel } from "@/components/executions/data-panel";
 import { ExecutionTimeline } from "@/components/executions/execution-timeline";
 import { StoredArtifacts } from "@/components/executions/stored-artifacts";
@@ -55,14 +56,13 @@ import {
   titleCase,
 } from "@/lib/utils";
 import { brandName, capabilityLabel, humanizeIdentifier } from "@/lib/presentation";
-import { dispatchedModel, lastAgentMessage } from "@/lib/execution-events";
-import { ApprovalDetails } from "@/components/approvals/approval-details";
+import { actionCounts, dispatchedModel, lastAgentMessage, runActions, runAgainWords } from "@/lib/execution-events";
+import { ActionSubject, ApprovalDetails } from "@/components/approvals/approval-details";
 import { ExecutionProposals } from "@/components/execution-proposals";
 import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
-import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
 import { guaranteeWait } from "@/lib/readiness";
-import { continuedRunId, runContinuing, runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
+import { actionMarkers, continuedRunId, hasOutput, runContinuing, runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
 
 /** Reasons the runtime stopped a worker container; the run's outcome is unknown. */
 const WORKER_TERMINATION_CODES = ["worker_oom", "worker_evicted", "worker_exited", "worker_lost"];
@@ -226,6 +226,7 @@ function ExecutionDetail() {
 
   const lastSaid = useMemo(() => lastAgentMessage(events), [events]);
   const model = useMemo(() => dispatchedModel(events), [events]);
+  const actions = useMemo(() => runActions(events), [events]);
 
   const cancel = useMutation({
     mutationFn: async () =>
@@ -309,6 +310,8 @@ function ExecutionDetail() {
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+      // An approved action may have failed since the decision was read.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalLists });
     }
   }, [liveStatus, executionId, queryClient]);
 
@@ -379,6 +382,16 @@ function ExecutionDetail() {
         .join(" ")
     : "";
 
+  // The record may be a moment behind the events, so either says it.
+  const markers = actionMarkers(
+    { actionNotDone: execution.actionNotDone, actionUnknown: execution.actionUnknown || actions.unknown.length > 0 },
+    active,
+  );
+  // A long history is read by the stream: only its end says that nothing else was done.
+  const historyRead =
+    !active && (eventsQuery.data?.complete || Boolean(live.execution && isTerminalStatus(live.execution.status)));
+  const counts = actionCounts(actions, Boolean(historyRead));
+
   const waitedForApproval = events.some((event) => /^approval requested/.test(event.message));
 
   // A run cancelled while it waited is ended by the platform with no event of its own.
@@ -389,8 +402,13 @@ function ExecutionDetail() {
     !errorText &&
     !events.some((event) => /dispatched to harness|worker that took|worker took/.test(event.message));
 
-  /** "Run again" uses the same harness. With no worker online for it, ask before queueing another wait. */
+  /**
+   * "Run again" repeats the task with the same harness. Ask first when this run changed
+   * something, or may have, and when no worker is online to take another.
+   */
   async function runAgain() {
+    const repeats = runAgainWords(actions);
+    if (repeats && !(await confirm(repeats))) return;
     const check = readiness.check(execution!.harnessKind, execution!.placement, execution!.agentId);
     if (check.state === "offline") {
       const confirmed = await confirm(
@@ -407,14 +425,27 @@ function ExecutionDetail() {
 
   // Workers are added and started by a role that can change settings; others read who to ask.
   const workerStep = readiness.nextStep(execution.harnessKind, execution.placement, execution.agentId);
+  // With a matching worker online the next step is to look at it, not to add another.
+  const step = matchingWorkers(execution, workers.data ?? []).length
+    ? { label: "Open Workers", href: "/workers" }
+    : workerStep;
   const workersButton = readiness.canManageWorkers ? (
     <Button asChild size="sm" variant="outline">
-      <Link href={workerStep.href}>{workerStep.label}</Link>
+      <Link href={step.href}>{step.label}</Link>
     </Button>
   ) : undefined;
 
+  const openTeamRun = execution.teamRunId ? (
+    <Button asChild variant="outline">
+      <Link href={`/agent-teams/runs/${execution.teamRunId}`}>
+        <Workflow /> Open team run
+      </Link>
+    </Button>
+  ) : null;
   // The notice above says what a queued run waits for; the timeline starts with its first event.
   const timeline = execution.status === "queued" && events.length <= 1 ? null : (
+    <div className="space-y-2">
+    {counts ? <p className="text-sm text-muted-foreground">{counts}</p> : null}
     <ExecutionTimeline
       closing={
         cancelledWaiting
@@ -427,6 +458,7 @@ function ExecutionDetail() {
       status={execution.status}
       pendingApproval={waitingOnPerson}
     />
+    </div>
   );
 
   const inputCard = (
@@ -437,12 +469,13 @@ function ExecutionDetail() {
   const when = runWhen(execution);
   const artifacts = <StoredArtifacts executionId={execution.id} active={active} />;
   // A run that ends without a result (timeout, cancel) still said something on the way.
-  const partial = !execution.output && !active ? lastSaid : null;
+  const answer = hasOutput(execution.output) ? execution.output : null;
+  const partial = !answer && !active ? lastSaid : null;
   const output = execution.status === "queued" ? null : (
     <Card className="min-w-0 overflow-hidden">
       <DataPanel
         title={partial ? "Last message from the agent" : "Output"}
-        value={execution.output ?? partial}
+        value={answer ?? partial}
         markdown
         empty={active ? "The answer appears here when the agent finishes." : "This run ended without an answer."}
       />
@@ -462,6 +495,11 @@ function ExecutionDetail() {
             ) : (
               <ExecutionStatusBadge status={execution.status} />
             )}
+            {markers.map((marker) => (
+              <Badge key={marker} variant="warning">
+                {marker}
+              </Badge>
+            ))}
             <Link
               href={`/agents/${execution.agentId}`}
               className="inline-flex items-center gap-1.5 text-[13px] font-medium text-foreground underline-offset-4 hover:underline"
@@ -476,7 +514,9 @@ function ExecutionDetail() {
         }
         actions={
           active ? (
-            !canCancel.allowed ? null : (
+            <>
+            {openTeamRun}
+            {!canCancel.allowed ? null : (
             <Button
               variant="outline"
               className="text-destructive hover:border-destructive/50 hover:bg-destructive/10"
@@ -489,15 +529,12 @@ function ExecutionDetail() {
             >
               <Ban /> Cancel
             </Button>
-            )
-          ) : execution.teamRunId ? (
+            )}
+            </>
+          ) : openTeamRun ? (
             // A team step ran with its team's connections and environment; on its own it
             // would not be the same run. The team run is what can be repeated.
-            <Button asChild variant="outline">
-              <Link href={`/agent-teams/runs/${execution.teamRunId}`}>
-                <Workflow /> Open team run
-              </Link>
-            </Button>
+            openTeamRun
           ) : task && canRun.allowed ? (
             <div className="flex flex-wrap gap-2">
               <RunAgentDialog
@@ -632,8 +669,15 @@ function ExecutionDetail() {
                   // Asks once, as the Approvals page does (#950 U11).
                   const confirmed = await confirm({
                     title: "Reject this action?",
-                    description:
-                      "The agent is told no and carries on without it. This cannot be undone here. To give a reason, reject it on the Approvals page.",
+                    description: (
+                      <>
+                        <ActionSubject approval={pendingApproval} />
+                        <span className="mt-2 block">
+                          The agent is told no and carries on without it. This cannot be undone here. To give a reason, reject it on
+                          the Approvals page.
+                        </span>
+                      </>
+                    ),
                     confirmLabel: "Reject",
                     destructive: true,
                   });
@@ -658,7 +702,12 @@ function ExecutionDetail() {
                   onClick={async () => {
                     const confirmed = await confirm({
                       title: "Approve this action?",
-                      description: "The agent carries it out as shown. This cannot be undone here.",
+                      description: (
+                        <>
+                          <ActionSubject approval={pendingApproval} />
+                          <span className="mt-2 block">The agent carries it out as shown. This cannot be undone here.</span>
+                        </>
+                      ),
                       confirmLabel: "Approve",
                     });
                     if (confirmed) decideApproval.mutate({ approvalId: pendingApproval.id, decision: "approved" });
@@ -708,7 +757,7 @@ function ExecutionDetail() {
         </Callout>
       ) : null}
 
-      {execution.status === "queued" && guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.waiting ? (
+      {waitingOnPerson ? null : execution.status === "queued" && guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.waiting ? (
         // A run under a completion policy that no online worker may take (#703).
         <Callout
           tone="warning"
@@ -754,7 +803,7 @@ function ExecutionDetail() {
           {!timeline ? (
             // Nothing happened yet: what was asked, beside the details.
             inputCard
-          ) : active || !execution.output ? (
+          ) : active || !answer ? (
             <>
               {timeline}
               {output}
@@ -944,71 +993,4 @@ function silentSince(execution: ExecutionRecord, events: ExecutionEventRecord[])
   const last = events.at(-1)?.createdAt ?? execution.startedAt ?? execution.createdAt;
   if (!last) return null;
   return Date.now() - Date.parse(last) > 120_000 ? last : null;
-}
-
-/** The tools a queued run is waiting for, when no matching live worker has them all. */
-function missingToolsFor(
-  execution: ExecutionRecord,
-  workers: Array<{ live: boolean; harnesses: string[]; target: string; tools?: ToolReport[] | null }>,
-): string[] | null {
-  const matching = workers.filter(
-    (worker) =>
-      worker.live &&
-      worker.harnesses.includes(execution.harnessKind) &&
-      (!execution.placement || execution.placement === "auto" || worker.target === execution.placement),
-  );
-  if (!matching.length) return null;
-  return unmetRequirement(execution.requiredTools ?? [], matching)?.missing ?? null;
-}
-
-function queuedHint(
-  execution: ExecutionRecord,
-  workers: Array<{ live: boolean; harnesses: string[]; target: string; tools?: ToolReport[] | null }>,
-  loading: boolean,
-  role: { canManageWorkers: boolean; roleKnown: boolean; ask: string },
-): string {
-  const required = execution.requiredTools ?? [];
-  const need = `It needs ${aWorker(brandName(execution.harnessKind))}${
-    execution.placement && execution.placement !== "auto" ? ` on ${execution.placement}` : ""
-  }${required.length ? ` with ${joinTools(required)}` : ""}.`;
-  if (loading) return `${need} Checking which workers are online.`;
-  const liveWorkers = workers.filter((worker) => worker.live);
-  const matching = liveWorkers.filter(
-    (worker) =>
-      worker.harnesses.includes(execution.harnessKind) &&
-      (!execution.placement || execution.placement === "auto" || worker.target === execution.placement),
-  );
-  const missing = missingToolsFor(execution, workers);
-  if (missing) {
-    const count = matching.length;
-    const who =
-      count === 1
-        ? `The online ${brandName(execution.harnessKind)} worker lacks ${joinTools(missing)}.`
-        : `None of the ${count} online ${brandName(execution.harnessKind)} workers has them all; the closest lacks ${joinTools(missing)}.`;
-    const them = missing.length === 1 ? "it" : "them";
-    const fix = role.canManageWorkers
-      ? `Add ${them} to a worker setup under Extra command-line tools, or to the worker image.`
-      : role.roleKnown
-        ? `Ask ${role.ask} to add ${them} to a worker setup.`
-        : "";
-    return `${need} ${who} ${fix}`.trimEnd();
-  }
-  // With requirements, only workers that have every tool count as able to run it.
-  const capable = matching.filter((worker) => !unmetRequirement(required, [worker]));
-  if (capable.length > 0) {
-    return `${need} ${capable.length} matching worker${capable.length === 1 ? " is" : "s are"} online and busy; it starts when a slot frees up.`;
-  }
-  if (liveWorkers.length === 0) {
-    // The same words as before a run is started, without the part about Queued: it is queued.
-    const fix = role.canManageWorkers
-      ? ""
-      : role.roleKnown
-        ? `Ask ${role.ask} to add a worker.`
-        : "";
-    return `${need} No workers are online. ${fix}`.trimEnd();
-  }
-  const online = liveWorkers.map((worker) => `${worker.target}: ${worker.harnesses.map(brandName).join(", ")}`).join("; ");
-  return liveWorkers.length === 1
-    ? `${need} The one worker that is online cannot run it (${online}).`
-    : `${need} None of the ${liveWorkers.length} online workers can run it (${online}).`;
 }

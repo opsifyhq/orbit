@@ -1083,6 +1083,7 @@ mod tests {
             archived_at: None,
             waiting_for_approval: false,
             action_not_done: false,
+            action_unknown: false,
             agent_version: None,
             requested_by_email: None,
         }

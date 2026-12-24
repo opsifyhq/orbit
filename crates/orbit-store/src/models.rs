@@ -304,6 +304,22 @@ pub struct Trigger {
     pub next_run_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The latest run it started: an execution, or a team run for a team's schedule. Filled
+    /// by the trigger lists.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_run_id: Option<Uuid>,
+    /// The occurrence that started it. `last_fired_at` also moves when one is skipped.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_run_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_run_status: Option<String>,
+    /// That run waits for a person to decide an action.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_run_waiting_for_approval: bool,
 }
 
 /// A standing duty that somebody owns (#738).
@@ -530,11 +546,17 @@ pub struct ExecutionRecord {
     #[sqlx(default)]
     #[serde(default)]
     pub waiting_for_approval: bool,
-    /// An action the run asked for was refused, rejected or not answered in time. Set when
-    /// the run ends; the run itself can still have succeeded.
+    /// An action the run asked for was refused, failed, rejected or not answered in time.
+    /// Set when the run ends; the run itself can still have succeeded. A failed call that
+    /// was tried again and then worked does not count.
     #[sqlx(default)]
     #[serde(default)]
     pub action_not_done: bool,
+    /// A write of this run got no usable answer, so it may have been applied. The target
+    /// has to be checked before the run is repeated.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub action_unknown: bool,
     /// The number of the agent version it ran with. Set by the executions list and one
     /// execution read through the API.
     #[sqlx(default)]
@@ -625,6 +647,11 @@ pub struct Approval {
     #[sqlx(default)]
     #[serde(default)]
     pub review_note: Option<String>,
+    /// Set when the approved action failed: `not_applied` when nothing changed, `unknown`
+    /// when it got no usable answer and may have been applied.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub call_outcome: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
@@ -651,6 +678,9 @@ pub struct ApprovalWithExecution {
     /// Who started the run, when a person or their API token did.
     #[sqlx(default)]
     pub requested_by_email: Option<String>,
+    /// The agent team run the run is a step of.
+    #[sqlx(default)]
+    pub team_run_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -784,6 +814,11 @@ pub struct TeamRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<orbit_contracts::delivery::DeliveryResult>)]
     pub delivery: Option<serde_json::Value>,
+    /// A step of the run waits for a person to decide an action. The run stays `running`
+    /// meanwhile.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub waiting_for_approval: bool,
 }
 
 /// One incoming workflow edge that activated a team step. `step` is `null` for an
@@ -833,6 +868,16 @@ pub struct TeamStep {
     /// stays when the step's execution failed afterwards; `outcome` is then `null`.
     pub reported_outcome: Option<String>,
     pub reported_at: Option<DateTime<Utc>>,
+    /// The step's execution waits for a person to decide an action. Filled when steps are
+    /// listed.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub waiting_for_approval: bool,
+    /// When a worker started the step's execution. Filled when steps are listed; a
+    /// pipeline step has no `startedAt` of its own.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub execution_started_at: Option<DateTime<Utc>>,
     /// The object the step reported with that label, for a step that declares an
     /// `outputSchema`. Its shape was checked when it was stored; what it says is the
     /// agent's statement.

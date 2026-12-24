@@ -7,6 +7,7 @@
 //! credential on the connection is treated as a user access token and is never logged.
 
 use axum::http::{header, StatusCode};
+use orbit_contracts::CallError;
 use serde_json::{json, Value};
 
 const MAX_POST_LENGTH: usize = 280;
@@ -53,11 +54,12 @@ pub async fn invoke(
     config: &XClientConfig,
     capability: &str,
     args: &Value,
-) -> Result<Value, String> {
+) -> Result<Value, CallError> {
     if capability != "posts.create" {
         return Err(format!(
             "unsupported X capability '{capability}'; posts.search is read-only context hydration, not a broker tool"
-        ));
+        )
+        .into());
     }
     let token = config.token.as_deref().ok_or_else(|| auth_error(None))?;
     let text = post_text(args)?;
@@ -75,10 +77,14 @@ pub async fn invoke(
         .json(&payload)
         .send()
         .await
+        // From here the post may exist: no plain message may leave with `?`.
         .map_err(|error| {
-            format!(
-                "X request failed: {}",
-                orbit_security::describe_request_error(&error)
+            CallError::unanswered(
+                orbit_security::never_sent(&error),
+                format!(
+                    "X request failed: {}",
+                    orbit_security::describe_request_error(&error)
+                ),
             )
         })?;
 
@@ -86,17 +92,26 @@ pub async fn invoke(
     let body: Value = match crate::body::json(response).await {
         Ok(body) => body,
         Err(error @ crate::body::BodyError::TooLarge) => {
-            return Err(format!("X API returned {status}, but {error}"))
+            return Err(CallError::answered(
+                status.as_u16(),
+                format!("X API returned {status}, but {error}"),
+            ))
         }
         Err(_) => json!({}),
     };
     if !status.is_success() {
         if is_auth_error(status, &body) {
-            return Err(auth_error(Some(status)));
+            return Err(CallError::answered(
+                status.as_u16(),
+                auth_error(Some(status)),
+            ));
         }
-        return Err(format!(
-            "X API returned {status}: {}.",
-            redacted_detail(&body, token)
+        return Err(CallError::answered(
+            status.as_u16(),
+            format!(
+                "X API returned {status}: {}.",
+                redacted_detail(&body, token)
+            ),
         ));
     }
 
@@ -104,7 +119,7 @@ pub async fn invoke(
     let id = data
         .and_then(|post| post.get("id"))
         .and_then(Value::as_str)
-        .ok_or_else(|| "X API response did not contain a post id".to_string())?;
+        .ok_or_else(|| CallError::unknown("X API response did not contain a post id"))?;
     Ok(json!({
         "id": id,
         "text": data.and_then(|post| post.get("text")).and_then(Value::as_str).unwrap_or(&text),

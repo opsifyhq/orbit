@@ -38,15 +38,30 @@ A run that waits for a person keeps the status `running` in the API and carries
 `waitingForApproval`. Older links with `?status=active` still show everything that has not
 finished.
 
-Beside it you can filter by text (the agent's name, the run's name or the task), by
+Beside it you can filter by text (the agent's name, the run's name, the task, or what its
+actions were aimed at, such as `example/docs` or `example/docs #42`), by
 **Period** (when the run was created) and by agent. **Show** chooses **Current**,
 **Archived** or **Current and archived**. All of it is kept in the page address, so you can
 bookmark a filtered view. The Overview counts running, queued and waiting runs apart, and
-each tile opens the list of exactly the runs it counts.
+each tile opens the list of exactly the runs it counts. Targets are kept for runs from the
+version that added this filter on.
 
-A run can succeed although something it asked for did not happen. When an action was
-refused, rejected or not answered in time, the row says **An action was not done**
-(`actionNotDone`). Runs that ended before this was recorded do not show it.
+With a run's ID, from its **Technical details**, a log or a colleague, paste it into the
+same field or into the search at the top of the sidebar (⌘K or Ctrl+K), which opens the
+run. Times on the pages name their time zone, which is your browser's.
+
+A run can succeed although something it asked for did not happen. The row then carries a
+marker, which the run's own page and the Overview show too:
+
+- **An action was not done** (`actionNotDone`): an action was refused, rejected or not
+  answered in time, or it failed and changed nothing. An action that failed and worked
+  when the agent tried it again does not count.
+- **An action is not confirmed** (`actionUnknown`): ORBIT sent a write and got no usable
+  answer, so nobody can say from here whether it was applied. See
+  [An action is not confirmed](troubleshooting.md#an-action-is-not-confirmed).
+
+Runs that ended before these were recorded do not show them, and a failed write in such a
+run reads "Not done" although it may have been applied.
 
 Runs that belong to a team run are grouped under a header that links to the team run. The
 list loads the latest 50 runs and shows "Showing the latest N of M"; choose **Load older**
@@ -55,8 +70,11 @@ for more.
 ## Schedules
 
 **Executions → Schedules** (`/schedules`) lists every schedule of the agents and agent teams
-you can see, the next one first: what it runs, how often, the next and the last run. You need
+you can see, the next one first: what it runs, how often and the next run. **Last run** opens
+the latest run it started and shows that run's status. You need
 `agents:read`. With `triggers:write` you can **Pause** a schedule and **Resume** it here.
+Pausing asks first. It stops new runs only: a run the schedule already started goes on, and
+you cancel that on its own page.
 Saving the agent or team does not resume a schedule that a person paused.
 
 A schedule that is on while its agent is a draft, paused or archived shows **Skipped** with
@@ -114,6 +132,23 @@ The filters stay in the page address. A live run also has **Follow**, which keep
 at the latest event. When the Story view leaves events out, the line under the timeline
 says how many and offers **Show everything**.
 
+One line above the timeline counts what the run did through its connections, for example
+"Actions through ORBIT: 2 applied, 1 not done, 1 not confirmed." Reads are not counted
+unless they failed. Compare it with what the agent says in its answer: a run that only
+claims a change says "No outside change was made through ORBIT." In the timeline:
+
+| The timeline says | What it means |
+|---|---|
+| the action, with **Allowed** or **Approved** | it was applied, by policy or after a person approved it |
+| **Not done: ...** | nothing changed: it was refused before it was sent, or the other side refused it (a 4xx answer) |
+| **Not confirmed: ...**, with **Unknown** | it was sent and the answer was lost or was an error (a timeout, a dropped connection, a 5xx), so it may have been applied |
+
+A failed action names the connection it used, with a link when you may see that connection.
+When the service refused the credential (401), the connection's last check shows as failed
+in **Connections** too. Saving a new credential there clears it.
+
+ORBIT never repeats a write by itself.
+
 A run that waits for a person shows the status "Waiting for approval" and the notice
 "Paused: waiting for approval". If you can decide approvals it has **Approve** and
 **Reject**; if you cannot, it names who can ([Approvals](approvals.md)). The page reads
@@ -132,9 +167,10 @@ still queued is cancelled at once; for a running run the harness is told to stop
 already done is not rolled back.
 
 To repeat a finished run, choose **Run again**. ORBIT queues a new execution with the same
-task, input and harness and opens it. Only finished runs can be run again. A step of an
-agent team run cannot be run again on its own (409); the page shows **Open team run**
-instead, and you start a new team run from the team.
+task, input and harness and opens it. When the run changed something through a connection,
+or may have (**Not confirmed**), ORBIT asks first and names that action and its target,
+because the new run can do it a second time. Only finished runs can be run again. A step of an
+agent team run cannot be run again on its own (409); its page keeps **Open team run**, and you start a new team run from the team.
 
 ## Statuses and retention
 
@@ -200,6 +236,11 @@ start and finish times and "Auto-approved" when the run was started with auto-ap
 step with its agent, status, duration and an **Open execution** link; the first step is
 marked "Primary". Steps that have not started show "Up next". If a team run failed, the
 page shows "The run failed" with the error.
+
+When a step asks for an approval, the team run, that step and the list read **Waiting for
+approval**, and the page says which step is paused, with **Open the step**. The step's own
+page has **Open team run** while it is active and after it ended, and the request in
+**Approvals** links to the team run too.
 
 While a team run is running, its page has **Stop run** (needs `executions:cancel` and use
 of the team). After you confirm, the run ends as cancelled, its running step executions

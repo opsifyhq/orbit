@@ -7,6 +7,141 @@ use orbit_domain::CapabilityEffect;
 pub const GITHUB_WRITE_START: &str = "GitHub write started; verify remote state if unconfirmed";
 pub const GITHUB_WRITE_OK: &str = "GitHub write confirmed";
 
+/// What is known about a connector call that failed. A failed `tool_call` event carries it
+/// as [`CALL_OUTCOME`]; an event without it is from an older worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CallOutcome {
+    /// Nothing changed: it was refused before it was sent, or answered with a 4xx.
+    /// Every failed read is this.
+    NotApplied,
+    /// A write that was sent and got no usable answer (a timeout, a dropped connection,
+    /// a 5xx, an answer that does not confirm it). It may have been applied.
+    Unknown,
+}
+
+impl CallOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotApplied => "not_applied",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::NotApplied, Self::Unknown]
+            .into_iter()
+            .find(|outcome| outcome.as_str() == value)
+    }
+}
+
+/// Fields of a connector call's `tool_call` event. `callOutcome` is on failed calls only
+/// and not named `outcome`, which other events use for a step's own label.
+pub const CALL_OUTCOME: &str = "callOutcome";
+/// Hash of the tool and its whole arguments, on failed and executed calls: a later call
+/// with the same hash is the same call tried again.
+pub const CALL_HASH: &str = "callHash";
+/// `true` on the event of a call that ended because its approval was not given. The
+/// approval itself says what happened to it.
+pub const APPROVAL_REFUSED: &str = "approvalRefused";
+/// `true` on the event of a call whose service refused the connection's credential. The API
+/// then marks the connection's last check as failed.
+pub const CREDENTIAL_REFUSED: &str = "credentialRefused";
+
+/// What a call was aimed at, from its arguments: "acme/app #42", "reports/2026/q1.csv" or
+/// "production/web". `None` when the arguments name no place.
+pub fn call_target(arguments: &serde_json::Value) -> Option<String> {
+    let text = |key: &str| match &arguments[key] {
+        serde_json::Value::String(value) => Some(value.trim().to_string()),
+        serde_json::Value::Number(value) => Some(value.to_string()),
+        _ => None,
+    };
+    let place = [
+        &["owner", "repo"][..],
+        &["project"],
+        &["repository"],
+        &["bucket", "key"],
+        &["namespace", "name"],
+    ]
+    .into_iter()
+    .find_map(|keys| {
+        let parts: Vec<String> = keys.iter().filter_map(|key| text(key)).collect();
+        (!parts.concat().is_empty()).then(|| parts.join("/"))
+    })?;
+    Some(match text("number").or_else(|| text("iid")) {
+        Some(number) => format!("{place} #{number}"),
+        None => place,
+    })
+}
+
+/// Why a connector call failed. A plain message converts to
+/// [`CallOutcome::NotApplied`], so `?` on a message is right only before a write is sent;
+/// after that use one of the constructors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallError {
+    pub message: String,
+    pub outcome: CallOutcome,
+    /// The service refused the connection's credential.
+    pub credential_refused: bool,
+}
+
+impl CallError {
+    /// A write that was sent and is not confirmed.
+    pub fn unknown(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            outcome: CallOutcome::Unknown,
+            credential_refused: false,
+        }
+    }
+
+    /// The service answered with this HTTP status. Only a 4xx says nothing was changed.
+    pub fn answered(status: u16, message: impl Into<String>) -> Self {
+        if (400..500).contains(&status) {
+            Self {
+                credential_refused: status == 401,
+                ..message.into().into()
+            }
+        } else {
+            Self::unknown(message)
+        }
+    }
+
+    /// No answer. `never_sent` when the request did not leave, for example because no
+    /// connection could be made.
+    pub fn unanswered(never_sent: bool, message: impl Into<String>) -> Self {
+        if never_sent {
+            message.into().into()
+        } else {
+            Self::unknown(message)
+        }
+    }
+}
+
+impl From<String> for CallError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            outcome: CallOutcome::NotApplied,
+            credential_refused: false,
+        }
+    }
+}
+
+impl From<&str> for CallError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CallError {}
+
 /// A pulls.create receipt may carry the exact URL returned by GitHub. Never
 /// forward arbitrary response text, credentials, query strings or foreign links.
 ///
@@ -171,6 +306,65 @@ pub struct GitlabIssueLookup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_4xx_or_an_unsent_call_is_proof_that_nothing_changed() {
+        for (error, outcome) in [
+            (CallError::from("refused here"), CallOutcome::NotApplied),
+            (CallError::answered(403, "x"), CallOutcome::NotApplied),
+            (CallError::answered(404, "x"), CallOutcome::NotApplied),
+            // Accepted, but the answer could not be used.
+            (CallError::answered(201, "x"), CallOutcome::Unknown),
+            (CallError::answered(500, "x"), CallOutcome::Unknown),
+            (CallError::answered(503, "x"), CallOutcome::Unknown),
+            (CallError::unanswered(true, "x"), CallOutcome::NotApplied),
+            (CallError::unanswered(false, "x"), CallOutcome::Unknown),
+        ] {
+            assert_eq!(error.outcome, outcome, "{error:?}");
+            // What events store is what readers of events parse.
+            assert_eq!(serde_json::json!(outcome), outcome.as_str());
+            assert_eq!(CallOutcome::parse(outcome.as_str()), Some(outcome));
+        }
+        assert_eq!(CallOutcome::parse("done"), None);
+        // Only a 401 is about the credential: a 403 is about what it may do.
+        assert!(CallError::answered(401, "x").credential_refused);
+        assert!(!CallError::answered(403, "x").credential_refused);
+    }
+
+    #[test]
+    fn a_call_names_the_place_it_was_aimed_at() {
+        for (arguments, target) in [
+            (
+                serde_json::json!({ "owner": "acme", "repo": "app", "number": 42 }),
+                Some("acme/app #42"),
+            ),
+            (
+                serde_json::json!({ "owner": "acme", "repo": "app" }),
+                Some("acme/app"),
+            ),
+            (
+                serde_json::json!({ "project": "acme/web", "iid": 7 }),
+                Some("acme/web #7"),
+            ),
+            (
+                serde_json::json!({ "repository": "acme/app", "branch": "x" }),
+                Some("acme/app"),
+            ),
+            (
+                serde_json::json!({ "bucket": "reports", "key": "q1.csv" }),
+                Some("reports/q1.csv"),
+            ),
+            (
+                serde_json::json!({ "namespace": "production", "name": "web" }),
+                Some("production/web"),
+            ),
+            (serde_json::json!({ "text": "hello", "number": 3 }), None),
+            (serde_json::json!({ "project": " " }), None),
+            (serde_json::json!("not an object"), None),
+        ] {
+            assert_eq!(call_target(&arguments).as_deref(), target, "{arguments}");
+        }
+    }
 
     #[test]
     fn pull_urls_are_confirmed_on_the_connection_instance() {

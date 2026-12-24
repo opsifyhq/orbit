@@ -236,6 +236,9 @@ pub struct AgentSummary {
     pub autonomy_level: Option<u8>,
     pub model: Option<String>,
     pub connector_count: usize,
+    /// The effects beyond reading that its allowed capabilities have: `write`,
+    /// `external_side_effect`. Below autonomy level 3 the platform refuses them.
+    pub write_effects: Vec<&'static str>,
     /// Owning access team, when the agent is team-owned.
     pub owner_team_id: Option<Uuid>,
     /// `private`, `team` or `org`.
@@ -305,6 +308,27 @@ impl From<&orbit_store::AgentActivity> for AgentActivityView {
     }
 }
 
+fn write_effects(spec: &AgentSpec) -> Vec<&'static str> {
+    use orbit_domain::CapabilityEffect::{ExternalSideEffect, Write};
+    static MANIFESTS: std::sync::LazyLock<Vec<orbit_contracts::ConnectorManifest>> =
+        std::sync::LazyLock::new(crate::connectors::builtin_manifests);
+    [Write, ExternalSideEffect]
+        .into_iter()
+        .filter(|effect| {
+            spec.connectors.iter().any(|binding| {
+                MANIFESTS
+                    .iter()
+                    .filter(|manifest| manifest.slug == binding.connector)
+                    .flat_map(|manifest| &manifest.capabilities)
+                    .any(|known| {
+                        known.effect == *effect && binding.capabilities.contains(&known.id)
+                    })
+            })
+        })
+        .map(|effect| effect.as_str())
+        .collect()
+}
+
 impl AgentSummary {
     pub fn from_parts(agent: &Agent, spec: Option<&AgentSpec>) -> Self {
         Self {
@@ -319,6 +343,7 @@ impl AgentSummary {
             autonomy_level: spec.map(|s| s.autonomy.level),
             model: spec.and_then(|s| s.model.model.clone().or_else(|| s.model.provider.clone())),
             connector_count: spec.map(|s| s.connectors.len()).unwrap_or(0),
+            write_effects: spec.map(write_effects).unwrap_or_default(),
             owner_team_id: agent.owner_team_id,
             visibility: agent.visibility.clone(),
             skills: spec.map(|s| s.skills.clone()).unwrap_or_default(),
@@ -897,4 +922,36 @@ pub fn parse_provider_kind(value: &str) -> Result<ProviderKind, String> {
     ProviderKind::parse(value).ok_or_else(|| {
         format!("unknown provider kind '{value}'; expected openai_compatible, anthropic or harness_managed")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_effects_name_what_the_allowed_capabilities_can_change() {
+        let effects = |connectors: serde_json::Value| {
+            let spec: AgentSpec = serde_json::from_value(serde_json::json!({
+                "instructions": { "system": "x" },
+                "connectors": connectors,
+            }))
+            .unwrap();
+            write_effects(&spec)
+        };
+        let github = |capabilities: &[&str]| serde_json::json!([{ "connector": "github", "capabilities": capabilities }]);
+        assert!(effects(serde_json::json!([])).is_empty());
+        assert!(effects(github(&["issues.list"])).is_empty());
+        assert!(effects(github(&["no.such.capability"])).is_empty());
+        assert_eq!(
+            effects(github(&["issues.list", "issues.comment"])),
+            ["write"]
+        );
+        assert_eq!(
+            effects(serde_json::json!([
+                { "connector": "x", "capabilities": ["posts.create"] },
+                { "connector": "github", "capabilities": ["issues.comment"] },
+            ])),
+            ["write", "external_side_effect"]
+        );
+    }
 }

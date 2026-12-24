@@ -11,7 +11,7 @@ is one of these:
 
 | Title | Text under it |
 |---|---|
-| "Waiting for a worker" | "It needs a ... worker." followed by "No workers are online. Start one in Workers." (or whom to ask, when your role cannot add workers), or "None of the N online workers can run it", or "N matching workers are online and busy; it starts when a slot frees up." |
+| "Waiting for a worker" | "It needs a ... worker." followed by "No workers are online. Start one in Workers." (or whom to ask, when your role cannot add workers), or "None of the N online workers can run it", or "N matching workers are online and busy; it starts when a slot frees up", or "1 matching worker was last seen 40 seconds ago" when a worker has room or does not report its limit. |
 | "No worker has the tools this run needs" | The command-line tools the online workers lack. |
 | "No worker may take this run" | Why no online worker may take work under the team's completion policy. |
 
@@ -23,7 +23,10 @@ you have:
   online.
 - **All workers are busy.** A worker runs a fixed number of executions at a time (four
   by default, `ORBIT_WORKER_CONCURRENCY` on the worker). The run starts when a slot is
-  free.
+  free. The notice says "busy" only when no matching worker has a free slot.
+- **The worker went away.** A worker counts as online for a minute after its last report.
+  When the notice says when it was last seen and that time keeps growing, the worker has
+  stopped: look at it in **Workers**.
 - **A tool is missing.** The agent or one of its skills names a command-line tool that no
   matching worker reported.
 - **The worker may not take this agent.** A worker setup limited to selected agents takes
@@ -125,6 +128,28 @@ decision. A write is denied for one of three reasons:
 
 An agent team can set one autonomy level for all its steps. See
 [Team autonomy](agent-teams.md#team-autonomy).
+
+## An action is not confirmed
+
+**What you see.** The run, its row in **Executions** and the Overview say **An action is not
+confirmed**. The timeline shows "Not confirmed: ..." with the action, its target and an
+**Unknown** badge. If a person approved the action, **Recent decisions** on **Approvals**
+says "Approved, not confirmed".
+
+**Why.** ORBIT sent the write and got no usable answer: the connection dropped, the time ran
+out, or the other side answered with a server error (5xx). The change may exist all the
+same. ORBIT does not guess and does not send it again.
+
+**What to do.**
+
+1. Open the target the timeline names, for example the issue in GitHub.
+2. Look for the change: the comment, the pull request, the message.
+3. If it is there, nothing is left to do. The marker stays on the run as a record.
+4. If it is not there, choose **Run again**. ORBIT names the action once more and asks
+   before it starts the new run.
+
+A queue item of an agent team is held after such a write until somebody settles it; see
+[Recover a queue item](agent-teams.md#recover-a-queue-item).
 
 ## An approval expired
 

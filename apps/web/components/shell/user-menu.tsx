@@ -119,7 +119,7 @@ export function UserMenuCompact() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        aria-label={`Account: ${user.name}`}
+        aria-label={`${user.initials}, account of ${user.name}`}
         className="flex h-9 w-9 items-center justify-center rounded-md transition-colors hover:bg-ink-raised"
       >
         <Avatar initials={user.initials} />

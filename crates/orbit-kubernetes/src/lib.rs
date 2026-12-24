@@ -8,6 +8,7 @@
 mod inventory;
 pub mod observation;
 use base64::Engine;
+use orbit_contracts::CallError;
 use serde_json::{json, Value};
 
 #[derive(Clone)]
@@ -269,7 +270,7 @@ impl KubernetesClientConfig {
         query: &[(&str, String)],
         body: Option<&Value>,
         content_type: Option<&str>,
-    ) -> Result<reqwest::Response, String> {
+    ) -> Result<reqwest::Response, CallError> {
         // The resolver guard does not see IP-literal hosts; check the address up front.
         orbit_security::check_outbound_url(&self.api_server, &self.policy)
             .await
@@ -289,13 +290,19 @@ impl KubernetesClientConfig {
         if let Some(body) = body {
             request = request.json(body);
         }
-        request
-            .send()
-            .await
-            .map_err(|error| orbit_security::describe_request_error(&error))
+        request.send().await.map_err(|error| {
+            CallError::unanswered(
+                orbit_security::never_sent(&error),
+                orbit_security::describe_request_error(&error),
+            )
+        })
     }
 
-    async fn get(&self, path: &str, query: &[(&str, String)]) -> Result<reqwest::Response, String> {
+    async fn get(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<reqwest::Response, CallError> {
         self.request(reqwest::Method::GET, path, query, None, None)
             .await
     }
@@ -306,7 +313,8 @@ impl KubernetesClientConfig {
     pub async fn test_connection(&self) -> Result<Value, String> {
         let response = self
             .get("/api/v1/namespaces", &[("limit", LIST_LIMIT.to_string())])
-            .await?;
+            .await
+            .map_err(|error| error.message)?;
         let status = response.status();
         if !status.is_success() {
             let data = error_body(response).await;
@@ -325,7 +333,8 @@ impl KubernetesClientConfig {
                             &format!("/api/v1/namespaces/{namespace}/pods"),
                             &[("limit", "1".to_string())],
                         )
-                        .await?;
+                        .await
+                        .map_err(|error| error.message)?;
                     let probe_status = probe.status();
                     if probe_status.is_success() {
                         return Ok(json!({
@@ -373,7 +382,7 @@ impl KubernetesClientConfig {
         }))
     }
 
-    pub async fn invoke(&self, capability: &str, args: &Value) -> Result<Value, String> {
+    pub async fn invoke(&self, capability: &str, args: &Value) -> Result<Value, CallError> {
         let resource = match capability {
             "namespaces.list" => "namespaces",
             "pods.list" | "pods.get" | "pods.delete" => "pods",
@@ -385,13 +394,14 @@ impl KubernetesClientConfig {
             "rolebindings.list" | "rolebindings.get" => "rolebindings",
             "secrets.list" | "secrets.get" => "secrets",
             "events.list" => "events",
-            other => return Err(format!("unsupported Kubernetes capability '{other}'")),
+            other => return Err(format!("unsupported Kubernetes capability '{other}'").into()),
         };
         if !self.resource_allowed(resource) {
             return Err(format!(
                 "resource '{resource}' is not allowed on this connection; add it to \
                  config.allowedResources (an empty list denies every tool)"
-            ));
+            )
+            .into());
         }
         let paging = if capability.ends_with(".list") {
             list_paging(args)?
@@ -462,7 +472,7 @@ impl KubernetesClientConfig {
                     .await?;
                 let status = response.status();
                 if !status.is_success() {
-                    return Err(error_message(status, &error_body(response).await));
+                    return Err(refused(status, &error_body(response).await));
                 }
                 let (text, truncated) = read_tail(response, self.max_log_bytes).await?;
                 return Ok(
@@ -617,7 +627,7 @@ impl KubernetesClientConfig {
                     .await?;
                 let status = response.status();
                 if !status.is_success() {
-                    return Err(error_message(status, &error_body(response).await));
+                    return Err(refused(status, &error_body(response).await));
                 }
                 // The API server answers with the deleted Pod, environment values included;
                 // the agent only needs to know the delete was accepted (#391).
@@ -636,9 +646,9 @@ impl KubernetesClientConfig {
         };
         let status = response.status();
         if !status.is_success() {
-            return Err(error_message(status, &error_body(response).await));
+            return Err(refused(status, &error_body(response).await));
         }
-        let mut data = success_body(response).await?;
+        let mut data = success_body(response).await.map_err(CallError::unknown)?;
         match capability {
             "namespaces.list" => {
                 if !self.all_namespaces() {
@@ -853,6 +863,10 @@ pub fn config_issues(config: &Value) -> Vec<(&'static str, String)> {
 /// passed on (RBAC and not-found errors stay readable); anything else is described by
 /// its status code alone, so a misdirected `apiServer` cannot be used to read arbitrary
 /// responses back through the connection test (#321).
+fn refused(status: reqwest::StatusCode, body: &Value) -> CallError {
+    CallError::answered(status.as_u16(), error_message(status, body))
+}
+
 fn error_message(status: reqwest::StatusCode, body: &Value) -> String {
     match (
         body.get("kind").and_then(Value::as_str),
@@ -1139,7 +1153,7 @@ users:
             )
             .await
             .unwrap_err();
-        assert!(error.contains("resource 'deployments'"), "{error}");
+        assert!(error.message.contains("resource 'deployments'"), "{error}");
     }
 
     #[test]
@@ -1207,7 +1221,7 @@ users:
             .invoke("pods.list", &json!({ "namespace": "default" }))
             .await
             .unwrap_err();
-        assert!(error.contains("allowedResources"), "{error}");
+        assert!(error.message.contains("allowedResources"), "{error}");
 
         let client = connection(json!({
             "apiServer": "https://127.0.0.1:9",
@@ -1220,7 +1234,10 @@ users:
             )
             .await
             .unwrap_err();
-        assert!(error.contains("not allowed on this connection"), "{error}");
+        assert!(
+            error.message.contains("not allowed on this connection"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1415,6 +1432,31 @@ users:
                 { "name": "DATABASE_PASSWORD", "value": "hunter2" }
             ] }] }
         })
+    }
+
+    #[tokio::test]
+    async fn a_failed_delete_says_whether_it_may_have_been_applied() {
+        use orbit_contracts::CallOutcome;
+        // The pod's name is the status it is answered with.
+        let (server, client) = MockApiServer::start(
+            |line| {
+                let name = line.split(['/', ' ']).find_map(|part| part.parse().ok());
+                (name.unwrap(), json!({ "kind": "Status", "message": "no" }))
+            },
+            json!({ "namespaces": ["payments"], "allowedResources": ["pods"] }),
+        )
+        .await;
+        for (namespace, name, outcome) in [
+            ("payments", "403", CallOutcome::NotApplied),
+            ("payments", "404", CallOutcome::NotApplied),
+            ("payments", "500", CallOutcome::Unknown),
+            ("kube-system", "500", CallOutcome::NotApplied),
+        ] {
+            let args = json!({ "namespace": namespace, "name": name });
+            let error = client.invoke("pods.delete", &args).await.unwrap_err();
+            assert_eq!(error.outcome, outcome, "{namespace}/{name}: {error}");
+        }
+        assert_eq!(server.requests().len(), 3);
     }
 
     #[tokio::test]
@@ -1648,8 +1690,8 @@ users:
             .invoke("pods.list", &json!({ "namespace": "payments" }))
             .await
             .unwrap_err();
-        assert!(error.contains("502"), "{error}");
-        assert!(!error.contains("Bad gateway"), "{error}");
+        assert!(error.message.contains("502"), "{error}");
+        assert!(!error.message.contains("Bad gateway"), "{error}");
         let error = client.test_connection().await.unwrap_err();
         assert!(error.contains("502"), "{error}");
     }
@@ -1672,7 +1714,7 @@ users:
             .invoke("pods.list", &json!({ "namespace": "payments" }))
             .await
             .unwrap_err();
-        assert!(error.contains("larger than"), "{error}");
+        assert!(error.message.contains("larger than"), "{error}");
     }
 
     #[tokio::test]

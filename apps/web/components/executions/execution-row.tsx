@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { Status, executionStatusMeta, type StatusMeta } from "@/components/ui/status";
+import { WAITING_FOR_APPROVAL } from "@/components/ui/status-badge";
 import { cn, formatDuration, relativeTime, titleCase } from "@/lib/utils";
+import { actionMarkers } from "@/lib/run-view";
 import type { ExecutionRecord } from "@/lib/types";
 
 export function executionTask(execution: ExecutionRecord): string {
@@ -46,10 +48,10 @@ export function ExecutionRow({
   const waits =
     active && (waitingForApproval || execution.waitingForApproval || execution.status === "awaiting_approval");
   const status: StatusMeta = waits
-    ? { label: "Waiting for approval", tone: "warning", shape: "paused" }
+    ? WAITING_FOR_APPROVAL
     : executionStatusMeta(execution.status);
-  // The run ended well or not; either way something it asked for did not happen.
-  const notDone = !active && execution.actionNotDone;
+  // The run ended well or not; either way something it asked for did not happen, or may have.
+  const markers = actionMarkers(execution, active);
 
   return (
     // The row is its own size container: the status column appears when the row is wide
@@ -70,9 +72,11 @@ export function ExecutionRow({
         </span>
         <div className="min-w-0">
           <p className="truncate text-sm font-medium">{title}</p>
+          {markers.length ? (
+            <p className="text-[13px] font-medium text-warning">{markers.join(" · ")}</p>
+          ) : null}
           <p className="truncate text-[13px] text-muted-foreground">
             <span className="[@container(min-width:32rem)]:hidden">{status.label} · </span>
-            {notDone ? <span className="font-medium text-warning">An action was not done · </span> : null}
             {detail}
           </p>
         </div>

@@ -36,6 +36,15 @@ export function useRestoreFocus() {
   );
 }
 
+/**
+ * Remembers the opener while the dialog first renders. A field with `autoFocus` takes the
+ * focus before the dialog can, and its open event then never fires.
+ */
+function RememberOpener({ remember }: { remember: () => void }) {
+  React.useState(remember);
+  return null;
+}
+
 const DialogOverlay = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Overlay>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>
@@ -72,6 +81,7 @@ const DialogContent = React.forwardRef<
       )}
       {...props}
     >
+      <RememberOpener remember={focus.remember} />
       {children}
       {hideClose ? null : (
         <DialogPrimitive.Close className="absolute right-3 top-3 flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">

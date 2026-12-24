@@ -362,6 +362,17 @@ async fn upgrade(url: String) {
     let verifications_before = snapshot("github_delivery_verifications").await;
     let runs_before = snapshot("team_runs").await;
 
+    // A run that ended just before outcomes were recorded (0132) keeps its marker.
+    sqlx::migrate!("./migrations")
+        .run_to(131, &pool)
+        .await
+        .expect("migrate to 0131");
+    sqlx::query("UPDATE executions SET action_not_done = true WHERE id = $1")
+        .bind(completed.execution)
+        .execute(&pool)
+        .await
+        .unwrap();
+
     // ---- The upgrade ----
     store
         .migrate()
@@ -529,6 +540,11 @@ async fn upgrade(url: String) {
     );
     for item in [completed.item, legacy.item, clean.item, waiting.item] {
         assert_eq!(hold(item).await, (None, None, None));
+    }
+
+    for (execution, not_done) in [(completed.execution, true), (waiting.execution, false)] {
+        let run = store.get_execution(org, execution).await.unwrap();
+        assert_eq!((run.action_not_done, run.action_unknown), (not_done, false));
     }
 
     // Work in flight asks nothing new of a worker: no guarantee is required of the

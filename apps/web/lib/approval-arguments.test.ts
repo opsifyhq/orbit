@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { actionRows, approvalArguments, gitReview, rowValue, truncationNotice } from "./approval-arguments.ts";
+import { actionRows, approvalArguments, approvalTitle, gitReview, rowValue, truncationNotice } from "./approval-arguments.ts";
 
 test("complete arguments are shown whole without a notice", () => {
   const value = approvalArguments({
@@ -127,4 +127,13 @@ test("an unknown action on a repository does not repeat owner and repo", () => {
     ["repository", "acme/shop"],
     ["tag", "v1"],
   ]);
+});
+
+test("a request is named by its action and what it is aimed at", () => {
+  assert.equal(approvalTitle({ capability: "issues.comment", arguments: { number: 42 } }), "Comment on issue #42");
+  assert.equal(approvalTitle({ capability: "repo.push", arguments: { branch: "fix/a" } }), "Push branch fix/a");
+  // Cut arguments and an unknown action still have a name.
+  assert.equal(approvalTitle({ capability: "issues.comment", arguments: '{"number":42…' }), "Comment on issue");
+  assert.equal(approvalTitle({ capability: "releases.create" }), "Create releases");
+  assert.equal(approvalTitle(null), "Action");
 });

@@ -28,15 +28,16 @@ import {
 } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
-import { actionRows, approvalArguments, gitReview } from "@/lib/approval-arguments";
+import { approvalTitle, gitReview } from "@/lib/approval-arguments";
 import { endedEarly } from "@/lib/git-review";
+import { approvedButFailed } from "@/lib/run-view";
 import { APPROVALS_PAGE_LIMIT, queryKeys, unwrap, useApprovals } from "@/lib/queries";
 import { errorStatus } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
 import { formatDateTime, relativeTime, titleCase } from "@/lib/utils";
-import { capabilityLabel, effectLabel, humanizeIdentifier } from "@/lib/presentation";
+import { effectLabel } from "@/lib/presentation";
 import type { ApprovalWithExecution } from "@/lib/types";
-import { ApprovalDetails } from "@/components/approvals/approval-details";
+import { ActionSubject, ApprovalDetails } from "@/components/approvals/approval-details";
 import { GitReview } from "@/components/approvals/git-review";
 
 type ApprovalDecision = "approved" | "rejected";
@@ -260,7 +261,9 @@ function ApprovalsQueue() {
                     className="hidden w-fit sm:inline-flex"
                     variant={
                       approval.status === "approved"
-                        ? "success"
+                        ? approvedButFailed(approval)
+                          ? "warning"
+                          : "success"
                         : approval.status === "rejected"
                           ? "destructive"
                           : "outline"
@@ -273,9 +276,9 @@ function ApprovalsQueue() {
                       type="button"
                       onClick={() => setOpened(approval)}
                       className="block max-w-full truncate text-left text-sm font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      aria-label={`${approvalTitle(approval)}: show what was decided`}
+                      aria-label={`${approvalTitle(approval.requestedAction)}: show what was decided`}
                     >
-                      {approvalTitle(approval)}
+                      {approvalTitle(approval.requestedAction)}
                     </button>
                     <p
                       className="line-clamp-4 break-words text-[13px] text-muted-foreground"
@@ -316,7 +319,7 @@ function ApprovalsQueue() {
         {opened ? (
           <DialogContent className="max-w-2xl">
             <DialogHeader>
-              <DialogTitle>{approvalTitle(opened)}</DialogTitle>
+              <DialogTitle>{approvalTitle(opened.requestedAction)}</DialogTitle>
               <DialogDescription>{decisionLine(opened)}</DialogDescription>
             </DialogHeader>
             <div className="max-h-[60dvh] overflow-y-auto">
@@ -352,20 +355,14 @@ function DecisionDialog({
 }) {
   const [note, setNote] = useState("");
   const approving = decision === "approved";
-  const action = (approval.requestedAction ?? {}) as { capability?: string; effect?: string; arguments?: unknown };
-  const where = actionRows(action.capability, approvalArguments(action).args, false)[0];
+  const action = (approval.requestedAction ?? {}) as { effect?: string };
   return (
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
       <DialogContent className="max-w-md">
         <DialogHeader>
           <DialogTitle>{approving ? "Approve this action?" : "Reject this action?"}</DialogTitle>
           <DialogDescription>
-            <span className="block font-medium text-foreground">{approvalTitle(approval)}</span>
-            {where ? (
-              <span className="block break-words">
-                {humanizeIdentifier(where[0])}: {where[1].length > 120 ? `${where[1].slice(0, 120)}…` : where[1]}
-              </span>
-            ) : null}
+            <ActionSubject approval={approval} />
             <span className="mb-2 block">Asked by {approval.agentName}</span>
             {approving
               ? `The agent goes ahead straight away (${effectLabel(action.effect).toLowerCase()}). This cannot be undone here.`
@@ -424,7 +421,7 @@ function ApprovalCard({
     <Card className="border-warning/40">
       <div className="flex flex-col gap-4 p-4 sm:p-5">
         <div className="min-w-0">
-          <p className="text-[15px] font-semibold">{approvalTitle(approval)}</p>
+          <p className="text-[15px] font-semibold">{approvalTitle(approval.requestedAction)}</p>
           <p className="mt-0.5 text-[13px] text-muted-foreground">
             Asked by{" "}
             <Link
@@ -432,7 +429,19 @@ function ApprovalCard({
               className="font-medium text-foreground underline-offset-4 hover:underline"
             >
               {approval.agentName}
-            </Link>{" "}
+            </Link>
+            {approval.teamRunId ? (
+              <>
+                , a step of{" "}
+                <Link
+                  href={`/agent-teams/runs/${approval.teamRunId}`}
+                  className="font-medium text-foreground underline-offset-4 hover:underline"
+                >
+                  a team run
+                </Link>
+                ,
+              </>
+            ) : null}{" "}
             {relativeTime(approval.createdAt)}
             {approval.expiresAt && !settled ? (
               <>
@@ -518,33 +527,6 @@ function noLongerWaiting(error: unknown): boolean {
   return status === 404 || status === 409;
 }
 
-function approvalTitle(approval: ApprovalWithExecution): string {
-  const action = (approval.requestedAction ?? {}) as {
-    capability?: string;
-    arguments?: unknown;
-  };
-  const args = approvalArguments(action).args;
-  switch (action.capability) {
-    case "repo.commit":
-      return `Commit changes${args.message ? `: ${String(args.message).slice(0, 80)}` : ""}`;
-    case "repo.push":
-      return `Push branch${args.branch ? ` ${args.branch}` : ""}`;
-    case "pulls.create":
-      return `Open pull request${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
-    case "merge_requests.create":
-      return `Open merge request${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
-    case "issues.comment":
-      return `Comment on issue${args.number ? ` #${args.number}` : ""}`;
-    case "issues.update":
-      return `Update issue${args.number ? ` #${args.number}` : ""}`;
-    case "issues.create":
-      return `Create issue${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
-    default:
-      return capabilityOf(approval);
-  }
-}
-
-
 /**
  * "Approved by ana@example.com 2 hours ago · Release bot · “looks safe”". The email may
  * be missing (an API key or a removed member decided): the person is then "a teammate".
@@ -555,7 +537,9 @@ function decisionLine(approval: ApprovalWithExecution): string {
   const decided = approval.status === "approved" || approval.status === "rejected";
   const who = decider.decidedByEmail || (approval.decidedBy ? "a teammate" : null);
   const status = endedEarly(approval) ? "Withdrawn before its deadline" : titleCase(approval.status);
-  const head = decided && who ? `${status} by ${who}` : status;
+  // "Approved, not confirmed" is one state; who decided follows it.
+  const failed = approval.status === "approved" ? approvedButFailed(approval) : null;
+  const head = `${status}${failed ? `, ${failed} ·` : ""}${decided && who ? ` by ${who}` : ""}`;
   // A Git change approval's comment is the object confirmation, not the reviewer's words.
   const action = (approval.requestedAction ?? {}) as { proposal?: unknown; consumedAt?: unknown };
   const comment = approval.comment?.trim();
@@ -574,9 +558,4 @@ function decisionLine(approval: ApprovalWithExecution): string {
   ]
     .filter(Boolean)
     .join(" · ");
-}
-
-function capabilityOf(approval: ApprovalWithExecution): string {
-  const action = (approval.requestedAction ?? {}) as { capability?: string };
-  return capabilityLabel(action.capability);
 }

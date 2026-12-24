@@ -13,6 +13,8 @@ import {
   harnessWorkerNote,
   installationReadiness,
   liveWorkerCount,
+  missingToolsFor,
+  queuedHint,
   reusableWorkerSetup,
   workerTargetFor,
   noWorkerSentence,
@@ -446,4 +448,39 @@ test("without a launcher the next step is the command of a setup that exists, el
   assert.equal(workerNextStep({ launcher: false, setups: [limited], harness: "opencode", agentId: "a2" }).label, "Add a worker");
   assert.equal(aWorker("OpenCode"), "an OpenCode worker");
   assert.equal(aWorker("Pi"), "a Pi worker");
+});
+
+test("a queued run says busy only when every matching worker is known to be full", () => {
+  const role = { canManageWorkers: true, roleKnown: true, ask: "an Admin" };
+  const seen = (seconds: number, more: object = {}) => ({
+    ...worker(["opencode"]),
+    lastHeartbeatAt: new Date(Date.now() - seconds * 1000).toISOString(),
+    ...more,
+  });
+  const run = { harnessKind: "opencode", placement: "auto", requiredTools: [] };
+  const hint = (workers: ReturnType<typeof seen>[]) => queuedHint(run, workers, false, role);
+
+  assert.equal(hint([seen(40, { freeSlots: 2 })]), "It needs an OpenCode worker. 1 matching worker was last seen 40 seconds ago.");
+  // An older worker does not report its limit: not known to be busy.
+  assert.match(hint([seen(40)]), /was last seen 40 seconds ago/);
+  assert.match(hint([seen(40, { freeSlots: null })]), /was last seen 40 seconds ago/);
+  assert.match(hint([seen(5, { freeSlots: 0 })]), /1 matching worker is online and busy/);
+  assert.match(hint([seen(5, { freeSlots: 0 }), seen(9, { freeSlots: 0 })]), /2 matching workers are online and busy/);
+  // One with room is enough, and only that one is told about.
+  assert.match(hint([seen(5, { freeSlots: 0 }), seen(40, { freeSlots: 1 })]), /1 matching worker was last seen 40 seconds ago/);
+  assert.match(hint([seen(50, { freeSlots: 1 }), seen(20, { freeSlots: 1 })]), /2 matching workers are online, the latest last seen 20 seconds ago/);
+
+  assert.match(hint([]), /No workers are online/);
+  assert.match(hint([seen(90, { live: false, freeSlots: 0 })]), /No workers are online/);
+  assert.match(hint([seen(5, { harnesses: ["mock"], freeSlots: 1 })]), /The one worker that is online cannot run it \(local: Mock\)/);
+  assert.equal(queuedHint(run, [], true, role), "It needs an OpenCode worker. Checking which workers are online.");
+});
+
+test("a queued run names the tools no matching worker has", () => {
+  const role = { canManageWorkers: false, roleKnown: true, ask: "an Admin" };
+  const run = { harnessKind: "opencode", placement: "local", requiredTools: ["helm"] };
+  const workers = [{ ...worker(["opencode"]), lastHeartbeatAt: new Date().toISOString(), tools: [{ slug: "jq" }] }];
+  assert.deepEqual(missingToolsFor(run, workers), ["helm"]);
+  assert.match(queuedHint(run, workers, false, role), /worker lacks helm\. Ask an Admin to add it/);
+  assert.equal(missingToolsFor({ ...run, placement: "docker" }, workers), null);
 });

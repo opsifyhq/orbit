@@ -221,7 +221,7 @@ function Executions() {
         />
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <div className="w-full sm:w-72">
-            <SearchField value={search} onChange={setSearch} placeholder="Agent, name or task" label="Filter executions by text" />
+            <SearchField value={search} onChange={setSearch} placeholder="Task, agent, target or run ID" label="Filter executions by text" />
           </div>
           <label className="flex min-w-0 items-center gap-2 text-[13px] text-muted-foreground">
             Agent

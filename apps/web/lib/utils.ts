@@ -29,6 +29,8 @@ export function formatDateTime(value?: string | null): string {
     second: "2-digit",
     // 24-hour, matching the timeline and logs, so one page never mixes clocks.
     hourCycle: "h23",
+    // Two people who compare a time may be in two zones.
+    timeZoneName: "short",
   });
 }
 

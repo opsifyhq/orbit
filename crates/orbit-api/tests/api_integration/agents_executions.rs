@@ -1701,6 +1701,41 @@ async fn idempotent_replay_is_scoped_to_the_target_agent() {
     assert_eq!(status, StatusCode::ACCEPTED, "{again}");
     assert_eq!(again["id"], first["id"], "same agent, same key: replay");
 
+    // #989: Start work sends the same form again after a reload. The run it gets back may
+    // hold the agent's only slot, or have ended.
+    let first_id = Uuid::parse_str(first["id"].as_str().unwrap()).unwrap();
+    app.store
+        .claim_execution(first_id, "test-worker")
+        .await
+        .unwrap();
+    app.store
+        .mark_execution_running(first_id, None)
+        .await
+        .unwrap();
+    let another = format!("client-{}", Uuid::now_v7());
+    let (status, body) = send(&app.router, request(&another)).await;
+    assert_ne!(
+        status,
+        StatusCode::ACCEPTED,
+        "the agent is at its limit: {body}"
+    );
+    let (status, again) = send(&app.router, request(&key)).await;
+    assert_eq!((status, &again["id"]), (StatusCode::ACCEPTED, &first["id"]));
+    app.store
+        .finish_execution(
+            first_id,
+            orbit_domain::ExecutionStatus::Succeeded,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let (status, again) = send(&app.router, request(&key)).await;
+    assert_eq!((status, &again["id"]), (StatusCode::ACCEPTED, &first["id"]));
+    assert_eq!(again["status"], "succeeded");
+
     let other = create_demo_agent(&app.store, app.org_id, owner_user(&app).await.id).await;
     let (status, body) = send(
         &app.router,
@@ -1919,6 +1954,256 @@ async fn occurrence_recovery_reuses_runs_and_drains_a_crashed_batch() {
     .await
     .unwrap();
     assert_eq!(rows, ["started", "started", "skipped"]);
+
+    // #989: the schedules lead to the run each one started, an execution or a team run.
+    let (runs, _, _) = store
+        .list_team_runs(org, None, Some(team.id), None, None, 10, None)
+        .await
+        .unwrap();
+    let (_, body) = send(&app.router, get("/api/v1/triggers?limit=100")).await;
+    let row = |id: Uuid| {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id.to_string())
+            .cloned()
+            .unwrap()
+    };
+    let started = row(first.id);
+    assert_eq!(started["lastRunStatus"], "queued", "{started}");
+    let run = started["lastRunId"].as_str().unwrap().to_string();
+    let (status, execution) = send(&app.router, get(&format!("/api/v1/executions/{run}"))).await;
+    assert_eq!(status, StatusCode::OK, "{execution}");
+    assert_eq!(execution["triggerId"], first.id.to_string());
+    let of_team = row(second.id);
+    assert_eq!(of_team["lastRunId"], runs[0].id.to_string(), "{of_team}");
+    assert_eq!(of_team["lastRunStatus"], "running", "{of_team}");
+    assert_eq!(of_team["lastRunWaitingForApproval"], false);
+    // It was only skipped so far.
+    assert!(row(third.id)["lastRunId"].is_null());
+    // A later occurrence that is skipped moves the schedule's last time, not its last run.
+    sqlx::query(
+        "WITH skipped AS (INSERT INTO schedule_occurrences(org_id,trigger_id,scheduled_at,agent_id,outcome,finished_at)
+             SELECT org_id, id, now(), agent_id, 'skipped', now() FROM triggers WHERE id = $1)
+         UPDATE triggers SET last_fired_at = now() WHERE id = $1",
+    )
+    .bind(first.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let (_, body) = send(&app.router, get("/api/v1/triggers?limit=100")).await;
+    let items = body["items"].as_array().unwrap();
+    let after = items
+        .iter()
+        .find(|row| row["id"] == first.id.to_string())
+        .unwrap();
+    assert_ne!(after["lastFiredAt"], started["lastFiredAt"]);
+    for field in ["lastRunId", "lastRunAt", "lastRunStatus"] {
+        assert!(started[field].is_string(), "{started}");
+        assert_eq!(after[field], started[field], "{field}");
+    }
+
+    store
+        .create_approval(
+            org,
+            Uuid::parse_str(&run).unwrap(),
+            json!({ "capability": "x" }),
+            Some(chrono::Utc::now() + chrono::Duration::seconds(600)),
+        )
+        .await
+        .unwrap();
+    let (_, body) = send(&app.router, get("/api/v1/triggers?limit=100")).await;
+    let waiting: Vec<_> = body["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["lastRunWaitingForApproval"] == true)
+        .map(|row| row["id"].clone())
+        .collect();
+    assert_eq!(waiting, [json!(first.id)]);
+}
+
+/// #989: a run is found again by its ID and by what its actions were aimed at.
+#[tokio::test]
+async fn a_run_is_found_by_its_id_and_by_what_its_actions_named() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut value = definition();
+    value["spec"]["resources"]["maxConcurrentExecutions"] = json!(3);
+    let (status, agent) = send(&app.router, post("/api/v1/agents", value)).await;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let agent = agent["id"].as_str().unwrap().to_string();
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/agents/{agent}/activate"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut runs = Vec::new();
+    for task in ["first", "second"] {
+        let path = format!("/api/v1/agents/{agent}/executions");
+        let (status, body) = send(&app.router, post(&path, json!({ "task": task }))).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        runs.push(Uuid::parse_str(body["id"].as_str().unwrap()).unwrap());
+    }
+    let call = |run: Uuid, data: Value| {
+        let store = app.store.clone();
+        let org = app.org_id;
+        async move {
+            store
+                .append_execution_event(
+                    org,
+                    run,
+                    "tool_call",
+                    orbit_domain::LogLevel::Info,
+                    "call",
+                    &data,
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let on = |repo: &str, number: u32| json!({ "capability": "issues.get", "arguments": { "owner": "example", "repo": repo, "number": number } });
+    for data in [on("docs", 42), on("docs", 42), on("docs", 43)] {
+        call(runs[0], data).await;
+    }
+    call(runs[1], on("site", 42)).await;
+
+    let find = |q: String| {
+        let router = app.router.clone();
+        async move {
+            let (status, body) = send(&router, get(&format!("/api/v1/executions?q={q}"))).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let found: Vec<String> = body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|run| run["id"].as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(
+                body["total"],
+                found.len(),
+                "the count follows the list: {body}"
+            );
+            found
+        }
+    };
+    let first = [runs[0].to_string()];
+    let second = [runs[1].to_string()];
+    assert_eq!(find(runs[0].to_string()).await, first);
+    assert_eq!(find(runs[1].to_string().to_uppercase()).await, second);
+    assert_eq!(find("example/docs".into()).await, first);
+    assert_eq!(find("Example/Docs%20%2343".into()).await, first);
+    assert_eq!(find("example/site".into()).await, second);
+    assert_eq!(find("example/".into()).await.len(), 2);
+    assert_eq!(find(Uuid::now_v7().to_string()).await.len(), 0);
+    // A few letters that happen to be in an ID are no match: they are a word to look for.
+    let part = runs[0].to_string()[..4].to_string();
+    assert_eq!(find(part).await.len(), 0);
+    let targets: Vec<String> =
+        sqlx::query_scalar("SELECT unnest(action_targets) FROM executions WHERE id = $1")
+            .bind(runs[0])
+            .fetch_all(app.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(targets, ["example/docs #42", "example/docs #43"]);
+}
+
+/// #989: a 401 during a run fails the last check of the connection it used: only of one the
+/// run was given, and not once someone has replaced the credential.
+#[tokio::test]
+async fn a_refused_credential_fails_the_check_of_the_runs_own_connection() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut ids = Vec::new();
+    for name in ["Used", "Not given"] {
+        let (status, body) = send(
+            &app.router,
+            post(
+                "/api/v1/connections",
+                json!({ "name": name, "connectorSlug": "github", "credential": "fixture-only" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        ids.push(body["id"].as_str().unwrap().to_string());
+    }
+    let mut value = definition();
+    value["metadata"]["name"] = json!("Refused fixture");
+    value["spec"]["triggers"] = json!([]);
+    value["spec"]["connectors"] =
+        json!([{ "connector": "github", "connectionId": ids[0], "capabilities": ["issues.get"] }]);
+    let (status, agent) = send(&app.router, post("/api/v1/agents", value)).await;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let path = format!(
+        "/api/v1/agents/{}/executions",
+        agent["id"].as_str().unwrap()
+    );
+    let (status, run) = send(&app.router, post(&path, json!({ "task": "read" }))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    let token = worker_token(&app.store, app.org_id, "refused-worker").await;
+    let claim = json!({ "workerId": "refused-worker", "harnesses": ["mock"], "target": "local", "connectors": ["github"] });
+    let (_, claimed) = send(
+        &app.router,
+        worker_request("POST", "/api/v1/worker/claim", &token, Some(claim)),
+    )
+    .await;
+    assert_eq!(claimed["execution"]["execution"]["id"], run["id"]);
+    let events = format!(
+        "/api/v1/worker/executions/{}/events",
+        run["id"].as_str().unwrap()
+    );
+    let failed = |connection: &str, refused: bool| {
+        let data = json!({ "capability": "issues.get", "connectionId": connection, "callOutcome": "not_applied", "credentialRefused": refused });
+        let body =
+            json!({ "kind": "tool_call", "level": "error", "message": "call", "data": data });
+        let request = worker_request("POST", &events, &token, Some(body));
+        let router = app.router.clone();
+        async move {
+            let (status, body) = send(&router, request).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    };
+    let check = |id: &str| {
+        let (router, id) = (app.router.clone(), id.to_string());
+        async move {
+            let (_, body) = send(&router, get("/api/v1/connections?limit=500")).await;
+            let rows = body["items"].as_array().unwrap().clone();
+            let row = rows.into_iter().find(|row| row["id"] == id).unwrap();
+            let message = row["lastCheckMessage"].as_str().unwrap_or_default();
+            (
+                row["status"].as_str().unwrap().to_string(),
+                message.contains("401"),
+            )
+        }
+    };
+    let (fine, bad) = (("active".to_string(), false), ("error".to_string(), true));
+
+    // A 403 or a 404 says nothing about the credential.
+    failed(&ids[0], false).await;
+    assert_eq!(check(&ids[0]).await, fine);
+    // The run was never given this one, so it cannot speak about it.
+    failed(&ids[1], true).await;
+    assert_eq!(check(&ids[1]).await, fine);
+    failed(&ids[0], true).await;
+    assert_eq!(check(&ids[0]).await, bad);
+
+    // Another name leaves the check alone; a new credential ends it, and the run that
+    // still holds the old one does not bring it back.
+    let path = format!("/api/v1/connections/{}", ids[0]);
+    for (change, expected) in [
+        (json!({ "name": "Used again" }), &bad),
+        (json!({ "credential": "fixture-new" }), &fine),
+    ] {
+        let (status, body) = send(&app.router, patch_json(&path, change)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(&check(&ids[0]).await, expected);
+    }
+    failed(&ids[0], true).await;
+    assert_eq!(check(&ids[0]).await, fine);
 }
 
 /// An occurrence whose start keeps failing with a temporary storage error stays
@@ -2804,6 +3089,154 @@ async fn counts_and_filters_of_runs_agree() {
             .unwrap();
         let (_, run) = send(&app.router, get(&format!("/api/v1/executions/{id}"))).await;
         assert_eq!(run["actionNotDone"], expected, "{case}: {run}");
+        assert_eq!(run["actionUnknown"], false, "{case}: {run}");
+    }
+
+    // A failed connector call says whether it may have been applied (UX-002). `hash`
+    // names the call: the same one that works later was a retry.
+    let failed = |hash: &str, outcome: &str| json!({ "capability": "issues.comment", "callHash": hash, "callOutcome": outcome });
+    let worked = |hash: &str| json!({ "capability": "issues.comment", "callHash": hash });
+    let mut refused = failed("a", "not_applied");
+    refused["approvalRefused"] = json!(true);
+    for (case, events, not_done, unknown) in [
+        (
+            "refused by the target",
+            vec![failed("a", "not_applied")],
+            true,
+            false,
+        ),
+        ("lost answer", vec![failed("a", "unknown")], false, true),
+        (
+            "both",
+            vec![failed("a", "unknown"), failed("b", "not_applied")],
+            true,
+            true,
+        ),
+        (
+            "a retry that worked",
+            vec![failed("a", "not_applied"), worked("a")],
+            false,
+            false,
+        ),
+        // The first may have been applied as well, so it stays open.
+        (
+            "repeated after a lost answer",
+            vec![failed("a", "unknown"), worked("a")],
+            false,
+            true,
+        ),
+        (
+            "another call worked",
+            vec![failed("a", "not_applied"), worked("b")],
+            true,
+            false,
+        ),
+        (
+            "it worked before",
+            vec![worked("a"), failed("a", "not_applied")],
+            true,
+            false,
+        ),
+        ("its approval was withdrawn", vec![refused], false, false),
+        (
+            "an older worker",
+            vec![json!({ "capability": "issues.comment", "error": "x" })],
+            false,
+            false,
+        ),
+        (
+            "a step's own label",
+            vec![json!({ "tool": "report_outcome", "outcome": "unknown" })],
+            false,
+            false,
+        ),
+    ] {
+        let (status, body) = send(&app.router, post(&path, json!({ "task": case }))).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+        app.store.claim_execution(id, "test-worker").await.unwrap();
+        app.store.mark_execution_running(id, None).await.unwrap();
+        for data in events {
+            let level = orbit_domain::LogLevel::Error;
+            app.store
+                .append_execution_event(app.org_id, id, "tool_call", level, "call", &data)
+                .await
+                .unwrap();
+        }
+        app.store
+            .finish_execution(
+                id,
+                orbit_domain::ExecutionStatus::Succeeded,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        for path in [
+            format!("/api/v1/executions/{id}"),
+            format!("/api/v1/executions?agentId={}&limit=1", agent.id),
+        ] {
+            let (_, body) = send(&app.router, get(&path)).await;
+            let run = body["items"].get(0).unwrap_or(&body);
+            assert_eq!(run["id"], id.to_string(), "{case}: {body}");
+            assert_eq!(run["actionNotDone"], not_done, "{case}: {run}");
+            assert_eq!(run["actionUnknown"], unknown, "{case}: {run}");
+        }
+    }
+
+    // The approval that allowed the action says what became of it, and only that one.
+    let (_, body) = send(&app.router, post(&path, json!({ "task": "approved" }))).await;
+    let id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+    app.store.claim_execution(id, "test-worker").await.unwrap();
+    app.store.mark_execution_running(id, None).await.unwrap();
+    let mut allowed = Vec::new();
+    for outcome in ["not_applied", "unknown", ""] {
+        let action = json!({ "capability": "issues.comment" });
+        let approval = app
+            .store
+            .create_approval(app.org_id, id, action, None)
+            .await
+            .unwrap();
+        app.store
+            .decide_approval(app.org_id, approval.id, "approved", owner.id, None)
+            .await
+            .unwrap();
+        // An approval of another run is not this run's to change.
+        for (run, name) in [(id, approval.id), (runs[1], approval.id)] {
+            let mut data = if run == id {
+                failed("x", outcome)
+            } else {
+                failed("x", "unknown")
+            };
+            data["approvalId"] = json!(name);
+            let level = orbit_domain::LogLevel::Error;
+            app.store
+                .append_execution_event(app.org_id, run, "tool_call", level, "call", &data)
+                .await
+                .unwrap();
+        }
+        allowed.push((approval.id, outcome));
+    }
+    let (_, body) = send(
+        &app.router,
+        get(&format!(
+            "/api/v1/approvals?status=decided&executionId={id}"
+        )),
+    )
+    .await;
+    for (approval, outcome) in allowed {
+        let row = body["items"].as_array().unwrap().iter();
+        let row = row
+            .into_iter()
+            .find(|row| row["id"] == approval.to_string())
+            .unwrap();
+        assert_eq!(
+            row["callOutcome"].as_str().unwrap_or_default(),
+            outcome,
+            "{row}"
+        );
     }
 
     // A paused agent can still be run by hand; only its schedules are skipped.

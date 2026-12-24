@@ -1,6 +1,7 @@
 "use client";
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ChevronRight, SlidersHorizontal } from "lucide-react";
 
@@ -28,6 +29,7 @@ import {
   type TimelineEventGroup,
 } from "@/lib/execution-event-filters";
 import { describeEvent, isKeyEvent } from "@/lib/execution-events";
+import { useConnections } from "@/lib/queries";
 import type { ExecutionEventRecord } from "@/lib/types";
 import { timelineControlsShown } from "@/lib/run-view";
 import { cn, formatDateTime, plural, relativeTime } from "@/lib/utils";
@@ -579,11 +581,26 @@ const EventLine = memo(function EventLine({ event }: { event: ExecutionEventReco
           ) : null}
         </div>
         {view.detail ? <p className="mt-0.5 break-words text-muted-foreground">{view.detail}</p> : null}
+        {view.connectionId ? <FailedConnection id={view.connectionId} /> : null}
         {hasData ? <EventData data={event.data} /> : null}
       </div>
     </div>
   );
 });
+
+/** The connection a failed call used. Nothing for someone who may not see it. */
+function FailedConnection({ id }: { id: string }) {
+  const connection = useConnections().data?.find((item) => item.id === id);
+  if (!connection) return null;
+  return (
+    <p className="mt-0.5 text-muted-foreground">
+      Connection:{" "}
+      <Link href={`/connections/${id}`} className="font-medium text-foreground underline underline-offset-4">
+        {connection.name}
+      </Link>
+    </p>
+  );
+}
 
 /** The raw event data, formatted only once someone opens it. */
 function EventData({ data }: { data: unknown }) {
