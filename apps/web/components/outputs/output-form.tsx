@@ -442,11 +442,13 @@ export function OutputForm({
       ? draft.smtpHost
         ? draft.smtpTo || "recipient not set"
         : "server not set"
-      : url
-        ? "new URL"
-        : storedCredential
-          ? "credential stored"
-          : "no URL";
+      : isS3
+        ? draft.s3Bucket.trim() || "bucket not set"
+        : url
+          ? "new URL"
+          : storedCredential
+            ? "credential stored"
+            : "no URL";
   const summary: Record<SectionId, { value: string; missing?: boolean }> = {
     destination: {
       value: draft.name.trim() ? `${kindName} · ${destinationDetail}` : "Name not set",
@@ -459,7 +461,11 @@ export function OutputForm({
               !draft.smtpFrom.trim() ||
               !draft.smtpTo.trim() ||
               credentialPairMissing(draft.smtpUsername, draft.smtpPassword, storedCredential)
-            : !url && !storedCredential),
+            : isS3
+              ? !draft.s3Bucket.trim() ||
+                (draft.s3Provider === "rustfs" && !draft.s3Endpoint.trim()) ||
+                credentialPairMissing(draft.s3AccessKeyId, draft.s3SecretAccessKey, storedCredential, draft.s3SessionToken)
+              : !url && !storedCredential),
     },
     trigger: {
       value: `${scopeValue} · ${eventsLabel(draft.events).toLowerCase()}`,
