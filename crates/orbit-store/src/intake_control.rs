@@ -237,6 +237,7 @@ impl Store {
             SET version = version + 1, descriptor = $2, worker_profile_id = $3,
                 generation = generation + 1, holder = NULL, lease_token_id = NULL,
                 lease_until = NULL,
+                snapshot_id = CASE WHEN $4 THEN NULL ELSE snapshot_id END,
                 position = CASE WHEN $4 THEN NULL ELSE position END,
                 caught_up_at = CASE WHEN $4 THEN NULL ELSE caught_up_at END,
                 updated_at = now()
