@@ -301,7 +301,16 @@ function AutoModeEditor({
             <Button type="button" variant="outline" loading={testing} onClick={() => submit("test")}>
               Test connection
             </Button>
-            <Button type="button" variant="outline" onClick={onReset}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                // The read below changes nothing here when the stored settings are the same.
+                setDraft(autoModeDraft(loaded));
+                setErrors({});
+                onReset();
+              }}
+            >
               Reset
             </Button>
           </div>
