@@ -1,3 +1,8 @@
 - Kubernetes `pods.logs` returns the newest lines of a log that is larger than
   `maxLogBytes`; it returned the oldest of the requested lines. A pod inventory of exactly
   500 containers no longer fails: it is stored as an incomplete inventory (#997).
+- An S3 copy that the server answers with 200 and an error in the body is reported as
+  failed, with an unknown outcome. An S3 endpoint with a path, a query or a fragment is
+  refused with a clear message; ORBIT dropped that part without saying so (#997).
+  **Upgrade:** a saved S3 connection or S3 notification whose endpoint has a path stops
+  working until the endpoint is only the scheme, host and port.

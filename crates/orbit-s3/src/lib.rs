@@ -227,6 +227,13 @@ impl S3Config {
         if !endpoint.starts_with("https://") && !endpoint.starts_with("http://") {
             return Err("S3 endpoint must be an http(s) URL".into());
         }
+        let url = reqwest::Url::parse(&endpoint)
+            .map_err(|error| format!("invalid S3 endpoint: {error}"))?;
+        if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+            return Err(
+                "S3 endpoint must be only the scheme, host and port, without a path".into(),
+            );
+        }
         let allowed_buckets = string_list(config.get("allowedBuckets"));
         let default_bucket = config
             .get("defaultBucket")
@@ -555,7 +562,17 @@ impl S3Client {
                 Some(("x-amz-copy-source", copy_source)),
             )
             .await?;
-        ensure_success(response, "CopyObject").await.map(|_| ())
+        let body = ensure_success(response, "CopyObject").await?;
+        // S3 may send the 200 before the copy is done and report a failure in the body.
+        let text = String::from_utf8_lossy(&body);
+        if text.contains("<Error") {
+            let message = extract_tag(&text, "Message").unwrap_or_else(|| "S3 copy failed".into());
+            return Err(S3Error {
+                sent: true,
+                ..S3Error::permanent(format!("CopyObject failed: {message}"))
+            });
+        }
+        Ok(())
     }
 
     pub async fn list_buckets(&self) -> Result<Vec<String>, S3Error> {
@@ -1268,6 +1285,49 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(CallError::from(outside).outcome, CallOutcome::NotApplied);
+    }
+
+    /// S3 can answer a copy with 200 and report the failure in the body.
+    #[tokio::test]
+    async fn a_copy_that_failed_after_the_200_is_an_error() {
+        use orbit_contracts::{CallError, CallOutcome};
+        let copy = |body: &'static str| async move {
+            let address = answer_with("HTTP/1.1 200 OK", body.into()).await;
+            tool_client(address)
+                .copy_object(None, "orbit/a.txt", None, "orbit/b.txt")
+                .await
+        };
+        let error = copy("<?xml version=\"1.0\"?><Error><Code>InternalError</Code><Message>try again</Message></Error>")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("try again"), "{error}");
+        assert_eq!(CallError::from(error).outcome, CallOutcome::Unknown);
+        // A server may leave the result out.
+        copy("<CopyObjectResult><ETag>x</ETag></CopyObjectResult>")
+            .await
+            .unwrap();
+        copy("").await.unwrap();
+    }
+
+    /// Requests go to `<endpoint>/<bucket>/<key>` or `<bucket>.<endpoint>/<key>`, so a path
+    /// in the endpoint would be lost.
+    #[test]
+    fn an_endpoint_with_more_than_a_host_is_refused() {
+        let parse = |endpoint: &str| {
+            S3Config::parse(&serde_json::json!({ "provider": "rustfs", "endpoint": endpoint }))
+        };
+        for endpoint in [
+            "https://storage.example/s3",
+            "https://storage.example/s3/",
+            "https://storage.example?x=1",
+            "https://storage.example/#/buckets",
+        ] {
+            let error = parse(endpoint).expect_err(endpoint);
+            assert!(error.contains("without a path"), "{endpoint}: {error}");
+        }
+        for endpoint in ["https://storage.example", "http://127.0.0.1:9000/"] {
+            parse(endpoint).expect(endpoint);
+        }
     }
 
     /// One HTTP answer from a throwaway server.

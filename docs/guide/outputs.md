@@ -92,7 +92,8 @@ Creating, changing, deleting and testing notifications needs `settings:write`.
 
 An S3 notification uploads the rendered run text (the same summary plus template note) to
 Amazon S3 or RustFS. Configure the provider, bucket, optional key prefix, endpoint,
-region and path-style toggle. The object key is `<keyPrefix><deliveryId>.txt`, so a retry
+region and path-style toggle. The endpoint is only the scheme, host and port, without a
+path. The object key is `<keyPrefix><deliveryId>.txt`, so a retry
 overwrites the same object instead of creating a duplicate.
 
 A notification writes only to the bucket it names: that bucket is its allowlist, so there is no
