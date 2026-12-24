@@ -5,3 +5,6 @@
   steps of one, and again only while one of them can still change (#997).
 - When **Load older** fails on Team runs, the runs that were loaded stay and the page says
   why (#997).
+- The page of a finished run whose history did not load says so and offers **Try again**. It
+  said "No events were recorded.", and **Run again** no longer asked whether the run had
+  changed something (#997).

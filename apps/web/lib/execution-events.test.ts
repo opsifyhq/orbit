@@ -177,6 +177,15 @@ test("running again asks first when the run changed something or may have", () =
     words(call(1, lost), call(2, lost)),
     `Not confirmed: ${NAME}, and 1 more. It may have been applied, so check the target first. A new run can do it a second time.`,
   );
+  // Nothing in a history that was not read says nothing about what the run changed.
+  assert.match(
+    runAgainWords(runActions([]), false)?.description ?? "",
+    /^ORBIT could not read all of this run's history, so it cannot say what the run changed\. A new run can do it a second time\.$/,
+  );
+  assert.match(
+    runAgainWords(runActions([call(1, { decision: "allow" })]), false)?.description ?? "",
+    /could not read all of .* This run already did: /,
+  );
   // Without a repository the arguments say what it was.
   assert.match(
     words(call(1, { capability: "notes.create", arguments: { title: "Summary" } })) ?? "",

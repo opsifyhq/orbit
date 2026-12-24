@@ -20,6 +20,7 @@ import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
 import { Badge } from "@/components/ui/badge";
 import { DataPanel } from "@/components/executions/data-panel";
 import { ExecutionTimeline } from "@/components/executions/execution-timeline";
+import { LoadError } from "@/components/ui/load-error";
 import { StoredArtifacts } from "@/components/executions/stored-artifacts";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -116,16 +117,16 @@ function ExecutionDetail() {
   const canDecide = useCan("approvals:decide");
   const executionQuery = useExecution(executionId);
   const eventsQuery = useExecutionEvents(executionId);
-  // The stream continues where the fetched page ends instead of replaying all of it.
-  // If that fetch fails the stream still starts, from the beginning.
+  // The stream continues where the fetched page ends instead of replaying all of it. If that
+  // fetch fails, the stream of a run that is still going starts from the beginning.
   const fetchedThrough = eventsQuery.data?.items.at(-1)?.seq ?? 0;
   const terminalFromRest = executionQuery.data
     ? isTerminalStatus(executionQuery.data.status)
     : false;
   const live = useExecutionStream(executionId, {
     // A finished run needs no live connection, unless its history was too long to read
-    // in full: then the stream replays the rest and closes. Staying off when the history
-    // request fails prevents a reconnect loop with no cursor to resume from.
+    // in full: then the stream replays the rest and closes. When the history of a finished
+    // run fails to load, the timeline offers to try again.
     enabled:
       !eventsQuery.isLoading && (!terminalFromRest || eventsQuery.data?.complete === false),
     afterSeq: fetchedThrough,
@@ -389,8 +390,9 @@ function ExecutionDetail() {
   );
   // A long history is read by the stream: only its end says that nothing else was done.
   const historyRead =
-    !active && (eventsQuery.data?.complete || Boolean(live.execution && isTerminalStatus(live.execution.status)));
-  const counts = actionCounts(actions, Boolean(historyRead));
+    !active &&
+    Boolean(eventsQuery.data?.complete || (live.execution && isTerminalStatus(live.execution.status)));
+  const counts = actionCounts(actions, historyRead);
 
   const waitedForApproval = events.some((event) => /^approval requested/.test(event.message));
 
@@ -407,7 +409,7 @@ function ExecutionDetail() {
    * something, or may have, and when no worker is online to take another.
    */
   async function runAgain() {
-    const repeats = runAgainWords(actions);
+    const repeats = runAgainWords(actions, historyRead);
     if (repeats && !(await confirm(repeats))) return;
     const check = readiness.check(execution!.harnessKind, execution!.placement, execution!.agentId);
     if (check.state === "offline") {
@@ -443,7 +445,11 @@ function ExecutionDetail() {
     </Button>
   ) : null;
   // The notice above says what a queued run waits for; the timeline starts with its first event.
-  const timeline = execution.status === "queued" && events.length <= 1 ? null : (
+  const timeline = !events.length && eventsQuery.isLoadingError ? (
+    <LoadError title="The history of this run could not be loaded" query={eventsQuery} />
+  ) : !events.length && eventsQuery.isLoading ? (
+    <Skeleton className="h-24" />
+  ) : execution.status === "queued" && events.length <= 1 ? null : (
     <div className="space-y-2">
     {counts ? <p className="text-sm text-muted-foreground">{counts}</p> : null}
     <ExecutionTimeline
