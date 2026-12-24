@@ -169,7 +169,7 @@ lists the permissions the action needs as well. These fields are hints: every ro
 | `GET /api/v1/executions/{id}/events/stream` | SSE stream (replay, then tail) |
 | `POST /api/v1/executions/{id}/cancel` | request cancellation |
 | `POST /api/v1/executions/{id}/rerun` | run again with the same input; refused with 409 for a step of a team run |
-| `GET /api/v1/approvals` | approval requests (`status`, `executionId`) |
+| `GET /api/v1/approvals` | approval requests (`status`, `executionId`) for agents the caller sees; `canDecide` says which ones they may decide |
 | `POST /api/v1/approvals/{id}/{approve,reject}` | decide an approval |
 | **Agent teams** | |
 | `GET/POST /api/v1/agent-teams` | list / create an agent team |

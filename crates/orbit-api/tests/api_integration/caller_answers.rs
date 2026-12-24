@@ -397,3 +397,102 @@ async fn can_use_is_the_answer_of_the_routes_that_use_it() {
         }
     }
 }
+
+/// An approval is listed for everyone who sees its agent. Only some of them may decide it.
+#[tokio::test]
+async fn an_approval_says_whether_the_caller_may_decide_it() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let _serial = APPROVAL_SETTINGS_LOCK.write().await;
+    reset_approval_policy(&app).await;
+    let people = People::new(&app, "answers-approvals").await;
+    app.store
+        .create_custom_role(
+            app.org_id,
+            "Answers approver",
+            &["agents:read", "executions:read", "approvals:decide"].map(String::from),
+        )
+        .await
+        .unwrap();
+    for person in &people.all {
+        if person.who != "admin" {
+            app.store
+                .set_user_role_name(app.org_id, person.id, "Answers approver")
+                .await
+                .unwrap();
+        }
+    }
+    let agent_id = create_demo_agent(&app.store, app.org_id, people.get("owner").id).await;
+    people.give(&app, "agents", agent_id).await;
+
+    for four_eyes in [false, true] {
+        app.store
+            .set_platform_setting(
+                "approvals",
+                &json!({ "approvalsRequireDifferentApprover": four_eyes }),
+                None,
+            )
+            .await
+            .unwrap();
+        for (who, may_use) in [
+            ("owner", true),
+            ("lead", true),
+            // Started the run.
+            ("member", true),
+            ("viewer", false),
+            ("admin", true),
+        ] {
+            let person = people.get(who);
+            let run_id = seed_execution(&app.store, app.org_id, agent_id).await;
+            sqlx::query("UPDATE executions SET requested_by = $2 WHERE id = $1")
+                .bind(run_id)
+                .bind(people.get("member").id)
+                .execute(app.store.pool())
+                .await
+                .unwrap();
+            let approval_id = app
+                .store
+                .create_approval(app.org_id, run_id, json!({ "action": "deploy" }), None)
+                .await
+                .unwrap()
+                .id;
+            let own_run = four_eyes && who == "member";
+            let (status, body) = send(
+                &app.router,
+                auth_get(
+                    &format!("/api/v1/approvals?executionId={run_id}"),
+                    &person.token,
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            let approval = item(&body, approval_id);
+            let can_decide = may_use && !own_run;
+            assert_eq!(approval["canDecide"], can_decide, "{who}: {approval}");
+            assert_eq!(approval["needsOtherApprover"], own_run, "{who}: {approval}");
+            assert!(approval.get("requestedBy").is_none(), "{approval}");
+
+            for decision in ["reject", "approve"] {
+                if can_decide && decision == "approve" {
+                    continue;
+                }
+                let (status, body) = send(
+                    &app.router,
+                    auth_post(
+                        &format!("/api/v1/approvals/{approval_id}/{decision}"),
+                        &person.token,
+                        json!({}),
+                    ),
+                )
+                .await;
+                assert_eq!(
+                    status == StatusCode::OK,
+                    can_decide,
+                    "{who} {decision}: {status} {body}"
+                );
+            }
+        }
+    }
+    reset_approval_policy(&app).await;
+}

@@ -61,6 +61,7 @@ import { actionCounts, dispatchedModel, lastAgentMessage, runActions, runAgainWo
 import { ActionSubject, ApprovalDetails } from "@/components/approvals/approval-details";
 import { ExecutionProposals } from "@/components/execution-proposals";
 import { gitReview } from "@/lib/approval-arguments";
+import { whoDecides } from "@/lib/role-can";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { guaranteeWait } from "@/lib/readiness";
 import { actionMarkers, continuedRunId, hasOutput, runContinuing, runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
@@ -675,7 +676,7 @@ function ExecutionDetail() {
           stickyAction
           tone="warning"
           title="Paused: waiting for approval"
-          action={
+          action={!pendingApproval.canDecide ? undefined : (
             <div className="flex gap-2">
               <Button
                 size="sm"
@@ -739,7 +740,7 @@ function ExecutionDetail() {
                 </Button>
               )}
             </div>
-          }
+          )}
         >
           The agent wants to{" "}
           <span className="font-medium text-foreground">
@@ -748,7 +749,8 @@ function ExecutionDetail() {
             ).toLowerCase()}
           </span>
           . Nothing happens until someone approves or rejects it
-          {pendingApproval.expiresAt ? `, and the request expires ${relativeTime(pendingApproval.expiresAt)}` : ""}.
+          {pendingApproval.expiresAt ? `, and the request expires ${relativeTime(pendingApproval.expiresAt)}` : ""}.{" "}
+          {whoDecides(pendingApproval)}
           <div className="mt-3">
             <ApprovalDetails approval={pendingApproval} />
           </div>

@@ -29,6 +29,7 @@ import {
 import { Field } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { approvalTitle, gitReview } from "@/lib/approval-arguments";
+import { whoDecides } from "@/lib/role-can";
 import { endedEarly } from "@/lib/git-review";
 import { approvedButFailed } from "@/lib/run-view";
 import { APPROVALS_PAGE_LIMIT, queryKeys, unwrap, useApprovals } from "@/lib/queries";
@@ -500,7 +501,7 @@ function ApprovalCard({
           </p>
         </div>
         <ApprovalDetails approval={approval} />
-        {review?.blocked ? (
+        {!approval.canDecide ? null : review?.blocked ? (
           <Callout tone="warning" title="Review unavailable">
             Reject this request and ask the worker for a complete Git proposal.
           </Callout>
@@ -524,6 +525,8 @@ function ApprovalCard({
               ) : null}
               {settled === "approved" ? "Approved" : settled === "rejected" ? "Rejected" : "No longer waiting"}
             </p>
+          ) : !approval.canDecide ? (
+            <p className="text-[13px] text-muted-foreground sm:max-w-[52ch] sm:text-right">{whoDecides(approval)}</p>
           ) : (
             <div className="flex shrink-0 flex-col gap-1.5 sm:items-end">
               <div className="flex gap-2">

@@ -267,7 +267,8 @@ To see the queue or decide, you need the `approvals:decide` permission. The buil
 and Admin roles have it; Operator and Viewer do not ([roles](rbac.md)). You also need
 **use** access to the agent that raised the request (you own it, you are a lead or member
 of its team, or you are an owner or admin); someone who can only view the agent cannot
-decide. The queue only lists requests for agents you can see.
+decide. The queue only lists requests for agents you can see. **Approve** and **Reject** show
+only on requests you may decide; the others say who can.
 
 Deciding after the request expired fails with 409 "approval expired", and deciding a
 request that is already decided fails with 409 as well.
@@ -299,7 +300,9 @@ at level 3 or 4; it never raises the level. See [Agent teams](agent-teams.md#aut
   or `decided` for every status but `pending`, newest decision first), `executionId`,
   `limit` (100 by default, 1 to 500) and `cursor` (the previous page's `nextCursor`). The
   response is a page (`items`, `nextCursor`, `total`) over the newest 500 matching
-  requests.
+  requests. In each item `canDecide` says whether you may approve or reject it, and
+  `needsOtherApprover` that you may not because you started the run
+  ([four-eyes](#require-a-different-approver)).
 - `POST /api/v1/approvals/{id}/approve` and `.../reject` accept `{"comment": "...", "note": "..."}`.
   For the approval of a GitHub or GitLab change `comment` must be the confirmation
   `reviewed <SHA>`; `note` (at most 2000 characters) is the reviewer's own text and is

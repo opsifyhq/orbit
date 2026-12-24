@@ -678,6 +678,10 @@ pub struct ApprovalWithExecution {
     /// Who started the run, when a person or their API token did.
     #[sqlx(default)]
     pub requested_by_email: Option<String>,
+    /// The same person's ID, for the check of who may decide. Not part of any answer.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub requested_by: Option<Uuid>,
     /// The agent team run the run is a step of.
     #[sqlx(default)]
     pub team_run_id: Option<Uuid>,

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cannotSentence, ownerOnlySentence, rolePlural, whoCan } from "./role-can.ts";
+import { cannotSentence, ownerOnlySentence, rolePlural, whoCan, whoDecides } from "./role-can.ts";
 
 test("a role is named in words", () => {
   assert.equal(rolePlural("viewer"), "Viewers");
@@ -30,4 +30,13 @@ test("an item somebody else owns names who can change it, not a role that cannot
     ownerOnlySentence("run this agent", "use"),
     "Only the owner of this item, a lead or member of its team, an Owner or an Admin can run this agent.",
   );
+});
+
+test("a request somebody else has to decide says who can", () => {
+  assert.equal(whoDecides({ canDecide: true, needsOtherApprover: false }), null);
+  assert.equal(
+    whoDecides({ canDecide: false, needsOtherApprover: true }),
+    "You started this run, so somebody else has to decide.",
+  );
+  assert.match(whoDecides({ canDecide: false, needsOtherApprover: false }) ?? "", /^Only the owner of this agent/);
 });

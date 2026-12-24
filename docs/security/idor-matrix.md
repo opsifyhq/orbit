@@ -31,7 +31,7 @@ Enforced by `crates/orbit-api/src/access.rs` (`AccessScope`). Invisible resource
 | Executions | via agent | via agent | cancel via agent | events/SSE via agent; an idempotent replay only returns an execution of the target agent (409 otherwise), and keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved |
 | Responsibility work | via responsibility (owner, or organization owner/admin; 404 otherwise; with team isolation off, everyone who may read agents) | via responsibility; work of another responsibility is 404 | cancel, reconcile and reopen need `triggers:write` and manage access to the responsibility | cancelling passes to the run; reconcile is refused while the last run has not ended |
 | Work (`/api/v1/work`) | all for organization owner/admin or without team isolation; otherwise only work the caller answers for. The record of a team queue item (#739) also needs view of the item's team, and who answers for it is that team's owner | same rule; hidden work is 404 | asking needs `triggers:write`, is done as yourself, and the same key with another request is 409; cancel, reconcile and reopen need `triggers:write` and are for who answers for the work or an organization owner/admin; refused (409) for the record of a team queue item, which is steered in its queue; once the item is gone, reconcile is accepted from the same people | the requester's use of the agent and connections is checked when asking and when an attempt starts |
-| Approvals | via execution → agent | — | decision inherits execution | — |
+| Approvals | via execution → agent; also those the caller may see but not decide, with `canDecide` | — | decision inherits execution | — |
 | Dashboard summary | agent/execution/approval/connection/trigger counts, recent executions and usage filtered in SQL (`ResourceAccess`, joined via agent) | — | — | pending approvals via execution → agent; pending changes via agent or skill visibility |
 | Access teams | member list | member | create: `settings:write`; rename and delete: `settings:write` + lead/owner/admin; members: `members:read` + lead/owner/admin | — |
 | Team memberships (`GET /api/v1/team-memberships`) | `members:read`; owners/admins get every membership in the org, others only rows of teams they belong to | — | — | — |
@@ -52,7 +52,7 @@ one profile token for a pool, or Docker-driver child containers) are one princip
 
 Owner/admin bypass is intentional and documented in ADR 0011.
 
-`canManage`, `canUse`, `canPause` and `canResume` in an answer are what the same checks say for
+`canManage`, `canUse`, `canPause`, `canResume` and `canDecide` in an answer are what the same checks say for
 the caller. They are only on items the caller can see, and no route reads them.
 
 Organization-level objects have no owner or visibility and are checked by permission

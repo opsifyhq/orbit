@@ -46,3 +46,11 @@ export function ownerOnlySentence(action: string, need: ItemNeed = "manage"): st
 export function cannotSentence(role: string | undefined, permission: string, action: string): string {
   return `${rolePlural(role)} cannot ${action}. Ask ${whoCan(permission)}.`;
 }
+
+/** Who can decide a request that this person sees but may not decide; null when they may. */
+export function whoDecides(request: { canDecide: boolean; needsOtherApprover: boolean }): string | null {
+  if (request.canDecide) return null;
+  return request.needsOtherApprover
+    ? "You started this run, so somebody else has to decide."
+    : "Only the owner of this agent, a lead or member of its team, an Owner or an Admin can decide this, if their role decides approvals.";
+}
