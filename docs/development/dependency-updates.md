@@ -1,8 +1,9 @@
 # Dependency and harness updates
 
 `versions.json` is the source of truth for pins that ecosystem tools cannot update:
-Rust, Node, PostgreSQL, Helm, OpenCode, Pi, `gh` and `glab`. Dependabot handles Cargo,
-npm, Docker and GitHub Actions through `.github/dependabot.yml`.
+Rust, Node, PostgreSQL, the `setup-helm` action (`helm`), OpenCode, Pi, Claude Code, `gh`,
+`glab` and the worker tools (yq, kubectl, Helm and OpenTofu). Dependabot handles Cargo, npm,
+Docker and GitHub Actions through `.github/dependabot.yml`.
 
 ## Automated review
 
@@ -18,14 +19,18 @@ version list and the checks that are required.
 2. Run `node scripts/sync-external-versions.mjs` for the generated Dockerfile/toolchain
    pins. Node/Postgres image digests are checked but intentionally not guessed.
 3. Run `node scripts/check-external-versions.mjs` and `./scripts/check-versions.sh`.
-4. Run the matching E2E before changing an `ImplementationStatus` or “tested version”
-   note: `cargo test -p orbit-harness --test opencode_e2e` or `pi_e2e` (opt-in, paid
-   credentials). Update the docs only after the test passes.
+4. After a harness update, run the suites of that harness before you change an
+   `ImplementationStatus` or a “tested version” note. The table under
+   [Opt-in suites](testing.md#opt-in-suites) has the full commands: `opencode_instance` and
+   `opencode_e2e` for OpenCode, `pi_e2e` for Pi, `claude_code_cli` and `claude_code_e2e` for
+   Claude Code. The `_e2e` suites use a real model and can cost money. These tests are ignored
+   by default, so a command without `-- --ignored` ends in “ok” without running one: the
+   output must show the tests as passed, not as ignored. Update the docs only after that.
 5. Run the normal CI: cargo fmt/clippy/test, pnpm typecheck/test/build, helm lint/template,
    `pnpm docs:check`, cargo audit.
 6. Never auto-merge. A harness bump is not “available” until the real harness passed.
 
-OpenCode/Pi releases can change protocol behaviour; keep the tested versions in
+OpenCode, Pi and Claude Code releases can change protocol behaviour; keep the tested versions in
 `docs/architecture/runtime-contract.md` and the adapter descriptors aligned.
 
 ## Accepted warnings
