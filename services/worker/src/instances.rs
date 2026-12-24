@@ -469,7 +469,7 @@ impl InstanceSupervisor {
             if !self.forget_unused(&entry) {
                 return None;
             }
-            self.retire(entry, "the instance lease is no longer held")
+            self.retire(entry, "the instance lease is no longer held", true)
                 .await;
             // The old instance is gone, so this run may ask again. An operator's Restart
             // took the lease to have the instance replaced: then it is free and granted.
@@ -602,7 +602,7 @@ impl InstanceSupervisor {
                     "the instance lease is no longer held; stopping the instance after its run");
                 continue;
             }
-            self.retire(entry, "the instance lease is no longer held")
+            self.retire(entry, "the instance lease is no longer held", false)
                 .await;
             stopped += 1;
         }
@@ -679,6 +679,7 @@ impl InstanceSupervisor {
         } = request;
 
         if slot.is_none() {
+            crate::harness_files::remove_instance_harness_files(&entry.workspace, false).await;
             let instance = adapter
                 .start_instance(InstanceRequest {
                     instance_id: runtime_id,
@@ -766,7 +767,7 @@ impl InstanceSupervisor {
         };
         let count = idle.len();
         for entry in idle {
-            self.retire(entry, "idle").await;
+            self.retire(entry, "idle", false).await;
         }
         count
     }
@@ -778,11 +779,12 @@ impl InstanceSupervisor {
             std::mem::take(&mut *entries).into_values().collect()
         };
         for entry in all {
-            self.retire(entry, "worker shutdown").await;
+            self.retire(entry, "worker shutdown", false).await;
         }
     }
 
-    async fn retire(&self, entry: Arc<Entry>, reason: &str) {
+    /// `reserving` says whether the caller holds the lock of that name.
+    async fn retire(&self, entry: Arc<Entry>, reason: &str, reserving: bool) {
         // A turn still holding the slot gets the stop grace to finish; after that its
         // instance is dropped with the entry, and dropping an instance cleans up.
         let live = match tokio::time::timeout(self.settings.stop_grace, entry.slot.lock()).await {
@@ -792,10 +794,25 @@ impl InstanceSupervisor {
         if let Some(live) = live {
             live.instance.stop(self.settings.stop_grace).await;
         }
-        if let Err(error) = tokio::fs::remove_dir_all(&entry.workspace).await {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(runtime_id = %entry.runtime_id, %error,
-                    "could not remove instance workspace");
+        {
+            // A next run may have got a new entry, with this same directory, while the
+            // instance stopped. Under the lock no entry can come in between.
+            let _reserving = match reserving {
+                true => None,
+                false => Some(self.reserving.lock().await),
+            };
+            let replaced = self
+                .entries
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&entry.runtime_id);
+            if !replaced {
+                if let Err(error) = tokio::fs::remove_dir_all(&entry.workspace).await {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        tracing::warn!(runtime_id = %entry.runtime_id, %error,
+                            "could not remove instance workspace");
+                    }
+                }
             }
         }
         // Last, so another worker is not granted the runtime while this instance lives.
@@ -1025,6 +1042,23 @@ mod tests {
             .await
             .unwrap();
 
+        // What a harness loads when it starts is removed before a new one starts. The agent
+        // definitions of this run are there already, and stay.
+        let write = |rel: &str| {
+            let path = route.workspace().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "x").unwrap();
+            path
+        };
+        let plugin = write(".opencode/plugins/added.ts");
+        let agent = write(".opencode/agents/helper.md");
+        // A turn on the live instance leaves them alone.
+        supervisor
+            .run_turn(&route, mock(), runtime_request(ids, "same", None), None)
+            .await
+            .unwrap();
+        assert!(plugin.exists() && agent.exists());
+
         // A rotated environment value: same agent version, different instance.
         let mut request = runtime_request(ids, "two", None);
         request.extra_env.insert("API_KEY".into(), "rotated".into());
@@ -1046,6 +1080,8 @@ mod tests {
             status.turns_completed, 1,
             "the second turn ran on a new instance"
         );
+        assert!(!plugin.exists(), "a new instance would load it");
+        assert!(agent.exists());
 
         // A new agent version likewise.
         let request = runtime_request((ids.0, Uuid::now_v7()), "three", None);
@@ -1155,6 +1191,67 @@ mod tests {
         assert_eq!(supervisor.len(), 0);
         assert!(instance.status().await.state.is_terminal());
         assert!(!workspace.exists());
+    }
+
+    /// An instance that needs a moment to stop.
+    struct SlowStop;
+
+    fn status(state: InstanceState) -> InstanceStatus {
+        InstanceStatus {
+            state,
+            session_ref: None,
+            message: None,
+            turns_completed: 0,
+            started_at: chrono::Utc::now(),
+            checked_at: chrono::Utc::now(),
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl HarnessInstance for SlowStop {
+        fn instance_id(&self) -> Uuid {
+            Uuid::nil()
+        }
+        fn agent_version_id(&self) -> Uuid {
+            Uuid::nil()
+        }
+        async fn status(&self) -> InstanceStatus {
+            status(InstanceState::Idle)
+        }
+        async fn run_turn(&self, _turn: TurnRequest) -> Result<ExecutionOutcome, HarnessError> {
+            unreachable!("only stopped")
+        }
+        async fn stop(&self, _grace: Duration) -> InstanceStatus {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            status(InstanceState::Stopped)
+        }
+    }
+
+    /// The next run of a runtime can come while its idle instance is stopping. It gets a new
+    /// entry with the same directory, which the end of the old one must not take away.
+    #[tokio::test]
+    async fn stopping_an_idle_instance_leaves_the_workspace_of_the_next_one() {
+        let (supervisor, _root) = supervisor(settings());
+        let runtime = Uuid::now_v7();
+        let route = supervisor.route(runtime).await.unwrap();
+        *route.entry.slot.lock().await = Some(Live {
+            instance: Arc::new(SlowStop),
+            fingerprint: String::new(),
+            started: Instant::now(),
+            abandoned: Arc::default(),
+        });
+        drop(route);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let reaper = supervisor.clone();
+        let reaping = tokio::spawn(async move { reaper.reap_idle().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let route = supervisor.route(runtime).await.unwrap();
+        let file = route.workspace().join("notes.md");
+        tokio::fs::create_dir_all(route.workspace()).await.unwrap();
+        tokio::fs::write(&file, "new run").await.unwrap();
+        assert_eq!(reaping.await.unwrap(), 1);
+        assert!(file.exists(), "the new run lost its workspace");
     }
 
     /// An in-memory control plane for the lease: scripted answers, recorded calls.

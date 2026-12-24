@@ -792,8 +792,12 @@ async fn run_execution_inner(
 
     // Before ORBIT writes its own harness files: a checkout must not add plugins, tools or
     // agent definitions that the harness would load as code (#428).
-    let removed =
-        crate::harness_files::remove_repository_harness_files(&workspace, &execution.input).await;
+    let removed = if instance.is_some() {
+        crate::harness_files::remove_instance_harness_files(&workspace, true).await;
+        Vec::new()
+    } else {
+        crate::harness_files::remove_repository_harness_files(&workspace, &execution.input).await
+    };
     if !removed.is_empty() {
         append_event(
             &state,
@@ -3168,6 +3172,22 @@ mod lifecycle_tests {
         let (instance_id, status) = supervisor.inspect(runtime_id).await.unwrap();
         assert_eq!(status.turns_completed, 1);
 
+        // What ORBIT wrote when it started the instance stays for the next turn: the running
+        // harness still uses it. Agent definitions are written anew for every run.
+        let instance_dir = state
+            .workspace_root
+            .join("instances")
+            .join(runtime_id.to_string());
+        let own = [
+            (".opencode/plugins/orbit-policy.ts", "// policy"),
+            ("opencode.json", r#"{"mcp":{"orbit":{}}}"#),
+        ];
+        for (rel, body) in own.into_iter().chain([(".opencode/agents/old.md", "old")]) {
+            let path = instance_dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+
         // The control plane hands the session back on the next iteration; the same
         // instance takes it.
         run_execution(
@@ -3197,12 +3217,17 @@ mod lifecycle_tests {
             })
             .count();
         assert_eq!(turns, 2);
+        for (rel, body) in own {
+            let kept = std::fs::read_to_string(instance_dir.join(rel));
+            assert_eq!(kept.ok().as_deref(), Some(body), "{rel}");
+        }
+        assert!(!instance_dir.join(".opencode/agents/old.md").exists());
+        assert!(
+            !format!("{:?}", api.events()).contains("harness file(s)"),
+            "no repository shipped these files"
+        );
 
         // The instance workspace outlives a turn; an on-demand run still gets its own.
-        let instance_dir = state
-            .workspace_root
-            .join("instances")
-            .join(runtime_id.to_string());
         assert!(instance_dir.is_dir());
         run_execution(
             state.clone(),

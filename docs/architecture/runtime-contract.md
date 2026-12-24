@@ -833,7 +833,9 @@ The OpenCode and Pi adapters share the same supervisor, so their behaviour canno
   are kept (`plugin`, `agent`, `formatter`, `lsp`, `provider`, `mcp` and others are
   dropped). Skills, commands and prompts stay. The removals are reported as one execution
   event and are never staged by `repo.commit`, so they do not reach the repository; an
-  agent therefore cannot commit changes to those paths either.
+  agent therefore cannot commit changes to those paths either. A long-running instance
+  never has a checkout: each turn replaces only the agent definitions, and the other files
+  are removed before its harness starts.
 - **Environment scrubbing** (`process_env.rs`). The harness does not inherit the worker's
   environment. Only an allowlist is passed through (`PATH`, `HOME`, `USER`, `LANG`,
   `TMPDIR`, TLS certificate variables, and names starting with `XDG_` or `LC_`), plus the
