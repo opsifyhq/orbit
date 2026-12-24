@@ -373,7 +373,8 @@ function usePagedRuns<T extends { id: string; createdAt: string; status: string 
           : 30_000
         : false,
   });
-  const settled = pages.isSuccess && !pages.isPlaceholderData;
+  // Not `isSuccess`: a failed "Load older" is an error of the query, but the rows are still there.
+  const settled = pages.data !== undefined && !pages.isPlaceholderData;
   const head = useQuery<RunPage<T>>({
     queryKey: headKey,
     queryFn: () => fetchPage(),
