@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { isNoAccessError, isSessionError, request, unwrap } from "./http";
@@ -43,7 +43,6 @@ import {
   listTeamQueue,
   listTeamRuns,
   type TeamQueueItem,
-  type TeamRunPage,
 } from "./teams";
 import { workerLaunches } from "./launcher";
 import {
@@ -303,6 +302,11 @@ type ExecutionListParams = {
   waiting?: boolean;
 };
 
+type RunPage<T> = { items: T[]; nextCursor?: string | null; total: number };
+
+/** A search reads the text of every run it covers, so it is not repeated at the pace of a list. */
+const SEARCH_POLL_MS = 60_000;
+
 async function fetchExecutions(params: ExecutionListParams): Promise<ExecutionPage> {
   return unwrap(
     await api.GET("/api/v1/executions", {
@@ -332,69 +336,97 @@ export function useExecutions(params: ExecutionListParams = {}) {
 }
 
 /**
- * The newest page of executions, kept live, plus older pages loaded on request.
- *
- * Only the first page polls: history does not change, so re-fetching every loaded
- * page every ten seconds would be wasted work. Rows are de-duplicated because new
- * runs push older ones across the page boundary between fetches.
+ * A list of runs, newest first: the pages "Load older" added, with the newest page polled
+ * and merged over them. Refetching the infinite query itself would request every loaded
+ * page on each tick, so that happens only while a run on an older page is still going.
  */
-export function usePagedExecutions(params: Omit<ExecutionListParams, "cursor">) {
-  const first = useExecutions(params);
-  const key = JSON.stringify(params);
-  const [older, setOlder] = useState<{ key: string; pages: ExecutionPage[] }>({ key, pages: [] });
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [loadError, setLoadError] = useState<unknown>(null);
-  // Pages loaded under other filters belong to another list.
-  const pages = older.key === key ? older.pages : [];
+function usePagedRuns<T extends { id: string; createdAt: string; status: string }>({
+  pagesKey,
+  headKey,
+  fetchPage,
+  searching,
+  activeMs,
+  idleMs,
+}: {
+  pagesKey: readonly unknown[];
+  headKey: readonly unknown[];
+  fetchPage: (cursor?: string) => Promise<RunPage<T>>;
+  searching: boolean;
+  /** How often the newest page is read while a run is active, and otherwise. */
+  activeMs: number;
+  idleMs: number;
+}) {
+  const queryClient = useQueryClient();
+  const pages = useInfiniteQuery<RunPage<T>>({
+    queryKey: pagesKey,
+    queryFn: async ({ pageParam }) => {
+      const cursor = typeof pageParam === "string" ? pageParam : undefined;
+      const page = await fetchPage(cursor);
+      // The first page doubles as the polled head, so mounting makes one request.
+      if (!cursor) queryClient.setQueryData(headKey, page);
+      return page;
+    },
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    // The list of the last filter stays on screen while the new one loads.
+    placeholderData: (previous) => previous,
+    refetchInterval: (query) =>
+      hasActiveRunOutsideHead(queryClient.getQueryData<RunPage<T>>(headKey), query.state.data?.pages ?? [])
+        ? searching
+          ? SEARCH_POLL_MS
+          : 30_000
+        : false,
+  });
+  const settled = pages.isSuccess && !pages.isPlaceholderData;
+  const head = useQuery<RunPage<T>>({
+    queryKey: headKey,
+    queryFn: () => fetchPage(),
+    enabled: settled,
+    staleTime: 2_000,
+    refetchInterval: (query) => {
+      if (searching) return SEARCH_POLL_MS;
+      return hasActiveRun(mergeRunPages(query.state.data, pages.data?.pages ?? [])) ? activeMs : idleMs;
+    },
+  });
 
-  const items = useMemo(() => {
-    const seen = new Set<string>();
-    const merged: ExecutionPage["items"] = [];
-    for (const page of [first.data, ...pages]) {
-      for (const item of page?.items ?? []) {
-        if (seen.has(item.id)) continue;
-        seen.add(item.id);
-        merged.push(item);
-      }
-    }
-    return merged;
-  }, [first.data, pages]);
+  const loaded = pages.data?.pages;
+  const outrun = settled && headOutrunsPages(head.data, loaded ?? []);
+  const { refetch } = pages;
+  useEffect(() => {
+    if (outrun) void refetch();
+  }, [outrun, refetch]);
 
-  // While a filter change is loading, `first.data` is still the previous filter's page
-  // (kept on screen as a placeholder): its cursor belongs to another result set.
-  const settled = !first.isPlaceholderData;
-  const nextCursor = !settled
-    ? undefined
-    : pages.length
-      ? pages[pages.length - 1].nextCursor
-      : first.data?.nextCursor;
-
-  async function loadMore() {
-    if (!nextCursor || loadingMore) return;
-    setLoadingMore(true);
-    setLoadError(null);
-    try {
-      const page = await fetchExecutions({ ...params, cursor: nextCursor });
-      setOlder((current) => ({
-        key,
-        pages: [...(current.key === key ? current.pages : []), page],
-      }));
-    } catch (error) {
-      setLoadError(error);
-    } finally {
-      setLoadingMore(false);
-    }
-  }
-
+  const items = useMemo(() => mergeRunPages(head.data, loaded ?? []), [head.data, loaded]);
   return {
-    first,
     items,
-    total: first.data?.total ?? 0,
-    hasMore: Boolean(nextCursor),
-    loadMore,
-    loadingMore,
-    loadError,
+    total: head.data?.total ?? loaded?.[0]?.total ?? 0,
+    // A newest page that is the whole list means there is nothing older to load.
+    hasNextPage: settled && !(head.data && !head.data.nextCursor) && pages.hasNextPage,
+    isLoading: pages.isLoading,
+    /** The list did not load at all. */
+    isLoadingError: pages.isLoadingError,
+    /** The rows are there, but reading them again failed. */
+    isRefetchError: pages.isRefetchError || head.isRefetchError,
+    error: pages.error ?? head.error,
+    /** "Load older" failed. */
+    nextPageError: pages.isFetchNextPageError ? pages.error : null,
+    isFetchingNextPage: pages.isFetchingNextPage,
+    fetchNextPage: pages.fetchNextPage,
+    isFetching: pages.isFetching,
+    refetch,
   };
+}
+
+/** Executions, newest first, with the older pages that were asked for. */
+export function usePagedExecutions(params: Omit<ExecutionListParams, "cursor">) {
+  return usePagedRuns<ExecutionRecord>({
+    pagesKey: queryKeys.executions({ ...params, paged: "pages" }),
+    headKey: queryKeys.executions({ ...params, paged: "head" }),
+    fetchPage: (cursor) => fetchExecutions({ ...params, cursor }),
+    searching: Boolean(params.q),
+    activeMs: 10_000,
+    idleMs: 10_000,
+  });
 }
 
 export function useExecution(id: string | undefined) {
@@ -634,69 +666,40 @@ export function useTeamRuns(
 }
 
 /**
- * Paged team runs for the registry list: the server filters and supplies the cursor.
- *
- * Only the newest page is polled (every 3 s while a run is active, 15 s otherwise) and
- * merged over the pages "Load older runs" added; refetching the infinite query itself
- * would request every loaded page on each tick. `items` and `total` are what to show.
+ * The team runs that these executions are steps of, for the name and status of each group.
+ * Nothing is asked when none is a step, and nothing again once those runs and their steps are
+ * finished: a newer team run on the page changes the key.
  */
+export function useTeamRunsOf(executions: readonly ExecutionRecord[]) {
+  const active = executions.some((execution) => execution.teamRunId && !TERMINAL_RUN.has(execution.status));
+  const ids = new Set(executions.map((execution) => execution.teamRunId));
+  const newest = executions.find((execution) => execution.teamRunId)?.teamRunId;
+  return useQuery<TeamRun[]>({
+    queryKey: [...queryKeys.teamRuns, "of-executions", newest ?? ""],
+    queryFn: async () => (await listTeamRuns({ limit: 100 })).items,
+    enabled: Boolean(newest),
+    placeholderData: (previous) => previous,
+    refetchInterval: (query) =>
+      active || query.state.data?.some((run) => ids.has(run.id) && !TERMINAL_RUN.has(run.status))
+        ? 10_000
+        : false,
+  });
+}
+
+/** Paged team runs for the registry list: the server filters and supplies the cursor. */
 export function usePagedTeamRuns(
   options: { archived?: boolean; q?: string; limit?: number } = {},
 ) {
   const { archived, q, limit } = options;
-  const queryClient = useQueryClient();
   const scope = [archived ?? "all", q ?? "", limit ?? 100] as const;
-  const headKey = [...queryKeys.teamRuns, "page-head", ...scope];
-  const pages = useInfiniteQuery<TeamRunPage>({
-    queryKey: [...queryKeys.teamRuns, "page", ...scope],
-    queryFn: async ({ pageParam }) => {
-      const cursor = typeof pageParam === "string" ? pageParam : undefined;
-      const page = await listTeamRuns({ archived, q, limit, cursor });
-      // The first page doubles as the polled head, so mounting makes one request.
-      if (!cursor) queryClient.setQueryData(headKey, page);
-      return page;
-    },
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
-    refetchInterval: (query) =>
-      hasActiveRunOutsideHead(queryClient.getQueryData<TeamRunPage>(headKey), query.state.data?.pages ?? [])
-        ? 30_000
-        : false,
+  return usePagedRuns<TeamRun>({
+    pagesKey: [...queryKeys.teamRuns, "page", ...scope],
+    headKey: [...queryKeys.teamRuns, "page-head", ...scope],
+    fetchPage: (cursor) => listTeamRuns({ archived, q, limit, cursor }),
+    searching: Boolean(q),
+    activeMs: 3_000,
+    idleMs: 15_000,
   });
-  const head = useQuery<TeamRunPage>({
-    queryKey: headKey,
-    queryFn: () => listTeamRuns({ archived, q, limit }),
-    enabled: pages.isSuccess,
-    staleTime: 2_000,
-    refetchInterval: (query) => {
-      const runs = mergeRunPages(query.state.data, pages.data?.pages ?? []);
-      return hasActiveRun(runs) ? 3_000 : 15_000;
-    },
-  });
-
-  const loaded = pages.data?.pages;
-  const outrun = headOutrunsPages(head.data, loaded ?? []);
-  const { refetch } = pages;
-  useEffect(() => {
-    if (outrun) void refetch();
-  }, [outrun, refetch]);
-
-  const items = useMemo(() => mergeRunPages(head.data, loaded ?? []), [head.data, loaded]);
-  const total = head.data?.total ?? loaded?.[0]?.total ?? 0;
-  // A newest page that is the whole list means there is nothing older to load.
-  const hasNextPage = head.data && !head.data.nextCursor ? false : pages.hasNextPage;
-  return {
-    items,
-    total,
-    hasNextPage,
-    isLoading: pages.isLoading,
-    isError: pages.isError,
-    error: pages.error,
-    isFetchingNextPage: pages.isFetchingNextPage,
-    fetchNextPage: pages.fetchNextPage,
-    isFetching: pages.isFetching,
-    refetch,
-  };
 }
 
 /** The harness auth secret names the installer allows, and the ones already bound to a profile. */

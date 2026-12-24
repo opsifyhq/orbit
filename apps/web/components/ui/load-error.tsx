@@ -30,3 +30,31 @@ export function LoadError({
     </Callout>
   );
 }
+
+/**
+ * Above a list that is on screen but could not be read again: the rows stay, and this says
+ * they may be old. Pair it with `LoadError` for `query.isLoadingError`.
+ */
+export function StaleNotice({
+  what,
+  query,
+}: {
+  /** "This list", "The queue". */
+  what: string;
+  query: { error: unknown; isRefetchError: boolean; isFetching: boolean; refetch: () => unknown };
+}) {
+  if (!query.isRefetchError) return null;
+  return (
+    <Callout
+      tone="warning"
+      title={`${what} may be out of date`}
+      action={
+        <Button size="sm" variant="outline" onClick={() => void query.refetch()} loading={query.isFetching}>
+          Try again
+        </Button>
+      }
+    >
+      ORBIT could not refresh it: {errorMessage(query.error)}
+    </Callout>
+  );
+}

@@ -9,7 +9,8 @@ import { Play } from "lucide-react";
 import { DeliveryBadge } from "@/components/teams/delivery-result";
 import { resultCodeHost } from "@/lib/delivery-result";
 import { Button } from "@/components/ui/button";
-import { LoadError } from "@/components/ui/load-error";
+import { Callout } from "@/components/ui/callout";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import {
@@ -25,6 +26,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { useAgentTeams, usePagedTeamRuns } from "@/lib/queries";
 import { formatDuration, relativeTime } from "@/lib/utils";
+import { errorMessage } from "@orbit/api-client";
 
 type Filter = "active" | "archived" | "all";
 
@@ -70,9 +72,10 @@ export default function TeamRunsPage() {
         />
       </ListToolbar>
 
+      <StaleNotice what="This list" query={runs} />
       {runs.isLoading ? (
         <ListSkeleton />
-      ) : runs.isError ? (
+      ) : runs.isLoadingError ? (
         <LoadError title="Runs could not be loaded" query={runs} />
       ) : all.length ? (
         <>
@@ -127,6 +130,11 @@ export default function TeamRunsPage() {
                 Load older runs
               </Button>
             </div>
+          ) : null}
+          {runs.nextPageError ? (
+            <Callout tone="danger" title="Older runs could not be loaded">
+              {errorMessage(runs.nextPageError)}
+            </Callout>
           ) : null}
         </>
       ) : (
