@@ -83,8 +83,8 @@ pub fn execution_key(work: &WorkItem, run: i64) -> String {
 /// queued. In that order, so that a replica that was away renews its own leases
 /// before anything treats them as lost. Safe on every replica.
 ///
-/// Recovery is skipped in a pass that could not follow everything: an attempt that
-/// started a run and then loses its lease becomes `uncertain`, and that must come
+/// Lost leases are not taken back in a pass that could not follow everything: an attempt
+/// that started a run and then loses its lease becomes `uncertain`, and that must come
 /// from a holder that is gone, not from a read that failed here.
 pub async fn tick(state: &AppState) -> anyhow::Result<()> {
     let mut enqueued = false;
@@ -98,12 +98,16 @@ pub async fn tick(state: &AppState) -> anyhow::Result<()> {
         }
     }
     if followed_all {
-        let (lost, due) = state.store.recover_work(None).await?;
-        if lost + due > 0 {
-            tracing::info!(lost, due, "work recovered from the ledger");
+        let lost = state.store.recover_lost_work(None).await?;
+        if lost > 0 {
+            tracing::info!(lost, "work recovered from the ledger");
         }
     } else {
-        tracing::warn!("work recovery skipped: not all attempted work could be followed");
+        tracing::warn!("lost work is not taken back: not all attempted work could be followed");
+    }
+    let due = state.store.queue_due_work(None).await?;
+    if due > 0 {
+        tracing::info!(due, "waiting work queued");
     }
     if let Err(error) = follow_queues(state).await {
         tracing::warn!(%error, "following the team queues failed");

@@ -400,6 +400,59 @@ async fn a_failed_run_is_tried_again_within_the_budget_and_then_fails() {
     drain(&app).await;
 }
 
+/// #997: work whose time came is queued also in a pass that could not follow all other
+/// work. Only taking back lost leases has to wait for a complete pass.
+#[tokio::test]
+async fn due_work_is_queued_while_other_work_cannot_be_followed() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let due = admitted(&app, "Due", 2).await;
+    tick(&app.state).await.unwrap();
+    run_to(&app, due.agent, "failed").await;
+    tick(&app.state).await.unwrap();
+    let waiting = only_work(&app, &due).await;
+    assert_eq!(waiting["state"], "waiting", "{waiting}");
+    let stuck = admitted(&app, "Stuck", 2).await;
+    tick(&app.state).await.unwrap();
+    let followed = only_work(&app, &stuck).await;
+    assert_eq!(followed["state"], "active", "{followed}");
+
+    let pool = app.store.pool();
+    sqlx::query("UPDATE work_items SET next_at = now() - interval '1 second' WHERE id = $1")
+        .bind(waiting["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    // The lease of the other work cannot be renewed.
+    let stuck_id = followed["id"].as_str().unwrap();
+    let failing = format!("fail_renewal_{}", stuck_id.replace('-', "_"));
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION {failing}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           IF NEW.id = '{stuck_id}' THEN \
+             RAISE EXCEPTION 'too many connections' USING ERRCODE = '53300'; \
+           END IF; RETURN NEW; END $$; \
+         CREATE TRIGGER {failing} BEFORE UPDATE ON work_items \
+           FOR EACH ROW EXECUTE FUNCTION {failing}();"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    let ticked = tick(&app.state).await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {failing} ON work_items; DROP FUNCTION {failing}();"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    ticked.unwrap();
+    assert_eq!(runs_of(&app, due.agent).await.len(), 2, "tried again");
+    drain(&app).await;
+}
+
 #[tokio::test]
 async fn a_dispatcher_that_died_after_creating_the_run_finds_the_same_run_again() {
     let Some(app) = delivery_app().await else {

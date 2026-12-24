@@ -911,10 +911,18 @@ impl Store {
         .await?)
     }
 
-    /// The replay from PostgreSQL: take back work whose holder's lease ran out, and
-    /// put waiting work whose time came back in the queue. Returns how many of each.
-    /// Needs no event; safe on every replica.
+    /// The replay from PostgreSQL: [`Store::recover_lost_work`], then
+    /// [`Store::queue_due_work`]. Returns how many of each. Needs no event; safe on
+    /// every replica.
     pub async fn recover_work(&self, org: Option<Uuid>) -> StoreResult<(u64, u64)> {
+        Ok((
+            self.recover_lost_work(org).await?,
+            self.queue_due_work(org).await?,
+        ))
+    }
+
+    /// Take back work whose holder's lease ran out.
+    pub async fn recover_lost_work(&self, org: Option<Uuid>) -> StoreResult<u64> {
         let mut tx = self.pool.begin().await?;
         let expired = sqlx::query_as::<_, WorkItem>(
             "SELECT * FROM work_items \
@@ -948,6 +956,13 @@ impl Store {
             )
             .await?;
         }
+        tx.commit().await?;
+        Ok(lost)
+    }
+
+    /// Put waiting work whose time came back in the queue.
+    pub async fn queue_due_work(&self, org: Option<Uuid>) -> StoreResult<u64> {
+        let mut tx = self.pool.begin().await?;
         let waiting = sqlx::query_as::<_, WorkItem>(
             "SELECT * FROM work_items \
              WHERE state = 'waiting' AND next_at <= now() AND ($1::uuid IS NULL OR org_id = $1) \
@@ -962,6 +977,6 @@ impl Store {
             apply(&mut tx, &item, Event::Due, Extra::default()).await?;
         }
         tx.commit().await?;
-        Ok((lost, due))
+        Ok(due)
     }
 }

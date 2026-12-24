@@ -67,7 +67,8 @@ current one.
    queue and gives the attempt back. Whether it had started is a fact the holder
    writes (`work_attempts.started_at`) before it starts anything.
 10. **PostgreSQL is the replay.** Expired leases and waits that came due are
-    found by a pass over the tables (`recover_work`); no event is needed.
+    found by passes over the tables (`recover_lost_work`, `queue_due_work`); no event is
+    needed.
 11. **Work that will not be attempted is admitted and closed in one step**, as
     `settled` / `refused` with its reason, so that a replay is a duplicate and not
     a second refusal.
@@ -120,8 +121,9 @@ treats them as lost:
 3. **Start.** Claim queued work and create an ordinary execution for the agent,
    through the same preflight, quota and licence checks as a scheduled run.
 
-Recovery is skipped in a pass that could not follow everything, because a read
-failed or more work is under attempt than one pass follows (200). An attempt that
+Leases that ran out are not taken back in a pass that could not follow everything,
+because a read failed or more work is under attempt than one pass follows (200).
+Waiting work whose time came is queued in every pass. An attempt that
 started a run and then loses its lease becomes `uncertain`, and that must come
 from a holder that is gone, not from a read that failed. If the API is away for
 longer than a lease (120 seconds), the first pass after it returns renews what it
