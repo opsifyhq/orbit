@@ -83,9 +83,13 @@ pub async fn initialize(
         }
     }
 
-    if config.seed_worker_profile {
-        if let Err(err) = seed_worker_profile(store, organization.id, config).await {
-            tracing::warn!(error = %err, "worker profile seed failed (continuing)");
+    if config.seed_worker_profile && config.launcher_url.is_some() {
+        // Where this installation's launcher can start it (#950).
+        let target = config.launcher_target.as_deref().unwrap_or("kubernetes");
+        if let Err(err) =
+            seed_worker_profile(store, organization.id, target, &config.image_tag).await
+        {
+            tracing::warn!(error = %err, "worker setup seed failed (continuing)");
         }
     }
 
@@ -100,14 +104,12 @@ pub async fn initialize(
 /// Only when a launcher is configured: without one, workers are run from the worker
 /// profile bootstrap output (Docker/Compose) or a fixed Deployment, and a Kubernetes
 /// profile would be misleading.
-async fn seed_worker_profile(
+pub async fn seed_worker_profile(
     store: &Store,
     org_id: Uuid,
-    config: &ApiConfig,
+    target: &str,
+    image_tag: &str,
 ) -> anyhow::Result<()> {
-    if config.launcher_url.is_none() {
-        return Ok(());
-    }
     if !store.list_worker_profiles(org_id, None).await?.is_empty() {
         return Ok(());
     }
@@ -119,10 +121,10 @@ async fn seed_worker_profile(
             org_id,
             "Platform worker (mock)",
             harness.as_str(),
-            "kubernetes",
+            target,
             "process",
             &image,
-            &config.image_tag,
+            image_tag,
             "all",
             &[],
             None,
@@ -142,8 +144,8 @@ async fn seed_worker_profile(
     tracing::info!(
         profile_id = %profile.id,
         image = %image,
-        tag = %config.image_tag,
-        "seeded default worker profile"
+        tag = %image_tag,
+        "seeded default worker setup"
     );
     Ok(())
 }

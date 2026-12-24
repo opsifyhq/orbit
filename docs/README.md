@@ -42,7 +42,7 @@ the section of the same name.
 | **Build** | [Agents](guide/agents.md), [agent teams](guide/agent-teams.md), [skills](guide/skills.md), [tool policies](guide/tool-policies.md), [export and import](guide/portable-export-import.md) and [versions and change review](guide/change-review.md) |
 | **Connect** | [Connections](guide/connections.md), [model providers](guide/providers.md), [notifications](guide/outputs.md), [CLI tools](guide/cli-tools.md), the [Kubernetes connector](guide/kubernetes-connector.md), the [Exchange on-premises connector](guide/exchange-connector.md) and the [control-plane MCP server](guide/control-plane-mcp.md) |
 
-A few screens are not one page each: **Changes** is covered by
+A few screens are not one page each: **Review → Changes** is covered by
 [versions and change review](guide/change-review.md), **Worker variables** by
 [workers and worker setups](guide/worker-profiles.md#worker-variables), and tool policies
 have no screen of their own (manage them through the API or an import).

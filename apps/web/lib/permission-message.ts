@@ -16,8 +16,9 @@ export function permissionMessage(message: string): string {
   const label = PERMISSION_LABELS[permission];
   // One permission gates agent teams, workers, notifications, variable sets and settings:
   // naming only "installation settings" would be wrong for most of what it refuses.
-  if (!label || permission === "settings:write") {
-    return `Your role cannot do this. Ask ${label ? whoCan(permission) : "an Owner"}.`;
+  if (permission === "settings:write") {
+    return `Your role cannot change agent teams, workers, notifications, worker variables or settings. Ask ${whoCan(permission)}.`;
   }
+  if (!label) return "Your role cannot do this. Ask an Owner.";
   return cannotSentence(undefined, permission, label.charAt(0).toLowerCase() + label.slice(1));
 }

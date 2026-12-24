@@ -91,8 +91,13 @@ pub struct HarnessDescriptor {
 /// the execution-scoped MCP bridge (which carries the policy hook) and a shared server
 /// URL. An agent spec is author-controlled, so the API rejects these in
 /// `spec.harnessConfig` and the worker removes them from configs saved earlier (#303).
-pub const PLATFORM_ONLY_HARNESS_SETTINGS: &[&str] =
-    &["binary", "extraArgs", "orbitMcp", "serverUrl"];
+pub const PLATFORM_ONLY_HARNESS_SETTINGS: &[&str] = &[
+    "binary",
+    "extraArgs",
+    "orbitMcp",
+    "orbitToolDeniedActions",
+    "serverUrl",
+];
 
 /// The harness setting that carries the execution-scoped tool bridge. Only the platform
 /// sets it (see [`PLATFORM_ONLY_HARNESS_SETTINGS`]).
@@ -362,6 +367,26 @@ pub fn parse_max_approval_wait_seconds(value: Option<&str>) -> u64 {
 /// The approval budget from `ORBIT_MAX_APPROVAL_WAIT_SECONDS` (default 3600 s).
 pub fn max_approval_wait_seconds() -> u64 {
     parse_max_approval_wait_seconds(std::env::var(MAX_APPROVAL_WAIT_ENV).ok().as_deref())
+}
+
+/// Environment variable (worker and launcher) that sets how long one request stays open.
+pub const APPROVAL_WAIT_ENV: &str = "ORBIT_APPROVAL_WAIT_SECONDS";
+
+/// Default time one approval request stays open before it expires.
+pub const DEFAULT_APPROVAL_WAIT_SECONDS: u64 = 900;
+
+/// Parse the time one request stays open; anything unset, unparsable or zero yields the
+/// default. The approval budget still caps it: a run never waits longer in total.
+pub fn parse_approval_wait_seconds(value: Option<&str>) -> u64 {
+    value
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_APPROVAL_WAIT_SECONDS)
+}
+
+/// How long one request stays open, from `ORBIT_APPROVAL_WAIT_SECONDS` (default 900 s).
+pub fn approval_wait_seconds() -> u64 {
+    parse_approval_wait_seconds(std::env::var(APPROVAL_WAIT_ENV).ok().as_deref())
 }
 
 /// Tracks how long an execution has been paused waiting for a human decision.
@@ -996,6 +1021,10 @@ mod pause_clock_tests {
         assert_eq!(parse(Some("")), DEFAULT_MAX_APPROVAL_WAIT_SECONDS);
         assert_eq!(parse(Some("abc")), DEFAULT_MAX_APPROVAL_WAIT_SECONDS);
         assert_eq!(parse(Some("0")), DEFAULT_MAX_APPROVAL_WAIT_SECONDS);
+        use super::{parse_approval_wait_seconds as wait, DEFAULT_APPROVAL_WAIT_SECONDS};
+        assert_eq!(wait(None), DEFAULT_APPROVAL_WAIT_SECONDS);
+        assert_eq!(wait(Some("0")), DEFAULT_APPROVAL_WAIT_SECONDS);
+        assert_eq!(wait(Some(" 7200 ")), 7200);
         assert_eq!(parse(Some(" 120 ")), 120);
     }
 

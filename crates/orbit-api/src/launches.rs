@@ -30,6 +30,8 @@ struct LauncherRequest {
     api_url: String,
     worker_token: String,
     worker_id: String,
+    /// Fixed replica count for a long-lived Kubernetes Deployment; 1 for Jobs/Docker.
+    replicas: i32,
     #[serde(skip_serializing_if = "Option::is_none")]
     ca_secret_name: Option<String>,
     ca_secret_key: String,
@@ -113,27 +115,36 @@ pub(crate) async fn call_launcher<T: for<'de> Deserialize<'de>>(
 const LAUNCH_START_GRACE_SECONDS: i64 = 60;
 
 fn in_launch_start_grace(launch: &WorkerLaunch, status: &LauncherStatus) -> bool {
+    if chrono::Utc::now() - launch.created_at
+        >= chrono::Duration::seconds(LAUNCH_START_GRACE_SECONDS)
+    {
+        return false;
+    }
+    // The row exists before the launcher has created the workload, and `started_at` is set
+    // once the launcher has answered. A status read in between finds nothing and says
+    // "stopped" about a worker that is about to run (#950).
+    if status.status == "stopped" {
+        return launch.started_at.is_none();
+    }
     let transient = status.termination.as_ref().is_some_and(|termination| {
         termination.reason == orbit_contracts::WorkerTerminationReason::WorkerDidNotStart
     }) || status
         .error
         .as_deref()
         .is_some_and(|error| error.contains("CreateContainerConfigError"));
-    transient
-        && chrono::Utc::now() - launch.created_at
-            < chrono::Duration::seconds(LAUNCH_START_GRACE_SECONDS)
+    status.status == "failed" && transient
 }
 
-/// Stop a terminal failed workload and revoke its token. Best effort: a launcher outage
-/// must not keep a failed launch's token active, and cleanup is retried by the orphan pass.
-async fn cleanup_failed_launch(state: &AppState, launch: &WorkerLaunch) {
+/// Remove the workload of an ended launch and revoke its token. Best effort: a launcher
+/// outage must not keep the token active, and a failed launch is retried by the orphan pass.
+async fn cleanup_ended_launch(state: &AppState, launch: &WorkerLaunch) {
     if let Some(token_id) = launch.worker_token_id {
         if let Err(error) = state
             .store
             .revoke_worker_token(launch.org_id, token_id)
             .await
         {
-            tracing::warn!(launch_id = %launch.id, %error, "could not revoke failed launch token");
+            tracing::warn!(launch_id = %launch.id, %error, "could not revoke ended launch token");
         }
     }
     if let Err(error) = call_launcher::<serde_json::Value>(
@@ -144,7 +155,7 @@ async fn cleanup_failed_launch(state: &AppState, launch: &WorkerLaunch) {
     )
     .await
     {
-        tracing::warn!(launch_id = %launch.id, %error, "could not remove failed worker workload");
+        tracing::warn!(launch_id = %launch.id, %error, "could not remove ended worker workload");
     }
 }
 
@@ -177,7 +188,7 @@ pub(crate) async fn refresh(state: &AppState, launch: WorkerLaunch) -> WorkerLau
     let Ok(status) = response.json::<LauncherStatus>().await else {
         return launch;
     };
-    if status.status == "failed" && in_launch_start_grace(&launch, &status) {
+    if in_launch_start_grace(&launch, &status) {
         return launch;
     }
     let stopped = matches!(status.status.as_str(), "stopped" | "failed");
@@ -199,7 +210,7 @@ pub(crate) async fn refresh(state: &AppState, launch: WorkerLaunch) -> WorkerLau
         if let Some(termination) = launch_termination(&status, &updated) {
             fail_worker_executions(state, &updated, &termination).await;
         }
-        cleanup_failed_launch(state, &updated).await;
+        cleanup_ended_launch(state, &updated).await;
     }
     updated
 }
@@ -247,7 +258,16 @@ async fn fail_worker_executions(
     launch: &WorkerLaunch,
     termination: &orbit_contracts::WorkerTermination,
 ) {
-    let Some(worker_id) = launch.worker_id.as_deref() else {
+    // A Kubernetes Deployment gives every pod its own worker id (the pod name), while
+    // the launch records the launch-wide id. The termination names the pod that ended.
+    let kubernetes_deployment =
+        launch.target == "kubernetes" && launch.single_execution_id.is_none();
+    let worker_id = if kubernetes_deployment {
+        Some(termination.worker_name.as_str())
+    } else {
+        launch.worker_id.as_deref()
+    };
+    let Some(worker_id) = worker_id else {
         return;
     };
     let executions = match state
@@ -371,7 +391,7 @@ pub async fn refresh_active_launches_in(state: &AppState, org_id: Option<Uuid>) 
     {
         for launch in orphaned {
             tracing::warn!(launch_id = %launch.id, profile_id = %launch.profile_id, "cleaning failed worker launch");
-            cleanup_failed_launch(state, &launch).await;
+            cleanup_ended_launch(state, &launch).await;
         }
     }
     true
@@ -391,14 +411,14 @@ pub(crate) async fn launch_profile_internal(
         .await?;
     let access = crate::access::AccessScope::load(state, auth).await?;
     access.require_view(
-        "worker profile",
+        "worker setup",
         profile.owner_user_id,
         profile.owner_team_id,
         &profile.visibility,
     )?;
     if !profile.enabled {
         return Err(ApiError::conflict(
-            "enable the worker profile before launching it",
+            "enable the worker setup before launching it",
         ));
     }
     // Reuse an existing live launch for this profile instead of creating a new worker
@@ -412,9 +432,17 @@ pub(crate) async fn launch_profile_internal(
             return Ok(existing);
         }
     }
-    // Count running workers installation-wide. Held through the launch insert so two
-    // concurrent launches (manual, team run or dispatcher) cannot exceed the seat count.
-    let worker_limit = state.worker_limit_guard().await?;
+    let replicas = if single_execution_id.is_some() {
+        1
+    } else {
+        profile
+            .replicas
+            .clamp(1, crate::handlers::worker_profiles::MAX_WORKER_REPLICAS)
+    };
+    // Count running workers installation-wide, including each replica. Held through the
+    // launch insert so two concurrent launches (manual, team run or dispatcher) cannot
+    // exceed the seat count.
+    let worker_limit = state.worker_limit_guard(replicas as i64).await?;
     let issued =
         crate::worker_tokens::issue_profile_token(state, auth.org_id, &profile, false).await?;
     let image_tag = if profile.image_tag.trim().is_empty() {
@@ -425,7 +453,7 @@ pub(crate) async fn launch_profile_internal(
     let image = format!("{}:{}", profile.image, image_tag);
     let launch = match state
         .store
-        .create_worker_launch(
+        .create_worker_launch_with_replicas(
             auth.org_id,
             profile.id,
             &profile.name,
@@ -434,6 +462,7 @@ pub(crate) async fn launch_profile_internal(
             Some(issued.token_id),
             Some(auth.user_id),
             single_execution_id.is_some(),
+            replicas,
         )
         .await
     {
@@ -516,6 +545,7 @@ pub(crate) async fn launch_profile_internal(
         api_url: state.worker_api_url.clone(),
         worker_token: issued.token,
         worker_id: worker_id.clone(),
+        replicas,
         ca_secret_name: state.ca_secret_name.clone(),
         ca_secret_key: state.ca_secret_key.clone(),
         single_execution_id,
@@ -572,7 +602,7 @@ pub(crate) async fn launch_profile_internal(
             return Err(error);
         }
     };
-    state
+    let updated = state
         .store
         .update_worker_launch(
             auth.org_id,
@@ -584,8 +614,13 @@ pub(crate) async fn launch_profile_internal(
             true,
             false,
         )
-        .await
-        .map_err(Into::into)
+        .await?;
+    // Stopped while the launcher was still creating it: that stop found no workload to
+    // remove, so remove the one that exists now.
+    if matches!(updated.status.as_str(), "stopped" | "failed") && updated.status != result.status {
+        cleanup_ended_launch(state, &updated).await;
+    }
+    Ok(updated)
 }
 
 pub(crate) async fn stop_launch_internal(

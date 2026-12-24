@@ -133,7 +133,7 @@ pub async fn import_markdown(
             for key in ["tools", "permission", "mode", "temperature"] {
                 if frontmatter.get(key).is_some() {
                     warnings.push(format!(
-                        "frontmatter '{key}' is not applied to the agent; configure tool permissions on the worker profile or add tool policies"
+                        "frontmatter '{key}' is not applied to the agent; configure tool permissions on the worker setup or add tool policies"
                     ));
                 }
             }

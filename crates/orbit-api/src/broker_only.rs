@@ -332,7 +332,7 @@ mod tests {
             [("NPM_TOKEN", "other"), ("DEPLOY_KEY", "s3cr3t")],
             // The run's own connection and a second one of the same code host.
             &["first".to_string(), "s3cr3t".to_string()],
-            "The worker profile",
+            "The worker setup",
         )
         .unwrap_err();
         assert!(refused.message.contains("DEPLOY_KEY"));

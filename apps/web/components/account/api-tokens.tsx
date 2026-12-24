@@ -19,6 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { LoadError } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -149,9 +150,7 @@ export function ApiTokens({ canManage }: { canManage: boolean }) {
         {tokens.isLoading ? (
           <ListSkeleton rows={2} />
         ) : tokens.isError ? (
-          <Callout tone="danger" title="Could not load tokens">
-            {errorMessage(tokens.error)}
-          </Callout>
+          <LoadError title="API tokens could not be loaded" query={tokens} />
         ) : tokens.data?.length ? (
           <Card className="overflow-hidden">
             {tokens.data.map((token) => (
@@ -241,7 +240,7 @@ export function ApiTokens({ canManage }: { canManage: boolean }) {
               <Input
                 id="token-name"
                 value={tokenName}
-                placeholder="ci-deploy"
+                placeholder="For example: ci-deploy"
                 required
                 autoComplete="off"
                 autoFocus

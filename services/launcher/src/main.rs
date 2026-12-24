@@ -87,6 +87,9 @@ struct LaunchRequest {
     api_url: String,
     worker_token: String,
     worker_id: String,
+    /// Fixed replica count for a long-lived Kubernetes Deployment; 1 for Jobs/Docker.
+    #[serde(default = "one_replica")]
+    replicas: i32,
     #[serde(default)]
     ca_secret_name: Option<String>,
     #[serde(default = "default_ca_key")]
@@ -126,6 +129,7 @@ impl std::fmt::Debug for LaunchRequest {
             .field("api_url", &self.api_url)
             .field("worker_token", &"[redacted]")
             .field("worker_id", &self.worker_id)
+            .field("replicas", &self.replicas)
             .field("ca_secret_name", &self.ca_secret_name)
             .field("ca_secret_key", &self.ca_secret_key)
             .field("single_execution_id", &self.single_execution_id)
@@ -133,6 +137,10 @@ impl std::fmt::Debug for LaunchRequest {
             .field("tools", &self.tools)
             .finish()
     }
+}
+
+fn one_replica() -> i32 {
+    1
 }
 
 /// Deadline for single-execution Jobs whose request carries no timeout (older API).
@@ -462,7 +470,7 @@ fn docker_secret_env(
 /// send the worker, with its token, to another host or identity. `ORBIT_LOG_FORMAT` is
 /// not here: Kubernetes workers get it only from profile env, and it changes log format.
 /// The API refuses the same names when a profile is saved (`merge_profile_env`).
-const RESERVED_WORKER_ENV: [&str; 12] = [
+const RESERVED_WORKER_ENV: [&str; 13] = [
     "ORBIT_API_URL",
     "ORBIT_WORKER_TOKEN",
     "ORBIT_WORKER_ID",
@@ -472,6 +480,7 @@ const RESERVED_WORKER_ENV: [&str; 12] = [
     "ORBIT_EXECUTION_DRIVER",
     "ORBIT_SINGLE_EXECUTION_ID",
     orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+    orbit_contracts::APPROVAL_WAIT_ENV,
     "ORBIT_WORKSPACE_ROOT",
     "ORBIT_TOOLS_VOLUME",
     "HOME",
@@ -499,28 +508,25 @@ fn profile_env(
                 // Name the variable only: the value may be a credential.
                 let Value::String(value) = value else {
                     anyhow::bail!(
-                        "worker profile env value for '{key}' is not a string; save the profile again with a string value"
+                        "worker setup env value for '{key}' is not a string; save the setup again with a string value"
                     );
                 };
                 env.insert(key.clone(), value.clone());
             }
         }
         _ => anyhow::bail!(
-            "worker profile env is not an object of variable names to string values; save the profile again"
+            "worker setup env is not an object of variable names to string values; save the setup again"
         ),
     }
     for key in env.keys() {
-        anyhow::ensure!(
-            valid_env_name(key),
-            "invalid worker profile env name '{key}'"
-        );
+        anyhow::ensure!(valid_env_name(key), "invalid worker setup env name '{key}'");
         anyhow::ensure!(
             !RESERVED_WORKER_ENV.contains(&key.as_str()),
-            "worker profile env may not set {key}: the launcher sets it for the worker"
+            "worker setup env may not set {key}: the launcher sets it for the worker"
         );
         anyhow::ensure!(
             outbound_env.is_empty() || !orbit_domain::is_outbound_policy_env(key),
-            "worker profile env may not set {key}: the platform's outbound policy applies to every worker"
+            "worker setup env may not set {key}: the platform's outbound policy applies to every worker"
         );
     }
     Ok(env.into_iter().collect())
@@ -558,6 +564,12 @@ fn docker_env_args(
             "{}={}",
             orbit_contracts::MAX_APPROVAL_WAIT_ENV,
             orbit_contracts::max_approval_wait_seconds()
+        ));
+        args.push("--env".into());
+        args.push(format!(
+            "{}={}",
+            orbit_contracts::APPROVAL_WAIT_ENV,
+            orbit_contracts::approval_wait_seconds()
         ));
     }
     for (key, value) in outbound_env {
@@ -652,7 +664,7 @@ fn tools_for_launch<'a>(
         .map_err(|problems| anyhow::anyhow!("tools refused: {}", problems.join("; ")))?;
     let image = state.tools_image.as_deref().ok_or_else(|| {
         anyhow::anyhow!(
-            "the profile adds tools ({}) but ORBIT_LAUNCHER_TOOLS_IMAGE is not set",
+            "the setup adds tools ({}) but ORBIT_LAUNCHER_TOOLS_IMAGE is not set",
             request.tools.join(", ")
         )
     })?;
@@ -779,6 +791,9 @@ fn kubernetes_tools(image: &str, tools: &[String]) -> (Value, Value, Value) {
 }
 
 async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Result<LaunchStatus> {
+    if request.single_execution_id.is_none() && request.replicas > 1 {
+        anyhow::bail!("worker replicas above 1 require the kubernetes target");
+    }
     let tools_image = tools_for_launch(state, request)?;
     // Before anything is removed or started: a limit that does not parse fails the launch.
     let limit_args = docker_limit_args(&worker_resources(&request.resources))?;
@@ -989,12 +1004,12 @@ fn docker_limit_args(resources: &orbit_domain::WorkerResources) -> anyhow::Resul
     if let Some(cpu) = resources.limits.cpu.as_deref() {
         let millis = orbit_domain::parse_cpu_millis(cpu).ok_or_else(|| {
             anyhow::anyhow!(
-                "worker profile resources.limits.cpu '{cpu}' is not a CPU quantity such as 500m or 1; save the profile with a valid value"
+                "worker setup resources.limits.cpu '{cpu}' is not a CPU quantity such as 500m or 1; save the setup with a valid value"
             )
         })?;
         if millis < orbit_domain::DOCKER_MIN_CPU_MILLIS {
             anyhow::bail!(
-                "worker profile resources.limits.cpu '{cpu}' is below 10m (0.01 CPU), the least Docker accepts; save the profile with a higher limit"
+                "worker setup resources.limits.cpu '{cpu}' is below 10m (0.01 CPU), the least Docker accepts; save the setup with a higher limit"
             );
         }
         args.push("--cpus".into());
@@ -1003,7 +1018,7 @@ fn docker_limit_args(resources: &orbit_domain::WorkerResources) -> anyhow::Resul
     if let Some(memory) = resources.limits.memory.as_deref() {
         let bytes = orbit_domain::parse_memory_bytes(memory).ok_or_else(|| {
             anyhow::anyhow!(
-                "worker profile resources.limits.memory '{memory}' is not a memory quantity such as 256Mi or 1Gi; save the profile with a valid value"
+                "worker setup resources.limits.memory '{memory}' is not a memory quantity such as 256Mi or 1Gi; save the setup with a valid value"
             )
         })?;
         args.push("--memory".into());
@@ -1040,6 +1055,19 @@ fn kubernetes_resources(resources: &orbit_domain::WorkerResources) -> Option<Val
 /// `secretKeyRef`, so they never appear in Job/Deployment specs. Profile env comes first
 /// and the worker token last: of two entries with one name the later wins, so the
 /// launcher's values always do. Returns the env list and the Secret `stringData`.
+/// Long-lived Deployment pods take their worker id from the pod name so replicas never
+/// share—or replace—one identity. A single-execution Job keeps the claimed launch id.
+fn worker_id_env(request: &LaunchRequest) -> Value {
+    if request.single_execution_id.is_some() {
+        json!({ "name": "ORBIT_WORKER_ID", "value": request.worker_id })
+    } else {
+        json!({
+            "name": "ORBIT_WORKER_ID",
+            "valueFrom": { "fieldRef": { "fieldPath": "metadata.name" } }
+        })
+    }
+}
+
 fn kubernetes_env(
     request: &LaunchRequest,
     secret_name: &str,
@@ -1060,7 +1088,7 @@ fn kubernetes_env(
         json!({ "name": "ORBIT_WORKER_HARNESSES", "value": request.harness_kind }),
         json!({ "name": "ORBIT_WORKER_TARGET", "value": request.target }),
         json!({ "name": "ORBIT_EXECUTION_DRIVER", "value": request.execution_driver }),
-        json!({ "name": "ORBIT_WORKER_ID", "value": request.worker_id }),
+        worker_id_env(request),
         json!({ "name": "ORBIT_WORKSPACE_ROOT", "value": "/tmp/orbit-workspaces" }),
         json!({ "name": "HOME", "value": "/home/orbit" }),
     ]);
@@ -1073,6 +1101,10 @@ fn kubernetes_env(
         env.push(json!({
             "name": orbit_contracts::MAX_APPROVAL_WAIT_ENV,
             "value": orbit_contracts::max_approval_wait_seconds().to_string()
+        }));
+        env.push(json!({
+            "name": orbit_contracts::APPROVAL_WAIT_ENV,
+            "value": orbit_contracts::approval_wait_seconds().to_string()
         }));
     }
     for (key, value) in outbound_env {
@@ -1110,6 +1142,8 @@ fn kubernetes_secret_manifest(
         "apiVersion": "v1",
         "kind": "Secret",
         "type": "Opaque",
+        // Written once per launch and never updated; a relaunch deletes and recreates it.
+        "immutable": true,
         "metadata": {
             "name": name,
             "namespace": namespace,
@@ -1150,6 +1184,9 @@ async fn launch_kubernetes(
     request: &LaunchRequest,
 ) -> anyhow::Result<LaunchStatus> {
     check_auth_secret(&state.auth_secrets, request)?;
+    if request.single_execution_id.is_none() && !(1..=20).contains(&request.replicas) {
+        anyhow::bail!("worker replicas must be between 1 and 20");
+    }
     let tools_image = tools_for_launch(state, request)?;
     let name = pod_name(request.launch_id);
     let secret_name = format!("{name}-env");
@@ -1310,7 +1347,11 @@ async fn launch_kubernetes(
             "kind": "Deployment",
             "metadata": { "name": name, "namespace": state.namespace, "labels": labels },
             "spec": {
-                "replicas": 1,
+                "replicas": if request.single_execution_id.is_some() {
+                    1
+                } else {
+                    request.replicas.clamp(1, 20)
+                },
                 "selector": { "matchLabels": labels },
                 "template": {
                     "metadata": { "labels": labels },
@@ -1452,25 +1493,74 @@ async fn delete_workload(state: &AppState, workload: &Value, name: &str) {
         .await;
 }
 
+async fn kubectl_get_json(
+    state: &AppState,
+    target: &[&str],
+) -> std::io::Result<std::process::Output> {
+    let (_slot, mut command) = state.kubectl_command().await;
+    command
+        .args(["-n", &state.namespace, "get"])
+        .args(target)
+        .args(["-o", "json"])
+        .output()
+        .await
+}
+
+/// Whether kubectl reported this API status reason, as in
+/// `Error from server (Forbidden): ...`.
+fn api_error(output: &std::process::Output, reason: &str) -> bool {
+    String::from_utf8_lossy(&output.stderr).contains(&format!("Error from server ({reason})"))
+}
+
+/// Status where the launcher may read its workloads by name but not list them. Pods cannot
+/// be found then, so a Deployment is judged by its own status and a failure carries no
+/// pod detail such as `OOMKilled`. Anything unreadable stays `starting` with the reason.
+async fn kubernetes_status_by_name(state: &AppState, name: String) -> LaunchStatus {
+    let mut unreadable = None;
+    for kind in ["deployment", "job"] {
+        let error = match kubectl_get_json(state, &[kind, &name]).await {
+            Ok(output) if output.status.success() => {
+                match serde_json::from_slice::<Value>(&output.stdout) {
+                    Ok(workload) => {
+                        let mapped = mapping::map_workload_without_pods(&workload);
+                        return LaunchStatus {
+                            status: mapped.status.into(),
+                            runtime_id: Some(name),
+                            worker_id: None,
+                            error: mapped.error,
+                            termination: mapped.termination,
+                        };
+                    }
+                    Err(error) => error.to_string(),
+                }
+            }
+            Ok(output) if api_error(&output, "NotFound") => continue,
+            Ok(output) => String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            Err(error) => error.to_string(),
+        };
+        unreadable.get_or_insert(error);
+    }
+    LaunchStatus {
+        // Gone only when both kinds were readable and neither exists.
+        status: if unreadable.is_some() {
+            "starting"
+        } else {
+            "stopped"
+        }
+        .into(),
+        runtime_id: Some(name),
+        worker_id: None,
+        error: unreadable.map(|error| format!("could not read workload state: {error}")),
+        termination: None,
+    }
+}
+
 async fn kubernetes_status(state: &AppState, launch_id: Uuid) -> LaunchStatus {
     let name = pod_name(launch_id);
     // One label query returns the Deployment/Job and its pods (legacy bare Pods carry the
     // same label); the mapping itself is a pure function in `mapping.rs`.
-    let (_slot, mut command) = state.kubectl_command().await;
-    let output = match command
-        .args([
-            "-n",
-            &state.namespace,
-            "get",
-            "deployments,jobs,pods",
-            "-l",
-            &format!("orbit.launch-id={launch_id}"),
-            "-o",
-            "json",
-        ])
-        .output()
-        .await
-    {
+    let selector = format!("orbit.launch-id={launch_id}");
+    let output = match kubectl_get_json(state, &["deployments,jobs,pods", "-l", &selector]).await {
         Ok(output) => output,
         Err(error) => {
             return LaunchStatus {
@@ -1482,6 +1572,9 @@ async fn kubernetes_status(state: &AppState, launch_id: Uuid) -> LaunchStatus {
             }
         }
     };
+    if !output.status.success() && api_error(&output, "Forbidden") {
+        return kubernetes_status_by_name(state, name).await;
+    }
     // A transient kubectl/API error must not be reported as a terminal state.
     let parsed = output
         .status
@@ -1773,6 +1866,7 @@ mod credential_tests {
             api_url: "http://api:8080".into(),
             worker_token: "orbit_wk_supersecret".into(),
             worker_id: "w1".into(),
+            replicas: 1,
             ca_secret_name: None,
             ca_secret_key: default_ca_key(),
             single_execution_id: single,
@@ -1907,6 +2001,7 @@ mod credential_tests {
             "ORBIT_WORKER_ID",
             "ORBIT_SINGLE_EXECUTION_ID",
             orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+            orbit_contracts::APPROVAL_WAIT_ENV,
             "ORBIT_TOOLS_VOLUME",
             "HOME",
         ] {
@@ -1978,12 +2073,26 @@ mod credential_tests {
         );
         assert_eq!(secret["kind"], "Secret");
         assert_eq!(secret["type"], "Opaque");
+        assert_eq!(secret["immutable"], true);
         assert_eq!(secret["metadata"]["ownerReferences"][0]["kind"], "Job");
         assert_eq!(secret["metadata"]["ownerReferences"][0]["uid"], "uid-1");
         assert_eq!(
             secret["metadata"]["labels"]["orbit.launch-id"],
             req.launch_id.to_string()
         );
+    }
+
+    #[test]
+    fn long_lived_kubernetes_pods_take_worker_id_from_pod_name() {
+        let long_lived = request(json!({}), None);
+        let env = worker_id_env(&long_lived);
+        assert_eq!(env["name"], "ORBIT_WORKER_ID");
+        assert_eq!(env["valueFrom"]["fieldRef"]["fieldPath"], "metadata.name");
+        assert!(env.get("value").is_none());
+
+        let single = request(json!({}), Some(Uuid::now_v7()));
+        let env = worker_id_env(&single);
+        assert_eq!(env["value"], "w1");
     }
 
     #[test]
@@ -2192,24 +2301,49 @@ mod credential_tests {
         assert_eq!(state.kubectl_slots.available_permits(), 1);
     }
 
+    /// Write an executable script without this process ever holding it open for writing.
+    ///
+    /// A file this process has open for writing is inherited by every child another test
+    /// forks until that child execs, and exec of the file fails with ETXTBSY ("Text file
+    /// busy") meanwhile. A short-lived `sh` writes the script instead: forks here never see
+    /// that descriptor, and it is closed once `sh` has exited.
+    #[cfg(unix)]
+    fn write_executable(path: &std::path::Path, contents: &str) {
+        use std::io::Write;
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(contents.as_bytes())
+            .unwrap();
+        assert!(
+            writer.wait().unwrap().success(),
+            "writing {}",
+            path.display()
+        );
+    }
+
     /// A `kubectl` that records every manifest piped to `create` and succeeds otherwise.
     #[cfg(unix)]
     fn stub_kubectl() -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("orbit-launcher-test-{}", Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("manifests.jsonl");
         let script = dir.join("kubectl");
-        std::fs::write(
+        write_executable(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\nif [ \"$3\" = delete ]; then echo \"$*\" >> \"$0.deletes\"; exit 0; fi\nfor a in \"$@\"; do [ \"$a\" = create ] && {{ cat >> '{}'; echo >> '{}'; exit 0; }}; [ \"$a\" = get ] && {{ echo uid-1; exit 0; }}; done\nexit 0\n",
                 log.display(),
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         (script, log)
     }
 
@@ -2222,11 +2356,10 @@ mod credential_tests {
         let id = Uuid::now_v7();
         let legacy = legacy_pod_name(id);
         let list = json!({"items":[{"kind":"Job","metadata":{"name":legacy,"labels":{"orbit.launch-id":id}}}]});
-        std::fs::write(
+        write_executable(
             &kubectl,
-            format!("#!/bin/sh\necho \"$*\" >> \"$0.calls\"\necho '{list}'\n"),
-        )
-        .unwrap();
+            &format!("#!/bin/sh\necho \"$*\" >> \"$0.calls\"\necho '{list}'\n"),
+        );
         let mut headers = HeaderMap::new();
         headers.insert(
             "authorization",
@@ -2249,6 +2382,85 @@ mod credential_tests {
             "get deployments,jobs,pods -l orbit.launch-id={id}"
         )));
         assert_eq!(result.runtime_id, Some(legacy));
+    }
+
+    /// Status from a `kubectl` that may not list, with the given shell `case` arms
+    /// answering `get <kind> <name>`. Returns the status and the calls made.
+    #[cfg(unix)]
+    async fn status_without_list(arms: &str) -> (LaunchStatus, String) {
+        let (kubectl, _) = stub_kubectl();
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.kubectl = kubectl.display().to_string();
+        write_executable(
+            &kubectl,
+            &format!(
+                "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\n\
+                 fail() {{ echo \"Error from server ($1): $2\" >&2; exit 1; }}\n\
+                 case \"$4\" in\n\
+                 deployments,jobs,pods) fail Forbidden 'cannot list resource' ;;\n\
+                 {arms}\nesac\n"
+            ),
+        );
+        let result = kubernetes_status(&state, Uuid::now_v7()).await;
+        let calls = std::fs::read_to_string(kubectl.with_extension("calls")).unwrap();
+        std::fs::remove_dir_all(kubectl.parent().unwrap()).unwrap();
+        assert_eq!(state.kubectl_slots.available_permits(), MAX_KUBECTL);
+        (result, calls)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_without_list_permission_reads_the_deployment_by_name() {
+        let deployment = json!({"kind": "Deployment", "status": {"readyReplicas": 1}});
+        let (result, calls) =
+            status_without_list(&format!("deployment) echo '{deployment}' ;;")).await;
+        assert_eq!(result.status, "running");
+        assert_eq!(result.error, None);
+        let name = result.runtime_id.unwrap();
+        assert_eq!(calls.lines().count(), 2, "{calls}");
+        assert!(
+            calls.contains(&format!("get deployment {name} -o json")),
+            "{calls}"
+        );
+    }
+
+    /// `stopped` ends the launch, so it needs both kinds to be readable and absent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_without_list_permission_is_stopped_only_when_surely_gone() {
+        let gone = "fail NotFound 'not found' ;;";
+        let (result, _) = status_without_list(&format!("deployment|job) {gone}")).await;
+        assert_eq!((result.status.as_str(), result.error), ("stopped", None));
+
+        let (result, _) = status_without_list(&format!(
+            "deployment) {gone}\njob) fail Forbidden 'cannot get jobs' ;;"
+        ))
+        .await;
+        assert_eq!(result.status, "starting");
+        assert!(result.error.unwrap().contains("cannot get jobs"));
+
+        let job = json!({"kind": "Job", "status": {"conditions": [{"type": "Complete", "status": "True"}]}});
+        let (result, _) =
+            status_without_list(&format!("deployment) {gone}\njob) echo '{job}' ;;")).await;
+        assert_eq!(result.status, "stopped");
+    }
+
+    /// An API error other than a denied list keeps its single query and stays live.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn status_does_not_fall_back_on_other_errors() {
+        let (kubectl, _) = stub_kubectl();
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.kubectl = kubectl.display().to_string();
+        write_executable(
+            &kubectl,
+            "#!/bin/sh\necho \"$*\" >> \"$0.calls\"\necho 'Unable to connect to the server' >&2\nexit 1\n",
+        );
+        let result = kubernetes_status(&state, Uuid::now_v7()).await;
+        let calls = std::fs::read_to_string(kubectl.with_extension("calls")).unwrap();
+        std::fs::remove_dir_all(kubectl.parent().unwrap()).unwrap();
+        assert_eq!(result.status, "starting");
+        assert_eq!(calls.lines().count(), 1, "{calls}");
     }
 
     #[cfg(unix)]

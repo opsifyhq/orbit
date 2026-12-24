@@ -8,6 +8,8 @@ export interface ConnectionUser {
   kind: string;
   id: string;
   name: string;
+  /** For an agent: what it asks for through this connection. */
+  capabilities?: string[];
   /** Where the user is shown, or null when the web app has no page for it. */
   href: string | null;
 }
@@ -49,6 +51,25 @@ export function connectionUsageSummary({ users, hidden }: ConnectionUsers): stri
     .filter(Boolean);
   if (hidden) parts.push(`${hidden} you cannot see`);
   return parts.length ? parts.join(", ") : "Not used";
+}
+
+/**
+ * What an agent asks for that a connection's list leaves out. A connection without a list
+ * has no limit, so nothing is left out.
+ */
+export function refusedCapabilities(asked: readonly string[], allowed: readonly string[]): string[] {
+  return allowed.length ? asked.filter((id) => !allowed.includes(id)) : [];
+}
+
+/** The agents that get less than they ask for under `allowed`, by name. */
+export function limitedAgents(
+  users: readonly ConnectionUser[],
+  allowed: readonly string[],
+): { user: ConnectionUser; refused: string[] }[] {
+  return users
+    .filter((user) => user.kind === "agent")
+    .map((user) => ({ user, refused: refusedCapabilities(user.capabilities ?? [], allowed) }))
+    .filter((item) => item.refused.length > 0);
 }
 
 export function kindWord(kind: string): string {

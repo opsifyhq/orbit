@@ -1,12 +1,13 @@
 "use client";
 
+import { refusedCapabilities } from "@/lib/connection-usage-meta";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { createContext, useContext, useMemo, useRef, useState, type ReactNode, useEffect } from "react";
 import Link from "next/link";
 import { Check, Maximize2, Plus, Trash2 } from "lucide-react";
-import { toast } from "sonner";
 
 import { useCan } from "@/components/role-gate";
+import { whoCan } from "@/lib/role-can";
 import { Badge } from "@/components/ui/badge";
 import { Disclosure } from "@/components/ui/disclosure";
 import {
@@ -297,6 +298,7 @@ export function AgentForm({
   const connectors = useConnectors();
   const connections = useConnections();
   const skills = useSkills();
+  const canAddProvider = useCan("providers:write");
 
   const [definition, setDefinition] = useState<AgentDefinition>(() =>
     initial ? structuredClone(initial) : emptyAgentDefinition(),
@@ -380,27 +382,56 @@ export function AgentForm({
     }));
   }
 
+  function defaultCapabilities(slug: string) {
+    const manifest = connectors.data?.find((c) => c.slug === slug);
+    return (manifest?.capabilities as Array<{ id: string; effect: string }> | undefined)
+      ?.filter((capability) => capability.effect === "read")
+      .map((capability) => capability.id) ?? [];
+  }
+
   function toggleConnector(slug: string) {
-    const existing = definition.spec.connectors.find((c) => c.connector === slug);
+    const existing = definition.spec.connectors.some((c) => c.connector === slug);
     if (existing) {
       updateSpec({
         connectors: definition.spec.connectors.filter((c) => c.connector !== slug),
       });
       return;
     }
-    const manifest = connectors.data?.find((c) => c.slug === slug);
-    const capabilities = (manifest?.capabilities as Array<{ id: string; effect: string }> | undefined)
-      ?.filter((capability) => capability.effect === "read")
-      .map((capability) => capability.id) ?? [];
     updateSpec({
-      connectors: [...definition.spec.connectors, { connector: slug, capabilities }],
+      connectors: [
+        ...definition.spec.connectors,
+        { connector: slug, capabilities: defaultCapabilities(slug) },
+      ],
     });
   }
 
-  function toggleCapability(slug: string, capabilityId: string) {
+  function addConnectorBinding(slug: string) {
     updateSpec({
-      connectors: definition.spec.connectors.map((binding) => {
-        if (binding.connector !== slug) return binding;
+      connectors: [
+        ...definition.spec.connectors,
+        { connector: slug, capabilities: defaultCapabilities(slug) },
+      ],
+    });
+  }
+
+  function updateConnectorBinding(index: number, patch: Record<string, unknown>) {
+    updateSpec({
+      connectors: definition.spec.connectors.map((binding, i) =>
+        i === index ? { ...binding, ...patch } : binding,
+      ),
+    });
+  }
+
+  function removeConnectorBinding(index: number) {
+    updateSpec({
+      connectors: definition.spec.connectors.filter((_, i) => i !== index),
+    });
+  }
+
+  function toggleCapability(index: number, capabilityId: string) {
+    updateSpec({
+      connectors: definition.spec.connectors.map((binding, i) => {
+        if (i !== index) return binding;
         const has = binding.capabilities.includes(capabilityId);
         return {
           ...binding,
@@ -533,7 +564,6 @@ export function AgentForm({
     const nextIssues = fieldIssues(candidate);
     if (nextIssues.length > 0) {
       revealIssues(nextIssues);
-      toast.error("Fix the highlighted fields");
       return;
     }
     setIssues([]);
@@ -635,7 +665,7 @@ export function AgentForm({
         disabled={submitting || saveBlocked}
         className={className}
       >
-        Propose<span className="hidden sm:inline">&nbsp;for review</span>
+        <span>Propose<span className="hidden sm:inline"> for review</span></span>
       </Button>
     ) : null;
 
@@ -711,7 +741,7 @@ export function AgentForm({
             id="identity"
             step={1}
             title="Identity"
-            description="How people will find and recognise this agent."
+            description="How people will find and recognize this agent."
           >
             <Field
               label="Name"
@@ -805,7 +835,7 @@ export function AgentForm({
               label="Default task"
               htmlFor="agent-default-task"
               optional
-              hint="Pre-fills the task when someone runs this agent by hand. It never replaces the instructions and can be changed for each run. For example: Summarise anything that needs attention today."
+              hint="Pre-fills the task when someone runs this agent by hand. It never replaces the instructions and can be changed for each run. For example: Summarize anything that needs attention today."
             >
               <Textarea
                 id="agent-default-task"
@@ -1020,10 +1050,16 @@ export function AgentForm({
             {(providers.data ?? []).length === 0 && !providers.isLoading ? (
               <Callout tone="info" title="No model provider is set up">
                 The agent then uses the model its harness is set up with, which is enough for a first run.{" "}
-                <Link href="/models" className="font-medium text-primary underline-offset-4 hover:underline">
-                  Add a model provider
-                </Link>{" "}
-                to choose from a list.
+                {canAddProvider.allowed ? (
+                  <>
+                    <Link href="/models" className="font-medium text-primary underline-offset-4 hover:underline">
+                      Add a model provider
+                    </Link>{" "}
+                    to choose from a list.
+                  </>
+                ) : (
+                  `Ask ${whoCan("providers:write")} to add a model provider if you want to choose from a list.`
+                )}
               </Callout>
             ) : null}
             {management === "platform" && platformRefused ? (
@@ -1181,7 +1217,7 @@ export function AgentForm({
             id="connectors"
             step={4}
             title="Connectors and skills"
-            description="What the agent can reach. ORBIT enforces these lists; without one, only read capabilities are granted."
+            description="What the agent can reach. ORBIT enforces this list, together with the autonomy level and approvals; without one, only read capabilities are granted."
           >
             <div className="space-y-3">
               <h3 className="text-sm font-medium">Connectors</h3>
@@ -1199,9 +1235,9 @@ export function AgentForm({
                     (connections.data ?? []).some((connection) => connection.connectorSlug === connector.slug),
                 )
                 .map((connector) => {
-                const bindingIndex = spec.connectors.findIndex((c) => c.connector === connector.slug);
-                const binding = spec.connectors[bindingIndex];
-                const connectionError = issueFor(`spec.connectors[${bindingIndex}].connectionId`);
+                const bindingIndexes = spec.connectors
+                  .map((binding, index) => (binding.connector === connector.slug ? index : -1))
+                  .filter((index) => index >= 0);
                 const capabilities = (connector.capabilities ?? []) as Array<{
                   id: string;
                   name: string;
@@ -1211,11 +1247,11 @@ export function AgentForm({
                   (connection) => connection.connectorSlug === connector.slug,
                 );
                 return (
-                  <li key={connector.slug} className={cn(binding && "bg-accent/30")}>
+                  <li key={connector.slug} className={cn(bindingIndexes.length && "bg-accent/30")}>
                     <label className="flex cursor-pointer items-start gap-3 px-3 py-2.5 transition-colors hover:bg-muted/50">
                       <Checkbox
                         className="mt-0.5"
-                        checked={Boolean(binding)}
+                        checked={bindingIndexes.length > 0}
                         onChange={() => toggleConnector(connector.slug)}
                       />
                       <span className="min-w-0 flex-1">
@@ -1226,9 +1262,13 @@ export function AgentForm({
                           ) : connector.slug === "mock" ? (
                             <Badge variant="outline">For testing</Badge>
                           ) : null}
-                          {binding ? (
+                          {bindingIndexes.length > 1 ? (
                             <span className="text-xs text-muted-foreground">
-                              {binding.capabilities.length} of {capabilities.length} capabilities
+                              {bindingIndexes.length} connections
+                            </span>
+                          ) : bindingIndexes.length === 1 ? (
+                            <span className="text-xs text-muted-foreground">
+                              {spec.connectors[bindingIndexes[0]].capabilities.length} of {capabilities.length} capabilities
                             </span>
                           ) : null}
                         </span>
@@ -1237,7 +1277,7 @@ export function AgentForm({
                         </span>
                       </span>
                     </label>
-                    {binding ? (
+                    {bindingIndexes.length > 0 ? (
                       <div className="space-y-4 border-t border-dashed px-3 pb-3 pt-3 sm:pl-10">
                         {connector.agentTools === false ? (
                           <p className="text-[13px] text-muted-foreground">
@@ -1245,96 +1285,165 @@ export function AgentForm({
                             to a run.
                           </p>
                         ) : null}
-                        <Field
-                          label="Connection"
-                          htmlFor={`conn-${connector.slug}`}
-                          error={connectionError}
-                          hint="The saved credentials this agent uses for live reads."
-                        >
-                          <Select
-                            id={`conn-${connector.slug}`}
-                            aria-invalid={connectionError ? true : undefined}
-                            value={binding.connectionId ?? ""}
-                            onChange={(event) =>
-                              updateSpec({
-                                connectors: spec.connectors.map((item) =>
-                                  item.connector === connector.slug
-                                    ? { ...item, connectionId: event.target.value || null }
-                                    : item,
-                                ),
-                              })
-                            }
-                          >
-                            <option value="">No connection</option>
-                            {matching.map((connection) => (
-                              <option key={connection.id} value={connection.id}>
-                                {connection.name} ({connection.status})
-                              </option>
-                            ))}
-                          </Select>
-                          {matching.length === 0 ? (
-                            <p className="mt-1.5 text-[13px] text-warning">
-                              No {connector.name} connection yet. Add one under Connectors.
-                            </p>
-                          ) : null}
-                        </Field>
-                        <div className="space-y-1.5">
-                          <p className="text-sm font-medium" id={`caps-${connector.slug}`}>
-                            Allowed capabilities
-                          </p>
-                          <div
-                            role="group"
-                            aria-labelledby={`caps-${connector.slug}`}
-                            className="space-y-2.5"
-                          >
-                            {/* Grouped by what a capability can do, so the risky ones read as a
-                                group instead of a warning badge on every second pill. */}
-                            {(["read", "write", "external_side_effect", "none"] as const).map((effect) => {
-                              const group = capabilities.filter((capability) =>
-                                effect === "none"
-                                  ? !["read", "write", "external_side_effect"].includes(capability.effect)
-                                  : capability.effect === effect,
-                              );
-                              if (group.length === 0) return null;
-                              return (
-                                <div key={effect} className="space-y-1.5">
-                                  <p
-                                    className={cn(
-                                      "text-xs font-medium",
-                                      effect === "read" || effect === "none"
-                                        ? "text-muted-foreground"
-                                        : "text-warning",
-                                    )}
+                        {bindingIndexes.map((bindingIndex, position) => {
+                          const binding = spec.connectors[bindingIndex];
+                          const connectionError = issueFor(`spec.connectors[${bindingIndex}].connectionId`);
+                          const aliasError = issueFor(`spec.connectors[${bindingIndex}].alias`);
+                          const intended = (connections.data ?? []).find(
+                            (item) => item.id === binding.connectionId,
+                          );
+                          const beyond = refusedCapabilities(binding.capabilities ?? [], intended?.scopes ?? []);
+                          return (
+                            <div
+                              key={bindingIndex}
+                              className="space-y-4 rounded-lg border bg-card/60 p-3"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-sm font-medium">
+                                  {bindingIndexes.length > 1
+                                    ? `Connection ${position + 1}`
+                                    : "Connection"}
+                                </p>
+                                {bindingIndexes.length > 1 ? (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => removeConnectorBinding(bindingIndex)}
                                   >
-                                    {effectLabel(effect)}
+                                    Remove
+                                  </Button>
+                                ) : null}
+                              </div>
+                              <Field
+                                label="Connection"
+                                htmlFor={`conn-${connector.slug}-${bindingIndex}`}
+                                error={connectionError}
+                                hint="The saved credentials this agent uses for live reads."
+                              >
+                                <Select
+                                  id={`conn-${connector.slug}-${bindingIndex}`}
+                                  aria-invalid={connectionError ? true : undefined}
+                                  value={binding.connectionId ?? ""}
+                                  onChange={(event) =>
+                                    updateConnectorBinding(bindingIndex, {
+                                      connectionId: event.target.value || null,
+                                    })
+                                  }
+                                >
+                                  <option value="">No connection</option>
+                                  {matching.map((connection) => (
+                                    <option key={connection.id} value={connection.id}>
+                                      {connection.name} ({connection.status})
+                                    </option>
+                                  ))}
+                                </Select>
+                                {matching.length === 0 ? (
+                                  <p className="mt-1.5 text-[13px] text-warning">
+                                    No {connector.name} connection yet. Add one under Connectors.
                                   </p>
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {group.map((capability) => {
-                                      const selected = binding.capabilities.includes(capability.id);
-                                      return (
-                                        <button
-                                          type="button"
-                                          key={capability.id}
-                                          aria-pressed={selected}
-                                          onClick={() => toggleCapability(connector.slug, capability.id)}
+                                ) : null}
+                              </Field>
+                              <Field
+                                label="Tool alias"
+                                htmlFor={`alias-${connector.slug}-${bindingIndex}`}
+                                error={aliasError}
+                                hint="Short name for tool calls (for example prod gives kubernetes_prod_pods_list). Required when this connector is bound more than once, including by several agents in a native team."
+                              >
+                                <Input
+                                  id={`alias-${connector.slug}-${bindingIndex}`}
+                                  aria-invalid={aliasError ? true : undefined}
+                                  value={binding.alias ?? ""}
+                                  maxLength={24}
+                                  placeholder="prod"
+                                  onChange={(event) =>
+                                    updateConnectorBinding(bindingIndex, {
+                                      alias: event.target.value.trim() || null,
+                                    })
+                                  }
+                                />
+                              </Field>
+                              <div className="space-y-1.5">
+                                <p className="text-sm font-medium" id={`caps-${connector.slug}-${bindingIndex}`}>
+                                  Allowed capabilities
+                                </p>
+                                <div
+                                  role="group"
+                                  aria-labelledby={`caps-${connector.slug}-${bindingIndex}`}
+                                  className="space-y-2.5"
+                                >
+                                  {(["read", "write", "external_side_effect", "none"] as const).map((effect) => {
+                                    const group = capabilities.filter((capability) =>
+                                      effect === "none"
+                                        ? !["read", "write", "external_side_effect"].includes(capability.effect)
+                                        : capability.effect === effect,
+                                    );
+                                    if (group.length === 0) return null;
+                                    return (
+                                      <div key={effect} className="space-y-1.5">
+                                        <p
                                           className={cn(
-                                            "inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-[13px] transition-colors",
-                                            selected
-                                              ? "border-primary/50 bg-accent text-accent-foreground"
-                                              : "bg-card text-muted-foreground hover:border-border-strong hover:text-foreground",
+                                            "text-xs font-medium",
+                                            effect === "read" || effect === "none"
+                                              ? "text-muted-foreground"
+                                              : "text-warning",
                                           )}
                                         >
-                                          {selected ? <Check className="h-3.5 w-3.5" /> : null}
-                                          {capability.name}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
+                                          {effectLabel(effect)}
+                                        </p>
+                                        <div className="flex flex-wrap gap-1.5">
+                                          {group.map((capability) => {
+                                            const selected = binding.capabilities.includes(capability.id);
+                                            return (
+                                              <button
+                                                type="button"
+                                                key={capability.id}
+                                                aria-pressed={selected}
+                                                onClick={() => toggleCapability(bindingIndex, capability.id)}
+                                                className={cn(
+                                                  "inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-[13px] transition-colors",
+                                                  selected
+                                                    ? "border-primary/50 bg-accent text-accent-foreground"
+                                                    : "bg-card text-muted-foreground hover:border-border-strong hover:text-foreground",
+                                                )}
+                                              >
+                                                {selected ? <Check className="h-3.5 w-3.5" /> : null}
+                                                {capability.name}
+                                                {beyond.includes(capability.id) ? (
+                                                  <span className="text-xs text-warning">
+                                                    <span aria-hidden>•</span>
+                                                    <span className="sr-only">(the connection does not allow it)</span>
+                                                  </span>
+                                                ) : null}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
                                 </div>
-                              );
-                            })}
-                          </div>
-                        </div>
+                                {beyond.length && intended ? (
+                                  <p className="text-[13px] text-warning">
+                                    {beyond.length === 1 ? "1 capability is" : `${beyond.length} capabilities are`} marked: {intended.name} does
+                                    not allow {beyond.length === 1 ? "it" : "them"}, so this agent cannot use{" "}
+                                    {beyond.length === 1 ? "it" : "them"}. Change the limit on the connection first.
+                                  </p>
+                                ) : null}
+                              </div>
+                            </div>
+                          );
+                        })}
+                        {connector.agentTools !== false ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => addConnectorBinding(connector.slug)}
+                          >
+                            Add another connection
+                          </Button>
+                        ) : null}
                       </div>
                     ) : null}
                   </li>
@@ -1441,7 +1550,7 @@ export function AgentForm({
                     label="Task"
                     optional
                     htmlFor={`trigger-task-${index}`}
-                    hint="What the agent is asked to do each time this schedule fires. Leave empty to ask it to do its usual job. For example: Summarise the issues opened since yesterday."
+                    hint="What the agent is asked to do each time this schedule fires. Leave empty to ask it to do its usual job. For example: Summarize the issues opened since yesterday."
                   >
                     <Textarea
                       id={`trigger-task-${index}`}
@@ -1535,7 +1644,7 @@ export function AgentForm({
             <Field
               label="Approval mode"
               htmlFor="agent-approval"
-              hint="Approvals appear in the Approvals queue before the action runs. Levels 1 and 2 deny writes outright; raise to level 3 for approval-gated writes."
+              hint="The action waits on the Approvals page until someone decides. Levels 1 and 2 refuse changes outright; level 3 asks for approval."
             >
               <Select
                 id="agent-approval"

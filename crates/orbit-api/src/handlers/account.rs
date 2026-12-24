@@ -555,21 +555,28 @@ pub async fn list_audit_logs(
             ));
         }
     }
-    let action = query.action.as_deref().filter(|action| !action.is_empty());
+    let actor = query
+        .actor
+        .as_deref()
+        .map(str::trim)
+        .filter(|actor| !actor.is_empty());
+    if actor.is_some_and(|actor| actor.chars().count() > 200) {
+        return Err(ApiError::bad_request(
+            "actor must be at most 200 characters",
+        ));
+    }
+    let filter = orbit_store::audit::AuditFilter {
+        action: query.action.as_deref().filter(|action| !action.is_empty()),
+        area,
+        actor,
+        since: query.since,
+        until: query.until,
+    };
     let (items, next) = state
         .store
-        .list_audit_log_page(
-            auth.org_id,
-            limit(query.limit)?,
-            query.before_id,
-            action,
-            area,
-        )
+        .list_audit_log_page(auth.org_id, limit(query.limit)?, query.before_id, &filter)
         .await?;
-    let total = state
-        .store
-        .count_audit_logs(auth.org_id, action, area)
-        .await?;
+    let total = state.store.count_audit_logs(auth.org_id, &filter).await?;
     Ok(Json(AuditLogPage {
         items,
         next_cursor: next.map(|id| id.to_string()),

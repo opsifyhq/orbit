@@ -229,7 +229,7 @@ function OidcSettingsEditor({
             setIssuer(e.target.value);
             if (issuerError) setIssuerError(null);
           }}
-          placeholder="https://accounts.example.com"
+          placeholder="For example: https://accounts.example.com"
         />
       </Field>
       <div className="grid gap-4 sm:grid-cols-2">
@@ -239,7 +239,7 @@ function OidcSettingsEditor({
             className="font-mono"
             value={clientId}
             onChange={(e) => setClientId(e.target.value)}
-            placeholder="orbit-web"
+            placeholder="For example: orbit-web"
           />
         </Field>
         <Field label="Redirect URI" htmlFor="oidc-redirect" hint="Register this exact address with your provider.">
@@ -248,7 +248,7 @@ function OidcSettingsEditor({
             className="font-mono"
             value={redirectUri}
             onChange={(e) => setRedirectUri(e.target.value)}
-            placeholder="http://localhost:3000/auth/callback"
+            placeholder="For example: http://localhost:3000/auth/callback"
           />
         </Field>
         <Field label="Default role" htmlFor="oidc-role" hint="Role given to people who sign in for the first time.">
@@ -279,7 +279,7 @@ function OidcSettingsEditor({
               className="font-mono"
               value={scopes}
               onChange={(e) => setScopes(e.target.value)}
-              placeholder="openid profile email"
+              placeholder="For example: openid profile email"
             />
           </Field>
           <Field label="Audience" htmlFor="oidc-audience">
@@ -288,7 +288,7 @@ function OidcSettingsEditor({
               className="font-mono"
               value={audience}
               onChange={(e) => setAudience(e.target.value)}
-              placeholder="orbit-api"
+              placeholder="For example: orbit-api"
             />
           </Field>
           <Field label="JWKS URL" htmlFor="oidc-jwks" className="sm:col-span-2">
@@ -297,7 +297,7 @@ function OidcSettingsEditor({
               className="font-mono"
               value={jwksUrl}
               onChange={(e) => setJwksUrl(e.target.value)}
-              placeholder="https://accounts.example.com/.well-known/jwks.json"
+              placeholder="For example: https://accounts.example.com/.well-known/jwks.json"
             />
           </Field>
           <Field

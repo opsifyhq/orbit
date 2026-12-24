@@ -1676,6 +1676,10 @@
       "type": "integer",
       "minimum": 1
     },
+    "approvalWaitSeconds": {
+      "type": "integer",
+      "minimum": 1
+    },
     "extraEnv": {
       "type": "array",
       "items": {
@@ -1790,6 +1794,7 @@
     "ingress",
     "serviceAccount",
     "maxApprovalWaitSeconds",
+    "approvalWaitSeconds",
     "caCertificates",
     "podSecurityContext",
     "containerSecurityContext",

@@ -501,7 +501,7 @@ No summary has left a site: nothing has been observed on one yet.
 | Item | Assumption | Evidence | Note |
 |---|---|---|---|
 | Kubernetes version | 1.30 or newer for this profile, because the launcher admission policies are on. | rendered | CI validates the manifests against the 1.30.0 schemas, and against 1.27.0 with the admission policies off. The chart sets no kubeVersion. No version has been run disconnected. |
-| Architecture | linux/amd64 only. | code | CI builds amd64. The launcher image downloads amd64 binaries only. Some Dockerfiles carry arm64 checksums; no arm64 image is built or tested. |
+| Architecture | linux/amd64 only. | code | CI builds amd64. Dockerfiles that download binaries carry arm64 checksums; no arm64 image is published or tested in CI. |
 | CNI | Enforces NetworkPolicy egress rules with ipBlock. | unverified | No CNI has been tested. A CNI that does not enforce policy accepts the objects and ignores them, so enforcement must be observed (T5). |
 | Ingress | ingress-nginx with IngressClass nginx and a TLS Secret signed by the site CA. | rendered | The chart sets ingress-nginx annotations: 600 second timeouts and buffering off for event streams. Other controllers are untested. |
 | Storage | A default StorageClass with ReadWriteOnce volumes: 5Gi for PostgreSQL and 2Gi for NATS. | rendered | Worker workspaces and the tools directory are emptyDir volumes on node ephemeral storage, sized by the worker profile (tools: 1Gi). |

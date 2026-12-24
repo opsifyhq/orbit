@@ -3159,3 +3159,204 @@ async fn native_teams_are_judged_by_the_team_harness() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
+
+/// Native teams: helper connectors are opt-in, and with the opt-in each helper's
+/// bindings and tool prefixes reach the worker context.
+#[tokio::test]
+async fn native_subagent_connectors_are_opt_in_and_reach_the_worker_context() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let connector = app
+        .store
+        .get_connector_by_slug(app.org_id, "mock")
+        .await
+        .unwrap()
+        .expect("mock connector");
+    let owner: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE org_id = $1 LIMIT 1")
+        .bind(app.org_id)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    let scopes = vec!["notes.list".to_string()];
+    let first = app
+        .store
+        .create_connection(
+            app.org_id,
+            connector.id,
+            "Cluster one",
+            &json!({}),
+            &scopes,
+            None,
+            Some(owner),
+        )
+        .await
+        .unwrap();
+    let second = app
+        .store
+        .create_connection(
+            app.org_id,
+            connector.id,
+            "Cluster two",
+            &json!({}),
+            &scopes,
+            None,
+            Some(owner),
+        )
+        .await
+        .unwrap();
+
+    let mut primary = definition();
+    primary["metadata"]["name"] = json!("Native lead");
+    primary["spec"]["harness"] = json!({ "type": "opencode" });
+    let mut helper_one = definition();
+    helper_one["metadata"]["name"] = json!("Cluster one helper");
+    helper_one["spec"]["harness"] = json!({ "type": "opencode" });
+    helper_one["spec"]["connectors"] = json!([{
+        "connector": "mock", "connectionId": first.id, "alias": "one", "capabilities": scopes
+    }]);
+    let mut helper_two = definition();
+    helper_two["metadata"]["name"] = json!("Cluster two helper");
+    helper_two["spec"]["harness"] = json!({ "type": "opencode" });
+    helper_two["spec"]["connectors"] = json!([{
+        "connector": "mock", "connectionId": second.id, "alias": "two", "capabilities": scopes
+    }]);
+    let mut ids = Vec::new();
+    for body in [primary, helper_one, helper_two] {
+        let definition: orbit_domain::AgentDefinition = serde_json::from_value(body).unwrap();
+        let (agent, _) = app
+            .store
+            .create_agent(app.org_id, Some(owner), &definition)
+            .await
+            .unwrap();
+        app.store
+            .set_agent_status(app.org_id, agent.id, orbit_domain::AgentStatus::Active)
+            .await
+            .unwrap();
+        ids.push(agent.id);
+    }
+    let steps = json!([{ "agentId": ids[0] }, { "agentId": ids[1] }, { "agentId": ids[2] }]);
+
+    // Helper connectors were ignored before; the team is refused instead of silently
+    // running without them.
+    let (status, refused) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "No opt-in", "mode": "native", "harness": "opencode", "steps": steps }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    assert!(
+        refused["error"]["details"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|detail| detail["path"] == "nativeSubagentConnections"),
+        "{refused}"
+    );
+
+    // Duplicate prefixes across helpers are refused with a clear alias error.
+    let (status, duplicate) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Duplicate alias", "mode": "native", "harness": "opencode",
+                    "steps": steps, "nativeSubagentConnections": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{duplicate}");
+    let duplicate_id = duplicate["id"].as_str().unwrap().to_string();
+
+    // Give the second helper the same alias and verify the save is refused.
+    let mut clash = definition();
+    clash["metadata"]["name"] = json!("Clashing helper");
+    clash["spec"]["harness"] = json!({ "type": "opencode" });
+    clash["spec"]["connectors"] = json!([{
+        "connector": "mock", "connectionId": second.id, "alias": "one", "capabilities": scopes
+    }]);
+    let definition: orbit_domain::AgentDefinition = serde_json::from_value(clash).unwrap();
+    let (clashing, _) = app
+        .store
+        .create_agent(app.org_id, Some(owner), &definition)
+        .await
+        .unwrap();
+    let (status, clash_refused) = send(
+        &app.router,
+        post(
+            "/api/v1/agent-teams",
+            json!({ "name": "Clash", "mode": "native", "harness": "opencode",
+                    "steps": [{ "agentId": ids[0] }, { "agentId": ids[1] }, { "agentId": clashing.id }],
+                    "nativeSubagentConnections": true }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{clash_refused}");
+
+    let issued = orbit_security::issue_worker_token();
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            None,
+            "native-connector-test",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let (status, detail) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agent-teams/{duplicate_id}/runs"),
+            json!({ "task": "native run" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{detail}");
+    let execution_id = detail["steps"][0]["executionId"]
+        .as_str()
+        .unwrap()
+        .parse::<Uuid>()
+        .unwrap();
+    app.store
+        .claim_execution(execution_id, "native-worker")
+        .await
+        .unwrap();
+    app.store
+        .bind_execution_worker_token(execution_id, token.id)
+        .await
+        .unwrap();
+    let (status, context) = send(
+        &app.router,
+        worker_request(
+            "GET",
+            &format!("/api/v1/worker/executions/{execution_id}/context"),
+            &issued.token,
+            None,
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{context}");
+    let connectors = context["spec"]["connectors"].as_array().unwrap();
+    let aliases: Vec<&str> = connectors
+        .iter()
+        .filter_map(|binding| binding["alias"].as_str())
+        .collect();
+    assert_eq!(aliases, ["one", "two"], "{context}");
+    assert_eq!(
+        context["execution"]["input"]["team"]["subagents"][0]["allowedToolPrefixes"],
+        json!(["mock_one"])
+    );
+    assert_eq!(
+        context["execution"]["input"]["team"]["subagents"][1]["allowedToolPrefixes"],
+        json!(["mock_two"])
+    );
+    assert_eq!(
+        context["execution"]["input"]["team"]["primaryToolPrefixes"],
+        json!([])
+    );
+}

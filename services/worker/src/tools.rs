@@ -124,12 +124,36 @@ pub async fn detect(path: &std::ffi::OsStr, tools: &[KnownWorkerTool]) -> Vec<Wo
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
+
+    /// Write an executable script without this process ever holding it open for writing.
+    ///
+    /// A file this process has open for writing is inherited by every child another test
+    /// forks until that child execs, and exec of the file fails with ETXTBSY ("Text file
+    /// busy") meanwhile. A short-lived `sh` writes the script instead: forks here never see
+    /// that descriptor, and it is closed once `sh` has exited.
+    fn write_executable(path: &Path, contents: &str) {
+        use std::io::Write;
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(contents.as_bytes())
+            .unwrap();
+        assert!(
+            writer.wait().unwrap().success(),
+            "writing {}",
+            path.display()
+        );
+    }
 
     fn script(dir: &Path, name: &str, body: &str) {
-        let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_executable(&dir.join(name), &format!("#!/bin/sh\n{body}\n"));
     }
 
     #[test]

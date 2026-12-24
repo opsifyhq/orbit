@@ -171,7 +171,7 @@ user.
 
 Once the platform is reachable, OIDC can also be configured under **Settings → Sign-in**
 (`GET`/`PUT /api/v1/settings/oidc`); group-to-role and group-to-team mappings are under
-**Access → Policy → Sign-in group mappings** and use the same endpoint. Values are stored in `platform_settings`, merged over
+**Settings → Access → Policy → Sign-in group mappings** and use the same endpoint. Values are stored in `platform_settings`, merged over
 the environment configuration in OIDC mode, and applied when the API starts — restart the
 API after saving. `ORBIT_OIDC_CLIENT_SECRET` is never stored by the UI; keep
 confidential-client secrets in the deployment Secret.

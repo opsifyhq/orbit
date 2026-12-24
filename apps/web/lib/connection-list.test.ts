@@ -94,6 +94,6 @@ test("an undescribed capability is unknown, never read only", () => {
   assert.equal(effectGroup("none"), "read");
   const tally = tallyEffects(["read", "external_side_effect", undefined, "write", "read"]);
   assert.deepEqual(tally, { external: 1, write: 1, read: 2, unknown: 1 });
-  assert.equal(tallySummary(tally), "1 act outside ORBIT · 1 change data · 2 read only · 1 unknown effect");
+  assert.equal(tallySummary(tally), "1 publish or send · 1 change data · 2 read only · 1 unknown effect");
   assert.equal(tallySummary(tallyEffects([])), "");
 });

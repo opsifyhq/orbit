@@ -3,37 +3,28 @@
 import Link from "next/link";
 import { Check, Cpu, ExternalLink, Minus } from "lucide-react";
 
-import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { LoadError } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
+import { WorkerPages } from "@/components/workers/worker-pages";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status, type StatusMeta } from "@/components/ui/status";
-import { ImplementationBadge } from "@/components/ui/status-badge";
 import { useHarnesses, useWorkers } from "@/lib/queries";
 import { LearnMore } from "@/components/settings/shared";
 import { HARNESS_NAMES } from "@/lib/harness-names";
 import { humanizeIdentifier } from "@/lib/presentation";
-import { cn, plural, relativeTime, titleCase } from "@/lib/utils";
+import { cn, plural, relativeTime } from "@/lib/utils";
 
-const STATUS_ORDER = ["available", "scaffolded", "planned"] as const;
-
-const STATUS_SECTION: Record<string, { title: string; description: string }> = {
-  available: {
-    title: "Supported",
-    description: "ORBIT can run agents on these. The mock harness only simulates a run, for testing.",
-  },
-  scaffolded: {
-    title: "Not ready yet",
-    description: "Built, but not yet tested enough to use. ORBIT will not run these.",
-  },
-  planned: {
-    title: "Planned",
-    description: "Not built yet. Nothing can run on these.",
-  },
+/** What each harness is, for someone who has not used it. The API's own text is technical. */
+const PLAIN: Record<string, string> = {
+  mock: "Simulates a run, for testing. It does no real work.",
+  opencode: "The OpenCode coding agent. It can use a model provider you set up in ORBIT, or its own.",
+  pi: "The Pi coding agent.",
+  claude_code: "The Claude Code coding agent. It uses its own login or API key, not a model provider from ORBIT.",
 };
 
 /** The health the API reports, as a glyph and a word. Unrecognised values stay neutral. */
@@ -54,11 +45,6 @@ function healthMeta(status: string): StatusMeta {
   return { label: value === "unknown" ? "Unknown" : humanizeIdentifier(value), tone: "neutral", shape: "ring" };
 }
 
-function statusRank(status: string) {
-  const index = STATUS_ORDER.indexOf(status as (typeof STATUS_ORDER)[number]);
-  return index === -1 ? STATUS_ORDER.length : index;
-}
-
 export default function HarnessesPage() {
   const harnesses = useHarnesses();
   const workers = useWorkers();
@@ -71,24 +57,19 @@ export default function HarnessesPage() {
     return [...counts.entries()].map(([kind, count]) => `${HARNESS_NAMES[kind] ?? humanizeIdentifier(kind)} on ${count}`).join(", ");
   })();
 
-  // Supported by ORBIT and, when workers are online, offered by at least one of them.
-  const readyNames = (harnesses.data ?? [])
-    .filter(
-      (harness) =>
-        harness.implementationStatus === "available" &&
-        harness.kind !== "mock" &&
-        (!liveCount || live.some((worker) => worker.harnesses.includes(harness.kind))),
-    )
-    .map((harness) => harness.name);
-
-  const groups = (() => {
-    const byStatus = new Map<string, NonNullable<typeof harnesses.data>>();
-    for (const harness of harnesses.data ?? []) {
-      const key = harness.implementationStatus;
-      byStatus.set(key, [...(byStatus.get(key) ?? []), harness]);
-    }
-    return [...byStatus.entries()].sort((a, b) => statusRank(a[0]) - statusRank(b[0]));
-  })();
+  const all = harnesses.data ?? [];
+  // Ready ones first; the mock harness, which only simulates a run, last.
+  const usable = all
+    .filter((harness) => harness.implementationStatus === "available")
+    .sort((a, b) => rank(a.kind) - rank(b.kind));
+  const notUsable = all.filter((harness) => harness.implementationStatus !== "available").map((harness) => harness.name);
+  function rank(kind: string) {
+    return (kind === "mock" ? 2 : 0) + (online(kind) ? 0 : 1);
+  }
+  function online(kind: string) {
+    return live.some((worker) => worker.harnesses.includes(kind));
+  }
+  const readyNames = usable.filter((harness) => harness.kind !== "mock" && online(harness.kind)).map((harness) => harness.name);
 
   return (
     <div className="space-y-6">
@@ -96,14 +77,28 @@ export default function HarnessesPage() {
         title="Harnesses"
         description="A harness is the program a worker uses to drive the model: it reads the agent's instructions, calls the model and uses the tools. A run needs a worker that offers the chosen harness."
       />
+      <WorkerPages />
 
-      {readyNames.length ? (
-        <Callout tone="info" title={`Ready here: ${readyNames.join(", ")}`}>
-          {liveCount
-            ? "A harness is ready when ORBIT supports it and a worker that offers it is online."
-            : "ORBIT supports these, but no worker is online, so nothing can run yet."}{" "}
-          <LearnMore doc="guide/harnesses#implementation-status" />
-        </Callout>
+      {harnesses.data && workers.data ? (
+        readyNames.length ? (
+          <Callout tone="info" title={`Ready here: ${readyNames.join(", ")}`}>
+            A worker that offers {readyNames.length === 1 ? "it" : "them"} is online, so agents can run.
+          </Callout>
+        ) : (
+          <Callout
+            tone="warning"
+            title="No harness is ready yet"
+            action={
+              <Button asChild size="sm" variant="outline">
+                <Link href="/workers">Open Workers</Link>
+              </Button>
+            }
+          >
+            {online("mock")
+              ? "Only the mock harness has a worker. It simulates a run, for testing. Real work needs a worker for another harness."
+              : "ORBIT supports the harnesses below, but no worker that offers one is online."}
+          </Callout>
+        )
       ) : null}
 
       {harnesses.isLoading ? (
@@ -121,127 +116,107 @@ export default function HarnessesPage() {
           description="Harness adapters are registered by the platform. None were reported."
         />
       ) : (
-        groups.map(([status, items]) => {
-          const section = STATUS_SECTION[status] ?? { title: titleCase(status), description: "" };
-          return (
-            <Section
-              key={status}
-              title={section.title}
-              count={items.length}
-              description={section.description}
-            >
-              <div className="grid gap-3 sm:grid-cols-2">
-                {items.map((harness) => {
-                  const capabilities = (harness.descriptor?.capabilities ?? {}) as Record<
-                    string,
-                    unknown
-                  >;
-                  const flags = [
-                    ["Sessions", capabilities.supportsSessions],
-                    ["Resume", capabilities.supportsResume],
-                    ["Streaming", capabilities.supportsStreaming],
-                    ["Cancel", capabilities.supportsCancel],
-                    ["Long-running", capabilities.supportsInstances],
-                    ["Harness providers", capabilities.harnessManagedProviders],
-                    ["Platform providers", capabilities.supportsPlatformProviders],
-                    ["Usage reporting", capabilities.supportsUsageReporting],
-                  ] as const;
-                  const modes = harness.descriptor?.capabilities?.executionModes ?? [];
-                  const timeout = harness.descriptor?.capabilities?.maxTimeoutSeconds;
-                  const unavailable = harness.implementationStatus !== "available";
-
-                  return (
-                    <Card key={harness.kind} className="flex flex-col p-5">
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex min-w-0 items-center gap-3">
-                          <span
-                            className={cn(
-                              "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg",
-                              unavailable ? "bg-muted text-muted-foreground" : "bg-primary/10 text-primary",
-                            )}
-                          >
-                            <Cpu className="h-5 w-5" />
-                          </span>
-                          <div className="min-w-0">
-                            <h3 className="truncate text-[15px] font-semibold">{harness.name}</h3>
-                            <p className="truncate font-mono text-xs text-muted-foreground">
-                              {harness.kind}
-                            </p>
-                          </div>
-                        </div>
-                        <ImplementationBadge status={harness.implementationStatus} />
-                      </div>
-
-                      <p className="mt-3 text-sm text-muted-foreground">{harness.description}</p>
-
-                      {modes.length || timeout ? (
-                        <div className="mt-3 flex flex-wrap gap-1.5">
-                          {modes.map((mode) => (
-                            <Badge key={mode} variant="secondary">
-                              {humanizeIdentifier(mode)}
-                            </Badge>
-                          ))}
-                          {timeout ? <Badge variant="outline">Timeout up to {timeout} s</Badge> : null}
-                        </div>
-                      ) : null}
-
-                      <ul
-                        aria-label={`${harness.name} capabilities`}
-                        className="mt-4 grid grid-cols-1 gap-x-4 gap-y-1.5 border-t pt-4 min-[420px]:grid-cols-2"
-                      >
-                        {flags.map(([label, enabled]) => (
-                          <li
-                            key={label}
-                            className={cn(
-                              "flex items-center gap-2 text-[13px]",
-                              enabled ? "text-foreground" : "text-muted-foreground",
-                            )}
-                          >
-                            {enabled ? (
-                              <Check className="h-4 w-4 shrink-0 text-success" aria-hidden />
-                            ) : (
-                              <Minus className="h-4 w-4 shrink-0 opacity-60" aria-hidden />
-                            )}
-                            <span>
-                              {label}
-                              <span className="sr-only">{enabled ? ": supported" : ": not supported"}</span>
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-
-                      <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-4 text-[13px] text-muted-foreground">
-                        <span>{harness.enabled ? "Enabled" : "Disabled"}</span>
-                        <span
-                          className="inline-flex items-center gap-1.5"
-                          title={harness.health.message ?? undefined}
+        <>
+          <div className="grid items-start gap-3 sm:grid-cols-2">
+            {usable.map((harness) => {
+              const capabilities = (harness.descriptor?.capabilities ?? {}) as Record<string, unknown>;
+              const flags = [
+                ["Sessions", capabilities.supportsSessions],
+                ["Resume", capabilities.supportsResume],
+                ["Streaming", capabilities.supportsStreaming],
+                ["Cancel", capabilities.supportsCancel],
+                ["Long-running", capabilities.supportsInstances],
+                ["Harness providers", capabilities.harnessManagedProviders],
+                ["Platform providers", capabilities.supportsPlatformProviders],
+                ["Usage reporting", capabilities.supportsUsageReporting],
+              ] as const;
+              const modes = harness.descriptor?.capabilities?.executionModes ?? [];
+              const timeout = harness.descriptor?.capabilities?.maxTimeoutSeconds;
+              const ready = online(harness.kind);
+              const state: StatusMeta = !harness.enabled
+                ? { label: "Turned off", tone: "neutral", shape: "dashed" }
+                : ready
+                  ? { label: "Ready", tone: "success", shape: "solid" }
+                  : { label: "No worker online", tone: "neutral", shape: "dashed" };
+              return (
+                <Card key={harness.kind} className="p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                    <h2 className="text-[15px] font-semibold">{harness.name}</h2>
+                    {workers.data ? <Status meta={state} /> : null}
+                  </div>
+                  <p className="mt-2 text-sm text-muted-foreground">
+                    {PLAIN[harness.kind] ?? harness.description}
+                  </p>
+                  {harness.descriptor?.docsUrl ? (
+                    <a
+                      href={harness.descriptor.docsUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="mt-3 inline-flex items-center gap-1 text-[13px] font-medium text-primary hover:underline"
+                    >
+                      {harness.name} documentation <ExternalLink className="h-3.5 w-3.5" aria-hidden />
+                      <span className="sr-only">(opens in a new tab)</span>
+                    </a>
+                  ) : null}
+                  <details className="mt-3 border-t pt-3">
+                    <summary className="cursor-pointer text-[13px] font-medium text-muted-foreground hover:text-foreground">
+                      Technical details<span className="sr-only"> of {harness.name}</span>
+                    </summary>
+                    {PLAIN[harness.kind] ? (
+                      <p className="mt-3 break-words text-[13px] text-muted-foreground">{harness.description}</p>
+                    ) : null}
+                    <ul
+                      aria-label={`${harness.name} capabilities`}
+                      className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1.5 min-[420px]:grid-cols-2"
+                    >
+                      {flags.map(([label, enabled]) => (
+                        <li
+                          key={label}
+                          className={cn("flex items-center gap-2 text-[13px]", !enabled && "text-muted-foreground")}
                         >
-                          Health: <Status meta={healthMeta(harness.health.status)} />
-                          {harness.health.reportedAt ? (
-                            <span className="sr-only sm:not-sr-only">
-                              · {relativeTime(harness.health.reportedAt)}
-                            </span>
-                          ) : null}
-                        </span>
-                        {harness.descriptor?.docsUrl ? (
-                          <a
-                            href={harness.descriptor.docsUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="ml-auto inline-flex items-center gap-1 font-medium text-primary hover:underline"
-                          >
-                            Documentation <ExternalLink className="h-3.5 w-3.5" aria-hidden />
-                            <span className="sr-only">(opens in a new tab)</span>
-                          </a>
-                        ) : null}
-                      </div>
-                    </Card>
-                  );
-                })}
-              </div>
-            </Section>
-          );
-        })
+                          {enabled ? (
+                            <Check className="h-4 w-4 shrink-0 text-success" aria-hidden />
+                          ) : (
+                            <Minus className="h-4 w-4 shrink-0 opacity-60" aria-hidden />
+                          )}
+                          <span>
+                            {label}
+                            <span className="sr-only">{enabled ? ": supported" : ": not supported"}</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[13px]">
+                      <dt className="text-muted-foreground">Name in the API</dt>
+                      <dd className="break-all font-mono text-xs leading-5">{harness.kind}</dd>
+                      {modes.length ? (
+                        <>
+                          <dt className="text-muted-foreground">Runs as</dt>
+                          <dd>{modes.map(humanizeIdentifier).join(", ")}</dd>
+                        </>
+                      ) : null}
+                      {timeout ? (
+                        <>
+                          <dt className="text-muted-foreground">Longest run</dt>
+                          <dd>{timeout} s</dd>
+                        </>
+                      ) : null}
+                      <dt className="text-muted-foreground">Health</dt>
+                      <dd className="flex flex-wrap items-center gap-x-1.5">
+                        <Status meta={healthMeta(harness.health.status)} />
+                        {harness.health.reportedAt ? <span>{relativeTime(harness.health.reportedAt)}</span> : null}
+                      </dd>
+                    </dl>
+                  </details>
+                </Card>
+              );
+            })}
+          </div>
+          <p className="text-[13px] text-muted-foreground">
+            {notUsable.length ? `Not usable yet: ${notUsable.join(", ")}. ` : null}
+            <LearnMore doc="guide/harnesses#implementation-status">How each harness is tested</LearnMore>
+          </p>
+        </>
       )}
 
       {/* The workers themselves are listed on Workers; here only how many are there. */}

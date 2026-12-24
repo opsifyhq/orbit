@@ -9,6 +9,9 @@ use orbit_contracts::{DecisionOutcome, ModelEndpoint, ModelSelection, ResolvedMo
 use orbit_domain::{AgentSpec, GrantedCapability};
 use orbit_store::{Approval, Connection, ConnectorRecord, ExecutionRecord, Skill};
 
+/// The longest one read waits for an approval; the API holds a request no longer.
+pub const APPROVAL_POLL_SECONDS: u64 = 900;
+
 #[derive(Clone)]
 pub struct WorkerClient {
     base_url: String,
@@ -671,7 +674,7 @@ impl WorkerClient {
                 "/api/v1/worker/approvals/{approval_id}/wait?executionId={execution_id}&seconds={seconds}"
             )))
             .bearer_auth(&self.token)
-            .timeout(Duration::from_secs(seconds.clamp(1, 900) + 15))
+            .timeout(Duration::from_secs(seconds.clamp(1, APPROVAL_POLL_SECONDS) + 15))
             .send()
             .await?;
         if !response.status().is_success() {

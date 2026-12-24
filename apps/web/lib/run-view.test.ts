@@ -9,11 +9,15 @@ import {
   renderOutput,
   runIdParam,
   runTabName,
+  continuedRunId,
+  runContinuing,
   sessionNeighbours,
   runWhen,
   teamResultStep,
   timelineControlsShown,
   waitingForApproval,
+  decisionLine,
+  startedBy,
 } from "./run-view.ts";
 
 test("a short run has no timeline controls, a long or filtered one does", () => {
@@ -111,4 +115,32 @@ test("a run id from the address must look like one", () => {
   assert.equal(runIdParam("0190f3a0-1111-7222-8333-444455556666"), "0190f3a0-1111-7222-8333-444455556666");
   assert.equal(runIdParam("../agents"), null);
   assert.equal(runIdParam(null), null);
+});
+
+test("a run says who or what started it", () => {
+  assert.equal(startedBy({ triggerSource: "manual", requestedByEmail: "ana@example.com" }), "ana@example.com");
+  assert.equal(startedBy({ triggerSource: "schedule", requestedByEmail: "ana@example.com" }), "Schedule");
+  assert.equal(startedBy({ triggerSource: "api", requestedByEmail: "ana@example.com" }), "ana@example.com with the API");
+  assert.equal(startedBy({ triggerSource: "api" }), "API");
+  assert.equal(startedBy({ triggerSource: "manual", requestedByEmail: null }), undefined);
+});
+
+test("a decision names the action and who took it", () => {
+  const line = (status: string, decidedByEmail: string | null) =>
+    decisionLine({ status, requestedAction: { capability: "notes.create" }, decidedByEmail }, () => "Create note");
+  assert.equal(line("approved", "ana@example.com"), "Create note: approved by ana@example.com");
+  assert.equal(line("rejected", null), "Create note: rejected");
+  assert.equal(line("expired", null), "Create note: ended without an answer");
+});
+
+test("a follow-up names the run it continues, whatever its session", () => {
+  const first = "019f0000-0000-7000-8000-000000000001";
+  const run = (id: string, createdAt: string, input: unknown) => ({ id, createdAt, input });
+  assert.equal(continuedRunId({ input: { continues: first } }), first);
+  assert.equal(continuedRunId({ input: { continues: "javascript:1" } }), null);
+  assert.equal(continuedRunId({ input: null }), null);
+  const later = run("b", "2026-01-02T00:00:00Z", { continues: first });
+  const latest = run("c", "2026-01-03T00:00:00Z", { continues: first });
+  assert.equal(runContinuing(first, [latest, later, run("d", "2026-01-01T00:00:00Z", {})])?.id, "b");
+  assert.equal(runContinuing(first, []), null);
 });

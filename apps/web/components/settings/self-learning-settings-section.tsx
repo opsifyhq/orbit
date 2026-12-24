@@ -109,7 +109,15 @@ export function SelfLearningSettingsSection() {
             />
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Mode" htmlFor="sl-mode">
+            <Field
+              label="Mode"
+              htmlFor="sl-mode"
+              hint={
+                draft.mode === "auto_apply_instructions"
+                  ? "Only while change review is off; otherwise proposals wait for a person. Needs an Owner to turn on."
+                  : undefined
+              }
+            >
               <Select
                 id="sl-mode"
                 value={draft.mode}

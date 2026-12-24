@@ -89,3 +89,13 @@ test("memory retrieved and stored events show counts and previews", () => {
   assert.equal(stored.badge?.text, "Stored");
   assert.match(stored.detail ?? "", /Task: check pods/);
 });
+
+test("a long value is cut between words and says so", () => {
+  const event = {
+    kind: "tool_call",
+    message: "issues.update executed",
+    data: { capability: "issues.update", arguments: { title: "Update the release notes ".repeat(10) } },
+  } as unknown as Parameters<typeof describeEvent>[0];
+  const detail = describeEvent(event).detail ?? "";
+  assert.match(detail, /^title: Update the release notes .*(Update|the|release|notes)…$/);
+});

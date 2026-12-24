@@ -4,13 +4,27 @@
 
 /** "OpenCode worker", or "OpenCode worker 2" when a setup already has that name. */
 export function workerSetupName(harnessLabel: string, taken: readonly string[]): string {
-  const base = `${harnessLabel.trim() || "New"} worker`;
+  return freeSetupName(`${harnessLabel.trim() || "New"} worker`, taken);
+}
+
+/** `base`, or `base` with the next free number: the API refuses a name that is taken. */
+export function freeSetupName(base: string, taken: readonly string[]): string {
   const used = new Set(taken.map((name) => name.trim().toLowerCase()));
   if (!used.has(base.toLowerCase())) return base;
   for (let n = 2; ; n += 1) {
     const candidate = `${base} ${n}`;
     if (!used.has(candidate.toLowerCase())) return candidate;
   }
+}
+
+/** The enabled setup that starts a worker for this harness and place, for every agent. */
+export function setupFor<
+  T extends { harnessKind: string; target: string; enabled: boolean; agentScope?: string | null; agentIds: readonly string[] },
+>(profiles: readonly T[], harness: string, target: WorkerTarget): T | undefined {
+  return profiles.find(
+    (profile) =>
+      profile.enabled && profile.harnessKind === harness && profile.target === target && profile.agentScope !== "selected",
+  );
 }
 
 export type WorkerTarget = "local" | "docker" | "kubernetes";
@@ -20,14 +34,18 @@ function asTarget(value: string | null | undefined): WorkerTarget | undefined {
 }
 
 /**
- * Where a new worker runs unless someone chooses otherwise: where this installation's
- * workers run already. Online workers count first, then the enabled setups, then any
+ * Where a new worker runs unless someone chooses otherwise: where the launcher starts
+ * workers, when the installation says, because it cannot start one anywhere else. Without
+ * that it is where this installation's workers run already. Online workers count first, then the enabled setups, then any
  * setup. With nothing to go on it is Docker, the API's own default.
  */
 export function defaultWorkerTarget(
   liveWorkers: ReadonlyArray<{ live: boolean; target?: string | null }>,
   profiles: ReadonlyArray<{ target: string; enabled: boolean }>,
+  launcherTarget?: string | null,
 ): WorkerTarget {
+  const launches = asTarget(launcherTarget);
+  if (launches) return launches;
   const groups = [
     liveWorkers.filter((worker) => worker.live).map((worker) => worker.target),
     profiles.filter((profile) => profile.enabled).map((profile) => profile.target),

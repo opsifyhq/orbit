@@ -158,7 +158,7 @@ export const EFFECT_ORDER: EffectGroup[] = ["external", "write", "read", "unknow
 
 /** One wording for effects everywhere on the Connectors pages. */
 export const EFFECT_NAME: Record<EffectGroup, string> = {
-  external: "act outside ORBIT",
+  external: "publish or send",
   write: "change data",
   read: "read only",
   unknown: "unknown effect",
@@ -179,7 +179,7 @@ export function tallyEffects(effects: Array<string | null | undefined>): EffectT
   return tally;
 }
 
-/** "1 act outside ORBIT · 2 read only", riskiest first; empty when nothing is counted. */
+/** "1 publish or send · 2 read only", riskiest first; empty when nothing is counted. */
 export function tallySummary(tally: EffectTally): string {
   return EFFECT_ORDER.filter((group) => tally[group] > 0)
     .map((group) => `${tally[group]} ${EFFECT_NAME[group]}`)

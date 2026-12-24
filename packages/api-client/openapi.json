@@ -858,6 +858,10 @@
                   "name": {
                     "type": "string"
                   },
+                  "nativeSubagentConnections": {
+                    "type": "boolean",
+                    "description": "Native teams only: give each helper agent its own connector bindings. Off by\ndefault so helpers whose connectors were ignored before do not gain tools."
+                  },
                   "repositories": {
                     "type": "array",
                     "items": {
@@ -2463,7 +2467,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "description": "A permanent delete is refused while agent teams, worker profiles or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`)",
+            "description": "A permanent delete is refused while agent teams, worker setups or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2732,6 +2736,44 @@
           {
             "name": "archived",
             "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Text in the agent's name, the run's own name or the task, whatever the case.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only runs created at or after this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Only runs created before this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "waiting",
+            "in": "query",
+            "description": "`true`: only runs that wait for a person to decide an action. `false`: only the others.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -4469,6 +4511,35 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "description": "Part of the email address of the person who acted.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only entries recorded at or after this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Only entries recorded before this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
           }
         ],
         "responses": {
@@ -5209,7 +5280,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "description": "Refused while agents, agent teams, environment mappings, worker profiles or responsibilities use the connection; `details` lists them (path `usedBy`)",
+            "description": "Refused while agents, agent teams, environment mappings, worker setups or responsibilities use the connection; `details` lists them (path `usedBy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5722,7 +5793,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "description": "Refused while agent teams or worker profiles use the mapping; `details` lists them (path `usedBy`)",
+            "description": "Refused while agent teams or worker setups use the mapping; `details` lists them (path `usedBy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5845,6 +5916,44 @@
           {
             "name": "archived",
             "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Text in the agent's name, the run's own name or the task, whatever the case.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "description": "Only runs created at or after this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "description": "Only runs created before this time.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "waiting",
+            "in": "query",
+            "description": "`true`: only runs that wait for a person to decide an action. `false`: only the others.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -7657,7 +7766,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "description": "Refused while agents, agent teams, environment mappings or worker profiles use the provider; `details` lists them (path `usedBy`)",
+            "description": "Refused while agents, agent teams, environment mappings or worker setups use the provider; `details` lists them (path `usedBy`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -14341,6 +14450,11 @@
                   "nativeToolPermissions": {
                     "description": "Native harness tool name -> allow|ask|deny (OpenCode permission map)."
                   },
+                  "replicas": {
+                    "type": "integer",
+                    "format": "int32",
+                    "description": "Fixed number of worker pods for a long-lived Kubernetes setup (1..=20, default 1)."
+                  },
                   "resources": {},
                   "target": {
                     "type": "string"
@@ -15353,7 +15467,7 @@
           "running": {
             "type": "integer",
             "format": "int64",
-            "description": "Executions queued, dispatched or running."
+            "description": "Executions queued, dispatched or running, without those that wait for a person."
           }
         }
       },
@@ -15531,6 +15645,7 @@
         "required": [
           "id",
           "status",
+          "waitingForApproval",
           "at"
         ],
         "properties": {
@@ -15545,6 +15660,10 @@
           },
           "status": {
             "type": "string"
+          },
+          "waitingForApproval": {
+            "type": "boolean",
+            "description": "It waits for a person. A worker keeps the run `running` meanwhile, so the status\ndoes not say it."
           }
         }
       },
@@ -16704,8 +16823,37 @@
               "agentName": {
                 "type": "string"
               },
+              "agentVersion": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "description": "The agent version the run uses."
+              },
               "executionStatus": {
                 "type": "string"
+              },
+              "requestedByEmail": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Who started the run, when a person or their API token did."
+              },
+              "task": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "What the run was asked to do, so requests of one agent can be told apart."
+              },
+              "triggerSource": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "How the run started: `manual`, `schedule`, `api` and so on."
               }
             }
           }
@@ -16951,9 +17099,24 @@
           "actorType": {
             "type": "string"
           },
+          "agentName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent of the run the entry belongs to."
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "executionId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The run the entry belongs to, while it exists."
           },
           "id": {
             "type": "integer",
@@ -16982,6 +17145,13 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "targetName": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of the connection the entry is about, or of the agent of its run. Absent\nwhen it no longer exists, or when the entry already carries a name."
           },
           "targetType": {
             "type": [
@@ -18122,9 +18292,17 @@
         "required": [
           "kind",
           "id",
-          "name"
+          "name",
+          "capabilities"
         ],
         "properties": {
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "For an agent: what its current version asks for through this connection. The\nconnection's own list decides what of it the agent gets. Empty for other kinds."
+          },
           "id": {
             "type": "string",
             "format": "uuid"
@@ -18226,6 +18404,13 @@
           "connector"
         ],
         "properties": {
+          "alias": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional short name used in tool names when several bindings use the same\nconnector (`kubernetes_prod_pods_list`). Required on every binding of a connector\ntype that this agent binds more than once, and for distinct agents of a native\nteam that share a connector type."
+          },
           "capabilities": {
             "type": "array",
             "items": {
@@ -18451,6 +18636,14 @@
           "task"
         ],
         "properties": {
+          "continues": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The earlier execution of this agent that this one follows up on. Kept with the run\nas `input.continues`, so the two stay linked whatever session the harness uses."
+          },
           "harness": {
             "type": [
               "string",
@@ -18675,6 +18868,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "nativeSubagentConnections": {
+            "type": "boolean",
+            "description": "Native teams only: give each helper agent its own connector bindings. Off by\ndefault so helpers whose connectors were ignored before do not gain tools."
           },
           "repositories": {
             "type": "array",
@@ -18942,6 +19139,11 @@
           "nativeToolPermissions": {
             "description": "Native harness tool name -> allow|ask|deny (OpenCode permission map)."
           },
+          "replicas": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Fixed number of worker pods for a long-lived Kubernetes setup (1..=20, default 1)."
+          },
           "resources": {},
           "target": {
             "type": "string"
@@ -19134,6 +19336,15 @@
             "format": "int64",
             "description": "Pending change proposals on agents and skills the caller can see (#86)."
           },
+          "queuedExecutions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Runs no worker has taken yet."
+          },
+          "realRunDone": {
+            "type": "boolean",
+            "description": "A run on a harness that does real work has succeeded, at any time."
+          },
           "recentExecutions": {
             "type": "array",
             "items": {
@@ -19142,7 +19353,12 @@
           },
           "runningExecutions": {
             "type": "integer",
-            "format": "int64"
+            "format": "int64",
+            "description": "Runs a worker is busy with. Runs that wait in the queue or for a person are not in it."
+          },
+          "simulatedRunDone": {
+            "type": "boolean",
+            "description": "A run on the simulating mock harness has succeeded, at any time."
           },
           "totalAgents": {
             "type": "integer",
@@ -19151,6 +19367,11 @@
           "totalConnections": {
             "type": "integer",
             "format": "int64"
+          },
+          "waitingExecutions": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Runs paused until a person decides an action."
           }
         }
       },
@@ -19905,12 +20126,24 @@
           "updatedAt"
         ],
         "properties": {
+          "actionNotDone": {
+            "type": "boolean",
+            "description": "An action the run asked for was refused, rejected or not answered in time. Set when\nthe run ends; the run itself can still have succeeded."
+          },
           "agentId": {
             "type": "string",
             "format": "uuid"
           },
           "agentName": {
             "type": "string"
+          },
+          "agentVersion": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The number of the agent version it ran with. Set by the executions list and one\nexecution read through the API."
           },
           "agentVersionId": {
             "type": "string",
@@ -19977,6 +20210,13 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "requestedByEmail": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who started it, when a person or their API token did. Set as `agent_version`."
           },
           "requiredGuarantees": {
             "type": "array",
@@ -21405,6 +21645,13 @@
           "features": {
             "$ref": "#/components/schemas/MetaFeatures"
           },
+          "launcherTarget": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the worker launcher starts workers, `docker` or `kubernetes`. Null without a\nlauncher, or when the installation does not say (`ORBIT_LAUNCHER_TARGET`)."
+          },
           "license": {
             "$ref": "#/components/schemas/PublicLicense",
             "description": "What an anonymous caller may know about the licence. Customer, licence id, limits\nand dates are only in the authenticated `GET /api/v1/license` (#449)."
@@ -21853,6 +22100,7 @@
           "id",
           "status",
           "attempts",
+          "approval",
           "createdAt",
           "updatedAt"
         ],
@@ -21862,6 +22110,10 @@
               "string",
               "null"
             ]
+          },
+          "approval": {
+            "type": "boolean",
+            "description": "It announced an action that waited for approval, not a finished run."
           },
           "attempts": {
             "type": "integer",
@@ -22535,8 +22787,37 @@
                     "agentName": {
                       "type": "string"
                     },
+                    "agentVersion": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "format": "int32",
+                      "description": "The agent version the run uses."
+                    },
                     "executionStatus": {
                       "type": "string"
+                    },
+                    "requestedByEmail": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Who started the run, when a person or their API token did."
+                    },
+                    "task": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "What the run was asked to do, so requests of one agent can be told apart."
+                    },
+                    "triggerSource": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "How the run started: `manual`, `schedule`, `api` and so on."
                     }
                   }
                 }
@@ -22981,6 +23262,7 @@
                 "id",
                 "status",
                 "attempts",
+                "approval",
                 "createdAt",
                 "updatedAt"
               ],
@@ -22990,6 +23272,10 @@
                     "string",
                     "null"
                   ]
+                },
+                "approval": {
+                  "type": "boolean",
+                  "description": "It announced an action that waited for approval, not a finished run."
                 },
                 "attempts": {
                   "type": "integer",
@@ -24052,6 +24338,7 @@
                 "target",
                 "status",
                 "image",
+                "replicas",
                 "relaunchRequired",
                 "createdAt",
                 "updatedAt"
@@ -24101,6 +24388,11 @@
                 },
                 "relaunchRequired": {
                   "type": "boolean"
+                },
+                "replicas": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Worker replicas this launch asks for; 1 for single-execution Jobs and Docker."
                 },
                 "runtimeId": {
                   "type": [
@@ -24185,6 +24477,7 @@
                 "executionDriver",
                 "image",
                 "imageTag",
+                "replicas",
                 "agentScope",
                 "agentIds",
                 "resources",
@@ -24292,6 +24585,11 @@
                     "string",
                     "null"
                   ]
+                },
+                "replicas": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Fixed number of worker pods for a long-lived Kubernetes setup (1..=20)."
                 },
                 "resources": {},
                 "target": {
@@ -24482,7 +24780,8 @@
                   "format": "date-time"
                 },
                 "live": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "The worker reported within the last minute and its token is still valid."
                 },
                 "profileId": {
                   "type": [
@@ -25104,7 +25403,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Labels such as \"agent Triage\" or \"worker profile ci\", sorted."
+            "description": "Labels such as \"agent Triage\" or \"worker setup ci\", sorted."
           }
         }
       },
@@ -29314,6 +29613,7 @@
           "target",
           "status",
           "image",
+          "replicas",
           "relaunchRequired",
           "createdAt",
           "updatedAt"
@@ -29363,6 +29663,11 @@
           },
           "relaunchRequired": {
             "type": "boolean"
+          },
+          "replicas": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Worker replicas this launch asks for; 1 for single-execution Jobs and Docker."
           },
           "runtimeId": {
             "type": [
@@ -29421,6 +29726,7 @@
           "executionDriver",
           "image",
           "imageTag",
+          "replicas",
           "agentScope",
           "agentIds",
           "resources",
@@ -29528,6 +29834,11 @@
               "string",
               "null"
             ]
+          },
+          "replicas": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Fixed number of worker pods for a long-lived Kubernetes setup (1..=20)."
           },
           "resources": {},
           "target": {
@@ -29823,7 +30134,8 @@
             "format": "date-time"
           },
           "live": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "The worker reported within the last minute and its token is still valid."
           },
           "profileId": {
             "type": [

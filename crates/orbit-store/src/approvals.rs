@@ -160,6 +160,9 @@ impl Store {
         Ok(sqlx::query_as::<_, ApprovalWithExecution>(
             r#"
             SELECT ap.*, e.agent_name, e.status AS execution_status, e.agent_id,
+                   e.input->>'task' AS task, e.trigger_source,
+                   (SELECT v.version FROM agent_versions v WHERE v.id = e.agent_version_id) AS agent_version,
+                   (SELECT u.email FROM users u WHERE u.id = e.requested_by) AS requested_by_email,
                    (SELECT u.email FROM users u WHERE u.id = ap.decided_by) AS decided_by_email
             FROM approvals ap
             JOIN executions e ON e.id = ap.execution_id
@@ -324,7 +327,10 @@ impl Store {
         .await?)
     }
 
-    /// Broker helper: wait until an approval is decided or the deadline passes.
+    /// Broker helper: wait until an approval is decided or its own deadline passes.
+    /// `timeout` only bounds this one call: an approval that outlives it is returned still
+    /// pending, and the worker asks again. Only a request without a deadline of its own
+    /// expires with the call.
     pub async fn await_approval(
         &self,
         org_id: Uuid,
@@ -337,11 +343,15 @@ impl Store {
             if approval.status != "pending" {
                 return Ok(approval);
             }
-            if tokio::time::Instant::now() >= deadline
-                || approval
-                    .expires_at
-                    .is_some_and(|at| at <= chrono::Utc::now())
-            {
+            let out_of_time = tokio::time::Instant::now() >= deadline;
+            let expired = match approval.expires_at {
+                Some(at) => at <= chrono::Utc::now(),
+                None => out_of_time,
+            };
+            if out_of_time && !expired {
+                return Ok(approval);
+            }
+            if expired {
                 // Expire it so the UI does not show a dead request forever.
                 let expired = sqlx::query_as::<_, Approval>(
                     r#"

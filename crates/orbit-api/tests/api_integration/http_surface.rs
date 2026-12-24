@@ -914,6 +914,22 @@ async fn audit_log_pages_and_filters_by_area() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["items"].as_array().unwrap().len(), 4);
 
+    // By person (a literal part of the address) and by period.
+    let soon = (chrono::Utc::now() + chrono::Duration::minutes(5))
+        .format("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    for (query, expected) in [
+        ("actor=AUDIT%40test".to_string(), 4),
+        ("actor=audit%25test".to_string(), 0),
+        (format!("actor=audit%40test&since={soon}"), 0),
+        (format!("actor=audit%40test&until={soon}"), 4),
+    ] {
+        let path = format!("/api/v1/audit-logs?area=team_run&{query}");
+        let (status, body) = send(&app.router, get(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["items"].as_array().unwrap().len(), expected, "{path}");
+    }
+
     let (status, body) = send(&app.router, get("/api/v1/audit-logs?area=agent.%25")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 }

@@ -10,18 +10,25 @@ import { useConfirm } from "@/components/ui/confirm";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Status } from "@/components/ui/status";
+import { Status, type StatusMeta } from "@/components/ui/status";
 import { api } from "@/lib/api";
 import { useMeta, useMe, useWorkers, queryKeys, unwrap } from "@/lib/queries";
 import { brandName } from "@/lib/presentation";
 import { brokerOnlyHosts, codeHostName, credentialFindings, findingLabel, keepsInstances } from "@/lib/readiness";
 import { relativeTime } from "@/lib/utils";
 import { workerVersionState } from "@/lib/worker-versions";
+import { workerState, type WorkerState } from "@/lib/worker-state";
 import { toolSummary } from "@/lib/worker-tools";
 import { errorMessage } from "@orbit/api-client";
 
 import { targetLabel } from "./shared";
 import { hasPermission } from "@/lib/access";
+
+const STATE: Record<WorkerState, StatusMeta> = {
+  live: { label: "Live", tone: "success", shape: "solid" },
+  stale: { label: "Stale", tone: "warning", shape: "alert" },
+  offline: { label: "Offline", tone: "neutral", shape: "slash" },
+};
 
 /** Workers that have reported a heartbeat. */
 export function LiveWorkersSection({
@@ -71,7 +78,7 @@ export function LiveWorkersSection({
     <Section
       title="Live workers"
       count={workers.data ? workerList.length : undefined}
-      description="Workers that have reported a heartbeat. A worker is stale when its heartbeat stops."
+      description="Workers that have reported a heartbeat. A worker is stale when its heartbeat stops, and offline when its token no longer works, as after Stop."
     >
       {workers.isLoading ? (
         <Card className="overflow-hidden">
@@ -173,7 +180,7 @@ export function LiveWorkersSection({
                     ) : null}
                     {worker.tokenRevokedAt ? <Badge variant="destructive">Token revoked</Badge> : null}
                     {worker.tokenExpiresAt && !worker.tokenRevokedAt ? (
-                      <Badge variant="outline">Token expires {relativeTime(worker.tokenExpiresAt)}</Badge>
+                      <Badge variant="outline">Token {workerState(worker) === "offline" ? "expired" : "expires"} {relativeTime(worker.tokenExpiresAt)}</Badge>
                     ) : null}
                   </div>
                   {worker.connectors.length ? (
@@ -200,11 +207,7 @@ export function LiveWorkersSection({
                 </div>
                 <Status
                   className="justify-self-end md:justify-self-start"
-                  meta={
-                    worker.live
-                      ? { label: "Live", tone: "success", shape: "solid" }
-                      : { label: "Stale", tone: "warning", shape: "alert" }
-                  }
+                  meta={STATE[workerState(worker)]}
                 />
                 <div className="col-span-2 flex flex-wrap gap-1.5 md:col-span-1">
                   <span className="sr-only">Harnesses: </span>

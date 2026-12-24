@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  aWorker,
+  onlyOnlineHarness,
+  workerNextStep,
   agentRunBlockers,
   cancelDialogWords,
   concurrencyRefusal,
   concurrencyRefusalSentence,
+  runsInTheWay,
   effectiveHarness,
   harnessWorkerNote,
   installationReadiness,
@@ -105,7 +109,8 @@ test("only the concurrency limit is read as one, not the hourly quota", () => {
 
 test("an agent says what keeps it from running", () => {
   const base = { defaultKnown: true, harnesses: HARNESSES, model: { management: "harness" } };
-  const none = agentRunBlockers({ ...base, workers: [worker(["mock"])] });
+  // Two harnesses to choose from and none stored: each run has to pick one.
+  const none = agentRunBlockers({ ...base, workers: [worker(["mock", "opencode"])] });
   assert.deepEqual(none.blockers.map((b) => b.code), ["no_harness"]);
   assert.equal(none.ready, false);
 
@@ -141,55 +146,52 @@ test("a model ORBIT manages needs a provider, a model and a harness that takes i
   assert.equal(agentRunBlockers({ ...base, agentHarness: "mock", model: { management: "platform" } }).ready, true);
 });
 
-test("a new installation lists what a first run still needs", () => {
-  const fresh = installationReadiness({
-    agentCount: 0,
-    workers: [],
-    harnesses: HARNESSES,
-    defaultHarness: null,
-    defaultKnown: true,
-    providerCount: 0,
-  });
-  assert.equal(fresh.ready, false);
+const placed = {
+  agentCount: 1,
+  hasRun: true,
+  workers: [worker(["mock", "opencode"])],
+  harnesses: HARNESSES,
+  defaultHarness: "mock" as string | null,
+  defaultKnown: true,
+  providerCount: 0,
+};
+
+test("a new installation lists worker, model, agent and first run in that order", () => {
+  const fresh = installationReadiness({ ...placed, agentCount: 0, hasRun: false, workers: [], defaultHarness: null });
+  assert.equal(fresh.complete, false);
   assert.deepEqual(fresh.lines.map((line) => [line.id, line.ok]), [
-    ["agent", false],
     ["worker", false],
-    ["harness", false],
+    ["provider", true],
+    ["agent", false],
+    ["run", false],
   ]);
+  assert.match(fresh.lines[1].text, /Depends on the harness/);
+  assert.equal(fresh.lines[1].offer, true);
 });
 
-test("demo data without a worker for the default is not ready", () => {
-  const demo = installationReadiness({
-    agentCount: 4,
-    workers: [worker(["mock"])],
-    harnesses: HARNESSES,
-    defaultHarness: "opencode",
-    defaultKnown: true,
-    providerCount: 0,
-  });
-  assert.equal(demo.ready, false);
-  const line = demo.lines.find((item) => item.id === "harness");
-  assert.equal(line?.text, "The default harness is OpenCode, but no OpenCode worker is online.");
-  assert.equal(demo.lines.find((item) => item.id === "worker")?.text, "A worker is online for Mock.");
+test("the default harness is part of the worker line", () => {
+  const other = installationReadiness({ ...placed, workers: [worker(["mock"])], defaultHarness: "opencode" });
+  assert.equal(other.complete, false);
+  assert.match(other.lines[0].text, /default harness is OpenCode and no worker is online for that/);
+  const none = installationReadiness({ ...placed, defaultHarness: null });
+  assert.equal(none.lines[0].ok, false);
+  assert.match(none.lines[0].text, /no default harness is set/);
 });
 
-test("everything in place collapses to one line", () => {
-  const ready = installationReadiness({
-    agentCount: 1,
-    workers: [worker(["mock", "opencode"])],
-    harnesses: HARNESSES,
-    defaultHarness: "mock",
-    defaultKnown: true,
-    providerCount: 0,
-  });
-  assert.equal(ready.ready, true);
-  assert.equal(ready.summary, "Ready to run: a worker is online for Mock and OpenCode, and the default harness is Mock.");
-  assert.match(ready.lines.find((line) => line.id === "provider")?.text ?? "", /^No model provider is needed/);
+test("the checklist is complete with everything in place, and not without a worker", () => {
+  const ready = installationReadiness(placed);
+  assert.equal(ready.complete, true);
+  const model = ready.lines.find((line) => line.id === "provider");
+  assert.equal(model?.optional, true);
+  assert.match(model?.text ?? "", /calls no model/);
+  assert.equal(installationReadiness({ ...placed, workers: [] }).complete, false);
+  assert.equal(installationReadiness({ ...placed, hasRun: false }).complete, false);
 });
 
 test("lists that did not load are left out, not shown as missing", () => {
   const partial = installationReadiness({
     agentCount: undefined,
+    hasRun: undefined,
     workers: undefined,
     harnesses: undefined,
     defaultHarness: null,
@@ -197,18 +199,13 @@ test("lists that did not load are left out, not shown as missing", () => {
     providerCount: undefined,
   });
   assert.deepEqual(partial.lines, []);
-  assert.equal(partial.ready, false);
+  assert.equal(partial.complete, false);
 });
 
-test("ready is never claimed on facts that are not known", () => {
-  const base = { agentCount: 2, harnesses: HARNESSES, providerCount: 0 };
-  // The default harness is still loading, or its request failed.
-  const noDefault = installationReadiness({ ...base, workers: [worker(["mock"])], defaultHarness: null, defaultKnown: false });
-  assert.equal(noDefault.ready, false);
-  assert.equal(noDefault.summary, "");
-  // The worker list did not load.
-  const noWorkers = installationReadiness({ ...base, workers: undefined, defaultHarness: "mock", defaultKnown: true });
-  assert.equal(noWorkers.ready, false);
+test("complete is never claimed on facts that are not known", () => {
+  assert.equal(installationReadiness({ ...placed, defaultHarness: null, defaultKnown: false }).complete, false);
+  const noWorkers = installationReadiness({ ...placed, workers: undefined });
+  assert.equal(noWorkers.complete, false);
   assert.ok(!noWorkers.lines.some((line) => line.id === "worker"));
 });
 
@@ -235,6 +232,15 @@ test("a worker is started where the run is placed", () => {
   assert.equal(workerTargetFor(null), "local");
 });
 
+test("a run placed anywhere gets its worker where the launcher starts workers", () => {
+  assert.equal(workerTargetFor("auto", "kubernetes"), "kubernetes");
+  assert.equal(workerTargetFor(null, "docker"), "docker");
+  // The run's own placement counts first, and an installation that does not say changes nothing.
+  assert.equal(workerTargetFor("local", "kubernetes"), "local");
+  assert.equal(workerTargetFor("docker", "kubernetes"), "docker");
+  assert.equal(workerTargetFor("auto", null), "local");
+});
+
 test("a worker setup is reused only when it can take the run", () => {
   const setup = (id: string, extra: Record<string, unknown> = {}) => ({
     id,
@@ -258,6 +264,20 @@ test("a worker setup is reused only when it can take the run", () => {
   // A run placed anywhere takes any enabled setup, whatever its target.
   assert.equal(reusableWorkerSetup([setup("p1", { target: "docker" })], { ...run, placement: "auto" })?.id, "p1");
   assert.equal(reusableWorkerSetup([setup("p1", { target: "docker" })], run)?.id, "p1");
+});
+
+test("a setup the launcher cannot start is passed over for a run placed anywhere", () => {
+  const at = (target: string) => ({ id: target, harnessKind: "mock", enabled: true, target, agentScope: "all", agentIds: [] });
+  const all = [at("local"), at("docker"), at("kubernetes")];
+  const run = { harness: "mock", agentId: "a1", placement: "auto" };
+  assert.equal(reusableWorkerSetup(all, { ...run, launcherTarget: "kubernetes" })?.id, "kubernetes");
+  assert.equal(reusableWorkerSetup([at("local"), at("docker")], { ...run, launcherTarget: "kubernetes" }), undefined);
+  // The Docker launcher starts "this machine" setups as containers too.
+  assert.equal(reusableWorkerSetup(all, { ...run, launcherTarget: "docker" })?.id, "local");
+  assert.equal(reusableWorkerSetup([at("kubernetes")], { ...run, launcherTarget: "docker" }), undefined);
+  // Without the installation's word, and for a run with a place of its own, nothing changes.
+  assert.equal(reusableWorkerSetup(all, { ...run, launcherTarget: null })?.id, "local");
+  assert.equal(reusableWorkerSetup(all, { ...run, placement: "docker", launcherTarget: "kubernetes" })?.id, "docker");
 });
 
 test("running again without a worker asks first", () => {
@@ -353,4 +373,77 @@ test("without an agent every worker that offers the harness counts, as for a tea
   assert.equal(liveWorkerCount([fromSetup("p1")], "mock", "auto"), 1);
   // Harness and placement are still checked before the setup is.
   assert.equal(liveWorkerCount([fromSetup("p1")], "opencode", "auto", { agentId: "a1", setups: undefined }), 0);
+});
+
+test("a run a worker has is named as in the way before one that waits", () => {
+  const runs = [{ id: "a", status: "queued" }, { id: "b", status: "running" }, { id: "c", status: "queued" }];
+  assert.deepEqual(runsInTheWay(runs, { active: 1, maximum: 1 }).map((run) => run.id), ["b"]);
+  assert.deepEqual(runsInTheWay(runs, { active: 2, maximum: 2 }).map((run) => run.id), ["b", "a"]);
+  // At the limit on waiting runs, only those are worth cancelling.
+  const waiting = concurrencyRefusal({
+    status: 429,
+    message: "10 executions of this agent are already waiting and no online worker can take them. Start a worker for them or cancel some, then try again.",
+  });
+  assert.deepEqual(waiting, { active: 10, maximum: 10, waiting: true });
+  assert.deepEqual(runsInTheWay(runs, waiting!).map((run) => run.id), ["a", "c"]);
+  assert.match(concurrencyRefusalSentence("Triage", waiting!), /^10 runs of Triage already wait/);
+});
+
+test("a simulated run does not finish the setup steps; they lead to a real harness", () => {
+  const demo = installationReadiness({
+    ...placed,
+    workers: [worker(["mock"])],
+    realRunDone: false,
+    simulatedRunDone: true,
+  });
+  assert.equal(demo.complete, false);
+  const text = (id: string) => demo.lines.find((line) => line.id === id)?.text ?? "";
+  assert.match(text("worker"), /Only simulated runs work now/);
+  assert.match(text("run"), /A simulated run worked/);
+  // The setup that exists decides the model line, also before its worker is online.
+  const planned = installationReadiness({
+    ...placed,
+    workers: [worker(["mock"])],
+    setupHarnesses: ["mock", "claude_code"],
+    realRunDone: false,
+  });
+  assert.match(planned.lines[0].text, /is set up, but its worker is not online/);
+  assert.match(planned.lines[1].text, /uses its own account on the worker/);
+  // A real worker is online, but Mock is still the default.
+  const almost = installationReadiness({ ...placed, realRunDone: false });
+  assert.equal(almost.lines[0].ok, false);
+  assert.match(almost.lines[0].text, /only simulates runs/);
+});
+
+test("a finished real run completes the steps, also with Mock as the default", () => {
+  assert.equal(installationReadiness({ ...placed, realRunDone: true }).complete, true);
+  const queued = installationReadiness({ ...placed, defaultHarness: "opencode", realRunDone: false });
+  assert.equal(queued.complete, false);
+  assert.match(queued.lines.at(-1)?.text ?? "", /no run has succeeded yet/);
+});
+
+test("the only harness that can run now is picked; with two, or none, the person is asked", () => {
+  assert.equal(onlyOnlineHarness([worker(["opencode"])], HARNESSES), "opencode");
+  assert.equal(onlyOnlineHarness([worker(["opencode", "mock"])], HARNESSES), null);
+  assert.equal(onlyOnlineHarness([worker(["generic"])], HARNESSES), null);
+  assert.equal(onlyOnlineHarness([], HARNESSES), null);
+  assert.equal(onlyOnlineHarness(undefined, HARNESSES), null);
+  // Placed elsewhere, it cannot take the run.
+  assert.equal(onlyOnlineHarness([worker(["opencode"])], HARNESSES, "docker"), null);
+  // Nobody is there to pick one for a schedule.
+  const base = { defaultKnown: true, harnesses: HARNESSES, workers: [worker(["opencode"])] };
+  assert.equal(agentRunBlockers(base).ready, true);
+  assert.deepEqual(agentRunBlockers({ ...base, scheduled: true }).blockers.map((b) => b.code), ["no_harness"]);
+});
+
+test("without a launcher the next step is the command of a setup that exists, else a new worker", () => {
+  const setup = { id: "s1", harnessKind: "opencode", enabled: true, target: "local", agentScope: "all", agentIds: [] };
+  assert.equal(workerNextStep({ launcher: true, setups: [setup], harness: "opencode" }).href, "/workers");
+  assert.equal(workerNextStep({ launcher: undefined, setups: [setup], harness: "opencode" }).href, "/workers");
+  assert.equal(workerNextStep({ launcher: false, setups: [setup], harness: "opencode" }).href, "/workers?command=s1");
+  assert.equal(workerNextStep({ launcher: false, setups: [setup], harness: "pi" }).href, "/workers?add=1&harness=pi");
+  const limited = { ...setup, agentScope: "selected", agentIds: ["a1"] };
+  assert.equal(workerNextStep({ launcher: false, setups: [limited], harness: "opencode", agentId: "a2" }).label, "Add a worker");
+  assert.equal(aWorker("OpenCode"), "an OpenCode worker");
+  assert.equal(aWorker("Pi"), "a Pi worker");
 });

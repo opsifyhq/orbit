@@ -2,7 +2,7 @@
 
 An agent is a named helper that you set up once and then give tasks. It holds the
 instructions, the model, the outside services it may reach and how far it may go without
-asking. Open **Agents** in the Build group of the sidebar (`/agents`). You need
+asking. Open **Agents** in the sidebar (`/agents`). You need
 `agents:write` to create or change an agent, and use access to run one.
 
 ORBIT keeps every saved version of an agent. A worker does the actual work; the agent
@@ -38,7 +38,8 @@ Open **Agents** and choose **New agent**. You get two ways to create one:
    instructions if you like.
 5. Choose **Create agent**. To change more first, choose **Adjust in Agent Studio**.
 
-The agent's page then says what the agent can do now and offers **Run it**.
+The agent's page then says what the agent can do now and what is missing before its first
+run. **Run agent** at the top starts one.
 
 ### With Agent Studio
 
@@ -69,7 +70,8 @@ The agent's page then says what the agent can do now and offers **Run it**.
   **Save changes**. Each save
   that changes the definition creates a new version. The **Versions** tab compares and
   restores versions.
-- **Pause** stops its schedules. **Archive agent** retires it and keeps its history.
+- **Pause** skips its schedules and stops a 24/7 runtime. Runs already queued or running go
+  on, and it can still be run by hand or in an agent team. **Archive agent** retires it and keeps its history.
 
 If a run does not start or a write is refused, see [Troubleshooting](troubleshooting.md).
 
@@ -91,7 +93,7 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `spec.model` | Harness-managed provider/model or a platform `openai_compatible` provider. A harness-managed provider can be named by its ORBIT name or the harness's own provider id ([providers](providers.md#harness-managed-providers-in-an-agent)) |
 | `spec.instructions` | Trusted system prompt, kept separate from untrusted input |
 | `spec.runDefaults.task` | Optional task pre-filled for manual runs; never used as system instructions |
-| `spec.connectors` | Connector bindings and the capabilities the agent may request |
+| `spec.connectors` | Connector bindings (`connector`, `connectionId`, optional unique `alias`, `capabilities`). A connector type can be bound more than once when every binding has an alias; tool names then use `connector_alias_capability` (`kubernetes_prod_pods_list`) |
 | `spec.skills` | Skill slugs copied into the workspace before each run (see [Skills](skills.md)) |
 | `spec.requiredTools` | Command-line tools (`kubectl`, `helm`, `jq`, …) a worker must have to run the agent, at most 16; see [Required tools](worker-profiles.md#required-tools) |
 | `spec.triggers` | `manual`, `schedule` (cron, an optional IANA `timezone` that is UTC when omitted, and an optional `task`), `event` or `webhook`. Only manual and schedule start runs today; see [Triggers](#triggers) |
@@ -207,8 +209,9 @@ new run summaries are capped around 4 KB.
 ### Lifecycle
 
 A new agent is a **Draft**. Draft → Active ⇄ Paused → Archived. A Draft can be run by hand;
-its triggers only fire once it is Active. Use **Pause** and **Resume** on the agent page to
-stop and restart triggers. **Archive agent** stops triggers and means the agent can no
+its triggers only fire once it is Active. Use **Pause** and **Resume** on the agent page:
+while an agent is paused its schedules are skipped and a 24/7 runtime stops. Runs already
+queued or running go on, and it can still be run by hand or in an agent team. **Archive agent** stops triggers and means the agent can no
 longer run or be edited; its versions and execution history are kept. **Restore agent**
 (also offered in the Archived filter of the Agents list) activates an archived agent again.
 **Delete permanently** is offered only for archived agents. The confirmation lists what goes

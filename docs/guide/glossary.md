@@ -27,7 +27,8 @@ need on day one. The second list is for when you set up or run ORBIT for others.
 | **Worker variables** | A named set of variables handed to a worker when it starts. The API calls a set an environment. |
 | **Model provider** | Where models come from: an endpoint with a credential, or a harness that signs in by itself. |
 | **Connector** | A kind of outside service ORBIT knows how to talk to. A connection is one account on a connector. |
-| **Notification** | A message ORBIT sends to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when an execution ends. The API calls this an output. |
+| **Schedule** | A time at which an agent or agent team starts by itself, such as every weekday at 08:00. All of them are under **Executions → Schedules**. |
+| **Notification** | A message ORBIT sends to Slack, Mattermost, Telegram, email, an S3 bucket or a webhook when an execution ends or an approval waits. The API calls this an output. |
 | **Agent team** | Several agents working on one goal, in turn or side by side. |
 | **Access team** | A group of people who share agents, connections and other resources. Not an agent team. |
 | **Guided setup** | The short way to create an agent: a few plain questions, a draft to review, then Create. It works without a model provider. |

@@ -9,6 +9,21 @@ const AUDIT_PRUNE_BATCH: i64 = 5000;
 /// Advisory lock key ("audit" in ASCII) so only one replica prunes at a time.
 const AUDIT_PRUNE_LOCK_KEY: i64 = 0x0061_7564_6974;
 
+/// Narrowing of the audit log. Every field is optional and all are ANDed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AuditFilter<'a> {
+    /// Exact action, for example `agent.deleted`.
+    pub action: Option<&'a str>,
+    /// Action family: the part before the first dot.
+    pub area: Option<&'a str>,
+    /// Literal, case-insensitive part of the actor's email address.
+    pub actor: Option<&'a str>,
+    /// Recorded at or after.
+    pub since: Option<DateTime<Utc>>,
+    /// Recorded before.
+    pub until: Option<DateTime<Utc>>,
+}
+
 /// One entry, on the pool or in the transaction of the change it is about.
 pub(crate) async fn insert_audit_log<'e>(
     executor: impl sqlx::PgExecutor<'e>,
@@ -97,37 +112,70 @@ impl Store {
         before_id: Option<i64>,
         action: Option<&str>,
     ) -> StoreResult<(Vec<AuditLogRecord>, Option<i64>)> {
-        self.list_audit_log_page(org_id, limit, before_id, action, None)
-            .await
+        self.list_audit_log_page(
+            org_id,
+            limit,
+            before_id,
+            &AuditFilter {
+                action,
+                ..Default::default()
+            },
+        )
+        .await
     }
 
-    /// One page of audit rows, newest first. `action` matches exactly; `area` matches
-    /// every action of one family (`agent` matches `agent.created`, not `agent_x.y`).
+    /// One page of audit rows, newest first, with the names of what each is about. `area`
+    /// matches every action of one family (`agent` matches `agent.created`, not `agent_x.y`).
     /// The next cursor is the id of the last row when more rows follow.
     pub async fn list_audit_log_page(
         &self,
         org_id: Uuid,
         limit: i64,
         before_id: Option<i64>,
-        action: Option<&str>,
-        area: Option<&str>,
+        filter: &AuditFilter<'_>,
     ) -> StoreResult<(Vec<AuditLogRecord>, Option<i64>)> {
         let mut rows = sqlx::query_as::<_, AuditLogRecord>(
             r#"
-            SELECT * FROM audit_logs
-            WHERE org_id = $1
-              AND ($2::text IS NULL OR action = $2)
-              AND ($3::bigint IS NULL OR id < $3)
-              AND ($5::text IS NULL OR split_part(action, '.', 1) = $5)
-            ORDER BY id DESC
-            LIMIT $4
+            WITH page AS (
+                SELECT * FROM audit_logs
+                WHERE org_id = $1
+                  AND ($2::text IS NULL OR action = $2)
+                  AND ($3::bigint IS NULL OR id < $3)
+                  AND ($5::text IS NULL OR split_part(action, '.', 1) = $5)
+                  AND ($6::text IS NULL OR position(lower($6) IN lower(actor_email)) > 0)
+                  AND ($7::timestamptz IS NULL OR created_at >= $7)
+                  AND ($8::timestamptz IS NULL OR created_at < $8)
+                ORDER BY id DESC
+                LIMIT $4
+            )
+            SELECT l.*, e.id AS execution_id, e.agent_name,
+                   CASE l.target_type WHEN 'connection' THEN c.name ELSE e.agent_name END AS target_name
+            FROM page l
+            LEFT JOIN connections c
+              ON l.target_type = 'connection' AND c.id = l.target_id AND c.org_id = l.org_id
+            LEFT JOIN approvals p
+              ON l.target_type = 'approval' AND p.id = l.target_id AND p.org_id = l.org_id
+            LEFT JOIN executions e
+              ON e.org_id = l.org_id
+             AND e.id = CASE l.target_type
+                            WHEN 'execution' THEN l.target_id
+                            WHEN 'approval' THEN p.execution_id
+                            -- What a worker records names its run since #966.
+                            WHEN 'connection' THEN CASE WHEN l.actor_type = 'worker'
+                                 AND l.metadata->>'executionId' ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+                                THEN (l.metadata->>'executionId')::uuid END
+                        END
+            ORDER BY l.id DESC
             "#,
         )
         .bind(org_id)
-        .bind(action)
+        .bind(filter.action)
         .bind(before_id)
         .bind(limit + 1)
-        .bind(area)
+        .bind(filter.area)
+        .bind(filter.actor)
+        .bind(filter.since)
+        .bind(filter.until)
         .fetch_all(&self.pool)
         .await?;
         let has_more = rows.len() as i64 > limit;
@@ -147,8 +195,7 @@ impl Store {
     pub async fn count_audit_logs(
         &self,
         org_id: Uuid,
-        action: Option<&str>,
-        area: Option<&str>,
+        filter: &AuditFilter<'_>,
     ) -> StoreResult<i64> {
         Ok(sqlx::query_scalar(
             r#"
@@ -156,11 +203,17 @@ impl Store {
             WHERE org_id = $1
               AND ($2::text IS NULL OR action = $2)
               AND ($3::text IS NULL OR split_part(action, '.', 1) = $3)
+              AND ($4::text IS NULL OR position(lower($4) IN lower(actor_email)) > 0)
+              AND ($5::timestamptz IS NULL OR created_at >= $5)
+              AND ($6::timestamptz IS NULL OR created_at < $6)
             "#,
         )
         .bind(org_id)
-        .bind(action)
-        .bind(area)
+        .bind(filter.action)
+        .bind(filter.area)
+        .bind(filter.actor)
+        .bind(filter.since)
+        .bind(filter.until)
         .fetch_one(&self.pool)
         .await?)
     }

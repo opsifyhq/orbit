@@ -7,7 +7,7 @@ export default function SelfLearningSettingsPage() {
       title="Self-learning"
       description="Analyze completed runs for repeated or failed tool calls and propose instruction-only improvements. Disabled by default; never grants tools, connectors, autonomy or approvals."
       permission="settings:read"
-      back={{ href: "/settings#general", label: "General settings" }}
+      back={{ href: "/settings", label: "General settings" }}
     >
       <SelfLearningSettingsSection />
     </SettingsDetailPage>

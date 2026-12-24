@@ -34,6 +34,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
+import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { Skeleton } from "@/components/ui/skeleton";
 import { DeliveryBadge } from "@/components/teams/delivery-result";
 import { resultCodeHost } from "@/lib/delivery-result";
@@ -71,6 +72,7 @@ export default function AgentTeamPage() {
   const canRun = useCan("executions:create");
   const canManage = useCan("settings:write");
   const team = useAgentTeam(teamId);
+  useResourceTitle(team.data?.name, "Agent teams");
   const agents = useAllAgents();
   const skills = useSkills();
   const connections = useConnections();

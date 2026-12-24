@@ -478,6 +478,7 @@ async fn send(
                 harness_override: None,
                 placement: None,
                 session_ref,
+                continues: None,
             }),
         )
         .await?;

@@ -12,9 +12,11 @@ export function useResourceTitle(name: string | null | undefined, sectionLabel: 
   useEffect(() => {
     if (!name?.trim()) return;
     const previous = document.title;
-    document.title = resourcePageTitle(name, sectionLabel);
+    const own = resourcePageTitle(name, sectionLabel);
+    document.title = own;
     return () => {
-      document.title = previous;
+      // Another section has already set its own title by now: leave that one.
+      if (document.title === own) document.title = previous;
     };
   }, [name, sectionLabel]);
 }

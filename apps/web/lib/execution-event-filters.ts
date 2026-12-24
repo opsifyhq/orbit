@@ -231,7 +231,8 @@ export function groupTimelineEvents(
   const entries: TimelineEntry[] = [];
   let pending: TimelineEventGroup | null = null;
   const flush = () => {
-    if (pending) entries.push(pending);
+    // One call is not a repetition: it shows as itself.
+    if (pending) entries.push(pending.events.length === 1 ? { kind: "event", event: pending.events[0] } : pending);
     pending = null;
   };
 

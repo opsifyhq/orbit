@@ -129,6 +129,16 @@ fn status_filter(raw: Option<&str>) -> Result<Option<String>, ApiError> {
     }
 }
 
+/// A run names who started it only to someone who may see the organization's people: a
+/// custom role can read runs without that.
+fn hide_starter(auth: &AuthContext, runs: &mut [ExecutionRecord]) {
+    if !auth.can(Permission::MembersRead) {
+        for run in runs {
+            run.requested_by_email = None;
+        }
+    }
+}
+
 #[utoipa::path(get, path = "/api/v1/executions", tag = "executions", params(ExecutionListQuery), responses((status = 200, body = ExecutionPage)))]
 pub async fn list_executions(
     State(state): State<AppState>,
@@ -137,20 +147,28 @@ pub async fn list_executions(
 ) -> Result<Json<ExecutionPage>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
     let status = status_filter(query.status.as_deref())?;
+    let q = bounded_event_term(query.q.as_deref(), "q")?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let store_access = access.store_access();
-    let (items, next_cursor, total) = state
+    let (mut items, next_cursor, total) = state
         .store
-        .list_executions(
+        .list_executions_matching(
             auth.org_id,
             limit(query.limit)?,
             query.cursor.as_deref(),
-            status.as_deref(),
-            query.agent_id,
-            query.archived,
+            &orbit_store::executions::ExecutionFilter {
+                status: status.as_deref(),
+                agent_id: query.agent_id,
+                archived: query.archived,
+                q: q.as_deref(),
+                since: query.since,
+                until: query.until,
+                waiting: query.waiting,
+            },
             Some(&store_access),
         )
         .await?;
+    hide_starter(&auth, &mut items);
     Ok(Json(ExecutionPage {
         items,
         next_cursor,
@@ -178,9 +196,9 @@ pub async fn get_execution(
     Path(execution_id): Path<Uuid>,
 ) -> Result<Json<ExecutionRecord>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
-    Ok(Json(
-        require_execution_view(&state, &auth, execution_id).await?,
-    ))
+    let mut run = require_execution_view(&state, &auth, execution_id).await?;
+    hide_starter(&auth, std::slice::from_mut(&mut run));
+    Ok(Json(run))
 }
 
 #[utoipa::path(get, path = "/api/v1/executions/{execution_id}/events", tag = "executions", params(EventListQuery), responses((status = 200, body = ExecutionEventPage)))]
@@ -214,19 +232,27 @@ pub async fn list_agent_executions(
 ) -> Result<Json<ExecutionPage>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
     let status = status_filter(query.status.as_deref())?;
+    let q = bounded_event_term(query.q.as_deref(), "q")?;
     super::load_visible_agent(&state, &auth, agent_id).await?;
-    let (items, next_cursor, total) = state
+    let (mut items, next_cursor, total) = state
         .store
-        .list_executions(
+        .list_executions_matching(
             auth.org_id,
             limit(query.limit)?,
             query.cursor.as_deref(),
-            status.as_deref(),
-            Some(agent_id),
-            query.archived,
+            &orbit_store::executions::ExecutionFilter {
+                status: status.as_deref(),
+                agent_id: Some(agent_id),
+                archived: query.archived,
+                q: q.as_deref(),
+                since: query.since,
+                until: query.until,
+                waiting: query.waiting,
+            },
             None,
         )
         .await?;
+    hide_starter(&auth, &mut items);
     Ok(Json(ExecutionPage {
         items,
         next_cursor,
@@ -392,7 +418,22 @@ pub async fn execute_agent(
         }
     }
 
-    let input = serde_json::json!({
+    if let Some(earlier) = body.continues {
+        let same_agent = match state.store.get_execution(auth.org_id, earlier).await {
+            Ok(earlier) => earlier.agent_id == agent_id,
+            Err(orbit_store::StoreError::NotFound(_)) => false,
+            Err(error) => return Err(error.into()),
+        };
+        if !same_agent {
+            return Err(ApiError::validation(vec![
+                orbit_domain::ValidationIssue::new(
+                    "continues",
+                    "this is not an earlier execution of this agent",
+                ),
+            ]));
+        }
+    }
+    let mut input = serde_json::json!({
         "task": task,
         "name": body.name,
         "payload": body.payload,
@@ -404,6 +445,9 @@ pub async fn execute_agent(
         },
         "agentVersion": version.version,
     });
+    if let Some(earlier) = body.continues {
+        input["continues"] = serde_json::json!(earlier);
+    }
 
     // maxConcurrentExecutions and the hourly quota are checked under the agent's lock
     // together with the insert, so parallel requests cannot all pass the count (#433).

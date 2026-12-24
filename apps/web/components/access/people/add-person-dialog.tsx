@@ -194,7 +194,7 @@ export function AddPersonDialog({ open, onOpenChange }: { open: boolean; onOpenC
               autoComplete="off"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
-              placeholder="name@company.com"
+              placeholder="For example: name@company.com"
             />
           </Field>
           <Field

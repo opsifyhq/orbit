@@ -441,6 +441,7 @@ async fn github_proposals_require_review_and_single_use() {
     def.spec.connectors = vec![orbit_domain::ConnectorBinding {
         connector: "github".into(),
         connection_id: Some(connection),
+        alias: None,
         capabilities: vec!["repo.push".into()],
     }];
     let (agent, version) = store.create_agent(org, Some(owner.id), &def).await.unwrap();
@@ -548,6 +549,23 @@ async fn github_proposals_require_review_and_single_use() {
         send(&app.router, approve(id, "yes")).await.0,
         StatusCode::CONFLICT
     );
+    // The connection's list is read again at the decision and when the worker carries it
+    // out (ADR 0031): a limit set in between refuses the change.
+    let allow = |scopes: &'static [&'static str]| {
+        let pool = store.pool().clone();
+        async move {
+            sqlx::query("UPDATE connections SET scopes = $2 WHERE id = $1")
+                .bind(connection)
+                .bind(scopes)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    allow(&["issues.get"]).await;
+    let (status, body) = send(&app.router, approve(id, &p.review_comment())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    allow(&["issues.get", "repo.push"]).await;
     let (status, body) = send(&app.router, approve(id, &p.review_comment())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let consume = |id: &str, digest: &str| {
@@ -558,6 +576,12 @@ async fn github_proposals_require_review_and_single_use() {
             Some(json!({"executionId":execution,"digest":digest})),
         )
     };
+    allow(&["issues.get"]).await;
+    assert_eq!(
+        send(&app.router, consume(id, &p.digest())).await.0,
+        StatusCode::CONFLICT
+    );
+    allow(&["issues.get", "repo.push"]).await;
     assert_eq!(
         send(&app.router, consume(id, "wrong")).await.0,
         StatusCode::CONFLICT
@@ -665,6 +689,7 @@ async fn git_review_shows_the_diff_checks_and_the_actual_decision() {
     def.spec.connectors = vec![orbit_domain::ConnectorBinding {
         connector: "github".into(),
         connection_id: Some(connection),
+        alias: None,
         capabilities: vec!["repo.push".into(), "issues.comment".into()],
     }];
     let (agent, version) = store.create_agent(org, Some(owner.id), &def).await.unwrap();
@@ -3577,7 +3602,7 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
             github.id,
             "Agent GitHub",
             &json!({ "defaultRepository": "opsifyhq/orbit" }),
-            &["repo.checkout".to_string()],
+            &["repo.checkout".to_string(), "repo.push".to_string()],
             Some(&reference),
             Some(user.id),
         )
@@ -3607,7 +3632,7 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
             gitlab.id,
             "Agent GitLab",
             &json!({}),
-            &["repo.checkout".to_string()],
+            &["repo.checkout".to_string(), "repo.push".to_string()],
             Some(&gitlab_reference),
             Some(user.id),
         )
@@ -3620,11 +3645,13 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
         orbit_domain::ConnectorBinding {
             connector: "github".into(),
             connection_id: Some(connection.id),
+            alias: None,
             capabilities: vec!["repo.checkout".into()],
         },
         orbit_domain::ConnectorBinding {
             connector: "gitlab".into(),
             connection_id: Some(gitlab_connection.id),
+            alias: None,
             capabilities: vec!["repo.checkout".into()],
         },
     ];
@@ -3770,7 +3797,7 @@ async fn cli_context(app: &TestApp, connections: &[(&str, Value, &str)]) -> (Sta
                 connector.id,
                 &format!("CLI {slug} {}", Uuid::now_v7()),
                 config,
-                &["repo.checkout".to_string()],
+                &["repo.checkout".to_string(), "repo.push".to_string()],
                 Some(&reference),
                 Some(user.id),
             )
@@ -3779,6 +3806,7 @@ async fn cli_context(app: &TestApp, connections: &[(&str, Value, &str)]) -> (Sta
         bindings.push(orbit_domain::ConnectorBinding {
             connector: (*slug).into(),
             connection_id: Some(connection.id),
+            alias: None,
             capabilities: vec!["repo.checkout".into()],
         });
     }
@@ -4097,7 +4125,7 @@ async fn a_triggered_run_gets_credentials_for_the_triggers_owner() {
             github.id,
             &format!("Trigger owner's GitHub {}", Uuid::now_v7()),
             &json!({ "defaultRepository": "example/repo" }),
-            &["repo.checkout".to_string()],
+            &["repo.checkout".to_string(), "repo.push".to_string()],
             Some(&reference),
             Some(owner.id),
         )
@@ -4116,6 +4144,7 @@ async fn a_triggered_run_gets_credentials_for_the_triggers_owner() {
     definition.spec.connectors = vec![orbit_domain::ConnectorBinding {
         connector: "github".into(),
         connection_id: Some(connection.id),
+        alias: None,
         capabilities: vec!["repo.checkout".into()],
     }];
     let (agent, version) = app
@@ -4245,6 +4274,232 @@ async fn a_triggered_run_gets_credentials_for_the_triggers_owner() {
     assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
 }
 
+/// The control plane narrows a run to what its connection lets agents use (ADR 0031),
+/// whatever the agent's own list and level say: for its own binding and for a connection
+/// its team shares. A list that only reads also keeps the token out of `gh`.
+#[tokio::test]
+async fn a_connection_limits_what_its_agents_get() {
+    let Some(app) = test_app(false).await else {
+        return;
+    };
+    let user = owner_user(&app).await;
+    let github = app
+        .store
+        .get_connector_by_slug(app.org_id, "github")
+        .await
+        .unwrap()
+        .expect("github connector");
+    let reference = orbit_security::new_secret_ref("connection");
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &reference,
+            &orbit_security::SecretValue::new("gh-limited-token"),
+            "test github connection",
+        )
+        .await
+        .unwrap();
+    let connection = app
+        .store
+        .create_connection(
+            app.org_id,
+            github.id,
+            &format!("Limited GitHub {}", Uuid::now_v7()),
+            &json!({ "defaultRepository": "example/repo" }),
+            &["issues.get".to_string()],
+            Some(&reference),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    let mut own: orbit_domain::AgentDefinition = serde_json::from_value(definition()).unwrap();
+    own.spec.autonomy.level = 4;
+    let mut shared = own.clone();
+    own.spec.connectors = vec![orbit_domain::ConnectorBinding {
+        connector: "github".into(),
+        connection_id: Some(connection.id),
+        alias: None,
+        capabilities: vec!["issues.get".into(), "issues.create".into()],
+    }];
+    shared.spec.connectors = vec![];
+    let mut agents = Vec::new();
+    for definition in [&own, &shared] {
+        agents.push(
+            app.store
+                .create_agent(app.org_id, Some(user.id), definition)
+                .await
+                .unwrap(),
+        );
+    }
+    let ids: Vec<Uuid> = agents.iter().map(|(agent, _)| agent.id).collect();
+    let profile = app
+        .store
+        .create_worker_profile(
+            app.org_id,
+            &format!("limited worker {}", Uuid::now_v7()),
+            "mock",
+            "local",
+            "process",
+            "orbit-worker",
+            "0.1.0",
+            "selected",
+            &ids,
+            None,
+            None,
+            None,
+            &json!({}),
+            &json!([]),
+            &json!({}),
+            false,
+            false,
+            true,
+            true,
+            &json!({}),
+        )
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            Some(profile.id),
+            "limited-worker",
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let mut runs = Vec::new();
+    for ((agent, version), input) in agents.iter().zip([
+        json!({ "task": "own" }),
+        json!({ "task": "shared", "team": { "connectionIds": [connection.id], "envMappingIds": [] } }),
+    ]) {
+        let execution = app
+            .store
+            .create_execution(orbit_store::executions::NewExecution {
+                org_id: app.org_id,
+                agent_id: agent.id,
+                agent_version_id: version.id,
+                agent_name: &agent.name,
+                harness_kind: orbit_domain::HarnessKind::Mock,
+                trigger_source: orbit_domain::TriggerSource::Manual,
+                placement: "auto",
+                trigger_id: None,
+                input,
+                session_ref: None,
+                skills: &[],
+                timeout_seconds: 30,
+                requested_by: Some(user.id),
+                idempotency_key: None,
+                team_run_id: None,
+                team_step_index: None,
+            })
+            .await
+            .unwrap();
+        app.store
+            .claim_execution(execution.id, "limited-worker")
+            .await
+            .unwrap()
+            .expect("queued");
+        app.store
+            .bind_execution_worker_token(execution.id, token.id)
+            .await
+            .unwrap();
+        runs.push(execution.id);
+    }
+    let context = |run: Uuid| {
+        let router = app.router.clone();
+        let token = issued.token.clone();
+        async move {
+            let path = format!("/api/v1/worker/executions/{run}/context");
+            let (status, body) = send(&router, worker_request("GET", &path, &token, None)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            body
+        }
+    };
+    for run in &runs {
+        let body = context(*run).await;
+        assert_eq!(
+            body["spec"]["connectors"][0]["capabilities"],
+            json!(["issues.get"]),
+            "{body}"
+        );
+        let granted: Vec<&str> = body["grants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|grant| grant["capability"].as_str().unwrap())
+            .collect();
+        assert_eq!(granted, ["issues.get"]);
+        assert!(!body.to_string().contains("gh-limited-token"));
+        // Reading still works: the broker gets its credential.
+        let path = format!(
+            "/api/v1/worker/connections/{}?executionId={run}",
+            connection.id
+        );
+        let (status, body) = send(
+            &app.router,
+            worker_request("GET", &path, &issued.token, None),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["credential"]["value"], "gh-limited-token");
+    }
+
+    // The usage list says what each agent asks for, so the page can name who gets less.
+    let (status, usage) = send(
+        &app.router,
+        auth_get("/api/v1/connections/usage", "test-token"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{usage}");
+    let row = usage
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["connectionId"] == connection.id.to_string())
+        .unwrap();
+    let agent = row["usedBy"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == ids[0].to_string())
+        .unwrap();
+    assert_eq!(
+        agent["capabilities"],
+        json!(["issues.create", "issues.get"])
+    );
+
+    // A limit is changed, not cleared: an empty list would mean no limit.
+    let path = format!("/api/v1/connections/{}", connection.id);
+    let (status, body) = send(
+        &app.router,
+        auth_json("PATCH", &path, "test-token", json!({ "scopes": [] })),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    let wider = json!({ "scopes": ["issues.get", "issues.create"] });
+    let (status, body) = send(&app.router, auth_json("PATCH", &path, "test-token", wider)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body = context(runs[0]).await;
+    assert_eq!(
+        body["spec"]["connectors"][0]["capabilities"],
+        json!(["issues.get", "issues.create"])
+    );
+    assert!(body["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["envVar"] == "GH_TOKEN"));
+}
+
 /// A connection's credential is handed out only while the run's principal may use the
 /// connection, and only until the run ends or is asked to stop: through the broker's
 /// connection lease and through the GH_TOKEN of the run's context alike.
@@ -4278,7 +4533,7 @@ async fn worker_credentials_follow_the_principals_access_and_the_runs_end() {
             github.id,
             &format!("Leased GitHub {}", Uuid::now_v7()),
             &json!({ "defaultRepository": "example/repo" }),
-            &["repo.checkout".to_string()],
+            &["repo.checkout".to_string(), "repo.push".to_string()],
             Some(&reference),
             Some(owner.id),
         )
@@ -4289,6 +4544,7 @@ async fn worker_credentials_follow_the_principals_access_and_the_runs_end() {
     definition.spec.connectors = vec![orbit_domain::ConnectorBinding {
         connector: "github".into(),
         connection_id: Some(connection.id),
+        alias: None,
         capabilities: vec!["repo.checkout".into()],
     }];
     let (agent, version) = app
@@ -6655,6 +6911,7 @@ async fn gitlab_proposals_are_bound_to_the_project_and_attempt_and_used_once() {
         .map(|connection| orbit_domain::ConnectorBinding {
             connector: "gitlab".into(),
             connection_id: Some(connection),
+            alias: None,
             capabilities: operations.iter().map(|op| op.to_string()).collect(),
         })
         .collect();
@@ -7934,6 +8191,301 @@ async fn meta_says_whether_a_worker_launcher_is_configured() {
     app.router = build_router(app.state.clone());
     let (_, body) = send(&app.router, get("/api/v1/meta")).await;
     assert_eq!(body["features"]["workerLauncher"], true, "{body}");
+    assert_eq!(body["launcherTarget"], Value::Null, "{body}");
+
+    // Where it starts workers is said only while there is a launcher to start them.
+    app.state.launcher_target = Some("docker".into());
+    app.router = build_router(app.state.clone());
+    let (_, body) = send(&app.router, get("/api/v1/meta")).await;
+    assert_eq!(body["launcherTarget"], "docker", "{body}");
+    app.state.launcher_url = None;
+    app.router = build_router(app.state.clone());
+    let (_, body) = send(&app.router, get("/api/v1/meta")).await;
+    assert_eq!(body["launcherTarget"], Value::Null, "{body}");
+}
+
+/// #950: the seeded setup starts where the launcher starts workers, and never replaces a
+/// setup that is there.
+#[tokio::test]
+async fn the_seeded_worker_setup_runs_where_the_launcher_starts_workers() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let org = app
+        .store
+        .create_organization(
+            &format!("seeded-setup-{}", Uuid::now_v7()),
+            "Seeded setup",
+            orbit_domain::OrganizationMode::Personal,
+        )
+        .await
+        .unwrap();
+    for target in ["docker", "kubernetes"] {
+        orbit_api::bootstrap::seed_worker_profile(&app.store, org.id, target, "test")
+            .await
+            .unwrap();
+        let setups = app.store.list_worker_profiles(org.id, None).await.unwrap();
+        assert_eq!(setups.len(), 1);
+        assert_eq!(setups[0].target, "docker");
+        assert!(setups[0].enabled);
+    }
+}
+
+/// A launcher whose workload appears only when its `POST /launches` answers, as with a real
+/// `kubectl create`. The test holds that answer back, and status reads find nothing until
+/// then. `stops` counts the stop calls.
+struct GatedLauncher {
+    url: String,
+    called: tokio::sync::mpsc::UnboundedReceiver<()>,
+    answer: Arc<tokio::sync::Notify>,
+    exists: Arc<std::sync::atomic::AtomicBool>,
+    stops: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+async fn gated_launcher() -> GatedLauncher {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let (seen, called) = tokio::sync::mpsc::unbounded_channel();
+    let answer = Arc::new(tokio::sync::Notify::new());
+    let exists = Arc::new(AtomicBool::new(false));
+    let stops = Arc::new(AtomicUsize::new(0));
+    let (gate, created, reads) = (answer.clone(), exists.clone(), exists.clone());
+    let (removed, counter) = (exists.clone(), stops.clone());
+    let mock =
+        axum::Router::new()
+            .route(
+                "/launches",
+                axum::routing::post(move || {
+                    let (seen, gate, created) = (seen.clone(), gate.clone(), created.clone());
+                    async move {
+                        let _ = seen.send(());
+                        gate.notified().await;
+                        created.store(true, Ordering::SeqCst);
+                        axum::Json(
+                            json!({ "status": "starting", "runtimeId": "orbit-worker-gated" }),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/launches/{id}",
+                axum::routing::get(move || {
+                    let found = reads.load(Ordering::SeqCst);
+                    async move {
+                        axum::Json(json!({ "status": if found { "running" } else { "stopped" } }))
+                    }
+                }),
+            )
+            .route(
+                "/launches/{id}/stop",
+                axum::routing::post(move || {
+                    removed.store(false, Ordering::SeqCst);
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    async { axum::Json(json!({ "status": "stopped" })) }
+                }),
+            );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    GatedLauncher {
+        url: format!("http://{addr}"),
+        called,
+        answer,
+        exists,
+        stops,
+    }
+}
+
+/// Start a launch of a new setup and return once the launcher has been called: the launch
+/// row exists and its workload does not.
+async fn launch_until_called(
+    app: &mut TestApp,
+    launcher: &mut GatedLauncher,
+) -> (orbit_store::WorkerLaunch, tokio::task::JoinHandle<Value>) {
+    app.state.launcher_url = Some(launcher.url.clone());
+    app.state.launcher_token = Some("launcher-token".into());
+    app.router = build_router(app.state.clone());
+    let (status, profile) = send(
+        &app.router,
+        post(
+            "/api/v1/worker-profiles",
+            json!({ "name": "Gated worker", "harnessKind": "mock", "target": "kubernetes" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{profile}");
+    let id = profile["id"].as_str().unwrap().to_string();
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/worker-profiles/{id}/enable"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let router = app.router.clone();
+    let path = format!("/api/v1/worker-profiles/{id}/launch");
+    let launching = tokio::spawn(async move {
+        let (status, body) = send(&router, post(&path, json!({}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), launcher.called.recv())
+        .await
+        .expect("the launcher must be called")
+        .unwrap();
+    let launch = app
+        .store
+        .find_live_launch_for_profile(app.org_id, id.parse().unwrap())
+        .await
+        .unwrap()
+        .expect("the launch row exists before its workload");
+    (launch, launching)
+}
+
+async fn launch_token_revoked(app: &TestApp, launch: &orbit_store::WorkerLaunch) -> bool {
+    sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM worker_tokens WHERE id = $1")
+        .bind(launch.worker_token_id.unwrap())
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap()
+}
+
+/// #950: a status read while the launcher is still creating the workload finds nothing. It
+/// must not end the launch: the worker would run on without a launch to stop it by.
+#[tokio::test]
+async fn a_status_read_before_the_workload_exists_does_not_end_the_launch() {
+    let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let mut launcher = gated_launcher().await;
+    let (launch, launching) = launch_until_called(&mut app, &mut launcher).await;
+
+    // The Workers page and the background pass both read in that gap.
+    let (_, page) = send(&app.router, get("/api/v1/worker-launches")).await;
+    let listed = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == launch.id.to_string())
+        .expect("the launch is listed");
+    assert_eq!(listed["status"], "pending", "{page}");
+    assert!(orbit_api::launches::refresh_active_launches_in(&app.state, Some(app.org_id)).await);
+
+    launcher.answer.notify_one();
+    let body = launching.await.unwrap();
+    assert_eq!(body["status"], "starting", "{body}");
+    let path = format!("/api/v1/worker-launches/{}", launch.id);
+    let (_, body) = send(&app.router, get(&path)).await;
+    assert_eq!(body["status"], "running", "{body}");
+    assert!(!launch_token_revoked(&app, &launch).await);
+
+    // Once the launcher has answered, a workload that is gone does end the launch.
+    launcher
+        .exists
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    let (_, body) = send(&app.router, get(&path)).await;
+    assert_eq!(body["status"], "stopped", "{body}");
+}
+
+/// A launch the launcher never answered for (the API restarted) still ends after the grace
+/// period, so it does not hold its setup and a license seat forever.
+#[tokio::test]
+async fn a_launch_without_a_workload_ends_after_the_grace_period() {
+    let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let mut launcher = gated_launcher().await;
+    let (launch, launching) = launch_until_called(&mut app, &mut launcher).await;
+    launching.abort();
+    sqlx::query(
+        "UPDATE worker_launches SET created_at = now() - interval '2 minutes' WHERE id = $1",
+    )
+    .bind(launch.id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let path = format!("/api/v1/worker-launches/{}", launch.id);
+    let (_, body) = send(&app.router, get(&path)).await;
+    assert_eq!(body["status"], "stopped", "{body}");
+}
+
+/// Stop while the launcher is still creating the workload finds nothing to remove. The
+/// launch removes it when the launcher answers, so no worker is left behind.
+#[tokio::test]
+async fn stopping_a_launch_that_is_still_being_created_leaves_no_worker() {
+    let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let mut launcher = gated_launcher().await;
+    let (launch, launching) = launch_until_called(&mut app, &mut launcher).await;
+    let stop = format!("/api/v1/worker-launches/{}/stop", launch.id);
+    let (status, body) = send(&app.router, post(&stop, json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    launcher.answer.notify_one();
+    let body = launching.await.unwrap();
+    assert_eq!(body["status"], "stopped", "{body}");
+    assert!(!launcher.exists.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(launcher.stops.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(launch_token_revoked(&app, &launch).await);
+}
+
+/// #950: Stop revokes the worker's token, and a worker that can take no work is not live,
+/// however recent its last heartbeat.
+#[tokio::test]
+async fn a_worker_without_a_valid_token_is_not_live() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let issued = orbit_security::issue_worker_token();
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            None,
+            "live-rule",
+            &issued.prefix,
+            &issued.hash,
+            &["mock".to_string()],
+        )
+        .await
+        .unwrap();
+    let worker_id = format!("live-rule-{}", Uuid::now_v7());
+    assert!(app
+        .store
+        .upsert_worker_heartbeat(
+            app.org_id,
+            token.id,
+            &worker_id,
+            &["mock".to_string()],
+            "docker",
+            None,
+        )
+        .await
+        .unwrap());
+    for (change, live) in [
+        ("revoked_at = NULL", true),
+        ("expires_at = now() - interval '1 second'", false),
+        ("expires_at = now() + interval '1 hour'", true),
+        ("revoked_at = now()", false),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE worker_tokens SET {change} WHERE id = $1"
+        )))
+        .bind(token.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+        let (_, body) = send(&app.router, get("/api/v1/workers")).await;
+        let worker = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|worker| worker["workerId"] == worker_id.as_str())
+            .unwrap();
+        assert_eq!(worker["live"], live, "{change}: {worker}");
+    }
 }
 
 /// #950: a run that waits for a person says so to everyone who can read it, also to a

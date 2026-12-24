@@ -59,6 +59,8 @@ export type TeamInput = {
   model?: TeamModel | null;
   harness?: string | null;
   connectionIds: string[];
+  /** Native teams only: give helper agents their own connector bindings. */
+  nativeSubagentConnections?: boolean;
   envMappingIds: string[];
   triggers: TeamTrigger[];
   timeoutSeconds?: number | null;

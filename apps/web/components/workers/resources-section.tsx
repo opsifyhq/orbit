@@ -125,6 +125,27 @@ export function ResourceFields({ form }: { form: WorkerFormApi }) {
           </Field>
         ))}
       </div>
+      {values.target === "kubernetes" ? (
+        <Field
+          label="Replicas"
+          htmlFor="wp-replicas"
+          error={errors.replicas}
+          hint="Fixed number of worker pods in a long-lived Kubernetes launch (1–20). Single-execution Jobs always run one."
+          messageId="wp-replicas-message"
+        >
+          <Input
+            id="wp-replicas"
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={20}
+            value={values.replicas}
+            aria-invalid={errors.replicas ? true : undefined}
+            aria-describedby="wp-replicas-message"
+            onChange={(event) => set({ replicas: event.target.value })}
+          />
+        </Field>
+      ) : null}
     </div>
   );
 }

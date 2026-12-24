@@ -50,6 +50,9 @@ pub struct CreateWorkerProfileRequest {
     pub env_mapping_ids: Vec<Uuid>,
     #[serde(default)]
     pub resources: serde_json::Value,
+    /// Fixed number of worker pods for a long-lived Kubernetes setup (1..=20, default 1).
+    #[serde(default = "default_replicas")]
+    pub replicas: i32,
     /// Allow OpenCode's built-in Web Search tool. Default false for headless runs.
     #[serde(default)]
     pub allow_web_search: bool,
@@ -69,6 +72,29 @@ pub struct CreateWorkerProfileRequest {
     pub tools: Vec<String>,
 }
 
+/// Validation for the fixed replica count of a worker setup.
+pub(crate) fn replicas_issue(target: &str, replicas: i32) -> Option<ValidationIssue> {
+    if !(1..=MAX_WORKER_REPLICAS).contains(&replicas) {
+        return Some(ValidationIssue::new(
+            "replicas",
+            format!("replicas must be between 1 and {MAX_WORKER_REPLICAS}"),
+        ));
+    }
+    if replicas > 1 && target != "kubernetes" {
+        return Some(ValidationIssue::new(
+            "replicas",
+            "replicas above 1 requires target kubernetes",
+        ));
+    }
+    None
+}
+
+fn default_replicas() -> i32 {
+    1
+}
+
+pub const MAX_WORKER_REPLICAS: i32 = 20;
+
 async fn require_profile_manage(
     state: &AppState,
     auth: &AuthContext,
@@ -80,7 +106,7 @@ async fn require_profile_manage(
         .await?;
     let access = crate::access::AccessScope::load(state, auth).await?;
     access.require_manage(
-        "worker profile",
+        "worker setup",
         profile.owner_user_id,
         profile.owner_team_id,
         &profile.visibility,
@@ -92,7 +118,7 @@ async fn require_profile_manage(
 /// A profile may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a profile would
 /// send the worker, with its token, to another host or identity. The launcher refuses the
 /// same names (`RESERVED_WORKER_ENV` in `services/launcher`); keep the two lists equal.
-const RESERVED_WORKER_ENV: [&str; 12] = [
+const RESERVED_WORKER_ENV: [&str; 13] = [
     "ORBIT_API_URL",
     "ORBIT_WORKER_TOKEN",
     "ORBIT_WORKER_ID",
@@ -102,6 +128,7 @@ const RESERVED_WORKER_ENV: [&str; 12] = [
     "ORBIT_EXECUTION_DRIVER",
     "ORBIT_SINGLE_EXECUTION_ID",
     orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+    orbit_contracts::APPROVAL_WAIT_ENV,
     "ORBIT_WORKSPACE_ROOT",
     "ORBIT_TOOLS_VOLUME",
     "HOME",
@@ -143,7 +170,7 @@ pub(crate) fn merge_profile_env(
             serde_json::Value::String(_) if RESERVED_WORKER_ENV.contains(&name.as_str()) => {
                 issues.push(ValidationIssue::new(
                     field,
-                    "is set by the worker launcher and cannot be set by a profile",
+                    "is set by the worker launcher and cannot be set by a worker setup",
                 ));
             }
             serde_json::Value::String(text) => {
@@ -206,7 +233,7 @@ pub(crate) fn validate_inline_env_mappings(value: &serde_json::Value) -> Result<
                 issues.push(ValidationIssue::new(
                     "envMappings",
                     format!(
-                        "mapping {index}: inline profile mappings cannot hold a value; use a reusable environment mapping"
+                        "mapping {index}: inline mappings of a worker setup cannot hold a value; use a reusable environment mapping"
                     ),
                 ));
             } else if !orbit_store::INLINE_ENV_MAPPING_KEYS.contains(&key.as_str()) {
@@ -293,7 +320,7 @@ pub(crate) async fn require_auth_secret_binding(
         Ok(())
     } else {
         Err(ApiError::forbidden(format!(
-            "authSecretName '{next}' is not bound to a worker profile you manage; an Owner must bind a new harness auth Secret"
+            "authSecretName '{next}' is not bound to a worker setup you manage; an Owner must bind a new harness auth Secret"
         )))
     }
 }
@@ -340,7 +367,7 @@ pub(crate) fn require_tool_grant(
         Ok(())
     } else {
         Err(ApiError::forbidden(format!(
-            "adding infrastructure tools ({}) to a worker profile takes an Owner",
+            "adding infrastructure tools ({}) to a worker setup takes an Owner",
             added.join(", ")
         )))
     }
@@ -504,7 +531,7 @@ pub async fn create_token(
                 .is_privileged()
             {
                 return Err(ApiError::forbidden(
-                    "only an Owner can create an organisation-wide worker token",
+                    "only an Owner can create an organization-wide worker token",
                 ));
             }
             None
@@ -756,6 +783,7 @@ struct ResolvedProfile {
     harness: HarnessKind,
     image: String,
     image_tag: String,
+    replicas: i32,
     agent_scope: String,
     resources: serde_json::Value,
 }
@@ -784,6 +812,9 @@ async fn resolve_profile(
         issues.push(ValidationIssue::new("name", "name is required"));
     }
     issues.extend(orbit_domain::name_length_issue("name", &body.name));
+    if let Some(issue) = replicas_issue(&body.target, body.replicas) {
+        issues.push(issue);
+    }
     for agent_id in &body.agent_ids {
         match state.store.get_agent(auth.org_id, *agent_id).await {
             Ok(agent)
@@ -815,6 +846,7 @@ async fn resolve_profile(
         harness,
         image,
         image_tag,
+        replicas: body.replicas,
         agent_scope,
         resources,
     })
@@ -856,6 +888,7 @@ pub async fn create_profile(
         harness,
         image,
         image_tag,
+        replicas,
         agent_scope,
         resources,
     } = resolve_profile(&state, &auth, &access, &body).await?;
@@ -883,6 +916,10 @@ pub async fn create_profile(
             body.allow_gh,
             &body.native_tool_permissions,
         )
+        .await?;
+    let profile = state
+        .store
+        .set_worker_profile_replicas(auth.org_id, profile.id, replicas)
         .await?;
     let profile = state
         .store
@@ -934,6 +971,7 @@ fn stored_profile_request(profile: &WorkerProfile, env_mapping_ids: &[Uuid]) -> 
         "envMappings": profile.env_mappings,
         "envMappingIds": env_mapping_ids,
         "resources": profile.resources,
+        "replicas": profile.replicas,
         "allowWebSearch": profile.allow_web_search,
         "allowWebFetch": profile.allow_web_fetch,
         "allowGlab": profile.allow_glab,
@@ -965,7 +1003,7 @@ pub async fn update_profile(
     // Access first: a profile the caller cannot see is not found, whatever the patch.
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     access.require_manage(
-        "worker profile",
+        "worker setup",
         existing.owner_user_id,
         existing.owner_team_id,
         &existing.visibility,
@@ -1012,6 +1050,7 @@ pub async fn update_profile(
         harness,
         image,
         image_tag,
+        replicas,
         agent_scope,
         resources,
     } = resolve_profile(&state, &auth, &access, &body).await?;
@@ -1044,13 +1083,17 @@ pub async fn update_profile(
         .map_err(|error| {
             if error.is_unique_violation() {
                 ApiError::conflict(format!(
-                    "worker profile '{}' already exists",
+                    "worker setup '{}' already exists",
                     body.name.trim()
                 ))
             } else {
                 error.into()
             }
         })?;
+    let profile = state
+        .store
+        .set_worker_profile_replicas(auth.org_id, profile.id, replicas)
+        .await?;
     let profile = state
         .store
         .set_worker_profile_tools(auth.org_id, profile.id, &tools)
@@ -1079,6 +1122,7 @@ pub async fn update_profile(
         || existing.env != profile.env
         || existing.env_mappings != profile.env_mappings
         || existing.resources != profile.resources
+        || existing.replicas != profile.replicas
         || existing.tools != profile.tools;
     if restart_required {
         let marked = state
@@ -1089,7 +1133,7 @@ pub async fn update_profile(
             tracing::info!(
                 profile_id = %profile.id,
                 launches = marked,
-                "worker profile changed; relaunch required"
+                "worker setup changed; relaunch required"
             );
         }
     }
@@ -1123,7 +1167,7 @@ pub async fn get_profile(
         .await?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     access.require_view(
-        "worker profile",
+        "worker setup",
         profile.owner_user_id,
         profile.owner_team_id,
         &profile.visibility,
@@ -1189,7 +1233,7 @@ pub async fn delete_profile(
     let profile = require_profile_manage(&state, &auth, profile_id).await?;
     if profile.enabled {
         return Err(ApiError::conflict(
-            "disable the worker profile before deleting it",
+            "disable the worker setup before deleting it",
         ));
     }
     state
@@ -1233,7 +1277,7 @@ fn docker_limits(resources: &serde_json::Value, target: &str) -> Result<DockerLi
         if millis.is_none() {
             issues.push(ValidationIssue::new(
                 "resources.limits.cpu",
-                "is not a CPU quantity such as 500m or 1; save the profile with a valid value",
+                "is not a CPU quantity such as 500m or 1; save the setup with a valid value",
             ));
         }
         match millis {
@@ -1243,7 +1287,7 @@ fn docker_limits(resources: &serde_json::Value, target: &str) -> Result<DockerLi
             Some(_) if target == "docker" => {
                 issues.push(ValidationIssue::new(
                     "resources.limits.cpu",
-                    "is below 10m (0.01 CPU), the least Docker accepts; save the profile with a higher limit",
+                    "is below 10m (0.01 CPU), the least Docker accepts; save the setup with a higher limit",
                 ));
                 None
             }
@@ -1261,7 +1305,7 @@ fn docker_limits(resources: &serde_json::Value, target: &str) -> Result<DockerLi
         if bytes.is_none() {
             issues.push(ValidationIssue::new(
                 "resources.limits.memory",
-                "is not a memory quantity such as 256Mi or 1Gi; save the profile with a valid value",
+                "is not a memory quantity such as 256Mi or 1Gi; save the setup with a valid value",
             ));
         }
         bytes.map(|bytes| bytes.to_string())
@@ -1366,14 +1410,14 @@ pub async fn bootstrap(
         .await?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     access.require_manage(
-        "worker profile",
+        "worker setup",
         profile.owner_user_id,
         profile.owner_team_id,
         &profile.visibility,
     )?;
     if !profile.enabled {
         return Err(ApiError::conflict(
-            "enable the worker profile before generating bootstrap output",
+            "enable the worker setup before generating bootstrap output",
         ));
     }
     // Before a token is issued: a stored limit Docker cannot read is an error.
@@ -1473,7 +1517,7 @@ metadata:
   name: {name}
   namespace: orbit
 spec:
-  replicas: 1
+  replicas: {replicas}
   selector:
     matchLabels:
       app.kubernetes.io/name: {name}
@@ -1521,13 +1565,14 @@ spec:
         cpu_request = cpu_request,
         memory_request = memory_request,
         cpu_limit = cpu_limit,
-        memory_limit = memory_limit
+        memory_limit = memory_limit,
+        replicas = profile.replicas
     );
 
     let mut notes = vec![
-        "The worker loads its agent allowlist from the profile at startup.".into(),
+        "The worker loads its agent allowlist from the setup at startup.".into(),
         "The worker receives only ORBIT_API_URL and a scoped, revocable ORBIT_WORKER_TOKEN; no database, NATS or master key.".into(),
-        "Each generation issues a new worker token for this profile and leaves existing workers running; revoke tokens you no longer use.".into(),
+        "Each generation issues a new worker token for this setup and leaves existing workers running; revoke tokens you no longer use.".into(),
         "Credentials are never included here; mount the harness auth Secret/volume.".into(),
         "Pin the image tag to a release and use the generated manifest as a starting point.".into(),
         if api_urls.host_gateway {
@@ -1552,7 +1597,7 @@ spec:
     ];
     if !profile.tools.is_empty() {
         notes.push(format!(
-            "Profile tools ({slugs}) are not in the worker image. Copy them from {image}/orbit-worker-tools:{tag} into a volume (`orbit-copy-tools {dir} {slugs_args}`, as an init container on Kubernetes), mount it read-only at {dir} and put {dir} first on PATH. Or build them into your own image.",
+            "Setup tools ({slugs}) are not in the worker image. Copy them from {image}/orbit-worker-tools:{tag} into a volume (`orbit-copy-tools {dir} {slugs_args}`, as an init container on Kubernetes), mount it read-only at {dir} and put {dir} first on PATH. Or build them into your own image.",
             slugs = profile.tools.join(", "),
             slugs_args = profile.tools.join(" "),
             image = crate::images::image_prefix(),
@@ -1564,7 +1609,7 @@ spec:
     notes.extend(limits_note);
     if has_auth {
         notes.push(format!(
-            "Profile references auth secret '{}'.",
+            "The setup references auth secret '{}'.",
             profile.auth_secret_name.as_deref().unwrap_or_default()
         ));
     }
@@ -1697,6 +1742,7 @@ mod profile_env_tests {
             "ORBIT_WORKER_ID",
             "ORBIT_SINGLE_EXECUTION_ID",
             orbit_contracts::MAX_APPROVAL_WAIT_ENV,
+            orbit_contracts::APPROVAL_WAIT_ENV,
             "HOME",
         ] {
             let error = merge_profile_env(None, &json!({ name: "http://elsewhere.example.test" }))
@@ -1869,5 +1915,27 @@ mod bootstrap_api_url_tests {
         assert_eq!(urls.container, "orbit.example.com");
         assert!(!urls.host_gateway);
         assert_eq!(urls.kubernetes, "http://api:8080");
+    }
+}
+
+#[cfg(test)]
+mod replica_tests {
+    use super::replicas_issue;
+
+    #[test]
+    fn replicas_are_bounded_and_kubernetes_only() {
+        assert!(replicas_issue("kubernetes", 1).is_none());
+        assert!(replicas_issue("kubernetes", 20).is_none());
+        assert_eq!(
+            replicas_issue("kubernetes", 0).unwrap().message,
+            "replicas must be between 1 and 20"
+        );
+        assert_eq!(
+            replicas_issue("kubernetes", 21).unwrap().message,
+            "replicas must be between 1 and 20"
+        );
+        assert!(replicas_issue("docker", 1).is_none());
+        assert!(replicas_issue("docker", 2).is_some());
+        assert!(replicas_issue("local", 2).is_some());
     }
 }

@@ -126,6 +126,7 @@ async fn self_learning_settings_refuse_a_provider_the_caller_cannot_use() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let _guard = self_learning_setting().lock().await;
     let provider = app
         .store
         .create_provider(
@@ -219,6 +220,7 @@ async fn self_learning_list_limits_what_the_caller_can_see() {
                 risk: "low",
                 estimated_tool_calls_saved: 0,
                 estimated_tokens_saved: 0,
+                analyzer_version: 2,
                 provider_id: None,
                 model: None,
             })
@@ -438,6 +440,252 @@ async fn call_model_after(
     (result, calls.load(Ordering::SeqCst))
 }
 
+/// A finished run whose trace repeats one call, and opened `skill` when given.
+async fn wasteful_run(app: &TestApp, skill: Option<&str>) -> orbit_store::ExecutionRecord {
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/agents/{}/executions", app.agent_id))
+        .header("content-type", "application/json")
+        .header("idempotency-key", Uuid::now_v7().to_string())
+        .body(Body::from(json!({ "task": "triage" }).to_string()))
+        .unwrap();
+    let (status, body) = send(&app.router, request).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let mut calls = vec![json!({"tool":"read","status":"completed","input":{"path":"a"}}); 3];
+    calls.extend(
+        skill.map(|slug| json!({"tool":"skill","status":"completed","input":{"name":slug}})),
+    );
+    for data in calls {
+        app.store
+            .append_execution_event(
+                app.org_id,
+                id,
+                "tool_call",
+                orbit_domain::LogLevel::Debug,
+                "call",
+                &data,
+            )
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE executions SET status = 'succeeded', finished_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    app.store.get_execution(app.org_id, id).await.unwrap()
+}
+
+/// Analyze one run with these settings; the caller holds `self_learning_setting`.
+async fn analyze(app: &TestApp, run: &orbit_store::ExecutionRecord, settings: Value) -> String {
+    app.store
+        .set_platform_setting("self_learning", &settings, None)
+        .await
+        .unwrap();
+    let result = orbit_api::self_learning::analyze_execution_now(&app.state, run).await;
+    let _ = app.store.delete_platform_setting("self_learning").await;
+    result.unwrap().to_string()
+}
+
+async fn agent_proposals(app: &TestApp) -> Vec<orbit_store::self_learning::SelfLearningProposal> {
+    app.store
+        .list_self_learning_proposals(
+            app.org_id,
+            Some("agent"),
+            Some(app.agent_id),
+            None,
+            None,
+            50,
+        )
+        .await
+        .unwrap()
+}
+
+/// Auto-apply is a change without a person, so change review holds it back in every mode
+/// but `off`. Once applied, no person is recorded as the one who approved it.
+#[tokio::test]
+async fn auto_apply_respects_change_review_and_names_no_approver() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let _guard = self_learning_setting().lock().await;
+    let owner = owner_user(&app).await;
+    let settings =
+        json!({ "enabled": true, "mode": "auto_apply_instructions", "resources": ["agent"] });
+    for mode in ["all", "api_tokens"] {
+        app.store
+            .set_change_review_policy(app.org_id, mode, true, owner.id)
+            .await
+            .unwrap();
+        let run = wasteful_run(&app, None).await;
+        assert_eq!(analyze(&app, &run, settings.clone()).await, "proposed");
+        let agent = app.store.get_agent(app.org_id, app.agent_id).await.unwrap();
+        assert_eq!(agent.current_version, 1, "{mode}");
+        // Clear the way for the next mode without deciding on the advice.
+        sqlx::query("DELETE FROM self_learning_proposals WHERE org_id = $1")
+            .bind(app.org_id)
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+    }
+    app.store
+        .set_change_review_policy(app.org_id, "off", true, owner.id)
+        .await
+        .unwrap();
+    let run = wasteful_run(&app, None).await;
+    assert_eq!(analyze(&app, &run, settings).await, "applied");
+    let proposal = agent_proposals(&app).await.remove(0);
+    assert_eq!(proposal.status, "applied");
+    assert_eq!(proposal.result_version, Some(2));
+    assert_eq!(proposal.analyzer_version, 2);
+    let change = app
+        .store
+        .get_change_proposal(app.org_id, proposal.change_proposal_id.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(change.status, "approved");
+    assert_eq!(change.decided_by, None);
+    assert_eq!(
+        change.decided_by_email.as_deref(),
+        Some("self-learning@orbit.local")
+    );
+}
+
+/// Rejected advice does not come back, also when it was rejected on the Changes page and
+/// after the agent moved on. A proposal the agent moved past expires instead of piling up.
+#[tokio::test]
+async fn decided_advice_is_not_proposed_again() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let _guard = self_learning_setting().lock().await;
+    let settings = json!({ "enabled": true, "resources": ["agent"] });
+    let edit = |text: &'static str| {
+        let app = &app;
+        async move {
+            let agent = app.store.get_agent(app.org_id, app.agent_id).await.unwrap();
+            let uri = format!("/api/v1/agents/{}", app.agent_id);
+            let change_id = agent_proposals(app).await[0].change_proposal_id.unwrap();
+            let change = app.store.get_change_proposal(app.org_id, change_id).await;
+            let mut definition = change.unwrap().proposed;
+            definition["spec"]["instructions"]["system"] = json!(text);
+            let (status, body) = send(
+                &app.router,
+                auth_json(
+                    "PATCH",
+                    &uri,
+                    "test-token",
+                    json!({ "definition": definition }),
+                ),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let edited = app.store.get_agent(app.org_id, app.agent_id).await.unwrap();
+            assert_eq!(edited.current_version, agent.current_version + 1);
+        }
+    };
+
+    let run = wasteful_run(&app, None).await;
+    assert_eq!(analyze(&app, &run, settings.clone()).await, "proposed");
+    let run = wasteful_run(&app, None).await;
+    assert_eq!(analyze(&app, &run, settings.clone()).await, "no_signals");
+
+    // The agent moves on: the open proposal expires and one takes its place.
+    edit("Second version.").await;
+    let run = wasteful_run(&app, None).await;
+    assert_eq!(analyze(&app, &run, settings.clone()).await, "proposed");
+    let proposals = agent_proposals(&app).await;
+    let statuses: Vec<&str> = proposals.iter().map(|p| p.status.as_str()).collect();
+    assert_eq!(statuses, ["proposed", "expired"]);
+    let change_of = |index: usize| proposals[index].change_proposal_id.unwrap();
+    let stale = app
+        .store
+        .get_change_proposal(app.org_id, change_of(1))
+        .await
+        .unwrap();
+    assert_eq!(stale.status, "superseded");
+
+    let (status, body) = send(
+        &app.router,
+        auth_json(
+            "POST",
+            &format!("/api/v1/change-proposals/{}/reject", change_of(0)),
+            "test-token",
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let run = wasteful_run(&app, None).await;
+    assert_eq!(analyze(&app, &run, settings.clone()).await, "no_signals");
+    edit("Third version.").await;
+    let run = wasteful_run(&app, None).await;
+    assert_eq!(analyze(&app, &run, settings).await, "no_signals");
+    assert_eq!(agent_proposals(&app).await.len(), 2);
+}
+
+/// Turning auto-apply on weakens approvals, so `settings:write` alone is not enough
+/// (#324). The same role may still turn on proposals.
+#[tokio::test]
+async fn turning_on_auto_apply_needs_every_permission() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let _guard = self_learning_setting().lock().await;
+    let writer = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "auto-apply-writer@test.local",
+            "Writer",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    let role = format!("Settings writer {}", Uuid::now_v7());
+    app.store
+        .create_custom_role(
+            app.org_id,
+            &role,
+            &["settings:read".to_string(), "settings:write".to_string()],
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, writer.id, &role)
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, writer.id, "auto-apply").await;
+    let save = |token: &str, settings: Value| {
+        send(
+            &app.router,
+            auth_json(
+                "PUT",
+                "/api/v1/settings/self-learning",
+                token,
+                json!({ "settings": settings }),
+            ),
+        )
+    };
+    let auto =
+        json!({ "enabled": true, "mode": "auto_apply_instructions", "resources": ["agent"] });
+    let (status, body) = save(&token, auto.clone()).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = save(&token, json!({ "enabled": true })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Not by switching the mode afterwards, nor by widening what an owner turned on.
+    let (status, body) = save(&token, json!({ "mode": "auto_apply_instructions" })).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = save("test-token", auto).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = save(&token, json!({ "resources": ["agent", "skill"] })).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = save(&token, json!({ "mode": "propose" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let _ = app.store.delete_platform_setting("self_learning").await;
+}
+
 /// An instruction change applied to a skill without review is audited as it is for an
 /// agent: the proposal and the applied version.
 #[tokio::test]
@@ -459,43 +707,23 @@ async fn auto_applied_skill_changes_are_audited() {
         )
         .await
         .unwrap();
-    let request = Request::builder()
-        .method("POST")
-        .uri(format!("/api/v1/agents/{}/executions", app.agent_id))
-        .header("content-type", "application/json")
-        .header("idempotency-key", Uuid::now_v7().to_string())
-        .body(Body::from(json!({ "task": "triage" }).to_string()))
-        .unwrap();
-    let (status, body) = send(&app.router, request).await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
-    let execution_id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
-    // Enough tokens for a signal, and the skill the run used.
+    // The agent's own skill, not one added to the run.
     sqlx::query(
-        "UPDATE executions SET status = 'succeeded', finished_at = now(), skills = $2, \
-         usage = $3 WHERE id = $1",
+        "UPDATE agent_versions SET spec = jsonb_set(spec, '{skills}', to_jsonb($2::text[])) \
+         WHERE agent_id = $1",
     )
-    .bind(execution_id)
+    .bind(app.agent_id)
     .bind(vec![slug.clone()])
-    .bind(json!({ "totalTokens": 5000 }))
     .execute(app.store.pool())
     .await
     .unwrap();
-    let execution = app
-        .store
-        .get_execution(app.org_id, execution_id)
-        .await
-        .unwrap();
-    app.store
-        .set_platform_setting(
-            "self_learning",
-            &json!({ "enabled": true, "mode": "auto_apply_instructions", "resources": ["skill"] }),
-            None,
-        )
-        .await
-        .unwrap();
-    let result = orbit_api::self_learning::analyze_execution_now(&app.state, &execution).await;
-    let _ = app.store.delete_platform_setting("self_learning").await;
-    assert_eq!(result, Ok("applied"));
+    let settings =
+        json!({ "enabled": true, "mode": "auto_apply_instructions", "resources": ["skill"] });
+    // A run that never opened the skill says nothing about it.
+    let run = wasteful_run(&app, None).await;
+    assert_eq!(analyze(&app, &run, settings.clone()).await, "no_signals");
+    let run = wasteful_run(&app, Some(&slug)).await;
+    assert_eq!(analyze(&app, &run, settings).await, "applied");
     let applied = app.store.get_skill(app.org_id, skill.id).await.unwrap();
     assert!(applied.version > skill.version);
     let actions: Vec<(String, Value)> = sqlx::query_as(

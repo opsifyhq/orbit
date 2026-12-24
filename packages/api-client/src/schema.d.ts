@@ -3519,7 +3519,7 @@ export interface components {
             nextTriggerAt?: string | null;
             /**
              * Format: int64
-             * @description Executions queued, dispatched or running.
+             * @description Executions queued, dispatched or running, without those that wait for a person.
              */
             running: number;
         };
@@ -3601,6 +3601,11 @@ export interface components {
             /** Format: uuid */
             id: string;
             status: string;
+            /**
+             * @description It waits for a person. A worker keeps the run `running` meanwhile, so the status
+             *     does not say it.
+             */
+            waitingForApproval: boolean;
         };
         AgentMemoryConfigView: {
             enabled: boolean;
@@ -3999,7 +4004,18 @@ export interface components {
             /** Format: uuid */
             agentId: string;
             agentName: string;
+            /**
+             * Format: int32
+             * @description The agent version the run uses.
+             */
+            agentVersion?: number | null;
             executionStatus: string;
+            /** @description Who started the run, when a person or their API token did. */
+            requestedByEmail?: string | null;
+            /** @description What the run was asked to do, so requests of one agent can be told apart. */
+            task?: string | null;
+            /** @description How the run started: `manual`, `schedule`, `api` and so on. */
+            triggerSource?: string | null;
         };
         ApprovalsSettings: {
             /**
@@ -4107,8 +4123,15 @@ export interface components {
             /** Format: uuid */
             actorId?: string | null;
             actorType: string;
+            /** @description The agent of the run the entry belongs to. */
+            agentName?: string | null;
             /** Format: date-time */
             createdAt: string;
+            /**
+             * Format: uuid
+             * @description The run the entry belongs to, while it exists.
+             */
+            executionId?: string | null;
             /** Format: int64 */
             id: number;
             ipAddress?: string | null;
@@ -4118,6 +4141,11 @@ export interface components {
             requestId?: string | null;
             /** Format: uuid */
             targetId?: string | null;
+            /**
+             * @description The name of the connection the entry is about, or of the agent of its run. Absent
+             *     when it no longer exists, or when the entry already carries a name.
+             */
+            targetName?: string | null;
             targetType?: string | null;
         };
         AutoModeDecisionView: {
@@ -4473,6 +4501,11 @@ export interface components {
         };
         /** @description One record that uses a connection. */
         ConnectionUser: {
+            /**
+             * @description For an agent: what its current version asks for through this connection. The
+             *     connection's own list decides what of it the agent gets. Empty for other kinds.
+             */
+            capabilities: string[];
             /** Format: uuid */
             id: string;
             /** @description `agent`, `agent_team`, `environment`, `worker_profile` or `responsibility`. */
@@ -4513,6 +4546,13 @@ export interface components {
          *     must name the concrete connection that supplies its credentials and access scope.
          */
         ConnectorBinding: {
+            /**
+             * @description Optional short name used in tool names when several bindings use the same
+             *     connector (`kubernetes_prod_pods_list`). Required on every binding of a connector
+             *     type that this agent binds more than once, and for distinct agents of a native
+             *     team that share a connector type.
+             */
+            alias?: string | null;
             /**
              * @description Explicit capability allowlist (`issues.list`, `messages.send`, …).
              *     Empty means "manifest default read capabilities only" (never write).
@@ -4609,6 +4649,12 @@ export interface components {
             scopes?: string[];
         };
         CreateExecutionRequest: {
+            /**
+             * Format: uuid
+             * @description The earlier execution of this agent that this one follows up on. Kept with the run
+             *     as `input.continues`, so the two stay linked whatever session the harness uses.
+             */
+            continues?: string | null;
             /** @description Harness for this execution. `harnessOverride` is accepted as a legacy alias. */
             harness?: string | null;
             harnessOverride?: string | null;
@@ -4698,6 +4744,11 @@ export interface components {
             mode?: string;
             model?: components["schemas"]["TeamModelOverride"] | null;
             name: string;
+            /**
+             * @description Native teams only: give each helper agent its own connector bindings. Off by
+             *     default so helpers whose connectors were ignored before do not gain tools.
+             */
+            nativeSubagentConnections?: boolean;
             /** @description Multi-repository workspace. When empty, `repository`/`branch` are used. */
             repositories?: components["schemas"]["RepositorySpec"][];
             /**
@@ -4797,6 +4848,11 @@ export interface components {
             name: string;
             /** @description Native harness tool name -> allow|ask|deny (OpenCode permission map). */
             nativeToolPermissions?: unknown;
+            /**
+             * Format: int32
+             * @description Fixed number of worker pods for a long-lived Kubernetes setup (1..=20, default 1).
+             */
+            replicas?: number;
             resources?: unknown;
             target?: string;
             /**
@@ -4862,13 +4918,30 @@ export interface components {
              * @description Pending change proposals on agents and skills the caller can see (#86).
              */
             pendingChanges?: number;
+            /**
+             * Format: int64
+             * @description Runs no worker has taken yet.
+             */
+            queuedExecutions?: number;
+            /** @description A run on a harness that does real work has succeeded, at any time. */
+            realRunDone?: boolean;
             recentExecutions: components["schemas"]["ExecutionRecord"][];
-            /** Format: int64 */
+            /**
+             * Format: int64
+             * @description Runs a worker is busy with. Runs that wait in the queue or for a person are not in it.
+             */
             runningExecutions: number;
+            /** @description A run on the simulating mock harness has succeeded, at any time. */
+            simulatedRunDone?: boolean;
             /** Format: int64 */
             totalAgents: number;
             /** Format: int64 */
             totalConnections: number;
+            /**
+             * Format: int64
+             * @description Runs paused until a person decides an action.
+             */
+            waitingExecutions?: number;
         };
         DecideChangeRequest: {
             /** @description Shown with the decision. */
@@ -5097,9 +5170,20 @@ export interface components {
             total: number;
         };
         ExecutionRecord: {
+            /**
+             * @description An action the run asked for was refused, rejected or not answered in time. Set when
+             *     the run ends; the run itself can still have succeeded.
+             */
+            actionNotDone?: boolean;
             /** Format: uuid */
             agentId: string;
             agentName: string;
+            /**
+             * Format: int32
+             * @description The number of the agent version it ran with. Set by the executions list and one
+             *     execution read through the API.
+             */
+            agentVersion?: number | null;
             /** Format: uuid */
             agentVersionId: string;
             /** Format: date-time */
@@ -5124,6 +5208,8 @@ export interface components {
             placement: string;
             /** Format: uuid */
             requestedBy?: string | null;
+            /** @description Who started it, when a person or their API token did. Set as `agent_version`. */
+            requestedByEmail?: string | null;
             /**
              * @description What a worker must have declared to claim this run, as `host:guarantee`
              *     entries: the worker-owed part of the run's completion policy (ADR 0020, #703).
@@ -5619,6 +5705,11 @@ export interface components {
             eventsDriver: string;
             features: components["schemas"]["MetaFeatures"];
             /**
+             * @description Where the worker launcher starts workers, `docker` or `kubernetes`. Null without a
+             *     launcher, or when the installation does not say (`ORBIT_LAUNCHER_TARGET`).
+             */
+            launcherTarget?: string | null;
+            /**
              * @description What an anonymous caller may know about the licence. Customer, licence id, limits
              *     and dates are only in the authenticated `GET /api/v1/license` (#449).
              */
@@ -5785,6 +5876,8 @@ export interface components {
         /** @description One delivery of an output: whether the message arrived, and why not. */
         OutputDeliveryView: {
             agentName?: string | null;
+            /** @description It announced an action that waited for approval, not a finished run. */
+            approval: boolean;
             /** Format: int32 */
             attempts: number;
             /** Format: date-time */
@@ -6032,7 +6125,18 @@ export interface components {
                 /** Format: uuid */
                 agentId: string;
                 agentName: string;
+                /**
+                 * Format: int32
+                 * @description The agent version the run uses.
+                 */
+                agentVersion?: number | null;
                 executionStatus: string;
+                /** @description Who started the run, when a person or their API token did. */
+                requestedByEmail?: string | null;
+                /** @description What the run was asked to do, so requests of one agent can be told apart. */
+                task?: string | null;
+                /** @description How the run started: `manual`, `schedule`, `api` and so on. */
+                triggerSource?: string | null;
             })[];
             /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
             nextCursor?: string | null;
@@ -6213,6 +6317,8 @@ export interface components {
             /** @description Items on this page, in the endpoint's documented order. */
             items: {
                 agentName?: string | null;
+                /** @description It announced an action that waited for approval, not a finished run. */
+                approval: boolean;
                 /** Format: int32 */
                 attempts: number;
                 /** Format: date-time */
@@ -6637,6 +6743,11 @@ export interface components {
                 /** Format: uuid */
                 profileId: string;
                 relaunchRequired: boolean;
+                /**
+                 * Format: int32
+                 * @description Worker replicas this launch asks for; 1 for single-execution Jobs and Docker.
+                 */
+                replicas: number;
                 runtimeId?: string | null;
                 /** Format: date-time */
                 startedAt?: string | null;
@@ -6699,6 +6810,11 @@ export interface components {
                 /** Format: uuid */
                 ownerUserId?: string | null;
                 provider?: string | null;
+                /**
+                 * Format: int32
+                 * @description Fixed number of worker pods for a long-lived Kubernetes setup (1..=20).
+                 */
+                replicas: number;
                 resources: unknown;
                 target: string;
                 /** @description Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018). */
@@ -6776,6 +6892,7 @@ export interface components {
                 isolation: components["schemas"]["IsolationFinding"][];
                 /** Format: date-time */
                 lastHeartbeatAt: string;
+                /** @description The worker reported within the last minute and its token is still valid. */
                 live: boolean;
                 /** Format: uuid */
                 profileId?: string | null;
@@ -7002,7 +7119,7 @@ export interface components {
         ProviderUsage: {
             /** @description The list is cut off: more records use the provider than are named. */
             truncated: boolean;
-            /** @description Labels such as "agent Triage" or "worker profile ci", sorted. */
+            /** @description Labels such as "agent Triage" or "worker setup ci", sorted. */
             usedBy: string[];
         };
         ProviderView: {
@@ -8565,6 +8682,11 @@ export interface components {
             /** Format: uuid */
             profileId: string;
             relaunchRequired: boolean;
+            /**
+             * Format: int32
+             * @description Worker replicas this launch asks for; 1 for single-execution Jobs and Docker.
+             */
+            replicas: number;
             runtimeId?: string | null;
             /** Format: date-time */
             startedAt?: string | null;
@@ -8613,6 +8735,11 @@ export interface components {
             /** Format: uuid */
             ownerUserId?: string | null;
             provider?: string | null;
+            /**
+             * Format: int32
+             * @description Fixed number of worker pods for a long-lived Kubernetes setup (1..=20).
+             */
+            replicas: number;
             resources: unknown;
             target: string;
             /** @description Catalog tool slugs the launcher delivers to this profile's workers (ADR 0018). */
@@ -8711,6 +8838,7 @@ export interface components {
             isolation: components["schemas"]["IsolationFinding"][];
             /** Format: date-time */
             lastHeartbeatAt: string;
+            /** @description The worker reported within the last minute and its token is still valid. */
             live: boolean;
             /** Format: uuid */
             profileId?: string | null;
@@ -9315,6 +9443,11 @@ export interface operations {
                     mode?: string;
                     model?: components["schemas"]["TeamModelOverride"] | null;
                     name?: string;
+                    /**
+                     * @description Native teams only: give each helper agent its own connector bindings. Off by
+                     *     default so helpers whose connectors were ignored before do not gain tools.
+                     */
+                    nativeSubagentConnections?: boolean;
                     /** @description Multi-repository workspace. When empty, `repository`/`branch` are used. */
                     repositories?: components["schemas"]["RepositorySpec"][];
                     /**
@@ -10138,7 +10271,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            /** @description A permanent delete is refused while agent teams, worker profiles or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`) */
+            /** @description A permanent delete is refused while agent teams, worker setups or responsibilities use the agent, or one of its executions is active; `details` lists them (path `usedBy`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10274,6 +10407,14 @@ export interface operations {
                 status?: string;
                 agentId?: string;
                 archived?: boolean;
+                /** @description Text in the agent's name, the run's own name or the task, whatever the case. */
+                q?: string;
+                /** @description Only runs created at or after this time. */
+                since?: string;
+                /** @description Only runs created before this time. */
+                until?: string;
+                /** @description `true`: only runs that wait for a person to decide an action. `false`: only the others. */
+                waiting?: boolean;
             };
             header?: never;
             path: {
@@ -11192,6 +11333,12 @@ export interface operations {
                 action?: string;
                 /** @description Action family: the part before the first dot, for example `agent` or `team_run`. */
                 area?: string;
+                /** @description Part of the email address of the person who acted. */
+                actor?: string;
+                /** @description Only entries recorded at or after this time. */
+                since?: string;
+                /** @description Only entries recorded before this time. */
+                until?: string;
             };
             header?: never;
             path?: never;
@@ -11619,7 +11766,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            /** @description Refused while agents, agent teams, environment mappings, worker profiles or responsibilities use the connection; `details` lists them (path `usedBy`) */
+            /** @description Refused while agents, agent teams, environment mappings, worker setups or responsibilities use the connection; `details` lists them (path `usedBy`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11924,7 +12071,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            /** @description Refused while agent teams or worker profiles use the mapping; `details` lists them (path `usedBy`) */
+            /** @description Refused while agent teams or worker setups use the mapping; `details` lists them (path `usedBy`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -11978,6 +12125,14 @@ export interface operations {
                 status?: string;
                 agentId?: string;
                 archived?: boolean;
+                /** @description Text in the agent's name, the run's own name or the task, whatever the case. */
+                q?: string;
+                /** @description Only runs created at or after this time. */
+                since?: string;
+                /** @description Only runs created before this time. */
+                until?: string;
+                /** @description `true`: only runs that wait for a person to decide an action. `false`: only the others. */
+                waiting?: boolean;
             };
             header?: never;
             path?: never;
@@ -13001,7 +13156,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            /** @description Refused while agents, agent teams, environment mappings or worker profiles use the provider; `details` lists them (path `usedBy`) */
+            /** @description Refused while agents, agent teams, environment mappings or worker setups use the provider; `details` lists them (path `usedBy`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -16716,6 +16871,11 @@ export interface operations {
                     name?: string;
                     /** @description Native harness tool name -> allow|ask|deny (OpenCode permission map). */
                     nativeToolPermissions?: unknown;
+                    /**
+                     * Format: int32
+                     * @description Fixed number of worker pods for a long-lived Kubernetes setup (1..=20, default 1).
+                     */
+                    replicas?: number;
                     resources?: unknown;
                     target?: string;
                     /**

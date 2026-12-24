@@ -82,7 +82,7 @@ pub(crate) async fn sync_agent_triggers(
             sqlx::query(
                 r#"
                 UPDATE triggers
-                SET enabled = true, consecutive_failures = 0,
+                SET enabled = NOT paused_by_person, consecutive_failures = 0,
                     next_run_at = CASE WHEN kind = 'schedule' AND next_run_at IS NULL
                                        THEN $2 ELSE next_run_at END,
                     updated_at = now()
@@ -182,7 +182,7 @@ pub(crate) async fn sync_team_triggers_tx(
             sqlx::query(
                 r#"
                 UPDATE triggers
-                SET enabled = true, consecutive_failures = 0,
+                SET enabled = NOT paused_by_person, consecutive_failures = 0,
                     owner_user_id = $2, owner_team_id = $3, visibility = $4,
                     next_run_at = CASE WHEN kind = 'schedule' AND next_run_at IS NULL
                                        THEN $5 ELSE next_run_at END,
@@ -428,7 +428,8 @@ impl Store {
 
     /// Enable or disable a trigger. Enabling a schedule trigger recomputes `next_run_at`
     /// from now (a stale past or NULL value would otherwise fire a burst or never fire)
-    /// and clears the failure counter.
+    /// and clears the failure counter. Disabling is remembered as a person's choice, so
+    /// saving the agent or team does not enable the trigger again.
     pub async fn set_trigger_enabled(
         &self,
         org_id: Uuid,
@@ -445,6 +446,7 @@ impl Store {
             r#"
             UPDATE triggers
             SET enabled = $3,
+                paused_by_person = NOT $3,
                 next_run_at = $4,
                 consecutive_failures = CASE WHEN $3 THEN 0 ELSE consecutive_failures END,
                 updated_at = now()
