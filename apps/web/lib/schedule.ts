@@ -1,3 +1,4 @@
+import { hasCronShape } from "@orbit/contracts";
 import { Cron } from "croner";
 
 /**
@@ -203,8 +204,7 @@ function cronOf(cron: string, timezone?: string | null): Cron {
 
 /** Why a cron expression is not usable, or null when it is. */
 export function cronError(cron: string, timezone?: string | null): string | null {
-  const fields = cron.trim().split(/\s+/).filter(Boolean);
-  if (fields.length !== 5) return "Use five fields: minute, hour, day of month, month, day of week.";
+  if (!hasCronShape(cron)) return "Use five fields: minute, hour, day of month, month, day of week.";
   try {
     const next = cronOf(cron, timezone).nextRun();
     return next ? null : "This schedule never runs.";

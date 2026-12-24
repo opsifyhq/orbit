@@ -55,6 +55,36 @@ test("a stored spec over a cap still loads, so Studio can repair it", () => {
   assert.notDeepEqual(pathsOf(agent), []);
 });
 
+test("a stored schedule or alias the API accepts loads; saving keeps the API's rules", () => {
+  const agent = validAgent();
+  const schedule = (cron: string) => {
+    agent.spec.triggers = [{ type: "schedule", cron }];
+  };
+  for (const cron of ["@daily", "@Hourly", "0 9 * * 1-5"]) {
+    schedule(cron);
+    assert.ok(agentSpecSchema.safeParse(agent.spec).success, cron);
+    assert.deepEqual(pathsOf(agent), [], cron);
+  }
+  // Saved before the API required five fields: it loads, to be repaired. `@midnight` is a
+  // nickname the browser's parser knows and the API does not.
+  for (const cron of ["0 0 9 * * 1-5", "@midnight"]) {
+    schedule(cron);
+    assert.ok(agentSpecSchema.safeParse(agent.spec).success, cron);
+    assert.deepEqual(pathsOf(agent), ["spec.triggers[0].cron"], cron);
+  }
+
+  agent.spec.triggers = [];
+  const alias = (value: string) => {
+    agent.spec.connectors = [{ connector: "github", alias: value, capabilities: [] }];
+  };
+  alias(" prod ");
+  assert.equal(agentSpecSchema.parse(agent.spec).connectors[0].alias, "prod");
+  assert.deepEqual(pathsOf(agent), []);
+  alias("Prod");
+  assert.ok(agentSpecSchema.safeParse(agent.spec).success);
+  assert.deepEqual(pathsOf(agent), ["spec.connectors[0].alias"]);
+});
+
 test("a harness stored with config null loads and saves as an empty config", () => {
   // The API keeps `config: null` for a harness without one, so its checksum stays.
   const agent = validAgent();

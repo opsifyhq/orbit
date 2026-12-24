@@ -55,6 +55,10 @@ test("invalid expressions explain themselves", () => {
   assert.match(cronError("0 9 * *") ?? "", /five fields/);
   assert.match(cronError("61 9 * * *") ?? "", /minute/);
   assert.equal(cronError("0 9 31 2 *"), "This schedule never runs.");
+  // A nickname the API takes is a schedule; one only the browser's parser knows is not.
+  assert.equal(cronError("@daily"), null);
+  assert.match(cronError("@midnight") ?? "", /five fields/);
+  assert.match(cronError("0 0 9 * * *") ?? "", /five fields/);
 });
 
 test("a step that does not divide the period is not an even interval", () => {
