@@ -12,7 +12,8 @@ shown in two later steps, not here: the live qualification of the GitLab adapter
 
 ## Run it
 
-From the repository root, with Docker running and loopback ports 13304 and 18304 free:
+From the repository root, with Docker running and these loopback ports free: 13266, 13295 to
+13307, 18266 and 18295 to 18307.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -22,7 +23,8 @@ cargo build --locked --bin orbit-api --bin orbit-worker
 ```
 
 `scripts/review/test.sh` installs Playwright's Chromium and runs every review
-journey, the conformance suite last. To run only the suite, with a Chromium and
+journey; `./scripts/review/test.sh conformance` runs only the group that holds the
+conformance suite. To run only the suite (ports 13304 and 18304), with a Chromium and
 `playwright-core` of your own:
 
 ```sh

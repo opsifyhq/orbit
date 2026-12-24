@@ -130,7 +130,7 @@ operation remain unqualified by these examples.
 
 ```bash
 helm upgrade --install orbit deploy/helm/orbit \
-  --namespace orbit \
+  --namespace orbit --create-namespace \
   --set ingress.host=orbit.example.com \
   --set auth.acknowledgeInsecureDev=true
 ```
@@ -153,8 +153,9 @@ curl http://orbit.example.com/healthz
 curl http://orbit.example.com/readyz
 ```
 
-Custom/external workers (your own cluster, laptop or Docker host) still need a token from
-`POST /api/v1/worker-tokens` or **Workers → tokens**. That flow is documented in
+Custom/external workers (your own cluster, laptop or Docker host) still need a token. The web
+app shows one with the command that starts a worker by hand from a worker setup. An Owner can
+also issue one without a setup, with `POST /api/v1/worker-tokens`; see
 `docs/development/deployment.md`.
 
 ## Production

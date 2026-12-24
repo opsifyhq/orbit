@@ -62,8 +62,8 @@ helm upgrade --install orbit deploy/helm/orbit \
   -f deploy/helm/orbit/values-prod.example.yaml \
   --set imageRegistry=registry.example.com:5000 \
   --set api.tag=<version> --set worker.tag=<version> --set web.tag=<version> \
-  --set launcher.tag=<version> --set opencodeWorker.tag=<version> \
-  --set piWorker.tag=<version>
+  --set launcher.tag=<version> --set launcher.tools.tag=<version> \
+  --set opencodeWorker.tag=<version> --set piWorker.tag=<version>
 ```
 
 The launcher is enabled by default and the API mints a worker token per launch, so no
@@ -225,7 +225,7 @@ opencode auth export > /tmp/auth-export.json
 kubectl -n orbit create secret generic orbit-opencode-auth \
   --from-file=auth-export.json=/tmp/auth-export.json
 
-# 2. issue a token scoped to the harness (Owner/Admin; Workers → Tokens in the UI does the same)
+# 2. issue a token scoped to the harness; ORBIT_ADMIN_TOKEN is an API token of an Owner
 TOKEN=$(curl -sf -X POST https://orbit.example.com/api/v1/worker-tokens \
   -H "Authorization: Bearer $ORBIT_ADMIN_TOKEN" -H 'content-type: application/json' \
   -d '{"name":"fixed-opencode","harnesses":["opencode"]}' | jq -r .token)
@@ -236,6 +236,10 @@ helm upgrade orbit deploy/helm/orbit -n orbit --reuse-values \
   --set opencodeWorker.token="$TOKEN" \
   --set opencodeWorker.auth.existingSecret=orbit-opencode-auth
 ```
+
+Only an Owner can issue this token, because it can claim the runs of every team. The web
+app has no page for it: there you get a token only with the command that starts a worker by
+hand from a worker setup.
 
 With `secrets.existingSecret` (production), the chart does not create a Secret, so store
 the token there instead of passing `--set opencodeWorker.token`:
@@ -304,8 +308,8 @@ to 8 KiB of the content.
 
 Image tags default to the chart `appVersion`, so `--version <version>` pulls `orbit-*:<version>`
 — the same tags CI publishes for that release. Override per component with
-`--set api.tag=…`, `worker.tag`, `web.tag`, `launcher.tag`, `opencodeWorker.tag` or
-`piWorker.tag`.
+`--set api.tag=…`, `worker.tag`, `web.tag`, `launcher.tag`, `launcher.tools.tag`,
+`opencodeWorker.tag` or `piWorker.tag`.
 
 The chart creates a ServiceAccount with token automounting disabled for the API, web and
 workers, and a separate ServiceAccount with a Role for the launcher. These are namespaced.
@@ -321,8 +325,9 @@ later phase.
 
 The launcher (`launcher.enabled=true`) creates workloads in the release namespace:
 
-- **Long-lived worker profiles** start as a `Deployment` (one worker per launch), so
-  Kubernetes recreates the pod after eviction or node maintenance.
+- **Long-lived worker profiles** start as a `Deployment` with the profile's number of
+  replicas (1 by default), so Kubernetes recreates a pod after eviction or node
+  maintenance.
 - **Single-execution launches** start as a `Job` with `restartPolicy: Never`,
   `backoffLimit: 0` and `ttlSecondsAfterFinished: 300`, so the pod is isolated per
   execution and cleaned up automatically.

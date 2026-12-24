@@ -392,8 +392,9 @@ For each failure: page, action, expected vs actual, request id (response header
 
 ## Browser approval regression
 
-From the repository root with Docker running, leave loopback ports 13266 and
-18266 free. Run the following on a machine with Chromium system dependencies.
+From the repository root with Docker running, leave loopback ports 13266, 13295 to 13307,
+18266 and 18295 to 18307 free: the script runs every review journey. Run the following on a
+machine with Chromium system dependencies.
 
 ```sh
 pnpm install --frozen-lockfile
