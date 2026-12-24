@@ -4547,6 +4547,13 @@ export interface components {
          */
         ConnectorBinding: {
             /**
+             * @description Optional short name used in tool names when several bindings use the same
+             *     connector (`kubernetes_prod_pods_list`). Required on every binding of a connector
+             *     type that this agent binds more than once, and for distinct agents of a native
+             *     team that share a connector type.
+             */
+            alias?: string | null;
+            /**
              * @description Explicit capability allowlist (`issues.list`, `messages.send`, …).
              *     Empty means "manifest default read capabilities only" (never write).
              */
@@ -4737,6 +4744,11 @@ export interface components {
             mode?: string;
             model?: components["schemas"]["TeamModelOverride"] | null;
             name: string;
+            /**
+             * @description Native teams only: give each helper agent its own connector bindings. Off by
+             *     default so helpers whose connectors were ignored before do not gain tools.
+             */
+            nativeSubagentConnections?: boolean;
             /** @description Multi-repository workspace. When empty, `repository`/`branch` are used. */
             repositories?: components["schemas"]["RepositorySpec"][];
             /**
@@ -9399,6 +9411,11 @@ export interface operations {
                     mode?: string;
                     model?: components["schemas"]["TeamModelOverride"] | null;
                     name?: string;
+                    /**
+                     * @description Native teams only: give each helper agent its own connector bindings. Off by
+                     *     default so helpers whose connectors were ignored before do not gain tools.
+                     */
+                    nativeSubagentConnections?: boolean;
                     /** @description Multi-repository workspace. When empty, `repository`/`branch` are used. */
                     repositories?: components["schemas"]["RepositorySpec"][];
                     /**

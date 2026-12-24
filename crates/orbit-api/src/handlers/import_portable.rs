@@ -789,6 +789,7 @@ async fn translate(
                 skills: spec.skills,
                 harness: spec.harness,
                 connection_ids,
+                native_subagent_connections: spec.native_subagent_connections,
                 env_mapping_ids,
                 triggers: spec.triggers,
                 timeout_seconds: spec.timeout_seconds,

@@ -7211,6 +7211,7 @@ async fn claims_require_the_workers_advertised_connectors() {
     definition.spec.connectors = vec![ConnectorBinding {
         connector: "exchange".into(),
         connection_id: Some(uuid::Uuid::now_v7()),
+        alias: None,
         capabilities: vec!["mail.search".into()],
     }];
     definition.spec.triggers.clear();

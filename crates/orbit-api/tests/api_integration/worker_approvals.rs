@@ -441,6 +441,7 @@ async fn github_proposals_require_review_and_single_use() {
     def.spec.connectors = vec![orbit_domain::ConnectorBinding {
         connector: "github".into(),
         connection_id: Some(connection),
+        alias: None,
         capabilities: vec!["repo.push".into()],
     }];
     let (agent, version) = store.create_agent(org, Some(owner.id), &def).await.unwrap();
@@ -688,6 +689,7 @@ async fn git_review_shows_the_diff_checks_and_the_actual_decision() {
     def.spec.connectors = vec![orbit_domain::ConnectorBinding {
         connector: "github".into(),
         connection_id: Some(connection),
+        alias: None,
         capabilities: vec!["repo.push".into(), "issues.comment".into()],
     }];
     let (agent, version) = store.create_agent(org, Some(owner.id), &def).await.unwrap();
@@ -3643,11 +3645,13 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
         orbit_domain::ConnectorBinding {
             connector: "github".into(),
             connection_id: Some(connection.id),
+            alias: None,
             capabilities: vec!["repo.checkout".into()],
         },
         orbit_domain::ConnectorBinding {
             connector: "gitlab".into(),
             connection_id: Some(gitlab_connection.id),
+            alias: None,
             capabilities: vec!["repo.checkout".into()],
         },
     ];
@@ -3802,6 +3806,7 @@ async fn cli_context(app: &TestApp, connections: &[(&str, Value, &str)]) -> (Sta
         bindings.push(orbit_domain::ConnectorBinding {
             connector: (*slug).into(),
             connection_id: Some(connection.id),
+            alias: None,
             capabilities: vec!["repo.checkout".into()],
         });
     }
@@ -4139,6 +4144,7 @@ async fn a_triggered_run_gets_credentials_for_the_triggers_owner() {
     definition.spec.connectors = vec![orbit_domain::ConnectorBinding {
         connector: "github".into(),
         connection_id: Some(connection.id),
+        alias: None,
         capabilities: vec!["repo.checkout".into()],
     }];
     let (agent, version) = app
@@ -4312,6 +4318,7 @@ async fn a_connection_limits_what_its_agents_get() {
     own.spec.connectors = vec![orbit_domain::ConnectorBinding {
         connector: "github".into(),
         connection_id: Some(connection.id),
+        alias: None,
         capabilities: vec!["issues.get".into(), "issues.create".into()],
     }];
     shared.spec.connectors = vec![];
@@ -4537,6 +4544,7 @@ async fn worker_credentials_follow_the_principals_access_and_the_runs_end() {
     definition.spec.connectors = vec![orbit_domain::ConnectorBinding {
         connector: "github".into(),
         connection_id: Some(connection.id),
+        alias: None,
         capabilities: vec!["repo.checkout".into()],
     }];
     let (agent, version) = app
@@ -6903,6 +6911,7 @@ async fn gitlab_proposals_are_bound_to_the_project_and_attempt_and_used_once() {
         .map(|connection| orbit_domain::ConnectorBinding {
             connector: "gitlab".into(),
             connection_id: Some(connection),
+            alias: None,
             capabilities: operations.iter().map(|op| op.to_string()).collect(),
         })
         .collect();

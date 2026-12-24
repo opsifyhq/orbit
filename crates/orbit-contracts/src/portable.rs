@@ -343,6 +343,9 @@ pub struct AgentTeamSpec {
     /// Connections as `<connector>/<name>`.
     #[serde(default)]
     pub connections: Vec<String>,
+    /// Native teams only: give helper agents their own connector bindings.
+    #[serde(default)]
+    pub native_subagent_connections: bool,
     #[serde(default)]
     pub env_mappings: Vec<String>,
     /// Schedule triggers stored with the team definition.

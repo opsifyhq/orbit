@@ -815,35 +815,6 @@ async fn run_execution_inner(
     }
     let subagent_autonomy =
         AutonomyLevel::from_level(spec.autonomy.level).unwrap_or(AutonomyLevel::OBSERVE);
-    match crate::subagents::materialize(
-        &execution.input,
-        &workspace,
-        &subagent_model_selectors,
-        subagent_autonomy,
-        crate::subagents::WebTools {
-            search: state.allow_web_search,
-            fetch: state.allow_web_fetch,
-        },
-    )
-    .await
-    {
-        Ok(names) if !names.is_empty() => {
-            append_harness_event(
-                &state,
-                &execution,
-                HarnessEvent::input_with_data(
-                    PromptInputKind::Delegation,
-                    format!("materialized {} native subagent(s)", names.len()),
-                    serde_json::json!({ "subagents": names }),
-                ),
-            )
-            .await;
-        }
-        Ok(_) => {}
-        Err(error) => {
-            tracing::warn!(error = %error, "could not materialize native subagents");
-        }
-    }
 
     // Shared with the broker: it pauses the run's clock while a person decides on an
     // approval, so that wait does not eat into the execution timeout.
@@ -912,6 +883,59 @@ async fn run_execution_inner(
             }),
         )
         .await;
+    }
+    let connector_tools: &[(String, String)] = broker
+        .as_ref()
+        .map(|handle| handle.connector_tools.as_slice())
+        .unwrap_or(&[]);
+    match crate::subagents::materialize(
+        &execution.input,
+        &workspace,
+        &subagent_model_selectors,
+        subagent_autonomy,
+        crate::subagents::WebTools {
+            search: state.allow_web_search,
+            fetch: state.allow_web_fetch,
+        },
+        connector_tools,
+    )
+    .await
+    {
+        Ok(names) if !names.is_empty() => {
+            append_harness_event(
+                &state,
+                &execution,
+                HarnessEvent::input_with_data(
+                    PromptInputKind::Delegation,
+                    format!("materialized {} native subagent(s)", names.len()),
+                    serde_json::json!({ "subagents": names }),
+                ),
+            )
+            .await;
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(error = %error, "could not materialize native subagents");
+        }
+    }
+    let mut open_code_denied_actions = Vec::new();
+    if let (Some(handle), Some(primary_prefixes)) = (
+        &broker,
+        execution
+            .input
+            .get("team")
+            .and_then(|team| team.get("primaryToolPrefixes"))
+            .and_then(serde_json::Value::as_array),
+    ) {
+        let allowed: std::collections::BTreeSet<&str> = primary_prefixes
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        for (tool_name, prefix) in &handle.connector_tools {
+            if !allowed.contains(prefix.as_str()) {
+                open_code_denied_actions.push(format!("orbit_{tool_name}"));
+            }
+        }
     }
     let materialized_skills =
         match crate::skills::materialize(&spec, &execution.skills, &context.skills, &workspace)
@@ -1050,6 +1074,12 @@ async fn run_execution_inner(
                 orbit_contracts::BROKER_TOKEN_ENV: token,
             }
         });
+    }
+    if harness_kind == HarnessKind::OpenCode && !open_code_denied_actions.is_empty() {
+        if !harness_config.is_object() {
+            harness_config = serde_json::json!({});
+        }
+        harness_config["orbitToolDeniedActions"] = serde_json::json!(open_code_denied_actions);
     }
 
     let autonomy = AutonomyLevel::from_level(spec.autonomy.level).unwrap_or(AutonomyLevel::OBSERVE);

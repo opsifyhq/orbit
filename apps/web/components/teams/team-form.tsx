@@ -137,6 +137,7 @@ interface Draft {
   triggers: TeamTrigger[];
   skills: string[];
   connectionIds: string[];
+  nativeSubagentConnections: boolean;
   envMappingIds: string[];
   workerProfileId: string;
   autoLaunch: boolean;
@@ -171,6 +172,7 @@ function draftFrom(team?: AgentTeam): Draft {
     ),
     skills: definition?.skills ?? [],
     connectionIds: definition?.connectionIds ?? [],
+    nativeSubagentConnections: definition?.nativeSubagentConnections ?? false,
     envMappingIds: definition?.envMappingIds ?? [],
     workerProfileId: definition?.workerProfileId ?? "",
     autoLaunch: definition?.autoLaunch ?? false,
@@ -216,6 +218,7 @@ function toInput(draft: Draft): TeamInput {
     model: cleanModel(draft.model),
     harness: draft.harness || null,
     connectionIds: draft.connectionIds,
+    nativeSubagentConnections: draft.mode === "native" ? draft.nativeSubagentConnections : false,
     envMappingIds: draft.envMappingIds,
     timeoutSeconds,
     autonomy: teamAutonomyInput(draft.autonomyMode, draft.autonomyLevel, draft.autonomyApproval) satisfies TeamAutonomy | null,
@@ -533,10 +536,15 @@ export function TeamForm({
     skills: { value: draft.skills.length ? plural(draft.skills.length, "skill") : "None" },
     connections: {
       value:
-        draft.connectionIds.length || draft.envMappingIds.length
+        draft.connectionIds.length ||
+        draft.envMappingIds.length ||
+        (draft.mode === "native" && draft.nativeSubagentConnections)
           ? [
               draft.connectionIds.length ? plural(draft.connectionIds.length, "connection") : null,
               draft.envMappingIds.length ? plural(draft.envMappingIds.length, "mapping") : null,
+              draft.mode === "native" && draft.nativeSubagentConnections
+                ? "helper connectors on"
+                : null,
             ]
               .filter(Boolean)
               .join(" · ")
@@ -1273,6 +1281,14 @@ export function TeamForm({
                 }
               />
             </div>
+            {draft.mode === "native" ? (
+              <CheckboxField
+                title="Give helper agents their own connectors"
+                description="Each helper uses the connections bound on its own agent, with tools named by alias (for example kubernetes_prod_pods_list). Bind shared connections on the agents with unique aliases; team connections above stay shared by every helper. Off keeps the previous behaviour, where helper connectors are ignored."
+                checked={draft.nativeSubagentConnections}
+                onChange={(event) => set("nativeSubagentConnections", event.target.checked)}
+              />
+            ) : null}
             <div className="space-y-2">
               <p className="text-sm font-medium">Worker variables</p>
               <CheckList

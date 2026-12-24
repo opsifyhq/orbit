@@ -91,8 +91,13 @@ pub struct HarnessDescriptor {
 /// the execution-scoped MCP bridge (which carries the policy hook) and a shared server
 /// URL. An agent spec is author-controlled, so the API rejects these in
 /// `spec.harnessConfig` and the worker removes them from configs saved earlier (#303).
-pub const PLATFORM_ONLY_HARNESS_SETTINGS: &[&str] =
-    &["binary", "extraArgs", "orbitMcp", "serverUrl"];
+pub const PLATFORM_ONLY_HARNESS_SETTINGS: &[&str] = &[
+    "binary",
+    "extraArgs",
+    "orbitMcp",
+    "orbitToolDeniedActions",
+    "serverUrl",
+];
 
 /// The harness setting that carries the execution-scoped tool bridge. Only the platform
 /// sets it (see [`PLATFORM_ONLY_HARNESS_SETTINGS`]).

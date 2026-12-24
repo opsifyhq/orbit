@@ -53,6 +53,8 @@ struct ToolSpec {
 /// One connector binding the broker serves: its connection and API client.
 struct Binding {
     slug: String,
+    /// Tool-name prefix: the connector slug, or `connector_alias`.
+    tool_prefix: String,
     connection: Connection,
     client: ConnectorClient,
 }
@@ -273,6 +275,8 @@ pub struct BrokerHandle {
     pub connectors: Vec<String>,
     /// MCP tool names exposed to the harness, in registration order.
     pub tool_names: Vec<String>,
+    /// Connector tool name -> binding tool prefix, for per-agent tool scoping.
+    pub connector_tools: Vec<(String, String)>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -1029,23 +1033,20 @@ async fn start_with_http(
     runtime: BrokerRuntime,
 ) -> anyhow::Result<Option<BrokerHandle>> {
     // Every supported binding contributes its tools (#307). Tool names carry the connector
-    // (`github_…`, `kubernetes_…`), so one binding per connector type is served: the first
-    // that yields tools. A binding without agent tools (for example X `posts.search`,
-    // which is pre-execution hydration) does not take the slot.
+    // (`github_…`, `kubernetes_…`), and an aliased binding carries its alias
+    // (`kubernetes_prod_…`) so several bindings of one connector type can be served in
+    // the same execution. A binding without agent tools (for example X `posts.search`,
+    // which is pre-execution hydration) contributes no tools.
     let mut bindings: Vec<Binding> = Vec::new();
     let mut secrets: Vec<String> = Vec::new();
     let mut tools = Vec::new();
-    let mut skipped: Vec<String> = Vec::new();
     for binding in spec
         .connectors
         .iter()
         .filter(|b| is_served_connector(&b.connector) && !b.capabilities.is_empty())
     {
         let connector_slug = binding.connector.clone();
-        if bindings.iter().any(|served| served.slug == connector_slug) {
-            skipped.push(connector_slug);
-            continue;
-        }
+        let tool_prefix = binding.tool_prefix();
         let Some(connection_id) = binding.connection_id else {
             // A mock binding without a connection is the simulated context of the mock
             // harness (agent versions saved before the mock connector took calls): it has
@@ -1101,6 +1102,15 @@ async fn start_with_http(
         if binding_tools.is_empty() {
             continue;
         }
+        if tool_prefix != connector_slug {
+            let old_prefix = format!("{connector_slug}_");
+            let new_prefix = format!("{tool_prefix}_");
+            for tool in &mut binding_tools {
+                if let Some(rest) = tool.name.strip_prefix(&old_prefix) {
+                    tool.name = format!("{new_prefix}{rest}");
+                }
+            }
+        }
         let credential = worker_connection
             .credential
             .as_ref()
@@ -1137,6 +1147,7 @@ async fn start_with_http(
         tools.extend(binding_tools);
         bindings.push(Binding {
             slug: connector_slug,
+            tool_prefix,
             connection: conn,
             client: connector_client,
         });
@@ -1206,19 +1217,6 @@ async fn start_with_http(
         tools = state.tools.len(),
         "tool broker started on loopback"
     );
-    if !skipped.is_empty() {
-        record_event(
-            &state,
-            "log",
-            LogLevel::Warn,
-            &format!(
-                "only the first binding per connector type is served; ignored another {} binding",
-                skipped.join(", ")
-            ),
-            json!({ "ignoredBindings": skipped }),
-        )
-        .await;
-    }
     Ok(Some(BrokerHandle {
         state: state.clone(),
         url: format!("http://{address}"),
@@ -1228,6 +1226,16 @@ async fn start_with_http(
             .bindings
             .iter()
             .map(|binding| binding.slug.clone())
+            .collect(),
+        connector_tools: state
+            .tools
+            .iter()
+            .map(|tool| {
+                (
+                    tool.name.clone(),
+                    state.bindings[tool.binding].tool_prefix.clone(),
+                )
+            })
             .collect(),
         tool_names: state
             .tools
@@ -4864,6 +4872,79 @@ mod tests {
         value["connector"]["slug"] = json!(slug);
         value["connector"]["capabilities"] = capabilities;
         (id, value)
+    }
+
+    #[tokio::test]
+    async fn aliased_bindings_of_one_connector_serve_their_own_connection() {
+        let (first_id, first) = connection_record(
+            "mock",
+            json!({}),
+            json!([
+                { "id": "notes.list", "effect": "read" },
+                { "id": "notes.create", "effect": "write" }
+            ]),
+        );
+        let (second_id, second) = connection_record(
+            "mock",
+            json!({}),
+            json!([{ "id": "notes.list", "effect": "read" }]),
+        );
+        let (client, control_plane) = spawn_control_plane(first).await;
+        control_plane
+            .connections
+            .lock()
+            .unwrap()
+            .insert(second_id, second);
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [
+                { "connector": "mock", "connectionId": first_id, "alias": "prod", "capabilities": ["notes.list"] },
+                { "connector": "mock", "connectionId": second_id, "alias": "staging", "capabilities": ["notes.list"] }
+            ],
+            "autonomy": { "level": 4, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let handle = start_with_http(
+            client,
+            &spec,
+            &broker_execution(),
+            workspace.path(),
+            &[],
+            BrokerRuntime {
+                http: reqwest::Client::new(),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("broker");
+        assert_eq!(handle.connectors, ["mock", "mock"]);
+        assert_eq!(
+            handle.tool_names,
+            ["mock_prod_notes_list", "mock_staging_notes_list"]
+        );
+        assert_eq!(
+            handle.connector_tools,
+            [
+                ("mock_prod_notes_list".to_string(), "mock_prod".to_string()),
+                (
+                    "mock_staging_notes_list".to_string(),
+                    "mock_staging".to_string()
+                )
+            ]
+        );
+        let mut leased = control_plane.leased.lock().unwrap().clone();
+        leased.sort();
+        let mut expected = vec![first_id, second_id];
+        expected.sort();
+        assert_eq!(leased, expected);
+        for tool in ["mock_prod_notes_list", "mock_staging_notes_list"] {
+            let listed = broker_call(&handle, tool, json!({})).await;
+            assert_eq!(listed["isError"], false, "{tool}: {listed}");
+        }
     }
 
     /// #307: every supported binding contributes its tools, and a binding without agent

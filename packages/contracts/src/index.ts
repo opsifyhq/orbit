@@ -29,6 +29,10 @@ const connectorBindingSchema = z.object({
     .min(1, "connector is required")
     .regex(/^[a-z0-9][a-z0-9_-]{0,62}$/, "invalid connector slug"),
   connectionId: z.string().uuid().nullish(),
+  alias: z
+    .string()
+    .regex(/^[a-z][a-z0-9_]{0,23}$/, "alias must start with a lowercase letter and use lowercase letters, digits or underscores")
+    .nullish(),
   capabilities: z.array(z.string()).default([]),
 });
 

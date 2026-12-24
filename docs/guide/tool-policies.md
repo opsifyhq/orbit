@@ -30,7 +30,9 @@ so a misspelled key cannot leave a rule that matches every call, and so is a bla
 The `capability` and `connection` matchers only apply to connector tools. Native harness
 tools (`bash`, `edit` and so on) carry no capability or connection, so a rule that sets
 either never matches them, even a `deny` rule. Use `tool`, `effect`, `pathGlob` or
-`commandRegex` for native tools.
+`commandRegex` for native tools. An aliased connector binding names its tools with the
+alias (`kubernetes_prod_pods_list`); match that name or a glob such as
+`kubernetes_prod_*` in `tool`.
 
 ### Matching rules and fail-closed behaviour
 
