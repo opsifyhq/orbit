@@ -802,6 +802,9 @@ impl WorkContract {
                         !matches!(
                             action.capability.as_str(),
                             "kubernetes.deployments.get"
+                                | "kubernetes.deployments.inventory"
+                                | "kubernetes.workloads.inventory"
+                                | "kubernetes.pods.revision_signals"
                                 | "kubernetes.pods.list"
                                 | "kubernetes.pods.get"
                                 | "kubernetes.pods.logs"

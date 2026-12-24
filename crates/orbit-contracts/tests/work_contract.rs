@@ -658,6 +658,15 @@ fn the_task_of_a_report_is_derived_from_its_goal_and_nothing_else() {
 fn deployment_investigations_do_not_trust_the_declared_effect() {
     let contract = accepted("health-investigation");
     for capability in [
+        "kubernetes.deployments.inventory",
+        "kubernetes.workloads.inventory",
+        "kubernetes.pods.revision_signals",
+    ] {
+        let mut changed = contract.clone();
+        changed.actions[0].capability = capability.into();
+        changed.validate().unwrap();
+    }
+    for capability in [
         "kubernetes.deployments.restart",
         "kubernetes.pods.delete",
         "kubernetes.secrets.get",
