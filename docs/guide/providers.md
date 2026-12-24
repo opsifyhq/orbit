@@ -100,8 +100,8 @@ The result of the last test is stored with the provider, so it is the same for e
 after a reload. Changing the base URL or the credential clears it.
 
 Each provider has a page with **Test connection**, **Edit**, and **Disable**, **Export as
-YAML** and **Delete provider** under ⋯. **Used by** lists the agents, agent teams and worker setups
-that name the provider. Disabling one that is in use asks first and names them, because their
+YAML** and **Delete provider** under ⋯. **Used by** lists the agents and agent teams that
+name the provider. Disabling one that is in use asks first and names them, because their
 runs fail until it is enabled again. A provider that is still in use cannot be deleted (the
 API answers `409` with the users in `details`, path `usedBy`); the delete also lists
 worker variable sets and worker setups that name its stored credential, which **Used by**
@@ -125,8 +125,8 @@ Problems are shown on the field they belong to, and the section list counts them
 
 ### Models
 
-`config.settings.models` is the model catalog used by agent and worker selectors; every
-provider kind accepts it. **Test connection** only reports: it probes `/models` (when
+`config.settings.models` is the model catalog the model fields of agents and teams offer;
+every provider kind accepts it. **Test connection** only reports: it probes `/models` (when
 `compat.modelsEndpoint` is enabled), says whether the endpoint answered and how its list
 differs from the stored one, and changes nothing. Taking the list over is a separate step:
 **Use these models** in the form (saved with the form) or **Import model list** on the
@@ -197,14 +197,14 @@ you want ORBIT-managed credentials instead of a harness auth Secret.
 ### Decoupling from the agent
 
 The agent stores a default harness/model. Work and team runs can override the harness for
-that run; model selection can be per agent, per team step, or worker-profile-level. There
-is no hardcoded provider or model inventory in the control plane.
+that run. The model is chosen per agent, for a team or per team step; a worker setup names
+neither a provider nor a model. There is no hardcoded provider or model inventory in the
+control plane.
 
 ### Renaming a provider
 
-Renaming a provider updates current agent specifications, Agent Team model, step and
-workflow node overrides and worker setup provider fields in the same transaction.
+Renaming a provider updates current agent specifications and Agent Team model, step and
+workflow node overrides in the same transaction.
 Historical agent versions are left unchanged so their checksums and audit trail stay intact.
-If a provider is removed, delete is refused while any agent, team or worker setup still
-references it, or a worker variable set or a worker setup's mapping names its stored
-credential.
+Deleting a provider is refused while any agent or team still references it, or a worker
+variable set or a worker setup's mapping names its stored credential.
