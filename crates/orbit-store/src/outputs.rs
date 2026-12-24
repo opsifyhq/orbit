@@ -296,6 +296,7 @@ impl Store {
     /// Atomically claim up to `limit` due deliveries (pending and due, or `sending` with an
     /// expired lease). Claimed rows are `sending` with a fresh lease and claim token and
     /// `attempts` already incremented, so a crash mid-send still counts as an attempt.
+    /// An output that is being sent to is passed over until that send has ended.
     /// Rows whose lease expired after the final attempt are marked `dead`.
     /// Their `response_status` is cleared: it was an earlier attempt's answer, and the
     /// final send got none, so whether it arrived is not known (ADR 0028).
@@ -323,9 +324,14 @@ impl Store {
                 lease_until = now() + make_interval(secs => $2),
                 claim_token = gen_random_uuid(), updated_at = now()
             WHERE id IN (
-                SELECT id FROM output_deliveries
-                WHERE (status = 'pending' AND next_attempt_at <= now())
-                   OR (status = 'sending' AND lease_until < now())
+                SELECT id FROM output_deliveries due
+                WHERE ((status = 'pending' AND next_attempt_at <= now())
+                    OR (status = 'sending' AND lease_until < now()))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM output_deliveries busy
+                      WHERE busy.output_id = due.output_id
+                        AND busy.status = 'sending' AND busy.lease_until >= now()
+                  )
                 ORDER BY next_attempt_at ASC
                 LIMIT $1
                 FOR UPDATE SKIP LOCKED

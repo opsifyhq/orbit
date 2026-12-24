@@ -294,7 +294,9 @@ Delivery is **at-least-once** and driven by a background outbox loop on every AP
   API outage of any length still delivers every finished run once. Deliveries are unique per
   `(output, execution)` / `(output, team run)`.
 - **Claim**: rows are claimed atomically (`FOR UPDATE SKIP LOCKED`) with a 120 s lease, so
-  replicas and overlapping ticks never send the same delivery concurrently. A sender that
+  replicas and overlapping ticks never send the same delivery concurrently. Up to eight are
+  sent at the same time, and one at a time per notification, so a receiver that does not
+  answer holds up its own deliveries only. A sender that
   crashes mid-send leaves the row `sending`; it is reclaimed after the lease expires and
   counts as an attempt.
 - **Rendering**: the built-in run summary is used for every kind and the configured template
@@ -309,8 +311,8 @@ Delivery is **at-least-once** and driven by a background outbox loop on every AP
 | Result | Action |
 |---|---|
 | 2xx | `succeeded` |
-| 5xx, 408, 429, network error/timeout | retry with backoff (30 s x attempt); `dead` after 5 attempts |
-| other 4xx / 3xx, missing credential, Telegram auth/chat error, S3 configuration or blocked endpoint | `failed` immediately, never retried |
+| 5xx, 408, 429, network error/timeout, a host name that does not resolve | retry with backoff (30 s x attempt); `dead` after 5 attempts |
+| other 4xx / 3xx, missing credential, Telegram auth/chat error, S3 configuration or blocked endpoint | `failed` immediately, never retried. A 307 or 308 to the same host is followed; any other redirect would lose the message, so set the final address |
 | notification disabled or deleted, run deleted | `skipped` (no request sent) |
 
 - List notifications: `GET /api/v1/outputs`; update/delete via `PATCH/DELETE /api/v1/outputs/{id}`.

@@ -744,6 +744,146 @@ async fn concurrent_deliver_pending_sends_each_delivery_once() {
     assert_eq!(hook.count(), 3);
 }
 
+/// A receiver that does not answer holds up its own notifications only.
+#[tokio::test]
+async fn one_slow_receiver_does_not_hold_up_the_others() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let (slow, healthy) = (start_hook().await, start_hook().await);
+    slow.delay_ms.store(60_000, Ordering::SeqCst);
+    let stuck = make_output(&app, &slow, "webhook").await;
+    for _ in 0..10 {
+        finished_execution(&app).await;
+    }
+    app.store.enqueue_output_deliveries().await.unwrap();
+    let output = make_output(&app, &healthy, "webhook").await;
+    finished_execution(&app).await;
+    app.store.enqueue_output_deliveries().await.unwrap();
+    // The slow receiver's are all due first.
+    sqlx::query("UPDATE output_deliveries SET next_attempt_at = now() - interval '1 hour' WHERE output_id = $1")
+        .bind(stuck.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let delivered = async {
+        while healthy.count() == 0 || rows(&app, output.id).await[0].0 != "succeeded" {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::select! {
+        _ = deliver_pending(&app.state) => {}
+        _ = delivered => {}
+        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+    }
+    assert_eq!(rows(&app, output.id).await[0].0, "succeeded");
+    let stuck_rows = rows(&app, stuck.id).await;
+    let sending = stuck_rows.iter().filter(|row| row.0 == "sending").count();
+    assert_eq!(sending, 1, "one at a time to one receiver: {stuck_rows:?}");
+    // The rest is another test's no more.
+    sqlx::query("UPDATE outputs SET enabled = false WHERE id = $1")
+        .bind(stuck.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+}
+
+/// A name that does not resolve may resolve a minute later; an address that is refused
+/// stays refused.
+#[tokio::test]
+async fn a_name_that_does_not_resolve_is_tried_again() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    for (url, status) in [
+        ("https://name.invalid/hook", "pending"),
+        ("http://169.254.169.254/hook", "failed"),
+    ] {
+        let target = Hook {
+            url: url.into(),
+            ..hook.clone()
+        };
+        let output = make_output(&app, &target, "webhook").await;
+        finished_execution(&app).await;
+        deliver_pending(&app.state).await;
+        let row = &rows(&app, output.id).await[0];
+        assert_eq!((row.0.as_str(), row.1), (status, 1), "{url}");
+        sqlx::query("DELETE FROM output_deliveries WHERE output_id = $1")
+            .bind(output.id)
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+    }
+}
+
+/// A redirect that turns the message into a read delivers nothing, whatever the read
+/// answers. One that keeps the message is followed.
+#[tokio::test]
+async fn a_redirected_notification_is_delivered_or_fails() {
+    use axum::response::IntoResponse;
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let posts = Arc::new(AtomicU64::new(0));
+    let received = posts.clone();
+    let redirect = |status: u16| {
+        route_post(move || async move {
+            let status = StatusCode::from_u16(status).unwrap();
+            (status, [("location", "/ok")]).into_response()
+        })
+    };
+    let router = axum::Router::new()
+        .route("/301", redirect(301))
+        .route("/302", redirect(302))
+        .route("/303", redirect(303))
+        .route("/307", redirect(307))
+        .route("/308", redirect(308))
+        .route(
+            "/ok",
+            axum::routing::get(|| async { StatusCode::OK }).post(move || async move {
+                received.fetch_add(1, Ordering::SeqCst);
+                StatusCode::OK
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    let hook = start_hook().await;
+    for (code, kept) in [
+        (301, false),
+        (302, false),
+        (303, false),
+        (307, true),
+        (308, true),
+    ] {
+        let target = Hook {
+            url: format!("{origin}/{code}"),
+            ..hook.clone()
+        };
+        let output = make_output(&app, &target, "webhook").await;
+        let before = posts.load(Ordering::SeqCst);
+        let sent = orbit_api::output_delivery::send(
+            &app.state, &output, "text", None, None, None, None, None,
+        )
+        .await;
+        assert_eq!(sent.is_ok(), kept, "{code}: {sent:?}");
+        assert_eq!(
+            posts.load(Ordering::SeqCst) - before,
+            u64::from(kept),
+            "{code}"
+        );
+        if let Err(error) = sent {
+            assert!(error.message.contains(&code.to_string()), "{error:?}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn interrupted_send_is_retried_after_lease_expiry() {
     let Some(app) = delivery_app().await else {

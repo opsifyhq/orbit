@@ -414,6 +414,13 @@ const DELIVERY_LEASE: chrono::Duration = chrono::Duration::seconds(120);
 
 const MAX_DELIVERIES_PER_TICK: usize = 25;
 
+/// How many are sent at once. An output has one of these at a time, so a receiver that
+/// does not answer holds up its own notifications only.
+const CONCURRENT_DELIVERIES: usize = 8;
+
+/// After this a tick starts no more sends: the next one also sees what ended meanwhile.
+const TICK_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Background outbox loop: enqueue finished runs, then claim and deliver due rows.
 ///
 /// Safe to run on every replica and concurrently: rows are claimed one at a time with a
@@ -429,19 +436,29 @@ pub async fn deliver_pending(state: &AppState) {
     if let Err(error) = state.store.enqueue_approval_deliveries().await {
         tracing::error!(%error, "approval notification enqueue failed");
     }
-    for _ in 0..MAX_DELIVERIES_PER_TICK {
-        let job = match state.store.claim_output_deliveries(1, DELIVERY_LEASE).await {
-            Ok(mut jobs) => match jobs.pop() {
-                Some(job) => job,
-                None => break,
-            },
+    let started = std::time::Instant::now();
+    // Claims take turns: two at once would not see that the other took the same output.
+    let left = tokio::sync::Mutex::new(MAX_DELIVERIES_PER_TICK);
+    let next = || async {
+        let mut left = left.lock().await;
+        if *left == 0 || started.elapsed() > TICK_BUDGET {
+            return None;
+        }
+        *left -= 1;
+        match state.store.claim_output_deliveries(1, DELIVERY_LEASE).await {
+            Ok(mut jobs) => jobs.pop(),
             Err(error) => {
                 tracing::error!(%error, "output delivery claim failed");
-                break;
+                None
             }
-        };
-        process_delivery(state, job).await;
-    }
+        }
+    };
+    futures::future::join_all((0..CONCURRENT_DELIVERIES).map(|_| async {
+        while let Some(job) = next().await {
+            process_delivery(state, job).await;
+        }
+    }))
+    .await;
 }
 
 async fn process_delivery(state: &AppState, job: OutputDeliveryJob) {
