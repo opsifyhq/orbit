@@ -748,8 +748,9 @@ currently `scaffolded`.
     unfinished hook input). For what the hook process cannot answer itself, its entry
     sets `onFailure: "block"`. Claude Code honours that from 2.1.295. The adapter
     refuses a CLI older than 2.1.337 (`unavailable`): the command line it passes was
-    checked on that version only. The hook waits up to 30 minutes for an
-    approval; its `timeout` (seconds) is one minute longer, so the hook's own deny comes
+    checked on that version only. The hook waits for an approval as long
+    as the broker does; its `timeout` (seconds) is the approval budget
+    (`ORBIT_MAX_APPROVAL_WAIT_SECONDS`) plus five minutes, so the broker's answer comes
     first;
   - the worker profile's `allowWebSearch` / `allowWebFetch` apply: a web tool that is
     off is passed as `--disallowedTools` and does not exist for the run or its

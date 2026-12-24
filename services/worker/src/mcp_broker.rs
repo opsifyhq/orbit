@@ -38,16 +38,22 @@ struct Bridge {
     active: Arc<Mutex<HashMap<String, ActiveRequest>>>,
 }
 
+/// The client for the run's own broker. The broker listens on loopback: a proxy set for the
+/// harness's own traffic must not receive the broker token or the tool arguments. No total
+/// timeout: a call waits for a person as long as the broker allows, and the broker ends it.
+pub(crate) fn broker_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .no_proxy()
+        .build()
+}
+
 pub async fn run() -> anyhow::Result<()> {
     let broker_url = std::env::var("ORBIT_BROKER_URL")
         .map_err(|_| anyhow::anyhow!("ORBIT_BROKER_URL is required"))?;
     let token = std::env::var("ORBIT_BROKER_TOKEN")
         .map_err(|_| anyhow::anyhow!("ORBIT_BROKER_TOKEN is required"))?;
-    // The broker listens on loopback. A proxy set for the harness's own traffic must not
-    // receive the broker token or the tool arguments.
-    let client = orbit_security::client_builder_with_custom_ca(Duration::from_secs(60 * 30))
-        .no_proxy()
-        .build()?;
+    let client = broker_client()?;
 
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
@@ -88,8 +94,8 @@ pub async fn run() -> anyhow::Result<()> {
     }
 
     // Cancel anything still running: the harness has gone away, and the spawned tasks
-    // hold response senders that would otherwise keep the writer alive until their
-    // (possibly 30-minute) broker calls time out.
+    // hold response senders that would otherwise keep the writer alive until the broker
+    // answers their calls, which can take as long as an approval.
     bridge.shutdown().await;
     drop(bridge);
     writer.await??;
@@ -324,7 +330,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let (responses, receiver) = mpsc::unbounded_channel();
         let bridge = Bridge {
-            client: orbit_security::client_with_custom_ca(Duration::from_secs(5)),
+            client: broker_client().unwrap(),
             broker_url: Arc::from(format!("http://{addr}").as_str()),
             token: Arc::from("test-token"),
             responses,
@@ -366,6 +372,26 @@ mod tests {
         );
         assert!(ids.contains(&1), "the slow call eventually answered");
         assert!(bridge.active.lock().await.is_empty());
+    }
+
+    /// The approval window can be set to hours. Only the broker ends that wait.
+    #[tokio::test]
+    async fn a_call_waits_for_hours_when_the_broker_does() {
+        let (bridge, mut responses) = serve(Duration::from_secs(3 * 60 * 60)).await;
+        // Opens the connection, so that no connect timer runs on the paused clock.
+        bridge
+            .handle_message(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+            .await;
+        assert_eq!(next_response(&mut responses).await["id"], 1);
+        tokio::time::pause();
+        bridge
+            .handle_message(json!({
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "write" }
+            }))
+            .await;
+        let answer = responses.recv().await.unwrap();
+        assert_eq!(answer["id"], 2);
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
     }
 
     #[tokio::test]

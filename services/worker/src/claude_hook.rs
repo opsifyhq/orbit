@@ -22,11 +22,6 @@ use tokio::io::AsyncReadExt;
 /// The exit code Claude Code treats as "block this tool call" for `PreToolUse`.
 const BLOCK_EXIT_CODE: i32 = 2;
 
-/// The longest the hook waits for the broker, which holds the request open while a
-/// person decides on an approval. The hook's `timeout` in the settings the Claude Code
-/// adapter passes with `--settings` must be longer (`orbit_harness` sets it).
-const POLICY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 30);
-
 /// How long the hook waits for Claude Code to finish writing its input.
 const INPUT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -66,11 +61,8 @@ async fn decide() -> anyhow::Result<()> {
         .unwrap_or_else(|| json!({}));
     let origin = tool.starts_with("mcp__orbit__").then_some("orbit");
 
-    // The broker listens on loopback. A proxy set for the harness's own traffic must not
-    // receive the broker token or the tool arguments.
-    let client = orbit_security::client_builder_with_custom_ca(POLICY_TIMEOUT)
-        .no_proxy()
-        .build()
+    // The broker holds the request open while a person decides, and ends that wait itself.
+    let client = crate::mcp_broker::broker_client()
         .context("could not build the HTTP client for the policy broker")?;
     let response = client
         .post(format!("{}/policy", broker_url.trim_end_matches('/')))

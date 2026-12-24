@@ -40,11 +40,11 @@ use crate::prompt::build_run_prompt;
 use crate::stream::MAX_EVENT_DATA_BYTES;
 
 const DEFAULT_PERMISSION_MODE: &str = "default";
-/// Seconds Claude Code waits for the policy hook. The hook holds its request open while
-/// a person decides on an approval (up to 30 minutes). This is longer than the hook's
-/// own wait, so the hook denies on its own timeout first; `onFailure: "block"` covers
-/// the case where Claude Code cancels it anyway.
-const POLICY_HOOK_TIMEOUT_SECONDS: u64 = 60 * 30 + 60;
+/// Seconds Claude Code waits for the policy hook on top of the approval budget. The hook
+/// holds its request open while a person decides, and the broker ends that wait within the
+/// budget plus its policy check and a last look at the request. So the broker's answer
+/// comes first; `onFailure: "block"` covers the case where Claude Code cancels the hook.
+const POLICY_HOOK_MARGIN_SECONDS: u64 = 5 * 60;
 /// The oldest Claude Code release the adapter runs on: the version its command line and
 /// policy behaviour were tested with. `onFailure: "block"` on a command hook needs
 /// 2.1.295 (an older CLI lets a tool call go ahead when the policy hook fails to start,
@@ -273,7 +273,8 @@ impl ClaudeSettings {
                     "hooks": [{
                         "type": "command",
                         "command": command,
-                        "timeout": POLICY_HOOK_TIMEOUT_SECONDS,
+                        "timeout": orbit_contracts::max_approval_wait_seconds()
+                            .saturating_add(POLICY_HOOK_MARGIN_SECONDS),
                         // Without this, a hook that cannot start, crashes or times out is
                         // a non-blocking error and the tool call goes ahead.
                         "onFailure": "block"
@@ -1076,8 +1077,12 @@ mod tests {
         let hook = &policy["hooks"]["PreToolUse"][0];
         assert_eq!(hook["matcher"], "*");
         assert_eq!(hook["hooks"][0]["onFailure"], "block");
-        // Longer than the hook's own 30-minute wait for an approval.
-        assert!(hook["hooks"][0]["timeout"].as_u64().unwrap() > 30 * 60);
+        // Longer than a run may wait for approvals.
+        let timeout = hook["hooks"][0]["timeout"].as_u64().unwrap();
+        assert!(
+            timeout > orbit_contracts::max_approval_wait_seconds(),
+            "{timeout}"
+        );
         assert!(hook["hooks"][0]["command"]
             .as_str()
             .unwrap()
