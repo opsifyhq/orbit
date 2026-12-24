@@ -334,7 +334,8 @@ may see count). The report lists, per document:
 ignored credential fields and what to set after import.
 
 - With `dryRun=true` the report is always returned with **200**, valid or not.
-- A real import with any problem writes **nothing** and returns the error envelope:
+- A real import makes the same report first. With any problem in it, the import writes
+  **nothing** and returns the error envelope:
   **409** `conflict` if something already exists, otherwise **422** `validation_error`.
   `error.details` has one entry per problem (all of them, not just the first).
 - Success returns the report with `applied: true` and the ids: **201** if something was
