@@ -20,8 +20,8 @@ opens in a dialog: closing it after you typed something asks "Close guided setup
 ## Read your first GitHub issue
 
 Choose **Read a GitHub issue** on Start work. The button is there once there is a GitHub
-connection. Paste a github.com issue URL, select a GitHub connection and confirm the repository and number. Ask an
-administrator for a connection scoped to that repository with read-only Issues
+connection. Paste a github.com issue URL, select a GitHub connection and confirm the
+repository and number. Ask an administrator for a connection scoped to that repository with read-only Issues
 access. The first run creates a reusable Observe agent with only `issues.get`.
 If you lack agent creation rights, ask an administrator to create the reader
 and grant you use access. You need permission to start and view runs.
@@ -36,7 +36,8 @@ appropriate access team.
 
 ## Read your first GitLab issue
 
-**Read a GitLab issue** does the same for GitLab, once there is a GitLab connection. Select a GitLab connection first:
+**Read a GitLab issue** does the same for GitLab, once there is a GitLab connection. Select
+that connection first:
 the page shows the instance the connection points at and reads an issue link only
 from that instance (`<instance>/<group>/<project>/-/issues/<number>`), never from
 another host. Where people reach GitLab at another address than the connection's,
@@ -117,8 +118,8 @@ For a run you start now, open **More options** and look under **Where should it 
   with a worker online is chosen for you. With more than one, **Harness** is asked under
   **Who does the work?** instead, and an Owner can make the answer the default there. Only
   harnesses that are available and enabled are listed; one you chose before it was turned off
-  stays in the list, disabled. A harness stored on an older agent is its default, not a lock: the harness you pick here wins for
-  this run.
+  stays in the list, disabled. A harness stored on an older agent is its default, not a
+  lock: the harness you pick here wins for this run.
 
 The page tells you when no matching worker is online, also with **More options** closed.
 Inside, it then lists the worker setups for that harness, or offers **Create setup**. When you start

@@ -70,7 +70,7 @@ The team `definition` (`TeamDefinition` in `crates/orbit-api/src/team_runs.rs`):
 | `harness` | harness for the steps; a run may override it with `harness` (`harnessOverride` is accepted as an alias), and the fallbacks are the agent's legacy harness, then the installation default |
 | `model` | team-level model override |
 | `connectionIds` | connections injected into every step in addition to the agents' own bindings |
-| `nativeSubagentConnections` | `native` mode only: the subagents use their own connector bindings. Off by default; a subagent with bindings is then refused |
+| `nativeSubagentConnections` | `native` mode only: the subagents use their own connector bindings. Off by default; a team whose subagents have bindings is then refused |
 | `envMappingIds` | environment mappings injected into every step |
 | `repository`, `branch`, `repositories[]` | checkout settings (see Model) |
 | `workSource` | automatic issue discovery (see Work source and queue) |
@@ -518,8 +518,8 @@ marked comment that cannot be attributed sets `hold` on the operation and
 waits for a person; it is never answered with a second comment. An operation
 is tied to the code host and the instance it was planned for. On GitLab only
 the labels operation is planned unless the result is `completed`, which needs the
-qualified project profile. A team without a policy has no such operations: its issue is updated in
-one pass when the run ends. See "Issue synchronization" and "Issue
+qualified project profile. A team without a policy has no such operations: its
+issue is updated in one pass when the run ends. See "Issue synchronization" and "Issue
 synchronization on both code hosts" in the ADR.
 
 ## Closing the loop
