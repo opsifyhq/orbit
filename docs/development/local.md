@@ -112,10 +112,11 @@ Everything below is for people who change ORBIT's code. To use ORBIT, Part 1 is 
 
 ### Toolchain
 
-- Docker (Compose v2) and make
+- Docker (Compose v2), make and jq
 - Rust 1.100.1 (pinned via `rust-toolchain.toml`, installed automatically by rustup; MSRV 1.94). Docker images use `rust:1.100-bookworm`; bump both together
-- Node.js >= 20 and pnpm 12 (the version is pinned by `packageManager` in the root
-  `package.json`; `corepack enable` installs it)
+- Node.js 22.18 or newer and pnpm 12 (the version is pinned by `packageManager` in the root
+  `package.json`; `corepack enable` installs it. Node 25 and newer have no corepack: use
+  `npm install -g pnpm@12`)
 
 ### The Compose stack in detail
 
@@ -147,13 +148,18 @@ The Makefile targets `make compose-up`, `compose-down`, `compose-logs` and
 
 ### Fast iteration without rebuilding Rust images
 
-Stop the full stack first (the dev infrastructure file uses the same ports; the dev file
-needs no `--env-file` because it has no required variables), then use Compose for infrastructure and run the API/worker/web natively:
+This runs PostgreSQL and NATS in containers, and the API, a worker and the web app
+natively. The stack of Part 1 uses the same ports. If it is running, stop it first:
 
 ```bash
 docker compose --env-file .env -f deploy/compose/compose.yaml down
+```
+
+Then start the infrastructure and the three programs, from the root of the repository:
+
+```bash
 docker compose -f deploy/compose/compose.dev.yaml up -d
-cp .env.example .env
+[ -f .env ] || cp .env.example .env   # an existing .env holds your token and keys: keep it
 # .env uses db:5432 / nats:4222 for containers; for native set:
 export ORBIT_DATABASE_URL=postgres://orbit:orbit@localhost:5432/orbit
 export ORBIT_NATS_URL=nats://localhost:4222
@@ -169,7 +175,7 @@ TOKEN=$(curl -s -X POST -H "Authorization: Bearer orbit-dev-token" \
 ORBIT_API_URL=http://localhost:8080 ORBIT_WORKER_TOKEN="$TOKEN" \
   ORBIT_WORKER_HARNESSES=mock ORBIT_WORKER_TARGET=local \
   cargo run -p orbit-worker        # terminal 2
-pnpm --filter @orbit/web dev       # terminal 3 (http://localhost:3000)
+pnpm install && pnpm --filter @orbit/web dev   # terminal 3 (http://localhost:3000)
 ```
 
 Workers no longer need `ORBIT_DATABASE_URL`, `ORBIT_NATS_URL` or `ORBIT_MASTER_KEY`.
@@ -199,6 +205,10 @@ launcher container cannot translate its own mount paths into sibling mounts.
 
 The Next.js dev server proxies `/api/*` to `ORBIT_API_INTERNAL_URL` (default
 `http://localhost:8080`).
+
+Auth in dev: `ORBIT_AUTH_MODE=dev`, user `dev@orbit.local` with role `owner`.
+Requests without an `Authorization` header are accepted by default
+(`ORBIT_DEV_AUTH_ALLOW_ANONYMOUS`, default `true`); set it to `false` to require the dev token.
 
 ### Real harnesses, fake services and Kubernetes on OrbStack
 
@@ -292,27 +302,6 @@ worker (`orbit-worker mcp-broker`); the scripts point `ORBIT_MCP_BROKER_BIN` at
 `target/debug/orbit-worker`. There is no separate broker binary. If `ORBIT_MCP_BROKER_BIN`
 ends in `orbit-worker` the worker appends `mcp-broker`; otherwise it runs the binary as
 given. The default is `/usr/local/bin/orbit-worker`.
-
-### Native dev loop (recommended for coding)
-
-```bash
-# infrastructure only
-docker compose -f deploy/compose/compose.dev.yaml up -d
-cp .env.example .env
-export ORBIT_DATABASE_URL=postgres://orbit:orbit@localhost:5432/orbit
-export ORBIT_NATS_URL=nats://localhost:4222
-
-cargo run -p orbit-api-server   # terminal 1
-cargo run -p orbit-worker       # terminal 2 (needs ORBIT_WORKER_TOKEN)
-pnpm install && pnpm --filter @orbit/web dev   # terminal 3
-```
-
-The worker refuses to start without `ORBIT_WORKER_TOKEN`; issue one as in
-[Fast iteration](#fast-iteration-without-rebuilding-rust-images).
-
-Auth in dev: `ORBIT_AUTH_MODE=dev`, user `dev@orbit.local` with role `owner`.
-Requests without an `Authorization` header are accepted by default
-(`ORBIT_DEV_AUTH_ALLOW_ANONYMOUS`, default `true`); set it to `false` to require the dev token.
 
 ### Migrations
 

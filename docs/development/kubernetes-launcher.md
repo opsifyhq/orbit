@@ -216,7 +216,7 @@ The launcher adds `imagePullSecrets` to every pod it creates.
 - Docker launches run with `--cap-drop ALL`, `--security-opt no-new-privileges`, a PID
   limit, the image's `orbit` user (`10001:10001`) and the profile's CPU and memory
   limits. `host.docker.internal` is mapped only when the API URL uses it. See
-  `ORBIT_DOCKER_USER`, `ORBIT_DOCKER_PIDS_LIMIT` and `ORBIT_DOCKER_HOST_GATEWAY` below.
+  `ORBIT_DOCKER_USER`, `ORBIT_DOCKER_PIDS_LIMIT` and `ORBIT_DOCKER_HOST_GATEWAY` above.
 - The launcher never exposes kubectl or the Docker socket to the API or web app.
 
 ## Replicas and worker identity
