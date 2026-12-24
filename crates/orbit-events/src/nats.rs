@@ -349,8 +349,11 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("nats://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
-            for connection in 0.. {
+            let mut accepted = 0;
+            loop {
                 let (stream, _) = listener.accept().await.unwrap();
+                accepted += 1;
+                let refused = accepted <= 3;
                 tokio::spawn(async move {
                     let mut stream = BufReader::new(stream);
                     let info = r#"INFO {"server_id":"t","version":"2.10.0","max_payload":1048576,"headers":true,"proto":1}"#;
@@ -362,13 +365,13 @@ mod tests {
                     let mut line = String::new();
                     while stream.read_line(&mut line).await.unwrap_or(0) > 0 {
                         if line.starts_with("PING") {
-                            let answer: &[u8] = if connection < 3 {
+                            let answer: &[u8] = if refused {
                                 b"-ERR 'Authorization Violation'\r\n"
                             } else {
                                 b"PONG\r\n"
                             };
                             let _ = stream.get_mut().write_all(answer).await;
-                            if connection < 3 {
+                            if refused {
                                 return;
                             }
                         }
