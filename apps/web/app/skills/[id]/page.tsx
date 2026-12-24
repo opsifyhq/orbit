@@ -26,6 +26,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { LoadError } from "@/components/ui/load-error";
 import { Markdown } from "@/components/ui/markdown";
 import { PageHeader } from "@/components/ui/page-header";
 import { Segmented } from "@/components/ui/segmented";
@@ -68,7 +69,8 @@ export default function SkillPage() {
   useResourceTitle(skill.data?.name, "Skills");
   const canWrite = useCan("agents:write", skill.data?.canManage);
   const versions = useSkillVersions(skillId);
-  const { usersOf, isLoading: usageLoading, isKnown: usageKnown } = useSkillUsage();
+  const usage = useSkillUsage();
+  const { usersOf, isLoading: usageLoading, isKnown: usageKnown } = usage;
   const [view, setView] = useState<"rendered" | "source">("rendered");
   const [openFile, setOpenFile] = useState<string | null>(null);
 
@@ -273,15 +275,19 @@ export default function SkillPage() {
               Versions
             </h2>
             <SelfLearningProposals resourceType="skill" resourceId={skillId} />
-            <VersionHistory
-              resource="skill"
-              resourceId={data.id}
-              currentVersion={data.version}
-              versions={versions.data ?? []}
-              loading={versions.isLoading}
-              canRestore={canWrite.allowed}
-              canPropose={canWrite.notMine}
-            />
+            {versions.isLoadingError ? (
+              <LoadError title="The versions could not be loaded" query={versions} />
+            ) : (
+              <VersionHistory
+                resource="skill"
+                resourceId={data.id}
+                currentVersion={data.version}
+                versions={versions.data ?? []}
+                loading={versions.isLoading}
+                canRestore={canWrite.allowed}
+                canPropose={canWrite.notMine}
+              />
+            )}
           </section>
         </div>
 
@@ -308,6 +314,19 @@ export default function SkillPage() {
                     </li>
                   ))}
                 </ul>
+              ) : !usageKnown ? (
+                <div className="space-y-2 text-[13px] text-muted-foreground">
+                  <p>
+                    {usage.partial
+                      ? "None of the agents that were loaded uses it. There are more agents."
+                      : "Where it is used could not be loaded."}
+                  </p>
+                  {usage.isError ? (
+                    <Button size="sm" variant="outline" onClick={usage.refetch} loading={usage.isRefetching}>
+                      Try again
+                    </Button>
+                  ) : null}
+                </div>
               ) : (
                 <p className="text-[13px] text-muted-foreground">
                   Nothing uses it yet. Attach it in an agent&apos;s{" "}

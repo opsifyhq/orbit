@@ -5,23 +5,26 @@ import Link from "next/link";
 import { useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { LoadError } from "@/components/ui/load-error";
+import { Skeleton } from "@/components/ui/skeleton";
 import { LinkOutputDialog } from "./link-output-dialog";
 import { eventsLabel, kindLabel, outputAgentIds, sendsFor } from "@/lib/output-meta";
-import type { OutputView } from "@/lib/outputs";
+import type { useOutputs } from "@/lib/queries";
 
 /**
  * Outputs that send for one agent or team, also those for every agent. They are ordinary Output resources; this card only
  * makes the link discoverable from the resource itself.
  */
 export function LinkedOutputs({
-  outputs,
+  query,
   scope,
   id,
 }: {
-  outputs: OutputView[];
+  query: ReturnType<typeof useOutputs>;
   scope: "agent" | "team";
   id: string;
 }) {
+  const outputs = query.data ?? [];
   const linked = outputs.filter((output) => sendsFor(output, scope, id));
   // Notifications are created and linked by roles that can change settings.
   const canManage = useCan("settings:write");
@@ -36,7 +39,7 @@ export function LinkedOutputs({
               <Link href={addHref} className="text-primary underline-offset-4 hover:underline">
                 Add notification
               </Link>
-              <LinkOutputDialog outputs={outputs} scope={scope} id={id} />
+              {query.data ? <LinkOutputDialog outputs={outputs} scope={scope} id={id} /> : null}
             </>
           ) : null}
           <Link href="/outputs" className="text-muted-foreground underline-offset-4 hover:underline">
@@ -45,7 +48,11 @@ export function LinkedOutputs({
         </div>
       </CardHeader>
       <CardContent>
-        {linked.length ? (
+        {query.isLoadingError ? (
+          <LoadError title="Notifications could not be loaded" query={query} />
+        ) : !query.data ? (
+          <Skeleton className="h-10" />
+        ) : linked.length ? (
           <ul className="divide-y">
             {linked.map((output) => (
               <li key={output.id} className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0">

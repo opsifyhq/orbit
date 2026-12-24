@@ -52,6 +52,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Markdown } from "@/components/ui/markdown";
 import { PageHeader } from "@/components/ui/page-header";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
@@ -729,8 +730,11 @@ export default function AgentDetailPage() {
                                   {skill.name}
                                 </Link>
                               ) : (
-                                <span key={slug} className="text-warning" title="This skill no longer exists">
-                                  {slug} (missing)
+                                <span
+                                  key={slug}
+                                  title={skillList.data ? "Not visible to you, or removed" : undefined}
+                                >
+                                  {slug}
                                 </span>
                               );
                             })}
@@ -798,13 +802,14 @@ export default function AgentDetailPage() {
 
               <A2aPublish kind="agent" id={data.id} enabled={data.a2aEnabled} canManage={data.canManage} />
 
-              <LinkedOutputs outputs={outputs.data ?? []} scope="agent" id={agentId} />
+              <LinkedOutputs query={outputs} scope="agent" id={agentId} />
               <SelfLearningProposals resourceType="agent" resourceId={agentId} />
             </div>
           </div>
         </TabsContent>
 
-        <TabsContent value="executions">
+        <TabsContent value="executions" className="space-y-4">
+          <StaleNotice what="This list" query={executions} />
           {executions.isLoading ? (
             <Card className="overflow-hidden">
               {Array.from({ length: 3 }).map((_, index) => (
@@ -824,6 +829,8 @@ export default function AgentDetailPage() {
                 ),
               )}
             </Card>
+          ) : executions.isLoadingError ? (
+            <LoadError title="Executions could not be loaded" query={executions} />
           ) : (
             <EmptyState
               icon={<Play />}
@@ -851,15 +858,19 @@ export default function AgentDetailPage() {
         </TabsContent>
 
         <TabsContent value="versions">
-          <VersionHistory
-            resource="agent"
-            resourceId={data.id}
-            currentVersion={data.currentVersion}
-            versions={versions.data ?? []}
-            loading={versions.isLoading}
-            canRestore={!archived && canWrite.allowed}
-            canPropose={!archived && canWrite.notMine}
-          />
+          {versions.isLoadingError ? (
+            <LoadError title="The versions could not be loaded" query={versions} />
+          ) : (
+            <VersionHistory
+              resource="agent"
+              resourceId={data.id}
+              currentVersion={data.currentVersion}
+              versions={versions.data ?? []}
+              loading={versions.isLoading}
+              canRestore={!archived && canWrite.allowed}
+              canPropose={!archived && canWrite.notMine}
+            />
+          )}
         </TabsContent>
 
         <TabsContent value="memory">

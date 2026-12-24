@@ -221,7 +221,7 @@ export function TeamMembers({
           teamId={teamId}
           teamName={teamName}
           candidates={addable}
-          loading={users.isLoading}
+          people={users}
           onAdded={invalidate}
         />
       ) : null}
@@ -260,13 +260,14 @@ function AddMembers({
   teamId,
   teamName,
   candidates,
-  loading,
+  people,
   onAdded,
 }: {
   teamId: string;
   teamName: string;
   candidates: Candidate[];
-  loading: boolean;
+  /** The request the candidates come from. */
+  people: ReturnType<typeof useUsers>;
   onAdded: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -319,8 +320,10 @@ function AddMembers({
   return (
     <Section title="Add people">
       <Card className="space-y-3 p-4">
-        {loading ? (
+        {people.isLoading ? (
           <Skeleton className="h-24" />
+        ) : people.isLoadingError ? (
+          <LoadError title="People could not be loaded" query={people} />
         ) : candidates.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
             Everyone in the organization is already in this access team. People appear here after

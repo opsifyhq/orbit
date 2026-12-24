@@ -139,8 +139,8 @@ export function DocNav({
   current: string;
   currentTitle?: string;
 }) {
-  if (loading || !index) {
-    return <Skeleton className="h-10 w-full rounded-lg lg:h-96" />;
+  if (!index) {
+    return loading ? <Skeleton className="h-10 w-full rounded-lg lg:h-96" /> : null;
   }
   const section = index.categories.find((category) => category.pages.some((page) => page.slug === current));
   return (

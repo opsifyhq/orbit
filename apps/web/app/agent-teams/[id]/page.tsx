@@ -394,7 +394,7 @@ export default function AgentTeamPage() {
                 </CardContent>
               </Card>
 
-              <LinkedOutputs outputs={outputs.data ?? []} scope="team" id={teamId} />
+              <LinkedOutputs query={outputs} scope="team" id={teamId} />
             </div>
           </div>
         </TabsContent>
