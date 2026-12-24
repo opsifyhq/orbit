@@ -158,10 +158,9 @@ export default function EnvironmentPage() {
             ) : undefined
           }
         >
-          {broken
-            .map((item) => `${item.envVar}: ${item.reason === "missing" ? "its connection was removed" : "its connection has no credential"}`)
-            .join("; ")}
-          .
+          {broken.length === 1
+            ? `The connection of ${broken[0]} has no credential.`
+            : `The connections of ${broken.join(", ")} have no credential.`}
         </Callout>
       ) : null}
 

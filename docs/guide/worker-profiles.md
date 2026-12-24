@@ -198,7 +198,8 @@ address redirects there).
 The list works like the other registries: search by name, variable or connection, a filter
 **All / In use / Unused / Needs attention** with counts, which worker setups use each one,
 and row checkboxes for **Change access**. **Needs attention** means a variable cannot be
-resolved because its connection was removed or has no credential. A run whose worker uses
+resolved because its connection has no credential. A connection you cannot see is named as
+such and does not change the status. A run whose worker uses
 such a variable set fails before the harness starts, with the variable name in the error;
 it never starts without the variable.
 

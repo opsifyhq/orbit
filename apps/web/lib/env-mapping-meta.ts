@@ -123,20 +123,18 @@ export interface ConnectionLike {
   hasCredential: boolean;
 }
 
-/** Variables whose value would be empty: their connection is gone or has no credential. */
+/**
+ * Variables whose value would be empty: their connection has no credential. A connection
+ * that is not in the list is one the viewer cannot see, as the API does not delete one that
+ * a variable set uses.
+ */
 export function brokenVariables(
   mapping: Pick<EnvMappingRecord, "mappings">,
   connections: Map<string, ConnectionLike> | null,
-): Array<{ envVar: string; reason: "missing" | "no_credential" }> {
-  if (!connections) return [];
-  const broken: Array<{ envVar: string; reason: "missing" | "no_credential" }> = [];
-  for (const entry of mapping.mappings) {
-    if (!entry.connectionId) continue;
-    const connection = connections.get(entry.connectionId);
-    if (!connection) broken.push({ envVar: entry.envVar, reason: "missing" });
-    else if (!connection.hasCredential) broken.push({ envVar: entry.envVar, reason: "no_credential" });
-  }
-  return broken;
+): string[] {
+  return mapping.mappings
+    .filter((entry) => connections?.get(entry.connectionId ?? "")?.hasCredential === false)
+    .map((entry) => entry.envVar);
 }
 
 export type EnvState = "in_use" | "unused" | "attention";

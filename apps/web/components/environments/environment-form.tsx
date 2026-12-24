@@ -364,7 +364,10 @@ export function EnvironmentForm({
                             <p className="text-[13px] text-warning">This connection has no credential, so the variable would be empty.</p>
                           ) : null}
                           {row.source === "connection" && row.connectionId && !chosen && connections.isSuccess ? (
-                            <p className="text-[13px] text-warning">Its connection was removed. Choose another.</p>
+                            <p className="text-[13px] text-muted-foreground">
+                              Workers may still get this variable, but you cannot save the set with a connection you
+                              cannot use. Choose another one, or ask someone who can use it to make the change.
+                            </p>
                           ) : null}
                         </div>
                         <Button

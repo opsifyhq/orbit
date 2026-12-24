@@ -248,7 +248,8 @@ These are the acceptance steps for approvals of GitHub writes.
 | `/environments` (and `/environment-mappings` redirects) | Same layout as Agents: search, **All / In use / Unused / Needs attention** filter with counts, columns Variable set · Status · Used by · Updated, row checkboxes with **Change access** |
 | **New variable set** | A form with Details / Variables / Access control; saving with no name, no variable, a bad or duplicate name, or a variable without a source opens the section and lists why |
 | Variable set page | Variables with their source, **Used by** with **Attach to a worker** (opens the profile with it ticked), **Edit**, ⋯ **Duplicate** (opens a prefilled copy) and **Delete** (refused while a worker setup uses it, and the message names the setup) |
-| A variable whose connection was removed | Status **Needs attention**, a callout naming the variable, and the editor says to choose another connection |
+| A variable whose connection has no credential | Status **Needs attention** and a callout naming the variable |
+| A variable whose connection the viewer cannot see | The source reads “A connection you cannot see or that was deleted”; the set keeps its status, and the editor says that it cannot be saved with that connection |
 | Enable + Launch | Launch appears in Launches; Pod/Job created when a launcher is configured |
 | Without a launcher | Clear error: no worker launcher configured |
 | Launches filter | Active / History / Archived |

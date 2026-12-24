@@ -234,7 +234,7 @@ export default function EnvironmentsPage() {
                       </p>
                       <p className={broken.length ? "mt-0.5 truncate text-xs text-warning" : "mt-0.5 truncate text-xs text-muted-foreground"}>
                         {broken.length
-                          ? `${broken.map((item) => item.envVar).join(", ")} would be empty`
+                          ? `${broken.join(", ")} would be empty`
                           : mapping.description || "No description"}
                       </p>
                     </>
