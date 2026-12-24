@@ -8,7 +8,7 @@ use orbit_contracts::{
     redact_secret, telegram_error, telegram_message_parts, OutputKind, TelegramTarget,
 };
 use orbit_domain::ValidationIssue;
-use orbit_security::OutboundPolicy;
+use orbit_security::{OutboundError, OutboundPolicy};
 use orbit_store::outputs::DeliveryOutcome;
 use orbit_store::{
     Approval, ExecutionRecord, Output, OutputDeliveryJob, Store, StoreError, TeamRun,
@@ -160,7 +160,7 @@ pub async fn send(
                 .map_err(|error| SendError {
                     status: None,
                     message: format!("SMTP host refused: {error}"),
-                    retryable: false,
+                    retryable: matches!(error, OutboundError::Dns),
                 })?;
         let settings_for_send = settings.clone();
         let text = text.to_string();
@@ -200,12 +200,12 @@ pub async fn send(
         )
         .await;
     }
-    guard_webhook_url(&secret, &state.outbound)
+    orbit_security::check_outbound_url(&secret, &state.outbound)
         .await
         .map_err(|error| SendError {
             status: None,
-            message: error.message,
-            retryable: false,
+            message: error.to_string(),
+            retryable: matches!(error, OutboundError::Dns),
         })?;
     // The policy the URL was just checked against also guards the connection.
     let client = orbit_security::guarded_client_with_policy(
@@ -330,7 +330,7 @@ pub async fn send_telegram_with_progress(
                 "telegram endpoint refused by outbound policy ({})",
                 error.category()
             ),
-            retryable: false,
+            retryable: matches!(error, OutboundError::Dns),
         })?;
     let client = orbit_security::guarded_client_with_policy(
         std::time::Duration::from_secs(15),
