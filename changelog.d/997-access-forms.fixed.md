@@ -8,3 +8,4 @@
 - **Change access** for several items updates every page that shows them, also the list of
   worker setups. Moving many items to an access team reads each list once in place of once
   per item (#997).
+- **People** no longer offers to change your own role, which the API always refuses (#997).

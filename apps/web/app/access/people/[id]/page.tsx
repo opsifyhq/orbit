@@ -158,31 +158,30 @@ export default function PersonPage() {
           </>
         }
         actions={
-          allowed ? (
+          // Nobody changes their own role or deactivates themselves; the API refuses both.
+          allowed && !isSelf ? (
             <>
               <Button variant="outline" onClick={() => actions.changeRole(person)}>
                 Change role
               </Button>
-              {!isSelf ? (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button variant="outline" size="icon" aria-label={`More actions for ${name}`}>
-                      <MoreHorizontal />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    {active ? (
-                      <DropdownMenuItem destructive onSelect={() => void actions.deactivatePerson(person)}>
-                        <UserX /> Deactivate…
-                      </DropdownMenuItem>
-                    ) : (
-                      <DropdownMenuItem onSelect={() => void actions.reactivatePerson(person)}>
-                        <UserCheck /> Reactivate…
-                      </DropdownMenuItem>
-                    )}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ) : null}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline" size="icon" aria-label={`More actions for ${name}`}>
+                    <MoreHorizontal />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {active ? (
+                    <DropdownMenuItem destructive onSelect={() => void actions.deactivatePerson(person)}>
+                      <UserX /> Deactivate…
+                    </DropdownMenuItem>
+                  ) : (
+                    <DropdownMenuItem onSelect={() => void actions.reactivatePerson(person)}>
+                      <UserCheck /> Reactivate…
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
             </>
           ) : null
         }

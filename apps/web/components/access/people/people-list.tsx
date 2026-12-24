@@ -168,9 +168,12 @@ function RowMenu({
             <UserRound /> Open
           </Link>
         </DropdownMenuItem>
-        <DropdownMenuItem disabled={!allowed} onSelect={() => actions.changeRole(person)}>
-          <ShieldCheck /> Change role…
-        </DropdownMenuItem>
+        {/* Nobody changes their own role; the API refuses it. */}
+        {!isSelf ? (
+          <DropdownMenuItem disabled={!allowed} onSelect={() => actions.changeRole(person)}>
+            <ShieldCheck /> Change role…
+          </DropdownMenuItem>
+        ) : null}
         {!isSelf && allowed ? (
           <>
             <DropdownMenuSeparator />
