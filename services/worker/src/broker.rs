@@ -357,7 +357,7 @@ impl Drop for BrokerHandle {
 
 /// Added to the description of every list of a code host.
 const LIST_PAGES: &str =
-    " 20 per page; `more` in the answer means that the next `page` has more of them.";
+    " 20 per page; `more` in the answer means that there can be another `page`.";
 
 fn github_tool_specs(
     capabilities: &[String],

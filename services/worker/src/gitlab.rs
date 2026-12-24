@@ -207,7 +207,7 @@ pub(crate) fn page_query(args: &Value) -> Result<String, String> {
     })
 }
 
-/// The answer of a list tool. `more`: there is another page.
+/// The answer of a list tool. `more`: this page was full, so there can be another one.
 pub(crate) fn listed(key: &str, items: Vec<Value>, more: bool) -> Value {
     let mut result = json!({ "count": items.len(), key: items });
     if more {
