@@ -34,6 +34,13 @@ impl Hook {
     pub(super) fn count(&self) -> usize {
         self.hits.lock().unwrap().len()
     }
+
+    /// The scheme, host and port, as an S3 endpoint has them.
+    fn origin(&self) -> String {
+        let mut url = reqwest::Url::parse(&self.url).unwrap();
+        url.set_path("");
+        url.to_string()
+    }
 }
 
 pub(super) async fn start_hook() -> Hook {
@@ -174,7 +181,7 @@ async fn s3_output_uploads_one_signed_object() {
             output.id,
             &json!({
                 "provider": "rustfs",
-                "endpoint": hook.url,
+                "endpoint": hook.origin(),
                 "region": "us-east-1",
                 "pathStyle": true,
                 "allowedBuckets": ["orbit"],
@@ -234,7 +241,7 @@ async fn create_s3_output_like_the_form(app: &TestApp, hook: &Hook) -> Uuid {
             "/api/v1/outputs",
             s3_form_body(
                 &format!("s3-form-{}", Uuid::now_v7()),
-                &hook.url,
+                &hook.origin(),
                 Some("orbit"),
             ),
         ),
@@ -511,7 +518,7 @@ async fn s3_output_config_that_cannot_deliver_is_refused() {
     // An update that keeps the stored credential is checked too.
     let hook = start_s3_hook().await;
     let output_id = create_s3_output_like_the_form(&app, &hook).await;
-    let mut body = s3_form_body("s3-update", &hook.url, None);
+    let mut body = s3_form_body("s3-update", &hook.origin(), None);
     body.as_object_mut().unwrap().remove("s3Credential");
     let (status, response) = send(
         &app.router,
@@ -539,7 +546,7 @@ async fn turning_an_s3_output_off_and_on_keeps_its_settings() {
 
     // What the web app's on/off toggle sends: no config, no credential (#390).
     for enabled in [false, true] {
-        let mut body = s3_form_body("s3-toggle", &hook.url, Some("orbit"));
+        let mut body = s3_form_body("s3-toggle", &hook.origin(), Some("orbit"));
         let fields = body.as_object_mut().unwrap();
         fields.remove("s3Credential");
         fields.remove("config");
@@ -557,7 +564,7 @@ async fn turning_an_s3_output_off_and_on_keeps_its_settings() {
     }
 
     // A config that is not an object is refused rather than stored as {}.
-    let mut body = s3_form_body("s3-toggle", &hook.url, Some("orbit"));
+    let mut body = s3_form_body("s3-toggle", &hook.origin(), Some("orbit"));
     body.as_object_mut().unwrap().remove("s3Credential");
     body["name"] = json!(before.name);
     body["config"] = json!("bucket=orbit");
