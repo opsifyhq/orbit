@@ -501,6 +501,10 @@ async fn s3_output_config_that_cannot_deliver_is_refused() {
             "invalid bucket",
             s3_form_body("s3-bad", endpoint, Some("Not_A_Bucket")),
         ),
+        (
+            "endpoint with a path",
+            s3_form_body("s3-path", "http://127.0.0.1:9/s3", Some("orbit")),
+        ),
         ("contradicting allowlist", {
             let mut body = s3_form_body("s3-other", endpoint, Some("orbit"));
             body["config"]["allowedBuckets"] = json!(["other"]);

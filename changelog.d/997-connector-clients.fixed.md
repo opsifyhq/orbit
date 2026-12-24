@@ -3,9 +3,8 @@
   500 containers no longer fails: it is stored as an incomplete inventory (#997).
 - An S3 copy that the server answers with 200 and an error in the body is reported as
   failed, with an unknown outcome. An S3 endpoint with a path, a query or a fragment is
-  refused with a clear message; ORBIT dropped that part without saying so (#997).
-  **Upgrade:** a saved S3 connection or S3 notification whose endpoint has a path stops
-  working until the endpoint is only the scheme, host and port.
+  refused when you save the connection or notification; ORBIT dropped that part without
+  saying so. What is saved already keeps working as before (#997).
 - An Exchange reply to all leaves out the connection's own mailbox, so an agent no longer
   gets its own reply as new mail. The `mail.send` tool now tells the agent how to pass
   attachments (#997).

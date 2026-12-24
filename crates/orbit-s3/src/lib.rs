@@ -227,13 +227,6 @@ impl S3Config {
         if !endpoint.starts_with("https://") && !endpoint.starts_with("http://") {
             return Err("S3 endpoint must be an http(s) URL".into());
         }
-        let url = reqwest::Url::parse(&endpoint)
-            .map_err(|error| format!("invalid S3 endpoint: {error}"))?;
-        if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
-            return Err(
-                "S3 endpoint must be only the scheme, host and port, without a path".into(),
-            );
-        }
         let allowed_buckets = string_list(config.get("allowedBuckets"));
         let default_bucket = config
             .get("defaultBucket")
@@ -298,6 +291,28 @@ impl S3Config {
         }
         parsed.allowed_buckets = vec![bucket];
         Ok(parsed)
+    }
+
+    /// Requests go to the endpoint's host, so anything after it would be dropped. Checked when
+    /// a config is saved, not on use: a stored one that works with its path dropped keeps working.
+    pub fn endpoint_issue(config: &serde_json::Value) -> Option<String> {
+        let endpoint = config.get("endpoint")?.as_str()?.trim();
+        if endpoint.is_empty() {
+            return None;
+        }
+        match reqwest::Url::parse(endpoint) {
+            Ok(url)
+                if url.path().trim_end_matches('/').is_empty()
+                    && url.query().is_none()
+                    && url.fragment().is_none() =>
+            {
+                None
+            }
+            Ok(_) => {
+                Some("S3 endpoint must be only the scheme, host and port, without a path".into())
+            }
+            Err(error) => Some(format!("invalid S3 endpoint: {error}")),
+        }
     }
 
     /// Whether the configured allowlist permits `bucket`. Matching is exact, except
@@ -1312,21 +1327,22 @@ mod tests {
     /// Requests go to `<endpoint>/<bucket>/<key>` or `<bucket>.<endpoint>/<key>`, so a path
     /// in the endpoint would be lost.
     #[test]
-    fn an_endpoint_with_more_than_a_host_is_refused() {
-        let parse = |endpoint: &str| {
-            S3Config::parse(&serde_json::json!({ "provider": "rustfs", "endpoint": endpoint }))
-        };
+    fn an_endpoint_with_more_than_a_host_is_refused_when_saved() {
+        let config =
+            |endpoint: &str| serde_json::json!({ "provider": "rustfs", "endpoint": endpoint });
         for endpoint in [
             "https://storage.example/s3",
             "https://storage.example/s3/",
             "https://storage.example?x=1",
             "https://storage.example/#/buckets",
         ] {
-            let error = parse(endpoint).expect_err(endpoint);
-            assert!(error.contains("without a path"), "{endpoint}: {error}");
+            let issue = S3Config::endpoint_issue(&config(endpoint)).expect(endpoint);
+            assert!(issue.contains("without a path"), "{endpoint}: {issue}");
+            // A connection that was saved with it before still works.
+            S3Config::parse(&config(endpoint)).expect(endpoint);
         }
-        for endpoint in ["https://storage.example", "http://127.0.0.1:9000/"] {
-            parse(endpoint).expect(endpoint);
+        for endpoint in ["https://storage.example", "http://127.0.0.1:9000/", ""] {
+            assert_eq!(S3Config::endpoint_issue(&config(endpoint)), None);
         }
     }
 

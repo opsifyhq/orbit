@@ -428,7 +428,16 @@ pub async fn deliveries(
 fn request_config(body: &OutputRequest) -> Result<Option<serde_json::Value>, ApiError> {
     match &body.config {
         None => Ok(None),
-        Some(config) if config.is_object() => Ok(Some(config.clone())),
+        Some(config) if config.is_object() => {
+            if OutputKind::parse(&body.kind) == Some(OutputKind::S3) {
+                if let Some(message) = orbit_s3::S3Config::endpoint_issue(config) {
+                    return Err(ApiError::validation(vec![ValidationIssue::new(
+                        "config", message,
+                    )]));
+                }
+            }
+            Ok(Some(config.clone()))
+        }
         Some(_) => Err(ApiError::validation(vec![ValidationIssue::new(
             "config",
             "config must be an object",

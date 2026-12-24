@@ -862,6 +862,12 @@ pub(crate) async fn validate_connection_config(
             issues.push(orbit_domain::ValidationIssue::new(field, error.to_string()));
         }
     }
+    // Only the S3 connector has an `endpoint`.
+    if !issues.iter().any(|issue| issue.path == "endpoint") {
+        if let Some(message) = orbit_s3::S3Config::endpoint_issue(config) {
+            issues.push(orbit_domain::ValidationIssue::new("endpoint", message));
+        }
+    }
     issues.extend(limit_issues(config));
     for (field, message) in orbit_kubernetes::config_issues(config) {
         issues.push(orbit_domain::ValidationIssue::new(field, message));

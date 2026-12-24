@@ -8109,6 +8109,16 @@ async fn exchange_and_s3_endpoints_follow_the_connection_url_rules() {
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(paths(&body), ["endpoint"], "{body}");
 
+    // On the list, but with a path that the requests would drop.
+    let config = json!({ "provider": "rustfs", "endpoint": "https://192.0.2.30:9000/s3" });
+    let (status, body) = send(
+        &app.router,
+        post("/api/v1/connections", connection("s3", config)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(paths(&body), ["endpoint"], "{body}");
+
     // On the list: saved. Moving the endpoint without the credential is refused.
     for (slug, config, field, moved) in [
         (
