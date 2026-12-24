@@ -521,20 +521,31 @@ impl Store {
         Ok(Some(Claimed { item, attempt }))
     }
 
-    /// Keep the lease. Refused for a holder the work has moved on from.
-    pub async fn renew_work(&self, fence: Fence, lease_secs: i64) -> StoreResult<WorkItem> {
-        let mut tx = self.pool.begin().await?;
-        held(&mut tx, fence).await?;
-        let item = sqlx::query_as::<_, WorkItem>(
-            "UPDATE work_items SET lease_until = now() + make_interval(secs => $2::bigint), \
-                 updated_at = now() WHERE id = $1 RETURNING *",
+    /// Extend the leases of these attempts, in one statement for all of them. A fence that
+    /// no longer holds is left alone: its work was moved on. Returns how many were renewed.
+    pub async fn renew_work(&self, fences: &[Fence], lease_secs: i64) -> StoreResult<u64> {
+        let (ids, generations): (Vec<Uuid>, Vec<i64>) = fences
+            .iter()
+            .map(|fence| (fence.work_id, fence.generation))
+            .unzip();
+        // Locked in the order of the ids, so two replicas renewing the same work wait for
+        // each other instead of deadlocking.
+        Ok(sqlx::query(
+            "WITH held AS ( \
+                 SELECT w.id FROM work_items w \
+                 JOIN unnest($1::uuid[], $2::bigint[]) AS f(id, generation) \
+                   ON w.id = f.id AND w.generation = f.generation \
+                 WHERE w.state = 'active' ORDER BY w.id FOR UPDATE OF w) \
+             UPDATE work_items w SET lease_until = now() + make_interval(secs => $3::bigint), \
+                 updated_at = now() \
+             FROM held WHERE w.id = held.id",
         )
-        .bind(fence.work_id)
+        .bind(ids)
+        .bind(generations)
         .bind(lease_secs)
-        .fetch_one(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(item)
+        .execute(&self.pool)
+        .await?
+        .rows_affected())
     }
 
     /// Record that the attempt started something. From here on a lost lease means

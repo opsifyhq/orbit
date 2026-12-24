@@ -115,7 +115,9 @@ treats them as lost:
 
 1. **Follow.** For work under attempt, read the execution its attempt started.
    While it is not finished the lease is renewed, and a cancel requested on the
-   work is passed to the execution. When it is finished the attempt ends.
+   work is passed to the execution. When it is finished the attempt ends. Whether
+   the owner may still have this done is read for each piece of work in every pass;
+   the leases are renewed together, in one statement, before step 2.
 2. **Recover.** Work whose lease ran out goes back to the queue, and waiting work
    whose time came is queued.
 3. **Start.** Claim queued work and create an ordinary execution for the agent,

@@ -359,6 +359,27 @@ async fn a_crash_before_or_after_admission_leaves_one_piece_of_work() {
     );
 }
 
+/// #997: the leases of a pass are renewed in one statement, each only for its holder.
+#[tokio::test]
+async fn leases_are_renewed_together_and_a_lost_one_is_left_alone() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let mut fences = Vec::new();
+    for _ in 0..3 {
+        world.queued(3).await;
+        fences.push(world.claim("a", 10).await.unwrap().fence());
+    }
+    let before = world.get(fences[1].work_id).await.lease_until;
+    fences[1].generation -= 1;
+    assert_eq!(world.store.renew_work(&fences, 600).await.unwrap(), 2);
+    let soon = Utc::now() + chrono::Duration::seconds(60);
+    assert!(world.get(fences[0].work_id).await.lease_until.unwrap() > soon);
+    assert_eq!(world.get(fences[1].work_id).await.lease_until, before);
+    assert!(world.get(fences[2].work_id).await.lease_until.unwrap() > soon);
+    assert_eq!(world.store.renew_work(&[], 600).await.unwrap(), 0);
+}
+
 #[tokio::test]
 async fn work_has_one_holder_and_an_old_holder_writes_nothing() {
     let Some(world) = world().await else {
@@ -411,7 +432,7 @@ async fn work_has_one_holder_and_an_old_holder_writes_nothing() {
     // Everything the old holder may try is refused, and changes nothing.
     let stale = a.fence();
     let store = &world.store;
-    refused(store.renew_work(stale, 60).await);
+    assert_eq!(store.renew_work(&[stale], 60).await.unwrap(), 0);
     refused(store.start_work_attempt(stale, Started::default()).await);
     refused(
         store
@@ -441,7 +462,7 @@ async fn work_has_one_holder_and_an_old_holder_writes_nothing() {
     );
 
     // A handoff: the new holder goes on with the same attempt, the old one is fenced.
-    store.renew_work(b.fence(), 60).await.unwrap();
+    assert_eq!(store.renew_work(&[b.fence()], 60).await.unwrap(), 1);
     let handed = store.hand_off_work(b.fence(), "c", 60).await.unwrap();
     assert_eq!(
         (handed.holder.as_deref(), handed.generation, handed.attempts),
@@ -464,7 +485,7 @@ async fn work_has_one_holder_and_an_old_holder_writes_nothing() {
         .unwrap();
     assert_eq!(state(&done), ("settled", Some("completed")));
     // After it settled nobody holds it, the last holder included.
-    refused(store.renew_work(c, 60).await);
+    assert_eq!(store.renew_work(&[c], 60).await.unwrap(), 0);
     assert_eq!(
         world.history(work.id).await,
         [
@@ -580,7 +601,7 @@ async fn a_handoff_that_races_a_cancel_or_a_lost_lease_leaves_one_owner() {
         }
         // The fence that was handed on, or lost, writes nothing any more.
         if won == 1 || now.generation != fence.generation {
-            refused(store.renew_work(fence, 60).await);
+            assert_eq!(store.renew_work(&[fence], 60).await.unwrap(), 0);
             refused(
                 store
                     .end_work_attempt(fence, AttemptEnd::Succeeded, None, None)
@@ -874,7 +895,7 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
         (requested.holder.as_deref(), requested.generation),
         (Some("a"), 1)
     );
-    store.renew_work(a.fence(), 60).await.unwrap();
+    assert_eq!(store.renew_work(&[a.fence()], 60).await.unwrap(), 1);
     // Its attempt fails in a way that would be retried. It was cancelled: it ends.
     let ended = store
         .end_work_attempt(

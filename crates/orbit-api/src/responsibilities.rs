@@ -118,7 +118,7 @@ pub async fn authorize_owner(
             "the owner's role no longer allows scheduling work",
         )));
     }
-    let access = AccessScope::load_for_user(state, org_id, spec.owner).await?;
+    let access = AccessScope::of_user(state, org_id, &owner).await?;
     match &spec.actor {
         Actor::Agent { id } => {
             let Some(agent) = found(state.store.get_agent(org_id, *id).await)? else {

@@ -35,11 +35,20 @@ impl AccessScope {
         user_id: Uuid,
     ) -> Result<Self, ApiError> {
         let user = state.store.get_user(org_id, user_id).await?;
+        Self::of_user(state, org_id, &user).await
+    }
+
+    /// [`AccessScope::load_for_user`] for a user the caller has already read.
+    pub async fn of_user(
+        state: &AppState,
+        org_id: Uuid,
+        user: &orbit_store::User,
+    ) -> Result<Self, ApiError> {
         if user.status != "active" {
             return Err(ApiError::forbidden("user is disabled"));
         }
         let role = user.role.parse::<UserRole>().unwrap_or(UserRole::Viewer);
-        Self::build(state, org_id, user_id, role).await
+        Self::build(state, org_id, user.id, role).await
     }
 
     async fn build(
