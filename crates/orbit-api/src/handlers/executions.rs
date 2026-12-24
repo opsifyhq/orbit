@@ -668,11 +668,12 @@ pub async fn stream_execution_events(
     ))
 }
 
-#[utoipa::path(post, path = "/api/v1/executions/{execution_id}/rerun", tag = "executions", responses((status = 202, body = ExecutionRecord)))]
+#[utoipa::path(post, path = "/api/v1/executions/{execution_id}/rerun", tag = "executions", params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created.")), responses((status = 202, body = ExecutionRecord)))]
 pub async fn rerun_execution(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(execution_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<(StatusCode, Json<ExecutionRecord>), ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     let original = require_execution_view(&state, &auth, execution_id).await?;
@@ -715,7 +716,7 @@ pub async fn rerun_execution(
         .map_err(|_| ApiError::internal("stored execution has an unknown harness"))?;
     // Same preflight as a fresh execution (#140): the rerun replays the original version's
     // spec, so its connections/provider must still be usable by the caller.
-    crate::preflight::Preflight {
+    let preflight = crate::preflight::Preflight {
         state: &state,
         org_id: auth.org_id,
         access: &access,
@@ -723,9 +724,22 @@ pub async fn rerun_execution(
         spec: &spec,
         harness: harness_kind,
         extra_connection_ids: &[],
+    };
+    preflight.authorize_access().await?;
+    let key = super::idempotency_key(&headers, None)?;
+    let idempotency_key = super::rerun_key(original.id, key.as_deref());
+    // A repeated request gets its run before the quota, which that run may have used up.
+    if key.is_some() {
+        if let Some(existing) = state
+            .store
+            .get_execution_by_idempotency_key(auth.org_id, &idempotency_key)
+            .await?
+        {
+            return Ok((StatusCode::ACCEPTED, Json(existing)));
+        }
     }
-    .run()
-    .await?;
+    preflight.check_harness().await?;
+    preflight.check_quota().await?;
     let mut input = original.input.clone();
     // #194: an approval override only survives a rerun by someone who may decide approvals.
     if !auth.can(Permission::ApprovalsDecide) {
@@ -736,7 +750,6 @@ pub async fn rerun_execution(
     if let Some(object) = input.as_object_mut() {
         object.insert("rerunOf".into(), serde_json::json!(original.id));
     }
-    let idempotency_key = format!("rerun:{}:{}", original.id, Uuid::now_v7());
     let execution = crate::preflight::create_execution_within_agent_limits(
         &state,
         orbit_store::executions::NewExecution {

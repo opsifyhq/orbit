@@ -34,9 +34,11 @@ an overview.
 - Idempotent execution creation: send an `Idempotency-Key` header or an `idempotencyKey`
   body field, at most 200 bytes (a longer key is a 422). Keys are scoped to the
   organization; a repeated key returns the execution that was already created, but only for
-  the same agent (otherwise 409). A team run's start takes a key in the same way. Keys starting
-  with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved for executions ORBIT
-  creates itself and are rejected (422).
+  the same agent (otherwise 409). Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:`
+  or `work:` are reserved for executions ORBIT creates itself and are rejected (422).
+- Starting a team run takes a key of at most 200 bytes too, in the same header or field. Both
+  rerun routes take the `Idempotency-Key` header: the same key for the same original returns
+  the run the first request created.
 - Every growing collection uses the same envelope: `?limit=100&cursor=<opaque>` returns
   `{ "items": [...], "nextCursor": null, "total": 42 }`. `limit` must be 1–500; an
   out-of-range value or malformed cursor is 400. `nextCursor` is passed back as `cursor`

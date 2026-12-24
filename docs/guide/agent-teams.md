@@ -413,7 +413,8 @@ and cannot be rerun on its own"). The execution page shows "Open team run" inste
 "Run again". Use **Run again** on the team run page to repeat the whole run: ORBIT creates
 a fresh run from the original task, payload and definition snapshot. The original run must
 be terminal; an active run returns 409. Over the API this is
-`POST /api/v1/team-runs/{run_id}/rerun`. `autoApprove` is only carried over when the caller
+`POST /api/v1/team-runs/{run_id}/rerun`; send an `Idempotency-Key` header to repeat the
+request safely when its answer was lost. `autoApprove` is only carried over when the caller
 may decide approvals. A run that wrote to GitHub under a completion policy without
 completing is refused; recover its queue item first.
 

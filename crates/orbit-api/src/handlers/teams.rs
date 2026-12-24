@@ -1520,11 +1520,12 @@ pub async fn retry_run_issue_sync(
 }
 
 /// Start a fresh team run from a terminal run's input and definition snapshot.
-#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/rerun", tag = "agent-teams", responses((status = 201, body = TeamRunDetail), (status = 409, description = "the run is still active")))]
+#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/rerun", tag = "agent-teams", params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created (200).")), responses((status = 201, body = TeamRunDetail), (status = 200, body = TeamRunDetail, description = "A rerun with this idempotency key already exists and is returned"), (status = 409, description = "the run is still active")))]
 pub async fn rerun_run(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(run_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
 ) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     let original = state.store.get_team_run(auth.org_id, run_id).await?;
@@ -1535,6 +1536,19 @@ pub async fn rerun_run(
         "succeeded" | "failed" | "cancelled"
     ) {
         return Err(ApiError::conflict("only terminal team runs can be rerun"));
+    }
+    let key = super::idempotency_key(&headers, None)?;
+    let idempotency_key = super::rerun_key(original.id, key.as_deref());
+    // Before the recovery check: the run a repeated request asks for may have used up the
+    // one rerun a resolution allows.
+    if key.is_some() {
+        if let Some(existing) = state
+            .store
+            .get_team_run_by_idempotency_key(auth.org_id, &idempotency_key)
+            .await?
+        {
+            return replay_team_run(&state, existing, team.id).await;
+        }
     }
     // A run that wrote to its code host without completing is not repeated blindly
     // (#663, #702).
@@ -1559,7 +1573,15 @@ pub async fn rerun_run(
             true
         }
     };
-    let started = rerun_checked(&state, &auth, &team, original.clone(), recovered).await;
+    let started = rerun_checked(
+        &state,
+        &auth,
+        &team,
+        original.clone(),
+        recovered,
+        &idempotency_key,
+    )
+    .await;
     if started.is_err() && recovered {
         // The start did not happen: the resolution still allows one.
         if let Err(error) = state.store.restore_absence_resolution(original.id).await {
@@ -1575,6 +1597,7 @@ async fn rerun_checked(
     team: &AgentTeam,
     original: orbit_store::TeamRun,
     recovered: bool,
+    idempotency_key: &str,
 ) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
     let access = crate::access::AccessScope::load(state, auth).await?;
     if state.store.belongs_to_completed_item(&original).await? {
@@ -1638,8 +1661,7 @@ async fn rerun_checked(
                 })?;
         input["deliveryBinding"] = serde_json::json!(binding.for_attempt(run_id));
     }
-    let idempotency_key = format!("rerun:{}:{}", original.id, Uuid::now_v7());
-    let run = state
+    let run = match state
         .store
         .create_team_run_as(
             auth.org_id,
@@ -1647,9 +1669,22 @@ async fn rerun_checked(
             run_id,
             &input,
             Some(auth.user_id),
-            Some(&idempotency_key),
+            Some(idempotency_key),
         )
-        .await?;
+        .await
+    {
+        Ok(run) => run,
+        // Two requests with the same key raced past the lookup.
+        Err(error) if error.is_unique_violation() => {
+            let existing = state
+                .store
+                .get_team_run_by_idempotency_key(auth.org_id, idempotency_key)
+                .await?
+                .ok_or_else(|| ApiError::conflict("this idempotency key is being used"))?;
+            return replay_team_run(state, existing, team.id).await;
+        }
+        Err(error) => return Err(error.into()),
+    };
     let started = async {
         let first = start_first_steps(state, &run, &definition).await?;
         for step in &first.started {

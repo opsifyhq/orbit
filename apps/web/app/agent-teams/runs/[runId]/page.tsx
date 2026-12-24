@@ -2,7 +2,7 @@
 
 import { scrollBehavior } from "@/lib/motion";
 import { LoadFailure } from "@/components/load-failure";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ChevronDown, ExternalLink, RotateCw, Square } from "lucide-react";
@@ -41,6 +41,8 @@ import { canStopTeamRun } from "@/lib/run-controls";
 import { cancelTeamRun, chooseStepOutcome, rerunTeamRun, retryTeamStep } from "@/lib/teams";
 import { cn, formatDateTime, formatDuration, relativeTime } from "@/lib/utils";
 import { hasPermission } from "@/lib/access";
+import { randomId } from "@/lib/browser";
+import { rerunProblem, wasRefused } from "@/lib/http";
 
 const DONE_STEP = new Set(["succeeded", "completed"]);
 
@@ -73,9 +75,12 @@ export default function TeamRunPage() {
       : null,
     "Team runs",
   );
+  // Kept while it is not known whether a run was started, so pressing again finds that run.
+  const rerunKey = useRef(randomId());
   const rerun = useMutation({
-    mutationFn: () => rerunTeamRun(params.runId),
+    mutationFn: () => rerunTeamRun(params.runId, rerunKey.current),
     onSuccess: (detail) => {
+      rerunKey.current = randomId();
       queryClient.setQueryData(queryKeys.teamRun(detail.run.id), detail);
       toast.success("New run started");
       void queryClient.invalidateQueries({ queryKey: queryKeys.teamRuns });
@@ -83,7 +88,10 @@ export default function TeamRunPage() {
       router.push(`/agent-teams/runs/${detail.run.id}`);
     },
     onMutate: () => setProblem(null),
-    onError: (error) => setProblem({ title: "The run was not started again", message: errorMessage(error) }),
+    onError: (error) => {
+      if (wasRefused(error)) rerunKey.current = randomId();
+      setProblem(rerunProblem(error));
+    },
   });
   const stop = useMutation({
     mutationFn: () => cancelTeamRun(params.runId),

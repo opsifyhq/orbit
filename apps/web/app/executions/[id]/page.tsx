@@ -34,8 +34,8 @@ import { Status } from "@/components/ui/status";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { api } from "@/lib/api";
-import { copyText } from "@/lib/browser";
-import { errorStatus, request } from "@/lib/http";
+import { copyText, randomId } from "@/lib/browser";
+import { errorStatus, request, rerunProblem, wasRefused } from "@/lib/http";
 import {
   queryKeys,
   unwrap,
@@ -246,10 +246,17 @@ function ExecutionDetail() {
   });
 
   // The API re-queues the execution with its original input and harness.
+  // The key is kept while it is not known whether a run was started, so pressing again
+  // finds that run.
+  const rerunKey = useRef(randomId());
   const rerun = useMutation({
     mutationFn: async () =>
-      request<{ id: string }>(`/api/v1/executions/${executionId}/rerun`, { method: "POST" }),
+      request<{ id: string }>(`/api/v1/executions/${executionId}/rerun`, {
+        method: "POST",
+        headers: { "idempotency-key": rerunKey.current },
+      }),
     onSuccess: (created) => {
+      rerunKey.current = randomId();
       toast.success("Execution queued");
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
       router.push(`/executions/${created.id}`);
@@ -259,9 +266,10 @@ function ExecutionDetail() {
       setProblem(null);
     },
     onError: (error) => {
+      if (wasRefused(error)) rerunKey.current = randomId();
       const refusal = concurrencyRefusal(error);
       if (refusal) setRerunLimit(refusal);
-      else setProblem({ title: "The run was not started again", message: errorMessage(error) });
+      else setProblem(rerunProblem(error));
     },
   });
 

@@ -6372,6 +6372,18 @@
         "operationId": "rerun_execution",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "execution_id",
             "in": "path",
             "required": true,
@@ -11876,6 +11888,18 @@
         "operationId": "rerun_run",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created (200).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "run_id",
             "in": "path",
             "required": true,
@@ -11886,6 +11910,16 @@
           }
         ],
         "responses": {
+          "200": {
+            "description": "A rerun with this idempotency key already exists and is returned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamRunDetail"
+                }
+              }
+            }
+          },
           "201": {
             "content": {
               "application/json": {

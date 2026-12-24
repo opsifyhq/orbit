@@ -119,6 +119,14 @@ pub(crate) fn idempotency_key(
     Ok(key)
 }
 
+/// The stored key of a rerun of `original`: the client's, or one of its own.
+pub(crate) fn rerun_key(original: Uuid, key: Option<&str>) -> String {
+    match key {
+        Some(key) => format!("rerun:{original}:{key}"),
+        None => format!("rerun:{original}:{}", Uuid::now_v7()),
+    }
+}
+
 pub(crate) fn parse_spec(version: &AgentVersion) -> Result<AgentSpec, ApiError> {
     serde_json::from_value(version.spec.clone()).map_err(|err| {
         tracing::error!(error = %err, agent_version = %version.id, "stored agent spec is invalid");

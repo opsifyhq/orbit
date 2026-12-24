@@ -3112,6 +3112,69 @@ async fn an_overlong_idempotency_key_is_refused() {
     assert_eq!(execution_count(app.store.pool(), app.agent_id).await, 0);
 }
 
+/// #997: "Run again" pressed once more because the answer got lost returns the run the
+/// first press started, also when that run used up the agent's quota.
+#[tokio::test]
+async fn a_repeated_rerun_with_one_key_starts_one_run() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let agent = bound_agent(&app, owner.id, None, Some(2)).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{agent}/executions"),
+            json!({ "task": "once" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let original: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    app.store
+        .request_execution_cancel(app.org_id, original)
+        .await
+        .unwrap();
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let team_run = start_run(&app, team).await;
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/team-runs/{team_run}/cancel"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    for (path, id) in [
+        (format!("/api/v1/executions/{original}/rerun"), "/id"),
+        (format!("/api/v1/team-runs/{team_run}/rerun"), "/run/id"),
+    ] {
+        let again = |key: String| {
+            let (path, router) = (path.clone(), &app.router);
+            async move {
+                send(
+                    router,
+                    post_with_headers(&path, json!({}), &[("idempotency-key", &key)]),
+                )
+                .await
+            }
+        };
+        let (status, first) = again("press-1".into()).await;
+        assert!(status.is_success(), "{first}");
+        let (status, second) = again("press-1".into()).await;
+        assert!(status.is_success(), "{second}");
+        assert_eq!(first.pointer(id), second.pointer(id), "{path}");
+        let (status, body) = again("k".repeat(201)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    let (runs, _, _) = app
+        .store
+        .list_team_runs(app.org_id, None, Some(team), None, None, 50, None)
+        .await
+        .unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(execution_count(app.store.pool(), agent).await, 2);
+}
+
 /// The Overview, the menu and the executions list count the same runs: running, queued and
 /// waiting apart; and the list narrows by text and period (#966).
 #[tokio::test]

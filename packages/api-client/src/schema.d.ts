@@ -12445,7 +12445,10 @@ export interface operations {
     rerun_execution: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created. */
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 execution_id: string;
             };
@@ -15565,7 +15568,10 @@ export interface operations {
     rerun_run: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created (200). */
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 run_id: string;
             };
@@ -15573,6 +15579,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description A rerun with this idempotency key already exists and is returned */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamRunDetail"];
+                };
+            };
             201: {
                 headers: {
                     [name: string]: unknown;
