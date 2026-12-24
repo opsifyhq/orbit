@@ -1009,7 +1009,7 @@ pub(crate) async fn start_step_with(
         Some(value) => crate::preflight::parse_harness("harness", value)?,
         None => match spec.harness.as_ref().map(|harness| harness.kind) {
             Some(kind) => kind,
-            None => state.default_harness().await.ok_or_else(|| {
+            None => state.default_harness().await?.ok_or_else(|| {
                 ApiError::validation(vec![ValidationIssue::new(
                     "harness",
                     "no team harness, legacy agent harness or default harness is configured",
@@ -1040,7 +1040,7 @@ pub(crate) async fn start_step_with(
         extra_connection_ids: &team_connections,
         team: Some(&team),
     })
-    .await
+    .await?
     {
         crate::preflight::BackgroundVerdict::Allowed => {}
         crate::preflight::BackgroundVerdict::Denied(error) => return Err(error),

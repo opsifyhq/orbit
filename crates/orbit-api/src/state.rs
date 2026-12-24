@@ -226,18 +226,16 @@ impl AppState {
     }
 
     /// Organization default harness, when configured.
-    pub async fn default_harness(&self) -> Option<orbit_domain::HarnessKind> {
-        self.store
-            .get_platform_setting("harness_default")
-            .await
-            .ok()
-            .flatten()
-            .and_then(|value| {
-                value
-                    .get("default")
-                    .and_then(|default| default.as_str())
-                    .and_then(|name| name.parse().ok())
-            })
+    pub async fn default_harness(
+        &self,
+    ) -> orbit_store::StoreResult<Option<orbit_domain::HarnessKind>> {
+        let setting = self.store.get_platform_setting("harness_default").await?;
+        Ok(setting.and_then(|value| {
+            value
+                .get("default")
+                .and_then(|default| default.as_str())
+                .and_then(|name| name.parse().ok())
+        }))
     }
 
     /// Reject a premium action when the license does not grant the feature.

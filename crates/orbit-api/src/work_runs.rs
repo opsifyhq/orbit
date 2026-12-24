@@ -1026,7 +1026,7 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
     };
     let harness_kind = match spec.harness.as_ref().map(|harness| harness.kind) {
         Some(kind) => kind,
-        None => match state.default_harness().await {
+        None => match state.default_harness().await? {
             Some(kind) => kind,
             None => return Ok(wait("no harness is configured".into()).await?),
         },
@@ -1047,7 +1047,7 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
         extra_connection_ids: &[],
         team: None,
     })
-    .await
+    .await?
     {
         crate::preflight::BackgroundVerdict::Allowed => {}
         crate::preflight::BackgroundVerdict::Denied(error) => {

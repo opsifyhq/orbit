@@ -578,7 +578,23 @@ pub struct BackgroundPreflight<'a> {
 /// team step): load the stored identity, check team use and [`Preflight::authorize_access`]
 /// for it, then harness availability and the hourly quota. Unowned (legacy) resources skip
 /// the identity checks and run under platform authority.
-pub async fn evaluate_background(input: &BackgroundPreflight<'_>) -> BackgroundVerdict {
+///
+/// `Err` is a temporary storage failure: nothing was decided, so the caller tries again
+/// instead of refusing the run.
+pub async fn evaluate_background(
+    input: &BackgroundPreflight<'_>,
+) -> Result<BackgroundVerdict, ApiError> {
+    match background_verdict(input).await {
+        BackgroundVerdict::Denied(error) | BackgroundVerdict::Delayed(_, error)
+            if error.is_transient() =>
+        {
+            Err(error)
+        }
+        verdict => Ok(verdict),
+    }
+}
+
+async fn background_verdict(input: &BackgroundPreflight<'_>) -> BackgroundVerdict {
     // Even legacy unowned schedules without an access scope must respect limits.
     if let Err(error) = require_supported_limits(input.spec) {
         return BackgroundVerdict::Denied(error);

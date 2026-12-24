@@ -2297,6 +2297,131 @@ async fn a_failing_occurrence_does_not_hold_back_other_due_schedules() {
     assert_eq!(outcome(first).await.as_deref(), Some("started"));
 }
 
+/// #997: a scheduled team run whose first step meets a temporary storage error is started
+/// again on a later tick instead of ending as failed.
+#[tokio::test]
+async fn a_scheduled_team_run_survives_a_temporary_storage_error() {
+    use orbit_api::background::{dispatch_pending_batch, FailedFires};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let org = app.org_id;
+    let user = owner_user(&app).await;
+    let team = store
+        .create_agent_team(
+            org,
+            "Again",
+            "",
+            &json!({"steps":[{"agentId":app.agent_id}]}),
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+    let trigger = store
+        .create_team_trigger(org, team.id, "schedule", json!({"cron":"0 0 1 1 *"}), true)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO schedule_occurrences(org_id,trigger_id,scheduled_at,team_id) \
+         VALUES ($1,$2,now()-interval '1 minute',$3)",
+    )
+    .bind(org)
+    .bind(trigger.id)
+    .bind(team.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let name = format!("fail_team_{}", team.id.simple());
+    let agent = app.agent_id;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION {name}() RETURNS trigger AS $$ BEGIN \
+           IF NEW.agent_id = '{agent}' THEN \
+             RAISE EXCEPTION 'too many connections' USING ERRCODE = '53300'; END IF; \
+           RETURN NEW; END; $$ LANGUAGE plpgsql; \
+         CREATE TRIGGER {name} BEFORE INSERT ON executions \
+           FOR EACH ROW EXECUTE FUNCTION {name}();"
+    )))
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let tick = dispatch_pending_batch(&app.state, Some(org), &mut FailedFires::default()).await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {name} ON executions; DROP FUNCTION {name}();"
+    )))
+    .execute(store.pool())
+    .await
+    .unwrap();
+    tick.unwrap();
+    let runs = || async {
+        store
+            .list_team_runs(org, None, Some(team.id), None, None, 10, None)
+            .await
+            .unwrap()
+            .0
+    };
+    let waiting = runs().await;
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].status, "running", "{:?}", waiting[0].error);
+    assert!(store
+        .list_team_steps(waiting[0].id)
+        .await
+        .unwrap()
+        .is_empty());
+
+    dispatch_pending_batch(&app.state, Some(org), &mut FailedFires::default())
+        .await
+        .unwrap();
+    let started = runs().await;
+    assert_eq!((started.len(), started[0].id), (1, waiting[0].id));
+    assert_eq!(store.list_team_steps(started[0].id).await.unwrap().len(), 1);
+}
+
+/// #997: a storage error while the preflight looks is not an answer about the run.
+#[tokio::test]
+async fn a_background_preflight_that_cannot_read_gives_no_verdict() {
+    use orbit_api::preflight::{evaluate_background, BackgroundPreflight, BackgroundVerdict};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let stranger = operator(&app, "stranger@test.local").await;
+    make_private(&app.store, app.org_id, "agents", app.agent_id, owner.id).await;
+    let agent = app.store.get_agent(app.org_id, app.agent_id).await.unwrap();
+    let spec: orbit_domain::AgentSpec =
+        serde_json::from_value(definition()["spec"].clone()).unwrap();
+    let check = |owner: Option<Uuid>| {
+        let (state, agent, spec) = (&app.state, &agent, &spec);
+        async move {
+            evaluate_background(&BackgroundPreflight {
+                state,
+                org_id: app.org_id,
+                owners: &[owner],
+                agent,
+                spec,
+                harness: orbit_domain::HarnessKind::Mock,
+                extra_connection_ids: &[],
+                team: None,
+            })
+            .await
+        }
+    };
+    assert!(matches!(
+        check(Some(owner.id)).await,
+        Ok(BackgroundVerdict::Allowed)
+    ));
+    assert!(matches!(
+        check(Some(stranger.id)).await,
+        Ok(BackgroundVerdict::Denied(_))
+    ));
+    app.store.pool().close().await;
+    // With an owner the identity cannot be read, without one the harness cannot.
+    for owner in [Some(owner.id), None] {
+        assert!(check(owner).await.is_err_and(|error| error.is_transient()));
+    }
+    assert!(app.state.default_harness().await.is_err());
+}
+
 /// The shared preflight checks access before the agent's state: an archived agent the
 /// identity cannot see answers like a missing one (404), not with "archived" (400),
 /// which would tell the caller it exists.

@@ -329,7 +329,7 @@ pub async fn execute_agent(
         Some(value) => crate::preflight::parse_harness("harness", value)?,
         None => match spec.harness.as_ref().map(|harness| harness.kind) {
             Some(kind) => kind,
-            None => state.default_harness().await.ok_or_else(|| {
+            None => state.default_harness().await?.ok_or_else(|| {
                 ApiError::validation(vec![orbit_domain::ValidationIssue::new(
                     "harness",
                     "agent has no legacy harness and no default harness is configured",

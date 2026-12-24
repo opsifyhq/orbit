@@ -824,7 +824,7 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
         .or_else(|| spec.harness.as_ref().map(|harness| harness.kind))
     {
         Some(kind) => kind,
-        None => match state.default_harness().await {
+        None => match state.default_harness().await? {
             Some(kind) => kind,
             None => {
                 tracing::warn!(trigger_id = %trigger.id, "scheduled trigger skipped: no harness configured");
@@ -853,7 +853,7 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
         extra_connection_ids: &[],
         team: None,
     })
-    .await;
+    .await?;
     match verdict {
         crate::preflight::BackgroundVerdict::Allowed => {}
         crate::preflight::BackgroundVerdict::Denied(error) => {
@@ -1042,6 +1042,17 @@ async fn start_scheduled_team(
     }
     .await;
     if let Err(error) = started {
+        // Nothing started yet and the storage may answer next time: the occurrence stays
+        // pending and `resume_fire` starts this run again.
+        if error.is_transient()
+            && state
+                .store
+                .list_team_steps(run.id)
+                .await
+                .map_or(true, |steps| steps.is_empty())
+        {
+            return Err(error.into());
+        }
         if let Ok(cancelled) = state
             .store
             .request_team_run_cancel(run.org_id, run.id)
@@ -1777,7 +1788,8 @@ async fn advance_runtime(
         extra_connection_ids: &[],
         team: None,
     })
-    .await;
+    .await
+    .map_err(|error| RuntimeTickError::Transient(error.into()))?;
     match verdict {
         crate::preflight::BackgroundVerdict::Allowed => {}
         crate::preflight::BackgroundVerdict::Denied(error) => {
