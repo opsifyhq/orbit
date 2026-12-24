@@ -19,8 +19,8 @@ Pass the same ordered values files to verification and deployment. Use the
 namespace overlay last. Never pass inline credentials.
 
 ```sh
-node scripts/offline-bundle.mjs verify "$BUNDLE" --registry "$REGISTRY" \\
-  --namespace-only --values "$SITE_VALUES" --values "$IMAGE_VALUES" \\
+node scripts/offline-bundle.mjs verify "$BUNDLE" --registry "$REGISTRY" \
+  --namespace-only --values "$SITE_VALUES" --values "$IMAGE_VALUES" \
   --values "$NAMESPACE_VALUES"
 ```
 

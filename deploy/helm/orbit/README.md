@@ -187,12 +187,18 @@ Checklist:
 ```bash
 helm upgrade orbit deploy/helm/orbit -n orbit -f my-values.yaml
 helm history orbit -n orbit
-helm rollback orbit 1 -n orbit
 
+# deletes the bundled PostgreSQL and NATS claims with the release; take a backup first
 helm uninstall orbit -n orbit
-# bundled data lives in PVCs; delete them explicitly for a clean slate
-kubectl -n orbit delete pvc -l app.kubernetes.io/instance=orbit
 ```
+
+**Uninstalling deletes the bundled data.** The claims of the bundled PostgreSQL and NATS
+belong to the release and go with it. Read [RECOVERY.md](RECOVERY.md) before you remove a
+release whose data you want to keep.
+
+`helm rollback` puts the chart back, not the database: an older API does not start on a
+database that newer migrations have changed. [UPGRADES.md](UPGRADES.md) says when a rollback
+is safe.
 
 Migrations run automatically when the API starts (`api.autoMigrate`, which sets
 `ORBIT_DB_AUTO_MIGRATE`) and are append-only. They take an advisory lock, so several API
