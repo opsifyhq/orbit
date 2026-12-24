@@ -177,7 +177,7 @@ export default function ConnectionPage() {
       />
 
       {canTest.notMine ? (
-        <p className="text-[13px] text-muted-foreground">{canTest.reason("test or change this connection")}</p>
+        <p className="text-[13px] text-muted-foreground">{canTest.reason("test this connection")}</p>
       ) : null}
 
       {data.status === "expired" || data.status === "revoked" ? (
