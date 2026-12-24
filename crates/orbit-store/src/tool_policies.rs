@@ -41,17 +41,7 @@ impl Store {
         .bind(impact)
         .fetch_one(&self.pool)
         .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .map(|db| db.is_unique_violation())
-                .unwrap_or(false)
-            {
-                StoreError::Conflict(format!("tool policy '{name}' already exists"))
-            } else {
-                error.into()
-            }
-        })
+        .map_err(|error| StoreError::of_named(error, "tool policy", name))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -88,7 +78,8 @@ impl Store {
         .bind(reason)
         .bind(impact)
         .fetch_optional(&self.pool)
-        .await?
+        .await
+        .map_err(|error| StoreError::of_named(error, "tool policy", name))?
         .ok_or_else(|| StoreError::NotFound("tool policy".into()))
     }
 

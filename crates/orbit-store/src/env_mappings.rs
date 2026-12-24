@@ -57,17 +57,7 @@ impl Store {
         .bind(mappings)
         .fetch_one(&self.pool)
         .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .map(|db| db.is_unique_violation())
-                .unwrap_or(false)
-            {
-                StoreError::Conflict(format!("env mapping '{name}' already exists"))
-            } else {
-                error.into()
-            }
-        })
+        .map_err(|error| StoreError::of_named(error, "env mapping", name))
     }
 
     pub async fn update_env_mapping(
@@ -92,7 +82,8 @@ impl Store {
         .bind(description)
         .bind(mappings)
         .fetch_optional(&self.pool)
-        .await?
+        .await
+        .map_err(|error| StoreError::of_named(error, "env mapping", name))?
         .ok_or_else(|| StoreError::NotFound("env mapping".into()))
     }
 

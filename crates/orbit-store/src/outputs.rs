@@ -74,17 +74,7 @@ impl Store {
         .bind(config)
         .fetch_one(&self.pool)
         .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .map(|db| db.is_unique_violation())
-                .unwrap_or(false)
-            {
-                StoreError::Conflict(format!("output '{name}' already exists"))
-            } else {
-                error.into()
-            }
-        })
+        .map_err(|error| StoreError::of_named(error, "output", name))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -135,7 +125,8 @@ impl Store {
         .bind(enabled)
         .bind(config)
         .fetch_optional(&self.pool)
-        .await?
+        .await
+        .map_err(|error| StoreError::of_named(error, "output", name))?
         .ok_or_else(|| StoreError::NotFound("output".into()))
     }
 

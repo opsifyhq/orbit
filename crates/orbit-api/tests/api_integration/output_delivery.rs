@@ -1192,6 +1192,50 @@ async fn output_can_be_created_off() {
     assert!(!app.store.get_output(app.org_id, id).await.unwrap().enabled);
 }
 
+/// A name that is in use is a conflict on a change as it is on create, not a storage error.
+#[tokio::test]
+async fn renaming_to_a_name_in_use_is_a_conflict() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    for (path, rest) in [
+        (
+            "/api/v1/outputs",
+            json!({ "kind": "webhook", "webhookUrl": "http://10.0.0.5/hook" }),
+        ),
+        (
+            "/api/v1/env-mappings",
+            json!({ "mappings": [{ "envVar": "MODE", "value": "test" }] }),
+        ),
+        (
+            "/api/v1/tool-policies",
+            json!({ "action": "deny", "matcher": { "capability": "repo.push" } }),
+        ),
+    ] {
+        let named = |name: &str| {
+            let mut body = rest.clone();
+            body["name"] = json!(name);
+            body
+        };
+        let mut ids = Vec::new();
+        for name in ["Taken", "Other"] {
+            let (status, body) = send(&app.router, post(path, named(name))).await;
+            assert_eq!(status, StatusCode::CREATED, "{path}: {body}");
+            ids.push(body["id"].as_str().unwrap().to_string());
+        }
+        let (status, body) = send(
+            &app.router,
+            auth_patch(&format!("{path}/{}", ids[1]), "test-token", named("Taken")),
+        )
+        .await;
+        assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+        assert!(
+            body.to_string().contains("'Taken' already exists"),
+            "{body}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn output_webhook_urls_are_validated_on_create_and_update() {
     let Some(app) = test_app(true).await else {
