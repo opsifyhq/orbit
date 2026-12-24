@@ -39,7 +39,7 @@ import {
   type VariableRow,
 } from "@/lib/env-mapping-meta";
 import type { EnvMappingEntry, EnvMappingRecord } from "@/lib/env-mappings";
-import { brandName } from "@/lib/presentation";
+import { brandName, UNSEEN_CONNECTION } from "@/lib/presentation";
 import { useConnections } from "@/lib/queries";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { cn } from "@/lib/utils";
@@ -329,7 +329,7 @@ export function EnvironmentForm({
                               >
                                 <option value="">{connections.isLoading ? "Loading connections…" : "Choose a connection"}</option>
                                 {row.connectionId && !chosen && connections.isSuccess ? (
-                                  <option value={row.connectionId}>A connection that no longer exists</option>
+                                  <option value={row.connectionId}>{UNSEEN_CONNECTION}</option>
                                 ) : null}
                                 {(connections.data ?? []).map((connection) => (
                                   <option key={connection.id} value={connection.id}>

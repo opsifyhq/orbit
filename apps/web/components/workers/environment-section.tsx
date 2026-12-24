@@ -8,7 +8,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { suggestName } from "@/lib/env-mapping-meta";
-import { brandName } from "@/lib/presentation";
+import { brandName, UNSEEN_CONNECTION } from "@/lib/presentation";
 import type { InlineMapping } from "@/lib/worker-form";
 
 import { PickList } from "./shared";
@@ -112,7 +112,7 @@ export function EnvironmentFields({
                           >
                             <option value="">Choose a connection</option>
                             {mapping.connectionId && !chosen ? (
-                              <option value={mapping.connectionId}>A connection that no longer exists</option>
+                              <option value={mapping.connectionId}>{UNSEEN_CONNECTION}</option>
                             ) : null}
                             {connections.map((c) => (
                               <option key={c.id} value={c.id}>

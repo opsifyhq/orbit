@@ -36,7 +36,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { AUTONOMY_LEVELS } from "@orbit/contracts";
-import { brandName } from "@/lib/presentation";
+import { brandName, UNSEEN_CONNECTION } from "@/lib/presentation";
 import { browserTimeZone } from "@/lib/schedule";
 import {
   useAllAgents,
@@ -1021,7 +1021,7 @@ export function TeamForm({
                     <Select
                       id="ws-provider"
                       value={source.provider}
-                      onChange={(event) => patchWorkSource({ provider: event.target.value as WorkSource["provider"] })}
+                      onChange={(event) => patchWorkSource({ provider: event.target.value as WorkSource["provider"], connectionId: null })}
                     >
                       <option value="github">GitHub</option>
                       <option value="gitlab">GitLab</option>
@@ -1034,6 +1034,11 @@ export function TeamForm({
                       onChange={(event) => patchWorkSource({ connectionId: event.target.value || null })}
                     >
                       <option value="">Choose a connection…</option>
+                      {source.connectionId &&
+                      connections.isSuccess &&
+                      !connections.data.some((connection) => connection.id === source.connectionId) ? (
+                        <option value={source.connectionId}>{UNSEEN_CONNECTION}</option>
+                      ) : null}
                       {(connections.data ?? [])
                         .filter((connection) => connection.connectorSlug === source.provider)
                         .map((connection) => (

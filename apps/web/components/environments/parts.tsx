@@ -13,7 +13,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { EnvMappingEntry } from "@/lib/env-mappings";
-import { brandName } from "@/lib/presentation";
+import { brandName, UNSEEN_CONNECTION } from "@/lib/presentation";
 
 /** Where a variable's value is read from, with a warning when that source is gone. */
 export function VariableSource({
@@ -29,7 +29,7 @@ export function VariableSource({
     if (!connection) {
       return connectionsLoaded ? (
         <span className="inline-flex items-center gap-1.5 text-[13px] text-warning">
-          <TriangleAlert className="h-3.5 w-3.5 shrink-0" /> Its connection no longer exists
+          <TriangleAlert className="h-3.5 w-3.5 shrink-0" /> {UNSEEN_CONNECTION}
         </span>
       ) : (
         <span className="text-[13px] text-muted-foreground">From a connection</span>

@@ -71,7 +71,7 @@ import {
 } from "@/lib/utils";
 import { isOrbitManagedProvider } from "@/lib/provider-meta";
 import { connectorIssues, formatValidationPath } from "@/lib/connector-validation";
-import { brandName, cronDescription, effectLabel } from "@/lib/presentation";
+import { brandName, cronDescription, effectLabel, UNSEEN_CONNECTION } from "@/lib/presentation";
 import { browserTimeZone } from "@/lib/schedule";
 import { ScheduleEditor } from "@/components/schedule-editor";
 import { APPROVAL_MODE_CHOICES } from "@/components/agents/approval-mode";
@@ -1292,6 +1292,8 @@ export function AgentForm({
                           const intended = (connections.data ?? []).find(
                             (item) => item.id === binding.connectionId,
                           );
+                          // Without its own option the select shows "No connection" while the id is still sent.
+                          const unseen = Boolean(binding.connectionId) && connections.isSuccess && !intended;
                           const beyond = refusedCapabilities(binding.capabilities ?? [], intended?.scopes ?? []);
                           return (
                             <div
@@ -1332,13 +1334,16 @@ export function AgentForm({
                                   }
                                 >
                                   <option value="">No connection</option>
+                                  {unseen ? (
+                                    <option value={binding.connectionId!}>{UNSEEN_CONNECTION}</option>
+                                  ) : null}
                                   {matching.map((connection) => (
                                     <option key={connection.id} value={connection.id}>
                                       {connection.name} ({connection.status})
                                     </option>
                                   ))}
                                 </Select>
-                                {matching.length === 0 ? (
+                                {matching.length === 0 && !unseen ? (
                                   <p className="mt-1.5 text-[13px] text-warning">
                                     No {connector.name} connection yet. Add one under Connectors.
                                   </p>
