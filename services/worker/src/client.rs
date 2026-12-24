@@ -179,6 +179,10 @@ pub struct ClaimRequest<'a> {
     pub tools: &'a [String],
     /// What this worker guarantees per code host (ADR 0020, #703).
     pub guarantees: &'a orbit_domain::guarantees::WorkerGuarantees,
+    /// As in the heartbeat, so a restart before the next one still ends this run.
+    pub boot_id: Uuid,
+    #[serde(rename = "startedAt")]
+    pub boot_started_at: chrono::DateTime<chrono::Utc>,
 }
 
 #[derive(Debug, Clone, Serialize)]

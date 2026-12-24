@@ -128,6 +128,8 @@ pub async fn claim_and_dispatch(
                 connectors: orbit_contracts::BROKER_CONNECTORS,
                 tools: &tools,
                 guarantees: &crate::isolation::remembered().declaration,
+                boot_id: state.boot_id,
+                boot_started_at: state.boot_started_at,
             })
             .await
         {

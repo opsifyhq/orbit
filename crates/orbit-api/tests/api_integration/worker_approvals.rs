@@ -2808,6 +2808,52 @@ async fn heartbeat_with_new_boot_fails_previous_boot_team_execution() {
     assert_eq!(queue.error.as_deref(), run.error.as_deref());
 }
 
+/// A worker that restarts before its next heartbeat never listed the run it just took. The
+/// claim says which process took it, so the run ends at once instead of at its timeout.
+#[tokio::test]
+async fn a_restart_right_after_a_claim_ends_the_run() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let token = worker_token(&app.store, app.org_id, "quick-restart").await;
+    let worker_id = format!("quick-restart-{}", Uuid::now_v7());
+    let execution = queue_execution(&app, "quick restart").await;
+    let (first, second) = (Uuid::now_v7(), Uuid::now_v7());
+    let started = Utc::now() - Duration::seconds(30);
+    let call = |path: &'static str, boot: Uuid, started: chrono::DateTime<Utc>| {
+        let body = json!({
+            "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+            "guarantees": current_guarantees(), "bootId": boot, "startedAt": started,
+        });
+        send(
+            &app.router,
+            worker_request("POST", path, &token, Some(body)),
+        )
+    };
+    let (status, _) = call("/api/v1/worker/heartbeat", first, started).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, claimed) = call("/api/v1/worker/claim", first, started).await;
+    assert_eq!(
+        claimed["execution"]["execution"]["id"],
+        json!(execution),
+        "{claimed}"
+    );
+    app.store
+        .mark_execution_running(execution, None)
+        .await
+        .unwrap();
+
+    let (status, _) = call("/api/v1/worker/heartbeat", second, Utc::now()).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let run = app
+        .store
+        .get_execution(app.org_id, execution)
+        .await
+        .unwrap();
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.error.unwrap()["code"], "worker_lost");
+}
+
 #[tokio::test]
 async fn startup_reconciliation_reaps_expired_leases_but_not_live_ones() {
     let Some(app) = test_app_with_license(true, Some(licensed(&[], json!({})))).await else {

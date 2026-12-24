@@ -241,6 +241,26 @@ impl Store {
         })
     }
 
+    /// Note which process of the worker took a run. Without it a worker that restarts before
+    /// its next heartbeat, which lists its runs, is not seen to have lost this one.
+    pub async fn record_claim_boot(
+        &self,
+        execution_id: Uuid,
+        boot_id: Uuid,
+        boot_started_at: Option<DateTime<Utc>>,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "UPDATE executions SET worker_boot_id = $2, worker_boot_started_at = $3 \
+             WHERE id = $1 AND status = 'dispatched' AND worker_boot_id IS NULL",
+        )
+        .bind(execution_id)
+        .bind(boot_id)
+        .bind(boot_started_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Renew the per-execution leases the worker is actively running.
     ///
     /// Only non-terminal executions claimed by this worker and this token are updated;

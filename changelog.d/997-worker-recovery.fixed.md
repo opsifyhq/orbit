@@ -10,3 +10,5 @@
 - Running work survives a restart of the API or an outage of the database longer than 90
   seconds. ORBIT gives the workers 90 seconds to report again before it ends their runs as
   `worker_lost` (#997).
+- A worker that restarts within seconds of taking a run ends that run as `worker_lost` at
+  once. It stayed "running" until its timeout (#997).

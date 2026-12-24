@@ -178,6 +178,12 @@ pub struct ClaimRequest {
     /// claims only work without a completion policy (#703).
     #[serde(default)]
     pub guarantees: Option<orbit_domain::guarantees::WorkerGuarantees>,
+    /// As in the heartbeat. Absent on older workers, whose run gets it with the first
+    /// heartbeat that lists the run.
+    #[serde(default)]
+    pub boot_id: Option<Uuid>,
+    #[serde(default, rename = "startedAt")]
+    pub boot_started_at: Option<DateTime<Utc>>,
 }
 
 /// The code hosts for which the control plane would itself hand a harness of this
@@ -675,6 +681,15 @@ pub async fn claim(
             return Ok(Json(ClaimResponse { execution: None }));
         }
     };
+    if let Some(boot_id) = body.boot_id {
+        if let Err(error) = state
+            .store
+            .record_claim_boot(execution.id, boot_id, body.boot_started_at)
+            .await
+        {
+            tracing::warn!(execution_id = %execution.id, %error, "could not note which worker process took a run");
+        }
+    }
     match build_context(&state, auth.org_id, profile.as_ref(), &execution).await {
         Ok(context) => {
             state.metrics.worker_claim("claimed");
