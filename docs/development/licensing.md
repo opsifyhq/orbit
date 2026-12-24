@@ -91,24 +91,27 @@ API build, because release builds ignore `ORBIT_LICENSE_PUBLIC_KEYS`.
 
 ```bash
 cargo build -p orbit-license-cli -p orbit-api-server --bin orbit-api --bin orbit-license-cli
-mkdir -p /tmp/orbit-license && cd /tmp/orbit-license   # outside the repo
-../path/to/target/debug/orbit-license-cli keygen --out key.json --kid orbit-local-test
-cat > claims.json <<'JSON'
+LICENSE_DIR=/tmp/orbit-license   # outside the repo
+mkdir -p "$LICENSE_DIR"
+target/debug/orbit-license-cli keygen --out "$LICENSE_DIR/key.json" --kid orbit-local-test
+cat > "$LICENSE_DIR/claims.json" <<'JSON'
 { "v": 1, "id": "local-test", "customer": "Local test", "plan": "enterprise", "trial": true,
-  "features": ["custom_roles", "teams"],
+  "features": ["custom_roles", "teams", "resource_permissions"],
   "limits": { "seats": 50, "agents": 500, "workers": 25, "executions_per_day": 10000 },
   "issued_at": "2026-11-19T00:00:00Z", "expires_at": "2027-11-19T00:00:00Z" }
 JSON
-orbit-license-cli sign --key key.json --claims claims.json --out license.jwt
+target/debug/orbit-license-cli sign --key "$LICENSE_DIR/key.json" \
+  --claims "$LICENSE_DIR/claims.json" --out "$LICENSE_DIR/license.jwt"
 
 # Run the debug API with it (plus your usual ORBIT_* settings):
-ORBIT_LICENSE_FILE=$PWD/license.jwt \
-ORBIT_LICENSE_PUBLIC_KEYS="$(orbit-license-cli public-key --key key.json)" \
+ORBIT_LICENSE_FILE="$LICENSE_DIR/license.jwt" \
+ORBIT_LICENSE_PUBLIC_KEYS="$(target/debug/orbit-license-cli public-key --key "$LICENSE_DIR/key.json")" \
   target/debug/orbit-api
 ```
 
 `GET /api/v1/license` should report `"tier": "enterprise"`. Delete `key.json` when done and
-never commit it or add its public key to `license-public-keys.json`.
+never commit it or add its public key to `license-public-keys.json`. `keygen` never replaces
+an existing file, so delete it as well before you run the recipe again.
 
 ## Verification keys
 
@@ -154,14 +157,8 @@ organizations), and the check and insert for each counted resource share a Postg
 lock so concurrent API replicas cannot race past a limit. The lock is only taken when the
 licence sets that limit and is held for the count and the insert only (a worker launch drops
 it before the launcher call). When a limit is reached the API
-answers `402` with code `license_limit`:
-
-| Limit | Counted as | Checked when |
-|---|---|---|
-| `seats` | Active users in all orgs | A new user is auto-provisioned at OIDC login (linking a pre-provisioned user by email uses no seat) |
-| `agents` | Non-archived agents in all orgs | An agent is created |
-| `workers` | Running worker launches in all orgs | A worker is launched (manual, team or dispatcher) |
-| `executions_per_day` | Executions in the last 24h in all orgs | An execution or team step is started |
+answers `402` with code `license_limit`. The limits, how each is counted and when it is
+checked are in [Licensing](../guide/licensing.md#limits).
 
 A licence without a limit leaves that resource unlimited. `graceEndsAt` lets the UI show a
 positive grace countdown when `daysRemaining` has gone negative.

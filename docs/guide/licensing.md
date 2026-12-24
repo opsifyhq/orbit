@@ -1,8 +1,9 @@
 # Licensing for ORBIT owners
 
 ORBIT runs as **community** by default. An enterprise license unlocks premium features and
-raises usage limits. Licensing is **offline**: no activation call, no installation ID and
-no outbound request. The license is a signed file that ORBIT verifies locally.
+may set limits on use; without a license there are none. Licensing is **offline**: no
+activation call, no installation ID and no outbound request. The license is a signed file
+that ORBIT verifies locally.
 
 ## Community vs enterprise
 
@@ -23,7 +24,7 @@ Only features that actually exist are gated. The verifier still accepts the sign
 compatibility, but they are **not advertised as available**: the API returns them in the raw
 `features` list and exposes only shipped flags in `availableFeatures`.
 
-Enterprise licenses also carry limits: **seats, agents, workers, executions per day**.
+An enterprise license can carry limits: **seats, agents, workers, executions per day**.
 Limits apply to the whole installation (all organizations), not per organization.
 
 ## What a license looks like
@@ -109,7 +110,7 @@ A license problem never prevents ORBIT from starting.
 |---|---|---|
 | `seats` | active users in all orgs (deactivated people do not count) | a new user is provisioned (first OIDC login, or **Add person** under [People](people.md)) or a deactivated person is reactivated; a first login that links a user an administrator already created uses no new seat |
 | `agents` | non-archived agents in all orgs | creating an agent (including import) or re-activating an archived agent |
-| `workers` | running worker launches in all orgs | launching a worker (manual, team or dispatcher) |
+| `workers` | running workers in all orgs: every replica of a launch counts, also those the new launch asks for | launching a worker (manual, team or dispatcher) |
 | `executions_per_day` | executions in the last 24h in all orgs | creating any execution: manual run, rerun, team step (including dispatcher auto-run), scheduled trigger or continuous runtime tick |
 
 Checks and inserts share a database advisory lock, so concurrent API replicas cannot pass
@@ -144,7 +145,7 @@ and without the near-limit warnings that quote the counts.
 | Community despite a license | Is the Secret mounted? Does the pod have `ORBIT_LICENSE_FILE`? Is the key name correct? |
 | “unknown license key” | The license `kid` is not in this build. Use a license issued for this release, or update ORBIT. |
 | “license signature is invalid” | The file was edited or truncated; request a fresh license. |
-| License not applied | Mounted file: wait ~60s. Inline env: restart the API. |
+| License not applied | With the Helm chart, or with an inline token: restart the API. A file in a mounted directory: wait about a minute. |
 | Limits not enforced | A license that is fully expired behaves as community; limits only apply while valid. |
 
 ## Security model (short)
