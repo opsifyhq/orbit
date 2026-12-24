@@ -15,3 +15,6 @@
 - Queue items stay `pending` while the license's daily limit or an agent's hourly quota is
   reached, the harness is not available or the storage fails, and the team shows why. Before,
   every poll turned waiting items into `failed` ones that a person had to retry (#997).
+- Cancelling a team run closes the approvals its steps wait for, and its queued steps count
+  in `orbit_executions_completed_total`. An approval of a run that is being cancelled can no
+  longer be decided (#997).

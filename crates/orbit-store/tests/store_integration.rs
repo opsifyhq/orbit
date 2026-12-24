@@ -5973,6 +5973,82 @@ impl orbit_store::observe::ExecutionObserver for RecordingObserver {
     }
 }
 
+/// #997: a cancelled team run leaves no open approval behind, and what it cancels while
+/// queued is reported like a single run's cancel.
+#[tokio::test]
+async fn cancelling_a_team_run_closes_its_approvals_and_reports_its_queued_steps() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let observer = Arc::new(RecordingObserver::default());
+    let store = store.with_execution_observer(observer.clone());
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Cancelled Team Agent"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(org, "Cancelled", "", &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    // `ended`: the run ended before its step was settled, the path of a late start.
+    for ended in [false, true] {
+        let step_of = |key: String| {
+            let (store, agent) = (&store, &agent);
+            async move {
+                let run = store
+                    .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+                    .await
+                    .unwrap();
+                let (step, execution) =
+                    insert_step(store, org, user, agent, version.id, run.id, &key).await;
+                (run.id, step.id, execution.id)
+            }
+        };
+        let waiting = step_of(format!("waiting-{ended}")).await;
+        let queued = step_of(format!("queued-{ended}")).await;
+        store.mark_execution_running(waiting.2, None).await.unwrap();
+        let approval = store
+            .create_approval(org, waiting.2, serde_json::json!({}), None)
+            .await
+            .unwrap();
+        for (run, step, execution) in [waiting, queued] {
+            if ended {
+                store
+                    .finish_team_run(run, "cancelled", None, None)
+                    .await
+                    .unwrap();
+                store
+                    .settle_step_of_ended_run(org, run, step, execution)
+                    .await
+                    .unwrap()
+                    .expect("the run had ended");
+            } else {
+                store.request_team_run_cancel(org, run).await.unwrap();
+            }
+        }
+        let after = store.get_approval(org, approval.id).await.unwrap();
+        assert_eq!(after.status, "expired", "ended: {ended}");
+        assert_eq!(
+            observer.for_execution(queued.2),
+            ["created", "finished:cancelled:CancelledWhileQueued"],
+            "ended: {ended}"
+        );
+        // A request that slips in between the cancel and the end of the run.
+        sqlx::query("UPDATE approvals SET status = 'pending' WHERE id = $1")
+            .bind(approval.id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            store
+                .decide_approval(org, approval.id, "approved", user, None)
+                .await,
+            Err(orbit_store::StoreError::Conflict(_))
+        ));
+    }
+}
+
 #[tokio::test]
 async fn execution_transitions_are_reported_once_including_reaped_runs() {
     let Some(store) = test_store().await else {
@@ -10874,7 +10950,7 @@ async fn a_closure_keeps_the_hold_and_bound_runs_are_held() {
         // Nothing to close without a hold.
         assert!(matches!(
             resolution(run, item, "closed", "looked").await,
-            Err(StoreError::Conflict(_))
+            Err(orbit_store::StoreError::Conflict(_))
         ));
         sqlx::query("DELETE FROM team_run_resolutions WHERE team_run_id = $1")
             .bind(run)
@@ -10946,7 +11022,7 @@ async fn a_closure_keeps_the_hold_and_bound_runs_are_held() {
         );
         assert!(matches!(
             resolution(run, item, "absence", "twice").await,
-            Err(StoreError::Conflict(_))
+            Err(orbit_store::StoreError::Conflict(_))
         ));
         assert!(starts(item).await, "{status}");
     }

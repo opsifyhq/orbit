@@ -293,6 +293,7 @@ impl Store {
               AND EXISTS (
                   SELECT 1 FROM executions e
                   WHERE e.id = ap.execution_id AND e.status = ANY($6)
+                    AND NOT e.cancel_requested
               )
             RETURNING ap.*,
                 (SELECT u.email FROM users u WHERE u.id = ap.decided_by) AS decided_by_email

@@ -4,7 +4,9 @@ use chrono::Utc;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::executions::expire_pending_approvals;
 use crate::models::{AgentTeam, TeamRun, TeamStep};
+use crate::observe::FinishCause;
 use crate::{decode_cursor, page_of, Store, StoreError, StoreResult};
 
 /// What [`Store::settle_step_of_ended_run`] changed for a step whose run had ended.
@@ -741,7 +743,14 @@ impl Store {
         .bind(team_id)
         .fetch_all(&mut *tx)
         .await?;
+        // A cancel means nobody may decide these runs' approvals from here on.
+        for execution in changed.iter().chain(&flagged) {
+            expire_pending_approvals(&mut tx, execution.id).await?;
+        }
         tx.commit().await?;
+        for execution in &changed {
+            self.observe_finished(execution, FinishCause::CancelledWhileQueued);
+        }
         changed.extend(flagged);
         Ok(changed)
     }
@@ -992,7 +1001,13 @@ impl Store {
             .bind(step_id)
             .fetch_optional(&mut *tx)
             .await?;
+        if let Some(execution) = &execution {
+            expire_pending_approvals(&mut tx, execution.id).await?;
+        }
         tx.commit().await?;
+        if let Some(execution) = execution.as_ref().filter(|e| e.status == "cancelled") {
+            self.observe_finished(execution, FinishCause::CancelledWhileQueued);
+        }
         Ok(Some(SettledStep { step, execution }))
     }
 
