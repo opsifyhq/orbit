@@ -640,6 +640,7 @@ function WorkComposer() {
   // A choice that is made is part of the form; one that is not sits under More options.
   const whenSection = (
     <FormSection id="when" main={scheduled}>
+      {sectionIssues("when")}
       <div role="radiogroup" aria-label="When" className="choice-grid">
         <ChoiceCard
           selected={when === "manual"}
