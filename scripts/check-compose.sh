@@ -31,3 +31,39 @@ ORBIT_WORKER_TOKEN=placeholder ORBIT_OPENCODE_WORKER_TOKEN=placeholder ORBIT_PI_
   ' >/dev/null
 docker compose -f deploy/compose/compose.dev.yaml config --format json |
   jq -e 'all(.services[].ports[]?; .host_ip == "127.0.0.1")' >/dev/null
+
+fail() { echo "$*" >&2; exit 1; }
+# A native API or worker reads .env too. Its reader stops at an unquoted space, also in a
+# line that somebody uncomments later.
+if grep -nE '^(# )?ORBIT_[A-Z0-9_]+=[^"# ]+ +[^# ]' .env.example; then
+  fail "Quote these values in .env.example."
+fi
+# Compose sets these itself, with values that do not fit a native API.
+if grep -nE '^ORBIT_(DATABASE_URL|EVENTS_DRIVER|NATS_URL|MASTER_KEY|API_INTERNAL_URL)=' .env.example; then
+  fail "Comment these lines out in .env.example."
+fi
+
+# What .env.example offers for sign-in, the development user and the database reaches the
+# API. A setting that is not set stays out of the container, so the API uses its default.
+settings=$(mktemp)
+trap 'rm -f "$settings"' EXIT
+render() {
+  ORBIT_WORKER_TOKEN=placeholder docker compose -p orbit-check "$@" -f deploy/compose/compose.yaml config --format json
+}
+names=$(grep -oE '^(# )?ORBIT_(AUTH|ALLOW_API|OIDC|DEV|DEFAULT_ORG|DB)_[A-Z0-9_]+=' .env.example | tr -d '# =')
+sed 's/$/=from-env-file/' <<<"$names" > "$settings"
+missing=$(render --env-file "$settings" | jq -r --arg names "$names" '
+  .services.api.environment as $env | [$names | split("\n")[] | select($env[.] != "from-env-file")] | join(", ")')
+[[ -z "$missing" ]] || fail "Compose does not pass these settings to the API: $missing"
+render --env-file .env.example | jq -e '
+  .services as $s |
+  $s.api.environment.ORBIT_DEV_USER_NAME == "ORBIT Developer" and
+  $s.api.environment.ORBIT_OIDC_ISSUER == null and
+  $s.web.environment.ORBIT_WEB_DEV_TOKEN == $s.api.environment.ORBIT_DEV_TOKEN and
+  ($s.launcher.environment | has("ORBIT_OPENCODE_AUTH_EXPORT") or has("ORBIT_PI_AGENT_DIR") | not) and
+  [$s.launcher.volumes[].target] == ["/var/run/docker.sock"]
+' >/dev/null || fail "The stack rendered with .env.example is not as expected."
+# Single sign-on needs a web app without the development token.
+echo 'ORBIT_WEB_DEV_TOKEN=' > "$settings"
+render --env-file "$settings" | jq -e '.services.web.environment.ORBIT_WEB_DEV_TOKEN == ""' >/dev/null ||
+  fail "An empty ORBIT_WEB_DEV_TOKEN must stay empty."

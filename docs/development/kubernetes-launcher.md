@@ -146,15 +146,15 @@ The launcher adds `imagePullSecrets` to every pod it creates.
 | `ORBIT_LAUNCHER_IMAGE_PULL_SECRET` | unset | Secret name for registry auth. |
 | `ORBIT_LAUNCHER_IMAGE_ALIASES` | unset | Rewrite registry hosts, as comma-separated `from=to` pairs (for example `192.0.2.10:5000=registry.example.test:5000`). |
 | `ORBIT_LAUNCHER_JOB_DEADLINE_SECONDS` | `7200` | Job deadline when the API sends no timeout. |
-| `ORBIT_LAUNCHER_DOCKER_RETENTION` | `1h` | How long exited single-execution Docker containers are kept. |
+| `ORBIT_LAUNCHER_DOCKER_RETENTION` | `1h` | How long single-execution Docker containers are kept after they ended, in hours, minutes and seconds (`90m`, `1h30m`). |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Approval budget added to the Job deadline; set it identically on workers. |
 | `ORBIT_APPROVAL_WAIT_SECONDS` | `900` | How long one approval request stays open. Forwarded to the workers the launcher starts; set it identically on the others. |
 | `ORBIT_WORKER_AUTH_SECRETS` | `orbit-opencode-auth*,orbit-pi-auth*` | Allowlist for `authSecretName`: comma-separated exact names or `prefix*` patterns (empty allows none). Read by both the API (rejects on save) and the launcher (refuses at launch). Helm: `launcher.authSecrets`. |
 | `ORBIT_WORKER_TOOLS` | `utility` | Catalog tools a profile may add: comma-separated slugs and classes (`utility`, `infrastructure`), `all` or `none`. Read by the API (rejects on save) and the launcher (refuses at launch). Helm: `launcher.tools.allowed`. |
 | `ORBIT_LAUNCHER_TOOLS_IMAGE` | unset | The `orbit-worker-tools` image the tools are copied from. A launch that asks for tools fails without it. Helm sets it from `launcher.tools.image` and `launcher.tools.tag`. |
-| `ORBIT_OPENCODE_AUTH_EXPORT` | unset | Path of the OpenCode auth export inside the launcher container (Docker launches). |
+| `ORBIT_OPENCODE_AUTH_EXPORT` | unset | Path of the OpenCode auth export when the launcher runs on the Docker host itself (Docker launches). For a launcher in a container set `ORBIT_OPENCODE_AUTH_HOST_PATH` instead, and leave this unset. |
 | `ORBIT_OPENCODE_AUTH_HOST_PATH` | unset | The same file as the Docker daemon sees it on the **host**; the daemon mounts this path into worker containers. |
-| `ORBIT_PI_AGENT_DIR` | unset | Pi agent directory inside the launcher container (Docker launches). |
+| `ORBIT_PI_AGENT_DIR` | unset | Pi agent directory when the launcher runs on the Docker host itself (Docker launches). For a launcher in a container set `ORBIT_PI_AGENT_HOST_DIR` instead, and leave this unset. |
 | `ORBIT_PI_AGENT_HOST_DIR` | unset | The same directory as the Docker daemon sees it on the host. |
 | `ORBIT_DOCKER_USER` | `10001:10001` | `--user` for Docker launches; empty keeps the image's user. Invalid values keep the default. |
 | `ORBIT_DOCKER_PIDS_LIMIT` | `4096` | `--pids-limit` for Docker launches; `0` disables it. |
@@ -180,8 +180,8 @@ The launcher adds `imagePullSecrets` to every pod it creates.
 - A worker profile's env may not set the variables the launcher sets for the worker:
   `ORBIT_API_URL`, `ORBIT_WORKER_TOKEN`, `ORBIT_WORKER_ID`, `ORBIT_WORKER_PROFILE_ID`,
   `ORBIT_WORKER_HARNESSES`, `ORBIT_WORKER_TARGET`, `ORBIT_EXECUTION_DRIVER`,
-  `ORBIT_SINGLE_EXECUTION_ID`, `ORBIT_MAX_APPROVAL_WAIT_SECONDS`, `ORBIT_WORKSPACE_ROOT`,
-  `ORBIT_TOOLS_VOLUME` and `HOME`. The API refuses a new value for them when a profile is
+  `ORBIT_SINGLE_EXECUTION_ID`, `ORBIT_MAX_APPROVAL_WAIT_SECONDS`,
+  `ORBIT_APPROVAL_WAIT_SECONDS`, `ORBIT_WORKSPACE_ROOT`, `ORBIT_TOOLS_VOLUME` and `HOME`. The API refuses a new value for them when a profile is
   saved and the launcher refuses them at launch, so a profile cannot send a worker and its
   token to another host. A profile saved with one before this rule can still be edited
   (the stored value is kept like any other env value) but does not launch until the env
@@ -201,8 +201,9 @@ The launcher adds `imagePullSecrets` to every pod it creates.
 - Docker launches pass the same values through a 0600 `--env-file` that is deleted right
   after `docker run`; nothing secret is in argv. `docker inspect` on the host still shows
   container env, so protect Docker socket access.
-- The token is revoked when the launch stops or fails, and, for single-execution
-  launches, when the execution reaches a terminal state (the API checks every 15 s).
+- The token is revoked when the launch stops or fails, and, for single-execution launches,
+  three minutes after the execution reached a terminal state (the API checks every 15 s).
+  In that time the worker can repeat a report whose answer it did not get.
 - Worker pods set `automountServiceAccountToken: false`; they have no Kubernetes API access.
 - NetworkPolicies: with `networkPolicy.enabled=true` (on in `values-prod.example.yaml`,
   needs a CNI that enforces them) only the API reaches the launcher (8090), the bundled
@@ -216,7 +217,7 @@ The launcher adds `imagePullSecrets` to every pod it creates.
 - Docker launches run with `--cap-drop ALL`, `--security-opt no-new-privileges`, a PID
   limit, the image's `orbit` user (`10001:10001`) and the profile's CPU and memory
   limits. `host.docker.internal` is mapped only when the API URL uses it. See
-  `ORBIT_DOCKER_USER`, `ORBIT_DOCKER_PIDS_LIMIT` and `ORBIT_DOCKER_HOST_GATEWAY` below.
+  `ORBIT_DOCKER_USER`, `ORBIT_DOCKER_PIDS_LIMIT` and `ORBIT_DOCKER_HOST_GATEWAY` above.
 - The launcher never exposes kubectl or the Docker socket to the API or web app.
 
 ## Replicas and worker identity
@@ -265,7 +266,7 @@ Status is mapped by pure functions in `services/launcher/src/mapping.rs` from
 | Job `Complete` | `stopped` | none | none |
 | Job `Failed` condition (e.g. DeadlineExceeded, BackoffLimitExceeded) | `failed` | condition reason + message, container cause | container cause, else `Evicted` → `worker_evicted`, `DeadlineExceeded`/`BackoffLimitExceeded` → `worker_exited`, otherwise `worker_lost` |
 | Workload not found (stopped, or Job removed by TTL) | `stopped` | none | none |
-| `kubectl get` itself fails | `starting` | read error (never terminal) | none |
+| `kubectl get` or `docker inspect` itself fails | `starting` | read error (never terminal) | none |
 | Docker `exited` code 0 / non-zero | `stopped` / `failed` | exit code | none / `worker_exited` |
 | Docker `dead` or `paused` | `failed` | container state | `worker_lost` |
 
@@ -291,8 +292,8 @@ The API only refreshes launches that are `pending`, `starting` or `running`, so 
 status it has already stored (for example `failed`) is never overwritten by a later
 "not found" `stopped` after the Job TTL (300s) removes the Job. A Job that fails and
 expires before the API polls it is still reported `stopped`; the API polls on every
-launch read and, in the background, every 15 seconds across all installations (bounded to
-200 live launches per pass), so the TTL leaves a five-minute window.
+launch read and, in the background, every 15 seconds across the whole installation, four
+launches at a time, so the TTL leaves a five-minute window.
 
 Lifecycle:
 
@@ -305,8 +306,16 @@ Lifecycle:
   `ORBIT_LAUNCHER_JOB_DEADLINE_SECONDS` (default 7200).
 - Single-execution Docker containers are not started with `--rm`, because status
   (exit code, `OOMKilled`) and logs are read after exit. They are labelled
-  `orbit.single-execution=true` and exited ones older than `ORBIT_LAUNCHER_DOCKER_RETENTION`
-  (default `1h`) are pruned on the next single-execution launch; `stop` still removes them.
+  `orbit.single-execution=true`, and those that ended longer ago than
+  `ORBIT_LAUNCHER_DOCKER_RETENTION` (default `1h`) are removed on the next single-execution
+  launch; `stop` still removes them.
+- The launcher pulls a missing Docker image before it starts the container. The API waits 20
+  seconds for a launch; the pull goes on after that, so launch again when it has finished.
+- `stop` answers an error when the workload could not be removed, and the launch stays live so
+  you can stop it again. A workload that is already gone counts as removed.
+- When a launch fails or gets no answer, the API asks the launcher to remove whatever it had
+  created, within 15 seconds. While that does not work it tries again, less and less often,
+  down to once a day.
 - The launcher image runs as UID 10001. Under Compose the socket needs a group: set
   `DOCKER_GID` (`stat -c %g /var/run/docker.sock`) on Linux; the default `0` suits Docker Desktop.
 - Worker pods have no health endpoint, so no probes are set on them.

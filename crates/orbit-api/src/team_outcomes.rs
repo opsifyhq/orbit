@@ -16,11 +16,12 @@ use crate::work_sources::{self, WorkSourceDefinition};
 
 pub(crate) struct WorkSourceConnector {
     source: WorkSourceDefinition,
+    pub(crate) connection_id: uuid::Uuid,
     /// The connection's config, for its `allowedRepositories` / `allowedProjects` (#384).
     pub(crate) connection_config: Value,
     pub(crate) base_url: String,
     pub(crate) token: Option<String>,
-    pub(crate) client: reqwest::Client,
+    pub(crate) client: orbit_security::GuardedHttp,
 }
 
 /// After this long, give up retrying source-side side effects (labels/comments) and just
@@ -62,17 +63,6 @@ pub(crate) async fn close_cancelled_queue_loop(state: &AppState, run: &TeamRun, 
     {
         tracing::warn!(%error, run_id = %run.id, "could not apply the cancelled outcome yet; it is retried");
     }
-}
-
-/// Close the queue item of a run ended by the platform without offering a retry: the
-/// worker lost the execution, so replaying it would duplicate unknown side effects.
-pub(crate) async fn close_queue_loop_without_retry(
-    state: &AppState,
-    run: &TeamRun,
-    status: &str,
-    error: Option<&str>,
-) -> anyhow::Result<()> {
-    close_queue_loop_inner(state, run, status, error, false, 0).await
 }
 
 #[derive(Default)]
@@ -143,8 +133,7 @@ pub(crate) async fn github_outcome(
 /// the verification, the decision and the closed item of the first, instead of reading
 /// GitHub or commenting a second time. The lease holds no database connection. A
 /// caller that cannot get it within `wait_ms` leaves the run to the outcome reconciler,
-/// which lists every terminal run whose item is still open. The durable "without retry"
-/// check in `apply_outcome_once` (#394) gives the reconciler the caller's decision.
+/// which lists every terminal run whose item is still open.
 async fn close_queue_loop_inner(
     state: &AppState,
     run: &TeamRun,
@@ -170,7 +159,11 @@ async fn close_queue_loop_inner(
         apply_outcome_once(state, &run, status, error, retry_allowed).await
     }
     .await;
-    if let Err(error) = state.store.release_team_run_outcome(run.id, lease).await {
+    if let Err(error) = state
+        .store
+        .release_team_run_outcome(run.id, lease, applied.is_ok())
+        .await
+    {
         tracing::warn!(%error, run_id = %run.id, "could not release the outcome lease; it expires");
     }
     applied
@@ -227,7 +220,7 @@ async fn apply_outcome_once(
         .finished_at
         .map(|at| (chrono::Utc::now() - at).num_seconds() > OUTCOME_RETRY_WINDOW_SECS)
         .unwrap_or(false);
-    let definition = definition_for_run(state, run).await;
+    let definition = definition_for_run(state, run).await?;
     let source = definition
         .as_ref()
         .and_then(|definition| definition.work_source.clone());
@@ -295,9 +288,8 @@ async fn apply_outcome_once(
         && retry_allowed
         && status == "failed"
         && item.max_attempts > item.attempts + 1;
-    // Durable form of the "without retry" decision (#394): a run that lost a worker is
-    // not retried even when it reaches this through the team poller or the outcome
-    // reconciler instead of `close_queue_loop_without_retry`.
+    // A run that lost its worker is not retried: replaying it would duplicate side effects
+    // nobody knows about (#394).
     if retry
         && state
             .store
@@ -433,7 +425,7 @@ pub(crate) async fn sync_reconciled(
     pull: Option<u64>,
 ) -> anyhow::Result<()> {
     let source = definition_for_run(state, run)
-        .await
+        .await?
         .and_then(|definition| definition.work_source)
         .filter(|source| {
             source.provider == "github" && source.enabled && source.connection_id.is_some()
@@ -521,18 +513,21 @@ async fn close_decided(
     Ok(())
 }
 
-pub(crate) async fn definition_for_run(state: &AppState, run: &TeamRun) -> Option<TeamDefinition> {
+/// `None`: the run stored no definition and its team is gone or has none that can be used.
+pub(crate) async fn definition_for_run(
+    state: &AppState,
+    run: &TeamRun,
+) -> orbit_store::StoreResult<Option<TeamDefinition>> {
     if let Some(value) = run.input.get("definition") {
         if let Ok(definition) = serde_json::from_value::<TeamDefinition>(value.clone()) {
-            return Some(definition);
+            return Ok(Some(definition));
         }
     }
-    let team = state
-        .store
-        .get_agent_team(run.org_id, run.team_id)
-        .await
-        .ok()?;
-    parse_definition(&team).ok()
+    match state.store.get_agent_team(run.org_id, run.team_id).await {
+        Ok(team) => Ok(parse_definition(&team).ok()),
+        Err(orbit_store::StoreError::NotFound(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn connector_for_work_source(
@@ -622,7 +617,7 @@ pub(crate) async fn connector_for_team(
         crate::work_sources::work_source_connection(state, team, connection_id).await?;
     // A credential the connection names but the secret store no longer has stops every
     // host call made through this connector: sent without it, a request reads as an
-    // anonymous caller's (the dispatcher's poll follows the same rule).
+    // anonymous caller's.
     let token = match &connection.credential_ref {
         Some(reference) => Some(
             state
@@ -643,10 +638,11 @@ pub(crate) async fn connector_for_team(
         .map_err(|error| anyhow::anyhow!("work source baseUrl refused: {error}"))?;
     Ok(WorkSourceConnector {
         source: source.clone(),
+        connection_id,
         connection_config: connection.config.clone(),
         base_url,
         token,
-        client: orbit_security::guarded_client_with_policy(
+        client: orbit_security::GuardedHttp::new(
             std::time::Duration::from_secs(20),
             state.outbound.clone(),
         ),

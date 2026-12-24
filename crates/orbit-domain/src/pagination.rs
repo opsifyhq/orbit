@@ -1,7 +1,6 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Opaque keyset cursor: `(created_at, id)` base64url-encoded.
@@ -34,41 +33,6 @@ impl Cursor {
     }
 }
 
-pub const DEFAULT_PAGE_LIMIT: u32 = 25;
-pub const MAX_PAGE_LIMIT: u32 = 100;
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Page<T> {
-    pub items: Vec<T>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_cursor: Option<String>,
-    #[serde(default)]
-    pub total: Option<i64>,
-}
-
-impl<T> Page<T> {
-    pub fn new(items: Vec<T>, next_cursor: Option<String>) -> Self {
-        Self {
-            items,
-            next_cursor,
-            total: None,
-        }
-    }
-    pub fn empty() -> Self {
-        Self {
-            items: Vec::new(),
-            next_cursor: None,
-            total: None,
-        }
-    }
-}
-
-/// Clamp a user-supplied limit into the supported range.
-pub fn clamp_limit(limit: Option<u32>) -> i64 {
-    limit.unwrap_or(DEFAULT_PAGE_LIMIT).clamp(1, MAX_PAGE_LIMIT) as i64
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -85,12 +49,5 @@ mod tests {
         assert_eq!(decoded.id, cursor.id);
         assert_eq!(decoded.created_at, cursor.created_at);
         assert!(Cursor::decode("not-base64!").is_none());
-    }
-
-    #[test]
-    fn limits_are_clamped() {
-        assert_eq!(clamp_limit(None), DEFAULT_PAGE_LIMIT as i64);
-        assert_eq!(clamp_limit(Some(0)), 1);
-        assert_eq!(clamp_limit(Some(1000)), MAX_PAGE_LIMIT as i64);
     }
 }

@@ -24,6 +24,18 @@ test("old broker events no longer claim GitHub tools", () => {
   assert.equal(view.detail, undefined);
 });
 
+test("a rerun waits like any other run, and a cancelled run did not fail", () => {
+  const rerun = describeEvent(
+    status("execution queued as rerun of 0b7c6f9e-1d2a-4c55-9a77-1f00aa11bb22; waiting for a opencode worker"),
+  );
+  assert.equal(rerun.title, "Queued, waiting for an OpenCode worker");
+  assert.equal(rerun.tone, "muted");
+  const cancelled = describeEvent(status("execution finished with status cancelled"));
+  assert.equal(cancelled.title, "Cancelled");
+  assert.equal(cancelled.tone, "muted");
+  assert.equal(describeEvent(status("execution finished with status timed_out")).tone, "danger");
+});
+
 test("broker events list the tools that were made available", () => {
   const view = describeEvent(
     status("policy-enforcing tool broker ready (2 connector tools)", {
@@ -176,6 +188,15 @@ test("running again asks first when the run changed something or may have", () =
   assert.equal(
     words(call(1, lost), call(2, lost)),
     `Not confirmed: ${NAME}, and 1 more. It may have been applied, so check the target first. A new run can do it a second time.`,
+  );
+  // Nothing in a history that was not read says nothing about what the run changed.
+  assert.match(
+    runAgainWords(runActions([]), false)?.description ?? "",
+    /^ORBIT could not read all of this run's history, so it cannot say what the run changed\. A new run can do it a second time\.$/,
+  );
+  assert.match(
+    runAgainWords(runActions([call(1, { decision: "allow" })]), false)?.description ?? "",
+    /could not read all of .* This run already did: /,
   );
   // Without a repository the arguments say what it was.
   assert.match(

@@ -6,6 +6,9 @@
 use orbit_contracts::CallError;
 use serde_json::{json, Value};
 
+use crate::body::BodyError;
+use crate::gitlab::{encode, listed, page_number, page_query, PAGE_SIZE};
+
 #[derive(Clone)]
 pub struct GitHubClientConfig {
     pub base_url: String,
@@ -160,7 +163,7 @@ fn number(args: &Value) -> Result<u64, String> {
 /// GitHub creates PRs from mutable branch names. Read both refs before asking
 /// and again immediately before POST. Never use text reported by a harness.
 pub(crate) async fn branch(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     config: &GitHubClientConfig,
     repository: &str,
     name: &str,
@@ -172,7 +175,7 @@ pub(crate) async fn branch(
         .map_err(|_| anyhow::anyhow!("invalid GitHub host"))?
         .push(name);
     let response = client
-        .get(url)
+        .request(reqwest::Method::GET, url)
         .bearer_auth(
             config
                 .token
@@ -197,7 +200,7 @@ pub(crate) async fn branch(
 }
 
 pub(crate) async fn reviewed_pull(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     config: &GitHubClientConfig,
     args: &Value,
     p: &orbit_contracts::proposal::GitProposal,
@@ -240,7 +243,7 @@ pub(crate) async fn reviewed_pull(
 }
 
 pub async fn invoke(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     config: &GitHubClientConfig,
     capability: &str,
     args: &Value,
@@ -250,10 +253,12 @@ pub async fn invoke(
 
     let mut request = match capability {
         "issues.list" | "issues.get" | "pulls.list" | "pulls.get" | "checks.list" => {
-            client.get(url)
+            client.request(reqwest::Method::GET, url)
         }
-        "issues.comment" | "issues.create" | "pulls.create" => client.post(url),
-        "issues.update" => client.patch(url),
+        "issues.comment" | "issues.create" | "pulls.create" => {
+            client.request(reqwest::Method::POST, url)
+        }
+        "issues.update" => client.request(reqwest::Method::PATCH, url),
         other => return Err(format!("unsupported GitHub capability: {other}").into()),
     };
     if let Some(token) = &config.token {
@@ -356,7 +361,7 @@ pub async fn invoke(
     let status = response.status();
     let body: Value = match crate::body::json(response).await {
         Ok(body) => body,
-        Err(error @ crate::body::BodyError::TooLarge) => {
+        Err(error) if status.is_success() || matches!(error, BodyError::TooLarge) => {
             return Err(CallError::answered(
                 status.as_u16(),
                 format!("GitHub returned {status}, but {error}"),
@@ -376,45 +381,39 @@ pub async fn invoke(
         ));
     }
 
+    if capability.ends_with(".list") {
+        let page = match capability {
+            "checks.list" => body.get("check_runs").unwrap_or(&Value::Null),
+            _ => &body,
+        };
+        let Some(page) = page.as_array() else {
+            return Err(CallError::answered(
+                status.as_u16(),
+                format!("GitHub returned {status}, but the answer is not a list"),
+            ));
+        };
+        let (key, summarize): (_, fn(&Value) -> Value) = match capability {
+            "pulls.list" => ("pullRequests", summarize_pull),
+            "checks.list" => ("checks", summarize_check),
+            _ => ("issues", summarize_issue),
+        };
+        let items = page
+            .iter()
+            // GitHub lists pull requests as issues too.
+            .filter(|item| capability != "issues.list" || item.get("pull_request").is_none())
+            .map(summarize)
+            .collect();
+        let more = match body.get("total_count").and_then(Value::as_u64) {
+            Some(total) => total > page_number(args)?.saturating_mul(PAGE_SIZE as u64),
+            None => page.len() >= PAGE_SIZE,
+        };
+        let mut result = listed(key, items, more);
+        result["repository"] = json!(format!("{owner}/{repo}"));
+        return Ok(result);
+    }
+
     Ok(match capability {
-        "issues.list" => {
-            let items: Vec<Value> = body
-                .as_array()
-                .map(|items| items.iter().map(summarize_issue).collect())
-                .unwrap_or_default();
-            json!({ "repository": format!("{owner}/{repo}"), "count": items.len(), "issues": items })
-        }
-        "pulls.list" => {
-            let items: Vec<Value> = body
-                .as_array()
-                .map(|items| items.iter().map(summarize_pull).collect())
-                .unwrap_or_default();
-            json!({ "repository": format!("{owner}/{repo}"), "count": items.len(), "pullRequests": items })
-        }
         "pulls.get" | "pulls.create" => summarize_pull(&body),
-        "checks.list" => {
-            let items: Vec<Value> = body
-                .get("check_runs")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .map(|check| {
-                            json!({
-                                "id": check.get("id"),
-                                "name": check.get("name"),
-                                "status": check.get("status"),
-                                "conclusion": check.get("conclusion"),
-                                "detailsUrl": check.get("details_url"),
-                                "startedAt": check.get("started_at"),
-                                "completedAt": check.get("completed_at"),
-                            })
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            json!({ "repository": format!("{owner}/{repo}"), "count": items.len(), "checks": items })
-        }
         _ => summarize_issue(&body),
     })
 }
@@ -430,17 +429,21 @@ fn request_url(
     Ok(match capability {
         "issues.list" => {
             let state = list_state(args)?;
-            let mut url = format!("{base}/repos/{owner}/{repo}/issues?state={state}&per_page=20");
-            if let Some(labels) = args.get("labels").and_then(Value::as_str) {
-                let labels: String = labels
-                    .chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ',' | '-' | '_' | ' '))
-                    .collect();
-                if !labels.is_empty() {
-                    url.push_str(&format!("&labels={}", labels.replace(' ', "%20")));
-                }
-            }
-            url
+            let labels = args.get("labels").and_then(Value::as_str).unwrap_or("");
+            let labels: Vec<String> = labels
+                .split(',')
+                .map(str::trim)
+                .filter(|label| !label.is_empty())
+                .map(encode)
+                .collect();
+            let labels = match labels.is_empty() {
+                true => String::new(),
+                false => format!("&labels={}", labels.join(",")),
+            };
+            format!(
+                "{base}/repos/{owner}/{repo}/issues?state={state}&per_page=20{labels}{}",
+                page_query(args)?
+            )
         }
         "issues.get" => format!("{base}/repos/{owner}/{repo}/issues/{}", number(args)?),
         "issues.comment" => format!(
@@ -451,7 +454,10 @@ fn request_url(
         "issues.update" => format!("{base}/repos/{owner}/{repo}/issues/{}", number(args)?),
         "pulls.list" => {
             let state = list_state(args)?;
-            format!("{base}/repos/{owner}/{repo}/pulls?state={state}&per_page=20")
+            format!(
+                "{base}/repos/{owner}/{repo}/pulls?state={state}&per_page=20{}",
+                page_query(args)?
+            )
         }
         "pulls.get" => format!("{base}/repos/{owner}/{repo}/pulls/{}", number(args)?),
         "pulls.create" => format!("{base}/repos/{owner}/{repo}/pulls"),
@@ -461,9 +467,24 @@ fn request_url(
                 .and_then(Value::as_str)
                 .ok_or_else(|| "check ref (commit or branch) is required".to_string())?;
             validate_ref(reference)?;
-            format!("{base}/repos/{owner}/{repo}/commits/{reference}/check-runs?per_page=20")
+            format!(
+                "{base}/repos/{owner}/{repo}/commits/{reference}/check-runs?per_page=20{}",
+                page_query(args)?
+            )
         }
         other => return Err(format!("unsupported GitHub capability: {other}")),
+    })
+}
+
+fn summarize_check(check: &Value) -> Value {
+    json!({
+        "id": check.get("id"),
+        "name": check.get("name"),
+        "status": check.get("status"),
+        "conclusion": check.get("conclusion"),
+        "detailsUrl": check.get("details_url"),
+        "startedAt": check.get("started_at"),
+        "completedAt": check.get("completed_at"),
     })
 }
 
@@ -736,6 +757,24 @@ mod tests {
     }
 
     #[test]
+    fn label_filters_reach_github_as_they_are() {
+        for (labels, query) in [
+            ("kind/bug,type: bug", "&labels=kind%2Fbug,type%3A%20bug"),
+            ("bug, c++", "&labels=bug,c%2B%2B"),
+            ("a&state=closed#", "&labels=a%26state%3Dclosed%23"),
+            (" , ", ""),
+        ] {
+            let args = json!({ "labels": labels });
+            assert_eq!(
+                request_url(&config(), "issues.list", "acme", "orbit", &args).unwrap(),
+                format!(
+                    "https://api.github.com/repos/acme/orbit/issues?state=open&per_page=20{query}"
+                )
+            );
+        }
+    }
+
+    #[test]
     fn list_state_is_validated() {
         let config = config();
         for capability in ["issues.list", "pulls.list"] {
@@ -797,7 +836,7 @@ mod review_tests {
             &json!({"baseUrl":format!("http://{base}")}),
             Some("fixture".to_string()),
         );
-        let http = reqwest::Client::new();
+        let http = crate::broker::local_http();
         let args =
             json!({"owner":"acme","repo":"app","head":"orbit/12","base":"main","title":"fixture"});
         let p = orbit_contracts::proposal::GitProposal {
@@ -874,7 +913,7 @@ mod review_tests {
             policy_hash: "d".repeat(64),
             dispatched_at: chrono::Utc::now(),
         };
-        let pr = reviewed_pull(&reqwest::Client::new(), &config, &args, &p)
+        let pr = reviewed_pull(&crate::broker::local_http(), &config, &args, &p)
             .await
             .unwrap();
         assert_eq!(pr["number"], 12);

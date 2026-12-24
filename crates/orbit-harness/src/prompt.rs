@@ -1,4 +1,4 @@
-//! The run prompt the CLI adapters (OpenCode, Pi) pass as one argument.
+//! The run prompt the CLI adapters (OpenCode, Pi, Claude Code) pass as one argument.
 //!
 //! The prompt carries the run instruction (`task`, capped by the API) and the untrusted
 //! input payload. The payload is not capped upstream: it holds the previous workflow

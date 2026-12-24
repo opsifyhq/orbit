@@ -231,11 +231,13 @@ pub async fn create(
     validate_references(&state, &auth, &mappings).await?;
     let mapping = state
         .store
-        .create_env_mapping(auth.org_id, &name, &description, &mappings)
-        .await?;
-    state
-        .store
-        .assign_resource_owner(auth.org_id, "env_mappings", mapping.id, auth.user_id)
+        .create_env_mapping(
+            auth.org_id,
+            Some(auth.user_id),
+            &name,
+            &description,
+            &mappings,
+        )
         .await?;
     audit::record(
         &state,

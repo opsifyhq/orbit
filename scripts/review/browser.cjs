@@ -1,12 +1,11 @@
 // Run from the repository root with a built API, worker and production web app.
 const { chromium } = require("playwright-core");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const { createServer } = require("node:http");
 const assert = require("node:assert/strict");
 const { setTimeout: sleep } = require("node:timers/promises");
 const api = "http://127.0.0.1:18266";
 const web = "http://127.0.0.1:13266";
-const children = [];
 // Every process gets an empty home. A worker whose home holds a code-host login
 // (a netrc, an SSH key, a CLI login) takes no work under a completion policy (#703).
 const home = require("node:fs").mkdtempSync(require("node:os").tmpdir() + "/orbit-journey-home-");
@@ -206,43 +205,11 @@ const github = createServer(async (req, res) => {
     }),
   );
 });
-function start(bin, args, env) {
-  const child = spawn(bin, args, {
-    stdio: "ignore",
-    env: {
-      PATH: process.cwd() + "/scripts/review:" + process.env.PATH,
-      HOME: home,
-      ORBIT_OUTBOUND_ALLOWED_HOSTS: "127.0.0.1",
-      ...env,
-    },
-  });
-  children.push(child);
-  return child;
-}
-async function until(test, label) {
-  for (let i = 0; i < (process.env.HOLD ? 450 : 150); i++) {
-    if (await test()) return;
-    await sleep(200);
-  }
-  throw Error("Timeout waiting for " + label);
-}
-async function request(path, body) {
-  const r = await fetch(
-    api + "/api/v1/" + path,
-    body === undefined
-      ? {}
-      : {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        },
-  );
-  if (!r.ok)
-    throw Error(
-      path + " HTTP " + r.status + " " + (await r.json()).error?.code,
-    );
-  return r.json();
-}
+const { children, start, until, created: request } = require("./journey.cjs")({
+  api,
+  home,
+  tries: process.env.HOLD ? 450 : 150,
+});
 async function main() {
   await new Promise((resolve) => github.listen(0, "127.0.0.1", resolve));
   const port = docker("port", db, "5432").split(":").pop();
@@ -440,6 +407,8 @@ async function main() {
           sql("select status " + row) ===
           (mode === "restart" ? "succeeded" : "failed"),
         "reconciliation",
+        // After a restart the API gives workers 90 seconds to report before it calls one lost.
+        mode === "lost-worker" ? 800 : undefined,
       );
       const issue = "/repos/sample/docs/issues/1";
       const success = mode === "restart";
@@ -790,6 +759,8 @@ async function limits(page, width) {
   const other = page.getByLabel(/^Default repository/);
   await page.goto(web + "/connections/new?connector=github#account");
   await page.getByLabel("Name", { exact: true }).fill("Limited " + width);
+  // The API looks an address up when it saves. The stand-in's needs no name server.
+  await page.locator("#connection-config-baseUrl").fill("http://127.0.0.1:" + github.address().port);
   await repositories.fill("sample/docs");
   await other.fill("sample/docs");
   await page.goto(web + "/connections/new?connector=github#capabilities");

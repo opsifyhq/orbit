@@ -83,27 +83,36 @@ pub fn execution_key(work: &WorkItem, run: i64) -> String {
 /// queued. In that order, so that a replica that was away renews its own leases
 /// before anything treats them as lost. Safe on every replica.
 ///
-/// Recovery is skipped in a pass that could not follow everything: an attempt that
-/// started a run and then loses its lease becomes `uncertain`, and that must come
+/// Lost leases are not taken back in a pass that could not follow everything: an attempt
+/// that started a run and then loses its lease becomes `uncertain`, and that must come
 /// from a holder that is gone, not from a read that failed here.
 pub async fn tick(state: &AppState) -> anyhow::Result<()> {
-    let mut enqueued = false;
+    let mut pass = Pass::default();
     let attempted = state.store.list_attempted_work(FOLLOW_LIMIT).await?;
     let mut followed_all = (attempted.len() as i64) < FOLLOW_LIMIT;
     for attempted in attempted {
         let work_id = attempted.item.id;
-        if let Err(error) = follow(state, &attempted, &mut enqueued).await {
+        if let Err(error) = follow(state, &attempted, &mut pass).await {
             followed_all = false;
             tracing::warn!(%work_id, %error, "following work failed");
         }
     }
+    // Before leases that ran out are taken back: a replica that was away renews its own first.
+    if let Err(error) = state.store.renew_work(&pass.renewals, LEASE_SECONDS).await {
+        followed_all = false;
+        tracing::warn!(%error, "renewing the leases of followed work failed");
+    }
     if followed_all {
-        let (lost, due) = state.store.recover_work(None).await?;
-        if lost + due > 0 {
-            tracing::info!(lost, due, "work recovered from the ledger");
+        let lost = state.store.recover_lost_work(None).await?;
+        if lost > 0 {
+            tracing::info!(lost, "work recovered from the ledger");
         }
     } else {
-        tracing::warn!("work recovery skipped: not all attempted work could be followed");
+        tracing::warn!("lost work is not taken back: not all attempted work could be followed");
+    }
+    let due = state.store.queue_due_work(None).await?;
+    if due > 0 {
+        tracing::info!(due, "waiting work queued");
     }
     if let Err(error) = follow_queues(state).await {
         tracing::warn!(%error, "following the team queues failed");
@@ -244,15 +253,24 @@ fn retry_at(work: &WorkItem) -> chrono::DateTime<Utc> {
     Utc::now() + Duration::seconds(60 * i64::from(work.attempts.max(1)))
 }
 
+/// What one pass over the attempted work gathers.
+#[derive(Default)]
+struct Pass {
+    /// The deliveries of finished runs were enqueued: once is enough for a pass.
+    enqueued: bool,
+    /// The attempts that go on. Their leases are renewed together after the pass.
+    renewals: Vec<Fence>,
+}
+
 async fn follow(
     state: &AppState,
     attempted: &AttemptedWork,
-    enqueued: &mut bool,
+    pass: &mut Pass,
 ) -> anyhow::Result<()> {
     let work = &attempted.item;
     let fence = attempted.fence();
     if let Some(team_run_id) = attempted.team_run_id {
-        return follow_team(state, attempted, team_run_id, enqueued).await;
+        return follow_team(state, attempted, team_run_id, pass).await;
     }
     // Claimed and nothing started yet: a replica is between the claim and the
     // execution. Its lease decides; nothing is renewed for it here.
@@ -315,7 +333,7 @@ async fn follow(
                     .await,
             )?;
         }
-        moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
+        pass.renewals.push(fence);
         return Ok(());
     }
     match status {
@@ -330,7 +348,7 @@ async fn follow(
                     written: execution.created_at,
                     finished,
                 },
-                enqueued,
+                pass,
             )
             .await?
         }
@@ -432,7 +450,7 @@ async fn follow_team(
     state: &AppState,
     attempted: &AttemptedWork,
     team_run_id: Uuid,
-    enqueued: &mut bool,
+    pass: &mut Pass,
 ) -> anyhow::Result<()> {
     let work = &attempted.item;
     let fence = attempted.fence();
@@ -475,7 +493,7 @@ async fn follow_team(
                     written: run.created_at,
                     finished,
                 },
-                enqueued,
+                pass,
             )
             .await?
         }
@@ -554,7 +572,7 @@ async fn follow_team(
                 }
                 return Ok(());
             }
-            moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
+            pass.renewals.push(fence);
         }
     }
     Ok(())
@@ -663,7 +681,7 @@ async fn settle(
     state: &AppState,
     attempted: &AttemptedWork,
     ran: Ran<'_>,
-    enqueued: &mut bool,
+    pass: &mut Pass,
 ) -> anyhow::Result<()> {
     let work = &attempted.item;
     let fence = attempted.fence();
@@ -697,10 +715,10 @@ async fn settle(
     // held up by an output that happens to deliver it too.
     let delivered = contract.requires(Evaluator::OutputDelivered);
     let mut deliveries = if delivered { read().await? } else { Vec::new() };
-    if delivered && deliveries.is_empty() && !*enqueued {
+    if delivered && deliveries.is_empty() && !pass.enqueued {
         // The delivery loop may not have seen the finished run yet. Enqueueing is
         // idempotent for each output and run.
-        *enqueued = true;
+        pass.enqueued = true;
         state.store.enqueue_output_deliveries().await?;
         state.store.enqueue_team_output_deliveries().await?;
         deliveries = read().await?;
@@ -729,7 +747,7 @@ async fn settle(
             // waits until the record has a status this build knows. Nothing else
             // ends that wait but cancelling the work.
             tracing::warn!(delivery = %delivery.id, status = %delivery.status, "a delivery has a status this build does not know; its work waits");
-            moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
+            pass.renewals.push(fence);
             return Ok(());
         };
         facts.push(Fact {
@@ -758,7 +776,7 @@ async fn settle(
         .fold(Utc::now(), std::cmp::max);
     let decision = match decide(&contract, &bound, &facts, now) {
         Verdict::Pending(_) => {
-            moved_on(state.store.renew_work(fence, LEASE_SECONDS).await)?;
+            pass.renewals.push(fence);
             return Ok(());
         }
         Verdict::Final(decision) => decision,
@@ -1026,7 +1044,7 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
     };
     let harness_kind = match spec.harness.as_ref().map(|harness| harness.kind) {
         Some(kind) => kind,
-        None => match state.default_harness().await {
+        None => match state.default_harness().await? {
             Some(kind) => kind,
             None => return Ok(wait("no harness is configured".into()).await?),
         },
@@ -1047,7 +1065,7 @@ async fn start(state: &AppState, claimed: &Claimed) -> Result<(), ApiError> {
         extra_connection_ids: &[],
         team: None,
     })
-    .await
+    .await?
     {
         crate::preflight::BackgroundVerdict::Allowed => {}
         crate::preflight::BackgroundVerdict::Denied(error) => {

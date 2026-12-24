@@ -52,6 +52,4 @@ RUN apt-get update \
 COPY --from=builder /app/target/release/orbit-worker /usr/local/bin/orbit-worker
 USER 10001:10001
 ENV ORBIT_WORKSPACE_ROOT=/tmp/orbit-workspaces
-HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD pgrep -f orbit-worker >/dev/null || exit 1
 ENTRYPOINT ["/usr/local/bin/orbit-worker"]

@@ -3,8 +3,9 @@
 // Read-only by default; --json is for the scheduled workflow.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = resolve(new URL("..", import.meta.url).pathname);
+const root = fileURLToPath(new URL("..", import.meta.url));
 const versions = JSON.parse(readFileSync(resolve(root, "versions.json"), "utf8"));
 const json = process.argv.includes("--json");
 
@@ -45,6 +46,14 @@ await safely("pi", async () => consider("Pi", versions.pi, await npm("@earendil-
 await safely("claude-code", async () => consider("Claude Code", versions.claudeCode, await npm("@anthropic-ai/claude-code"), "run Claude Code E2E before merging"));
 await safely("gh", async () => consider("gh", versions.gh.version, await github("cli/cli"), "update the amd64 and arm64 SHA256 from checksums.txt"));
 await safely("glab", async () => consider("glab", versions.glab.version, await gitlab("34675721"), "update the amd64 and arm64 SHA256 from checksums.txt"));
+const launcherNote = "update versions.json launcher (version and both SHA-256s), then run sync-external-versions";
+await safely("launcher:docker", async () => consider("Docker CLI (launcher)", versions.launcher.docker.version, (await github("moby/moby")).replace(/^docker-/, ""), launcherNote));
+// The launcher's kubectl stays on its minor, one within reach of the clusters it serves.
+await safely("launcher:kubectl", async () => {
+  const minor = versions.launcher.kubectl.version.split(".").slice(0, 2).join(".");
+  const patch = (await (await get(`https://dl.k8s.io/release/stable-${minor}.txt`)).text()).trim();
+  consider("kubectl (launcher)", versions.launcher.kubectl.version, patch, `${launcherNote}; then check the kubectl entries in .trivyignore`);
+});
 const toolNote = "update versions.json workerTools (version and both SHA-256s), then run sync-external-versions";
 await safely("worker-tools:yq", async () => consider("yq (worker tool)", versions.workerTools.yq.version, await github("mikefarah/yq"), toolNote));
 await safely("worker-tools:helm", async () => consider("Helm (worker tool)", versions.workerTools.helm.version, await github("helm/helm"), toolNote));
@@ -53,9 +62,11 @@ await safely("worker-tools:kubectl", async () => consider("kubectl (worker tool)
 // versions.json `helm` is the azure/setup-helm action version the workflows pin, not a Helm
 // release (the Helm binary CI uses is set per job; the worker tool is workerTools.helm).
 await safely("setup-helm", async () => consider("azure/setup-helm action", versions.helm, await github("Azure/setup-helm"), "update versions.json helm and the pinned action SHA in .github/workflows"));
-const rust = await (await get("https://static.rust-lang.org/dist/channel-rust-stable.toml")).text();
-const stable = /\[pkg\.rust\]\nversion = "([0-9.]+)/.exec(rust)?.[1];
-consider("Rust", versions.rust, stable, "bump rust-toolchain.toml and Docker builder together");
+await safely("rust", async () => {
+  const channel = await (await get("https://static.rust-lang.org/dist/channel-rust-stable.toml")).text();
+  const stable = /\[pkg\.rust\]\nversion = "([0-9.]+)/.exec(channel)?.[1];
+  consider("Rust", versions.rust, stable, "bump rust-toolchain.toml and Docker builder together");
+});
 
 if (json) {
   process.stdout.write(`${JSON.stringify(proposals, null, 2)}\n`);

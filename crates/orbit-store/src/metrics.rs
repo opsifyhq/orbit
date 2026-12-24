@@ -18,8 +18,12 @@ pub const IN_FLIGHT_STATUSES: [&str; 4] = ["queued", "dispatched", "running", "a
 pub const IN_FLIGHT_COUNT_SQL: &str = "SELECT status, COUNT(*) FROM executions \
      WHERE status IN ('queued', 'dispatched', 'running', 'awaiting_approval') \
      GROUP BY status";
-/// Statuses in which a launched worker is still (coming) up.
+/// Statuses in which a launched worker is still (coming) up. As above, the queries over live
+/// launches and the partial index of migration 0135 repeat them as literals.
 pub const LIVE_LAUNCH_STATUSES: [&str; 3] = ["pending", "starting", "running"];
+const LIVE_LAUNCH_COUNT_SQL: &str = "SELECT status, COUNT(*) FROM worker_launches \
+     WHERE archived_at IS NULL AND status IN ('pending', 'starting', 'running') \
+     GROUP BY status";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MetricsSnapshot {
@@ -43,16 +47,9 @@ impl Store {
         let executions: Vec<(String, i64)> = sqlx::query_as(IN_FLIGHT_COUNT_SQL)
             .fetch_all(&self.pool)
             .await?;
-        let launches: Vec<(String, i64)> = sqlx::query_as(
-            r#"
-            SELECT status, COUNT(*) FROM worker_launches
-            WHERE archived_at IS NULL AND status = ANY($1)
-            GROUP BY status
-            "#,
-        )
-        .bind(LIVE_LAUNCH_STATUSES.map(String::from).to_vec())
-        .fetch_all(&self.pool)
-        .await?;
+        let launches: Vec<(String, i64)> = sqlx::query_as(LIVE_LAUNCH_COUNT_SQL)
+            .fetch_all(&self.pool)
+            .await?;
         let workers_online: i64 = sqlx::query_scalar(
             r#"
             SELECT COUNT(*) FROM worker_heartbeats
@@ -103,16 +100,32 @@ fn with_zeroes(known: &[&str], counted: Vec<(String, i64)>) -> Vec<(String, i64)
 
 #[cfg(test)]
 mod tests {
-    use super::{with_zeroes, IN_FLIGHT_COUNT_SQL, IN_FLIGHT_STATUSES};
+    use super::{
+        with_zeroes, IN_FLIGHT_COUNT_SQL, IN_FLIGHT_STATUSES, LIVE_LAUNCH_COUNT_SQL,
+        LIVE_LAUNCH_STATUSES,
+    };
+
+    fn predicate(statuses: &[&str]) -> String {
+        format!("status IN ('{}')", statuses.join("', '"))
+    }
+
+    #[test]
+    fn live_launch_query_matches_the_statuses() {
+        let predicate = format!(
+            "archived_at IS NULL AND {}",
+            predicate(&LIVE_LAUNCH_STATUSES)
+        );
+        assert!(LIVE_LAUNCH_COUNT_SQL.contains(&predicate));
+        let migration = include_str!("../migrations/0135_worker_drain_and_removal.sql");
+        assert!(
+            migration.contains(&predicate),
+            "the index predicate must match"
+        );
+    }
 
     #[test]
     fn in_flight_query_matches_the_statuses() {
-        let listed = IN_FLIGHT_STATUSES
-            .iter()
-            .map(|status| format!("'{status}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let predicate = format!("status IN ({listed})");
+        let predicate = predicate(&IN_FLIGHT_STATUSES);
         assert!(
             IN_FLIGHT_COUNT_SQL.contains(&predicate),
             "{IN_FLIGHT_COUNT_SQL}"

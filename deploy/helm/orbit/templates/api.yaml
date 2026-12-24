@@ -218,10 +218,6 @@ spec:
               value: {{ .Values.auth.dev.userEmail | quote }}
             - name: ORBIT_DEV_USER_NAME
               value: {{ .Values.auth.dev.userName | quote }}
-            - name: ORBIT_DEV_ORG_SLUG
-              value: {{ .Values.auth.dev.orgSlug | quote }}
-            - name: ORBIT_DEV_ORG_NAME
-              value: {{ .Values.auth.dev.orgName | quote }}
             - name: ORBIT_DEV_TOKEN
               valueFrom:
                 secretKeyRef:

@@ -85,7 +85,7 @@
     { "id": "P5", "what": "Operating system packages", "hosts": ["deb.debian.org", "dl-cdn.alpinelinux.org"], "pin": "none", "reproducible": false, "note": "apt-get upgrade and apk upgrade take whatever the mirror serves on the build day." },
     { "id": "P6", "what": "Release binaries", "hosts": ["github.com", "gitlab.com", "dl.k8s.io", "get.helm.sh", "download.docker.com"], "pin": "version and SHA-256", "reproducible": true, "note": "gh, glab, OpenCode, yq, kubectl, helm, tofu and the docker CLI. Each download is checked against a pinned checksum." },
     { "id": "P7", "what": "PostgreSQL and NATS images", "hosts": ["docker.io"], "pin": "floating tag", "reproducible": false, "note": "The chart names tags, not digests. The bundle must record the digest it mirrored." },
-    { "id": "P8", "what": "Published ORBIT images and chart", "hosts": ["ghcr.io", "github.com"], "pin": "release tag", "reproducible": false, "note": "The alternative to building. The chart has no digest setting, and the scripts also push a latest tag." },
+    { "id": "P8", "what": "Published ORBIT images and chart", "hosts": ["ghcr.io", "github.com"], "pin": "release tag", "reproducible": false, "note": "The alternative to building. Pin the images with <component>.digest (I5); the scripts also push a latest tag." },
     { "id": "P9", "what": "Licence token", "hosts": [], "pin": "signed token", "reproducible": true, "note": "Issued by the vendor outside the site and carried in as a file." }
   ],
   "dependencies": [
@@ -127,7 +127,7 @@
     { "id": "N20", "phase": "normal", "what": "One Job per run", "class": "internal", "how": "A team setting, not a chart value: with automatic launch and a worker profile, each step gets its own Job. A profile launched by hand runs as a long-lived Deployment instead, which this profile does not cover.", "owner": "#710", "tests": ["T3", "T10"], "evidence": "code" },
     { "id": "N19", "phase": "normal", "what": "Clock", "class": "internal", "how": "Site time source on every node", "owner": "#711", "tests": ["T7"], "evidence": "unverified" },
 
-    { "id": "R1", "phase": "renewal", "what": "Licence renewal", "class": "blocking", "how": "A new token in the Secret, no network call. The guide says a mounted file is re-read within a minute, but the chart mounts it with subPath, which Kubernetes does not refresh in a running pod.", "owner": "#711", "tests": ["T7"], "evidence": "code" },
+    { "id": "R1", "phase": "renewal", "what": "Licence renewal", "class": "blocking", "how": "A new token in the Secret, then a restart of the API: the chart mounts the file with subPath, which Kubernetes does not refresh in a running pod. No network call.", "owner": "#711", "tests": ["T7"], "evidence": "code" },
     { "id": "R2", "phase": "renewal", "what": "Certificate and CA rotation", "class": "internal", "how": "New Secret content. The CA variables are read when a process starts.", "owner": "#711", "tests": ["T7"], "evidence": "unverified" },
     { "id": "R3", "phase": "renewal", "what": "Registry, GitLab and inference credentials", "class": "internal", "how": "Pull secret replaced in the namespace; connection and provider credentials replaced in ORBIT, stored encrypted", "owner": "#711", "tests": ["T7"], "evidence": "unverified" },
     { "id": "R4", "phase": "renewal", "what": "Master key rotation", "class": "blocking", "how": "Not implemented: ADR 0004 records that key rotation does not exist yet.", "owner": "#711", "tests": ["T7"], "evidence": "unverified" },

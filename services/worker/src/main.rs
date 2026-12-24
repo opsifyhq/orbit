@@ -51,7 +51,6 @@ pub struct WorkerConfig {
     pub heartbeat_interval: Duration,
     pub execution_driver: String,
     pub target: String,
-    pub profile_id: Option<uuid::Uuid>,
 }
 
 /// `Debug` never prints the worker token (AGENTS.md rule 4, #451).
@@ -68,7 +67,6 @@ impl std::fmt::Debug for WorkerConfig {
             .field("heartbeat_interval", &self.heartbeat_interval)
             .field("execution_driver", &self.execution_driver)
             .field("target", &self.target)
-            .field("profile_id", &self.profile_id)
             .finish()
     }
 }
@@ -119,9 +117,6 @@ impl WorkerConfig {
             execution_driver: std::env::var("ORBIT_EXECUTION_DRIVER")
                 .unwrap_or_else(|_| "process".into()),
             target: std::env::var("ORBIT_WORKER_TARGET").unwrap_or_else(|_| "local".into()),
-            profile_id: std::env::var("ORBIT_WORKER_PROFILE_ID")
-                .ok()
-                .and_then(|value| uuid::Uuid::parse_str(&value).ok()),
         })
     }
 }
@@ -139,9 +134,13 @@ async fn main() -> anyhow::Result<()> {
         _ => {}
     }
 
-    dotenvy::dotenv().ok();
+    let env_file = dotenvy::dotenv();
 
     orbit_api::telemetry::init("orbit-worker");
+    // Without the error itself: it quotes the line, which can hold a secret.
+    if env_file.is_err_and(|error| !error.not_found()) {
+        tracing::warn!("the .env file could not be read, or not to its end: the settings from the first line with an error on are missing");
+    }
 
     let config = WorkerConfig::from_env().context("invalid worker configuration")?;
     let client = WorkerClient::new(&config.api_url, &config.worker_token)
@@ -186,10 +185,19 @@ async fn main() -> anyhow::Result<()> {
     let boot_id = uuid::Uuid::now_v7();
     let boot_started_at = chrono::Utc::now();
 
+    let single_execution = std::env::var("ORBIT_SINGLE_EXECUTION_ID").is_ok();
+
+    // Held until the process ends. Before the first claim, so nothing of this worker is there.
+    let workspace_root = std::path::Path::new(&config.workspace_root);
+    let _workspaces = runner::hold_workspace_root(workspace_root, !single_execution)
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(%error, "could not lock the workspace directory; not cleaning it")
+        });
+
     // Long-running instances live in this process, so only a long-lived worker that runs
     // harnesses itself can host them: not a single-execution container, and not a worker
     // that hands each execution to a container.
-    let single_execution = std::env::var("ORBIT_SINGLE_EXECUTION_ID").is_ok();
     let instances = match instances::InstanceSettings::from_env() {
         Some(_) if single_execution || execution_driver != "process" => {
             tracing::warn!(
@@ -363,7 +371,6 @@ mod config_redaction_tests {
             heartbeat_interval: Duration::from_secs(10),
             execution_driver: "process".into(),
             target: "local".into(),
-            profile_id: None,
         };
         let text = format!("{config:?}");
         assert!(!text.contains("orbw_plaintext-token"), "{text}");

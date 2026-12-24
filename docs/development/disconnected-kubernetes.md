@@ -137,7 +137,7 @@ hosts in `outbound.allowedHosts`, and NetworkPolicy holds the rest.
 | Save-time check | A connection that leaves out a URL whose manifest default is not listed (GitHub `baseUrl` and `cloneBaseUrl`, GitLab `baseUrl` and `cloneBaseUrl`, X `baseUrl`, Kubernetes `apiServer`). A provider whose endpoint does not pass, Anthropic's default included. The 422 names the field. A Kubernetes connection with a kubeconfig credential ignores `apiServer` but is still asked for it: set it to the cluster's address, or list `kubernetes.default.svc`. | API, on create, update and import |
 | Run-time provider check | A platform provider whose endpoint is off the list, checked when each run's model is resolved. This catches providers saved before the mode was switched. | API, before the worker gets the run |
 | Git | A repository URL off the list, before clone or push. Git follows no redirect. | Worker |
-| Redirects | A redirect to another host is returned, not followed. This was already true in open mode. | Every guarded client |
+| Redirects | A redirect to another host is returned, not followed. This was already true in open mode. For a connector write or a notification only a 307 or 308 is followed, because any other redirect turns the write into a read. | Every guarded client |
 | NetworkPolicy | Everything else in the pods. The chart refuses allowlist mode without it, with an empty list, or with a worker rule for `0.0.0.0/0` or `::/0`. | Cluster CNI |
 | DNS | `networkPolicy.dns.to` limits port 53 in every chart policy to the named resolvers. The profile names the cluster DNS. | Cluster CNI |
 | Launcher and web app | With `networkPolicy.launcher.restrictEgress` the launcher reaches DNS and the Kubernetes API server only. With `networkPolicy.web.restrictEgress` the web app reaches DNS, orbit-api and the identity provider only. | Cluster CNI |
@@ -414,8 +414,8 @@ Blocking rows, by owner:
   [Checks and dependency inputs](#checks-and-dependency-inputs).
 - **#710 (Jobs).** Behaviour with the registry down has not been observed (X3).
 - **#711 (lifecycle).** The licence is mounted with `subPath`, so a renewed Secret
-  probably needs a restart, against what the licensing guide says (R1). Master key
-  rotation does not exist (R4). No backup tooling ships (X5).
+  needs a restart of the API (R1). Master key rotation does not exist (R4). No backup
+  tooling ships (X5).
 
 Other things found while reading:
 
@@ -573,7 +573,7 @@ The profile runs one harness: **Pi** (pinned at 1.5.2). Pi takes a platform prov
 | P5 | Operating system packages | deb.debian.org, dl-cdn.alpinelinux.org | none | no | apt-get upgrade and apk upgrade take whatever the mirror serves on the build day. |
 | P6 | Release binaries | github.com, gitlab.com, dl.k8s.io, get.helm.sh, download.docker.com | version and SHA-256 | yes | gh, glab, OpenCode, yq, kubectl, helm, tofu and the docker CLI. Each download is checked against a pinned checksum. |
 | P7 | PostgreSQL and NATS images | docker.io | floating tag | no | The chart names tags, not digests. The bundle must record the digest it mirrored. |
-| P8 | Published ORBIT images and chart | ghcr.io, github.com | release tag | no | The alternative to building. The chart has no digest setting, and the scripts also push a latest tag. |
+| P8 | Published ORBIT images and chart | ghcr.io, github.com | release tag | no | The alternative to building. Pin the images with <component>.digest (I5); the scripts also push a latest tag. |
 | P9 | Licence token | none | signed token | yes | Issued by the vendor outside the site and carried in as a file. |
 
 ### Dependencies inside the boundary
@@ -632,7 +632,7 @@ The profile runs one harness: **Pi** (pinned at 1.5.2). Pi takes a platform prov
 
 | ID | Dependency | Class | How | Owner | Test | Evidence |
 |---|---|---|---|---|---|---|
-| R1 | Licence renewal | blocking | A new token in the Secret, no network call. The guide says a mounted file is re-read within a minute, but the chart mounts it with subPath, which Kubernetes does not refresh in a running pod. | #711 | T7 | code |
+| R1 | Licence renewal | blocking | A new token in the Secret, then a restart of the API: the chart mounts the file with subPath, which Kubernetes does not refresh in a running pod. No network call. | #711 | T7 | code |
 | R2 | Certificate and CA rotation | internal | New Secret content. The CA variables are read when a process starts. | #711 | T7 | unverified |
 | R3 | Registry, GitLab and inference credentials | internal | Pull secret replaced in the namespace; connection and provider credentials replaced in ORBIT, stored encrypted | #711 | T7 | unverified |
 | R4 | Master key rotation | blocking | Not implemented: ADR 0004 records that key rotation does not exist yet. | #711 | T7 | unverified |

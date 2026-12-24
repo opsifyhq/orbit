@@ -718,6 +718,137 @@ async fn outcome_writer_never_contacts_a_foreign_repository() {
     );
 }
 
+/// #997: the run of a queue item and the item's link to it are one write, so a stop in
+/// between cannot leave a run that starts for an item another run is made for as well.
+#[tokio::test]
+async fn a_queue_items_run_does_not_exist_without_the_link_to_it() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let item = queue_item(&app, team, "acme/app#1", 3).await;
+    let name = format!("no_link_{}", item.simple());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION {name}() RETURNS trigger AS $$ BEGIN \
+           IF NEW.id = '{item}' AND NEW.team_run_id IS NOT NULL THEN \
+             RAISE EXCEPTION 'stopped here'; END IF; \
+           RETURN NEW; END; $$ LANGUAGE plpgsql; \
+         CREATE TRIGGER {name} BEFORE UPDATE ON team_queue_items \
+           FOR EACH ROW EXECUTE FUNCTION {name}();"
+    )))
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let path = format!("/api/v1/agent-teams/{team}/queue/{item}/run");
+    let (refused, body) = send(&app.router, post(&path, json!({}))).await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {name} ON team_queue_items; DROP FUNCTION {name}();"
+    )))
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    assert!(refused.is_server_error(), "{body}");
+    let runs = || async {
+        app.store
+            .list_team_runs(app.org_id, None, Some(team), None, None, 10, None)
+            .await
+            .unwrap()
+            .0
+    };
+    assert!(runs().await.is_empty());
+
+    let (status, body) = send(&app.router, post(&path, json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run = runs().await.pop().unwrap();
+    assert_eq!(run.input["queueItemId"], json!(item));
+    let item = app.store.get_team_queue_item(app.org_id, item).await;
+    assert_eq!(item.unwrap().team_run_id, Some(run.id));
+}
+
+/// #997: a run ends without waiting for its code host. What the host has to be told is
+/// left to the outcome pass, so one host that does not answer holds no other team's run.
+#[tokio::test]
+async fn a_silent_code_host_does_not_hold_the_end_of_a_run() {
+    let limit = std::time::Duration::from_secs(5);
+    for lost_worker in [false, true] {
+        let Some(app) = test_app_allowing_loopback().await else {
+            return;
+        };
+        let (team, _) = github_outcome_fixture(&app).await;
+        let (item, run) = start_queue_run(&app, team, "acme/app#1").await;
+        // It takes connections and never answers.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", silent.local_addr().unwrap());
+        let answering: Value = sqlx::query_scalar(
+            "UPDATE connections c SET config = $2 FROM connections old \
+             WHERE old.id = c.id AND c.org_id = $1 AND old.config->>'baseUrl' LIKE 'http://127.0.0.1:%' \
+             RETURNING old.config",
+        )
+        .bind(app.org_id)
+        .bind(json!({ "baseUrl": address }))
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+        let expected = if lost_worker {
+            // The worker restarts while it has the run: its heartbeat ends the run.
+            let token = worker_token(&app.store, app.org_id, "restarting").await;
+            let worker_id = format!("restarting-{}", Uuid::now_v7());
+            let execution = claim_as(&app, &token, &worker_id).await.unwrap();
+            app.store
+                .mark_execution_running(execution, None)
+                .await
+                .unwrap();
+            for active in [vec![execution], vec![]] {
+                let beat = worker_request(
+                    "POST",
+                    "/api/v1/worker/heartbeat",
+                    &token,
+                    Some(json!({
+                        "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+                        "bootId": Uuid::now_v7(), "startedAt": Utc::now(),
+                        "activeExecutionIds": active,
+                    })),
+                );
+                let (status, body) = tokio::time::timeout(limit, send(&app.router, beat))
+                    .await
+                    .expect("the heartbeat waited for the code host");
+                assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+            }
+            "failed"
+        } else {
+            succeed_current_step(&app, run).await;
+            let current = app.store.get_team_run(app.org_id, run).await.unwrap();
+            tokio::time::timeout(limit, orbit_api::team_runs::advance(&app.state, current))
+                .await
+                .expect("the run's end waited for the code host")
+                .unwrap();
+            "succeeded"
+        };
+        let ended = app.store.get_team_run(app.org_id, run).await.unwrap();
+        assert_eq!(ended.status, expected);
+        let status = || async {
+            app.store
+                .get_team_queue_item(app.org_id, item)
+                .await
+                .unwrap()
+                .status
+        };
+        assert_eq!(status().await, "running");
+
+        sqlx::query(
+            "UPDATE connections SET config = $2 WHERE org_id = $1 AND config->>'baseUrl' = $3",
+        )
+        .bind(app.org_id)
+        .bind(answering)
+        .bind(address)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+        reconcile_own_outcomes(&app).await.unwrap();
+        assert_eq!(status().await, expected);
+    }
+}
+
 #[tokio::test]
 async fn github_check_receipts_are_bound_to_the_claim_and_replay_once() {
     let Some(app) = test_app_allowing_loopback().await else {
@@ -2236,7 +2367,7 @@ async fn an_outcome_pass_does_not_wait_for_another_callers_lease() {
     // The holder is gone: the next pass applies the outcome.
     assert!(app
         .store
-        .release_team_run_outcome(run, lease)
+        .release_team_run_outcome(run, lease, false)
         .await
         .unwrap());
     reconcile_own_outcomes(&app).await.unwrap();
@@ -2787,7 +2918,10 @@ async fn github_queue_outcomes_on(app: &TestApp, api_path: &str) {
         if replay {
             let mut offline = app.state.clone();
             offline.outbound = orbit_security::OutboundPolicy::default();
-            assert!(orbit_api::team_runs::advance(&offline, run).await.is_err());
+            orbit_api::team_runs::advance(&offline, run).await.unwrap();
+            orbit_api::team_runs::reconcile_team_outcomes_in(&offline, Some(org))
+                .await
+                .unwrap();
             assert_eq!(
                 store
                     .get_team_queue_item(org, item.id)
@@ -3204,13 +3338,104 @@ async fn auto_run_refusals_are_recorded_on_the_item_or_the_team() {
         .contains("needs a team owner"));
 }
 
-/// #383: a later step of an auto-launching team whose requester was deleted launches as
-/// the team owner instead of a nil user (which `worker_launches.created_by` refuses).
+/// #997: a reached limit or a storage failure is no fault of the issue. The items wait as
+/// they were, and the team shows why; before, each poll turned them into failed ones.
 #[tokio::test]
-async fn later_auto_launch_uses_the_team_owner_when_the_requester_is_gone() {
+async fn auto_run_leaves_items_waiting_while_nothing_can_start() {
     let Some(app) = test_app(true).await else {
         return;
     };
+    let owner = owner_user(&app).await;
+    let pool = app.store.pool();
+    let mut limited = app.state.clone();
+    limited.license = LicenseHandle::from_status(licensed(&[], json!({ "executionsPerDay": 0 })));
+    for (state, reason) in [(&limited, "license limit"), (&app.state, "storage error")] {
+        let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+        app.store
+            .assign_resource_owner(app.org_id, "agent_teams", team_id, owner.id)
+            .await
+            .unwrap();
+        for number in 1..=3 {
+            queue_item(&app, team_id, &format!("acme/waits#{number}"), 3).await;
+        }
+        sqlx::query("UPDATE team_queue_items SET claim_held = true WHERE team_id = $1")
+            .bind(team_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        // The step is written after its execution, so this start leaves a queued run.
+        let failing = format!("fail_steps_{}", team_id.simple());
+        if reason == "storage error" {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "CREATE FUNCTION {failing}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+                   IF (SELECT team_id FROM team_runs WHERE id = NEW.run_id) = '{team_id}' THEN \
+                     RAISE EXCEPTION 'too many connections' USING ERRCODE = '53300'; \
+                   END IF; RETURN NEW; END $$; \
+                 CREATE TRIGGER {failing} BEFORE INSERT ON team_steps \
+                   FOR EACH ROW EXECUTE FUNCTION {failing}();"
+            )))
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        let team = app.store.get_agent_team(app.org_id, team_id).await.unwrap();
+        orbit_api::dispatcher::auto_run_pending(state, &team, &auto_run_source())
+            .await
+            .unwrap();
+        if reason == "storage error" {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "DROP TRIGGER {failing} ON team_steps; DROP FUNCTION {failing}();"
+            )))
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        let items = app
+            .store
+            .list_team_queue(app.org_id, team_id, 10, None)
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 3);
+        for item in &items {
+            assert_eq!(item.status, "pending", "{reason}: {:?}", item.error);
+            assert_eq!(item.attempts, 0, "{reason}");
+            assert!(item.team_run_id.is_none() && item.claim_held, "{reason}");
+        }
+        assert_eq!(
+            items.iter().filter(|item| item.error.is_some()).count(),
+            1,
+            "{reason}: the poll stops at the first one"
+        );
+        let team = app.store.get_agent_team(app.org_id, team_id).await.unwrap();
+        let shown = team.last_poll_error.as_deref().unwrap_or_default();
+        assert!(shown.contains(reason), "{shown}");
+        let live: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM team_runs WHERE team_id = $1 AND status = 'running') \
+             + (SELECT count(*) FROM executions e JOIN team_runs r ON r.id = e.team_run_id \
+                WHERE r.team_id = $1 AND e.status <> 'cancelled')",
+        )
+        .bind(team_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(live, 0, "{reason}: nothing of the start is left running");
+        // The next poll starts them.
+        orbit_api::dispatcher::auto_run_pending(&app.state, &team, &auto_run_source())
+            .await
+            .unwrap();
+        for item in &items {
+            let item = app
+                .store
+                .get_team_queue_item(app.org_id, item.id)
+                .await
+                .unwrap();
+            assert_eq!(item.status, "running", "{reason}: {:?}", item.error);
+        }
+    }
+}
+
+/// The app's state with a launcher that says every worker runs, and a worker setup.
+async fn launching_state(app: &TestApp) -> (AppState, Uuid) {
     let mock = axum::Router::new().route(
         "/launches",
         axum::routing::post(|| async {
@@ -3249,6 +3474,104 @@ async fn later_auto_launch_uses_the_team_owner_when_the_requester_is_gone() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
+    (state, profile)
+}
+
+/// #997: a stop of the API between the writes of a start is made good by the loop: a run
+/// without its first step gets it, and a step without its worker gets one.
+#[tokio::test]
+async fn an_interrupted_start_is_finished_by_the_loop() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (state, profile) = launching_state(&app).await;
+    let owner = owner_user(&app).await;
+    let pool = app.store.pool();
+    let agent = app.agent_id;
+    let drawn = json!({
+        "nodes": [{ "id": "a", "name": "A", "agentId": agent, "outcomes": [] }],
+        "edges": [{ "id": "e", "from": "start", "to": "a", "when": "always" }],
+    });
+    let launches = |execution: Uuid| async move {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM worker_launches WHERE single_execution_id = $1",
+        )
+        .bind(execution)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    for mut extra in [json!({}), json!({ "mode": "workflow", "workflow": drawn })] {
+        extra["autoLaunch"] = json!(true);
+        extra["workerProfileId"] = json!(profile);
+        let team = make_team(&app, vec![agent], extra).await;
+        let definition = app.store.get_agent_team(app.org_id, team).await.unwrap();
+        let run = app
+            .store
+            .create_team_run(
+                app.org_id,
+                team,
+                &json!({ "task": "go", "payload": {}, "definition": definition.definition }),
+                Some(owner.id),
+            )
+            .await
+            .unwrap();
+        let advance = || async {
+            let run = app.store.get_team_run(app.org_id, run.id).await.unwrap();
+            orbit_api::team_runs::advance(&state, run).await.unwrap();
+        };
+        sqlx::query("UPDATE team_runs SET created_at = now() - interval '3 minutes' WHERE id = $1")
+            .bind(run.id)
+            .execute(pool)
+            .await
+            .unwrap();
+        advance().await;
+        let steps = app.store.list_team_steps(run.id).await.unwrap();
+        assert_eq!(steps.len(), 1, "the first step is started");
+        let execution = steps[0].execution_id.unwrap();
+        assert_eq!(launches(execution).await, 1);
+
+        // As a stop right after the step was stored leaves it.
+        sqlx::query("DELETE FROM worker_launches WHERE single_execution_id = $1")
+            .bind(execution)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE executions SET status = 'queued', worker_id = NULL, worker_token_id = NULL, \
+                 started_at = NULL WHERE id = $1",
+        )
+        .bind(execution)
+        .execute(pool)
+        .await
+        .unwrap();
+        advance().await;
+        assert_eq!(launches(execution).await, 0, "its start may still be at it");
+        sqlx::query(
+            "UPDATE team_steps SET created_at = now() - interval '3 minutes' WHERE id = $1",
+        )
+        .bind(steps[0].id)
+        .execute(pool)
+        .await
+        .unwrap();
+        advance().await;
+        assert_eq!(launches(execution).await, 1, "the step got its worker");
+        advance().await;
+        assert_eq!(launches(execution).await, 1);
+        let run = app.store.get_team_run(app.org_id, run.id).await.unwrap();
+        assert_eq!(run.status, "running", "{:?}", run.error);
+    }
+}
+
+/// #383: a later step of an auto-launching team whose requester was deleted launches as
+/// the team owner instead of a nil user (which `worker_launches.created_by` refuses).
+#[tokio::test]
+async fn later_auto_launch_uses_the_team_owner_when_the_requester_is_gone() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (state, profile) = launching_state(&app).await;
+    let router = build_router(state.clone());
     let owner = app
         .store
         .ensure_user(
@@ -4782,6 +5105,7 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
             orbit_api::team_runs::advance(&app.state, run)
                 .await
                 .unwrap();
+            reconcile_own_outcomes(app).await.unwrap();
         }
     };
     let delivery = |run: Uuid| {
@@ -6084,6 +6408,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                     .unwrap();
                 let run = app.store.get_team_run(org, run).await.unwrap();
                 let _ = orbit_api::team_runs::advance(&app.state, run).await;
+                reconcile_own_outcomes(app).await.unwrap();
             }
             (run, item.id)
         })
@@ -6454,6 +6779,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     orbit_api::team_runs::advance(&app.state, finished)
         .await
         .unwrap();
+    reconcile_own_outcomes(&app).await.unwrap();
     let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{again}"))).await;
     assert_eq!(body["run"]["delivery"]["result"], "incomplete", "{body}");
     assert_eq!(body["run"]["delivery"]["retry"], false);
@@ -6526,6 +6852,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     orbit_api::team_runs::advance(&app.state, finished)
         .await
         .unwrap();
+    reconcile_own_outcomes(&app).await.unwrap();
     let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
     assert!(body["run"].get("delivery").is_none(), "{body}");
     let item = queue_item(legacy_team, item.id).await;
@@ -10353,6 +10680,7 @@ async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
     let by_name = store
         .create_env_mapping(
             org,
+            None,
             "cli token",
             "",
             &json!([{"envVar": "GH_TOKEN", "value": "anything"}]),
@@ -10384,6 +10712,7 @@ async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
     let by_connection = store
         .create_env_mapping(
             org,
+            None,
             "deploy key",
             "",
             &json!([{"envVar": "DEPLOY_KEY", "connectionId": other}]),
@@ -10393,6 +10722,7 @@ async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
     let by_value = store
         .create_env_mapping(
             org,
+            None,
             "pasted key",
             "",
             &json!([{"envVar": "PASTED_KEY", "value": OTHER}]),
@@ -10582,6 +10912,208 @@ async fn gitlab_profile_requires_opt_in_and_matching_server_at_capture() {
         .input;
     assert!(input.get("gitlabDeliveryProfile").is_none());
     assert!(fixture.writes().is_empty());
+}
+
+/// A worker that the claim passes over is not called eligible, whatever it declares: one
+/// for another harness, one of a setup that is off or serves other agents, and one that
+/// was started for a single run. A team that starts its own workers needs none online.
+#[tokio::test]
+async fn readiness_follows_the_claim_and_the_teams_own_workers() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let (store, org) = (&app.store, app.org_id);
+    let gitlab = GitlabIntentFixture::start().await;
+    let read = json!({"version":"v1","goal":{"kind":"read_only"}});
+    let (team, connection) = gitlab.team(&app, Some(&read)).await;
+    give_credential(&app, connection, "glpat-not-a-real-credential-997").await;
+    gitlab.state.lock().unwrap().project_extra = Some(json!({"permissions": {
+        "project_access": {"access_level": 20}, "group_access": null}}));
+    let mut definition = store.get_agent_team(org, team).await.unwrap().definition;
+    definition["connectionIds"] = json!([connection]);
+    let save = |definition: Value| async move {
+        sqlx::query("UPDATE agent_teams SET definition = $1 WHERE id = $2")
+            .bind(&definition)
+            .bind(team)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    save(definition.clone()).await;
+    let router = std::cell::RefCell::new(app.router.clone());
+    let readiness = || async {
+        let router = router.borrow().clone();
+        let (status, body) = send(
+            &router,
+            get(&format!("/api/v1/agent-teams/{team}/readiness")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+    let no_worker = |view: &Value| {
+        view["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|problem| problem["code"] == "no_worker")
+            .cloned()
+    };
+
+    // One worker of a setup, online for the team's harness: it may take the work.
+    let profile = d2_profile(&app, &format!("ready-{}", Uuid::now_v7())).await;
+    let issued = orbit_security::issue_worker_token();
+    let token = store
+        .create_worker_token(
+            org,
+            Some(profile),
+            "setup-worker",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let worker = format!("setup-worker-{}", Uuid::now_v7());
+    let guarantees = Some(current_guarantees());
+    heartbeat_declaring(
+        &app,
+        &issued.token,
+        &worker,
+        &["git"],
+        guarantees,
+        json!([]),
+    )
+    .await;
+    let set = |sql: &'static str| async move {
+        sqlx::query(sql)
+            .bind(profile)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    set("UPDATE worker_profiles SET env_mappings = '[]' WHERE id = $1").await;
+    let view = readiness().await;
+    assert_eq!(view["workers"][0]["eligible"], true, "{view}");
+    assert_eq!(view["workers"][0]["notServed"], Value::Null, "{view}");
+
+    // What the claim would refuse, one at a time.
+    for (change, undo, why) in [
+        (
+            "UPDATE worker_profiles SET harness_kind = 'pi' WHERE id = $1",
+            "UPDATE worker_profiles SET harness_kind = 'mock' WHERE id = $1",
+            "does not run the mock harness",
+        ),
+        (
+            "UPDATE worker_profiles SET enabled = false WHERE id = $1",
+            "UPDATE worker_profiles SET enabled = true WHERE id = $1",
+            "belongs to a worker setup that is turned off",
+        ),
+        (
+            "UPDATE worker_profiles SET agent_scope = 'selected' WHERE id = $1",
+            "UPDATE worker_profiles SET agent_scope = 'all' WHERE id = $1",
+            "belongs to a worker setup that does not serve the team's first agent",
+        ),
+    ] {
+        set(change).await;
+        let view = readiness().await;
+        assert_eq!(view["workers"][0]["eligible"], false, "{why}: {view}");
+        assert_eq!(view["workers"][0]["notServed"], why, "{view}");
+        let problem = no_worker(&view).expect(why);
+        assert_eq!(problem["blocking"], true, "{view}");
+        assert!(
+            problem["message"].as_str().unwrap().contains(why),
+            "{problem}"
+        );
+        set(undo).await;
+        assert_eq!(readiness().await["workers"][0]["eligible"], true);
+    }
+    // A setup limited to its team does not serve another team's private agent.
+    let agent: Uuid = definition["steps"][0]["agentId"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let owner = owner_user(&app).await.id;
+    make_private(store, org, "agents", agent, owner).await;
+    assert_eq!(readiness().await["workers"][0]["eligible"], false);
+    store
+        .set_resource_visibility(org, "agents", agent, "org", None)
+        .await
+        .unwrap();
+    // Started for one other run: it never asks for work.
+    let launch = store
+        .create_worker_launch_with_replicas(
+            org,
+            profile,
+            "single",
+            "local",
+            "image",
+            Some(token.id),
+            None,
+            true,
+            1,
+        )
+        .await
+        .unwrap();
+    store
+        .set_worker_launch_single_execution(launch.id, Uuid::now_v7())
+        .await
+        .unwrap();
+    let view = readiness().await;
+    assert_eq!(
+        view["workers"][0]["notServed"], "was started for one other run",
+        "{view}"
+    );
+    assert_eq!(view["workers"][0]["eligible"], false, "{view}");
+
+    // The team starts its own workers, so none has to be online, as long as they can be
+    // started: with a launcher, and a setup that is on and runs the team's harness.
+    definition["workerProfileId"] = json!(profile);
+    definition["autoLaunch"] = json!(true);
+    save(definition.clone()).await;
+    let view = readiness().await;
+    assert_eq!(no_worker(&view).unwrap()["blocking"], true, "{view}");
+    let mut state = app.state.clone();
+    state.launcher_url = Some("http://127.0.0.1:9".into());
+    state.launcher_token = Some("launcher".into());
+    *router.borrow_mut() = build_router(state);
+    let view = readiness().await;
+    let problem = no_worker(&view).unwrap();
+    assert_eq!(problem["blocking"], false, "{view}");
+    assert!(
+        problem["message"]
+            .as_str()
+            .unwrap()
+            .contains("starts a worker"),
+        "{problem}"
+    );
+    assert_eq!(view["ready"], true, "{view}");
+    for (change, undo) in [
+        (
+            "UPDATE worker_profiles SET enabled = false WHERE id = $1",
+            "UPDATE worker_profiles SET enabled = true WHERE id = $1",
+        ),
+        (
+            "UPDATE worker_profiles SET harness_kind = 'pi' WHERE id = $1",
+            "UPDATE worker_profiles SET harness_kind = 'mock' WHERE id = $1",
+        ),
+        // The setup would hand the harness a token for the code host.
+        (
+            "UPDATE worker_profiles SET allow_glab = true WHERE id = $1",
+            "UPDATE worker_profiles SET allow_glab = false WHERE id = $1",
+        ),
+    ] {
+        set(change).await;
+        let view = readiness().await;
+        assert_eq!(no_worker(&view).unwrap()["blocking"], true, "{view}");
+        assert_eq!(view["ready"], false, "{view}");
+        set(undo).await;
+    }
+    definition["workerProfileId"] = json!(Uuid::now_v7());
+    save(definition).await;
+    let view = readiness().await;
+    assert_eq!(no_worker(&view).unwrap()["blocking"], true, "{view}");
 }
 
 /// #703: an issue-only read is offered no write to its code host, and readiness says
@@ -14374,6 +14906,71 @@ async fn update_issue(app: &TestApp, run: Uuid) -> (StatusCode, Value, Value) {
     (status, of("comment"), of("labels"))
 }
 
+/// #997: the database not answering says nothing about the run or its team. The issue is
+/// tried again, instead of being settled with "The run no longer exists."
+#[tokio::test]
+async fn an_issue_sync_survives_a_failed_read_of_its_run_or_team() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let pool = raw_pool().await;
+    let host = IssueHost::start(false).await;
+    let (team, _) = host.team(&app, "token-a").await;
+    for (issue, table) in [(1, "team_runs"), (2, "agent_teams")] {
+        let planned = plan_sync(&app, &host, team, issue, false, None).await;
+        sqlx::query("UPDATE team_runs SET input = input - 'definition' WHERE id = $1")
+            .bind(planned.run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // This store finds a view that cannot be read in place of the table.
+        let schema = format!("broken_{}", Uuid::now_v7().simple());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA {schema};
+             CREATE VIEW {schema}.{table} AS
+                 SELECT * FROM public.{table} WHERE 1 / (length(id::text) - 36) > 0"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut broken = app.state.clone();
+        broken.store = orbit_store::Store::new(
+            sqlx::PgPool::connect_with(
+                orbit_store::test_database_url()
+                    .unwrap()
+                    .parse::<sqlx::postgres::PgConnectOptions>()
+                    .unwrap()
+                    .options([("search_path", format!("{schema},public"))]),
+            )
+            .await
+            .unwrap(),
+            None,
+        );
+        // Due only now: a pass of another test must not take it first.
+        sqlx::query("UPDATE team_issue_sync SET next_attempt_at = now() WHERE team_run_id = $1")
+            .bind(planned.run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        orbit_api::issue_sync::run_due_in(&broken, Some(app.org_id))
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, listed) = send(
+            &app.router,
+            get(&format!("/api/v1/team-runs/{}/issue-sync", planned.run)),
+        )
+        .await;
+        assert_eq!(listed[0]["state"], "pending", "{table}: {listed}");
+        assert_eq!(listed[0]["attempts"], 1, "{table}: {listed}");
+        let (_, _, labels) = update_issue(&app, planned.run).await;
+        assert_eq!(labels["state"], "synchronized", "{table}: {labels}");
+    }
+}
+
 /// #701: the completion comment and the labels are separate durable operations on
 /// both code hosts, a marked comment counts only from an account ORBIT wrote as, and
 /// no retry posts a second comment or sends a label it does not own.
@@ -15110,6 +15707,7 @@ async fn cli_profile(app: &TestApp, name: &str, glab: bool, gh: bool, mappings: 
     app.store
         .create_worker_profile(
             app.org_id,
+            None,
             name,
             "mock",
             "local",

@@ -641,9 +641,9 @@ pub struct Approval {
     #[serde(default)]
     pub decided_by_email: Option<String>,
     pub decided_at: Option<DateTime<Utc>>,
-    /// For a GitHub change approval this is the confirmation `reviewed <object ID>`.
+    /// For a Git change approval this is the confirmation `reviewed <object ID>`.
     pub comment: Option<String>,
-    /// The reviewer's own words on a GitHub change approval (#659).
+    /// The reviewer's own words on a Git change approval (#659).
     #[sqlx(default)]
     #[serde(default)]
     pub review_note: Option<String>,
@@ -678,6 +678,10 @@ pub struct ApprovalWithExecution {
     /// Who started the run, when a person or their API token did.
     #[sqlx(default)]
     pub requested_by_email: Option<String>,
+    /// The same person's ID, for the check of who may decide. Not part of any answer.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub requested_by: Option<Uuid>,
     /// The agent team run the run is a step of.
     #[sqlx(default)]
     pub team_run_id: Option<Uuid>,
@@ -712,6 +716,17 @@ pub struct DashboardSummary {
     pub pending_approvals: i64,
     /// Pending change proposals on agents and skills the caller can see (#86).
     #[serde(default)]
+    pub pending_changes: i64,
+}
+
+/// The numbers of [`DashboardSummary`] that every page shows, without the rest.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardCounters {
+    pub running_executions: i64,
+    pub queued_executions: i64,
+    pub waiting_executions: i64,
+    pub pending_approvals: i64,
     pub pending_changes: i64,
 }
 
@@ -753,6 +768,9 @@ pub struct WorkerTokenRecord {
     pub expires_at: Option<DateTime<Utc>>,
     pub last_used_at: Option<DateTime<Utc>>,
     pub revoked_at: Option<DateTime<Utc>>,
+    /// See [`Self::is_draining`].
+    #[serde(default)]
+    pub draining_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }
 

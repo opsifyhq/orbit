@@ -243,29 +243,16 @@ pub async fn create_user(
     if seat_lock.is_some() {
         state.enforce_seat_limit().await?;
     }
-    let builtin = role_name.parse::<UserRole>().ok();
-    let mut user = state
+    let teams: Vec<_> = body
+        .teams
+        .iter()
+        .map(|grant| (grant.team_id, grant.role.as_str()))
+        .collect();
+    let user = state
         .store
-        .create_user(
-            auth.org_id,
-            &email,
-            &display_name,
-            builtin.unwrap_or(UserRole::Viewer),
-        )
+        .create_user_in_teams(auth.org_id, &email, &display_name, role_name, &teams)
         .await?;
     drop(seat_lock);
-    if builtin.is_none() {
-        user = state
-            .store
-            .set_user_role_name(auth.org_id, user.id, role_name)
-            .await?;
-    }
-    for grant in &body.teams {
-        state
-            .store
-            .upsert_team_member(grant.team_id, user.id, &grant.role)
-            .await?;
-    }
     audit::record(
         &state,
         &auth,

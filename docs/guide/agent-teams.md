@@ -15,8 +15,9 @@ No for a team that does general work.
 
 - An ordered list of agents. The first agent is the primary agent; in the run page it is
   marked "Primary". Each step can have an optional model override, and the team can have
-  a team-level model override. A step has no instructions of its own: each agent's own
-  instructions define its role, and the team's shared instructions go to every step.
+  a team-level model override. Outside a [workflow](#workflows), a step has no
+  instructions of its own: each agent's own instructions define its role, and the team's
+  shared instructions go to every step.
 - Shared instructions (the goal), skills, connections and worker variable sets
 - `harness` for the team's steps, `timeoutSeconds` per step (when empty, each step uses its
   agent's own timeout, but at least one hour), and an optional `workerProfileId` with
@@ -28,7 +29,9 @@ No for a team that does general work.
   A GitLab `boardId` is refused while the source is enabled: see
   [GitLab work sources](#gitlab-work-sources).
   `autoRun` starts claimed items as the team's owner, so the team needs an owner who can
-  use its agents and connections.
+  use its agents and connections. While the license's daily limit or an agent's hourly
+  quota is reached, or no harness is available, the items stay in the queue, the work
+  source shows why and each later poll tries again.
   An item whose claim at the work source is not confirmed cannot start. The queue says
   why and offers **Check again**, **Confirm claim** and **Cancel item**.
   Cancelling an item that has not run takes the claim label off the issue again when
@@ -68,6 +71,9 @@ team schedule saved earlier with a seconds field runs at most once a minute unti
 edited.
 
 - A team with a live run skips that tick instead of stacking overlapping runs.
+- A tick is also skipped when the harness is not available, the hourly quota of the first
+  step's agent is used up or the license's daily limit is reached. A skipped tick does not
+  count as a failure, so the schedule stays on.
 - The scheduler evaluates the team owner's current access to the team, its step agents,
   connections and providers before starting the run.
 - Team triggers are schedule-only today. Webhook and event delivery is a separate slice.
@@ -77,7 +83,7 @@ edited.
 ## Workflows
 
 A workflow is a team whose agents are arranged as a graph instead of a line. Choose
-**Workflow** in Team Studio's Agents section.
+**Steps you draw** in Team Studio's **Agents** section.
 
 - A **step** runs one agent as a normal execution. It has a name, an agent, optional
   instructions for this step only, and optional **outcomes**. The same agent can be used
@@ -308,9 +314,10 @@ Limits to know:
   Only one team can own the issue either way: ownership follows the project's id.
 - **A record without a project is skipped.** If GitLab returns an issue that does not
   name its project, it is left alone and the poll note counts it.
-- **Not verified against a live GitLab.** The behaviour above is tested with the real
-  dispatcher and PostgreSQL against a stand-in for the GitLab API (#699). No run
-  against a GitLab instance has been recorded yet.
+- **Tested mostly against a stand-in.** The behaviour above is tested with the real
+  dispatcher and PostgreSQL against a stand-in for the GitLab API (#699). Paging and
+  competing claims were also seen once against a live GitLab CE 19.6.4
+  ([record](../development/provider-conformance.md#live-project-qualification-762-701)).
 
 ## Multi-repository workspace
 
@@ -406,7 +413,8 @@ and cannot be rerun on its own"). The execution page shows "Open team run" inste
 "Run again". Use **Run again** on the team run page to repeat the whole run: ORBIT creates
 a fresh run from the original task, payload and definition snapshot. The original run must
 be terminal; an active run returns 409. Over the API this is
-`POST /api/v1/team-runs/{run_id}/rerun`. `autoApprove` is only carried over when the caller
+`POST /api/v1/team-runs/{run_id}/rerun`; send an `Idempotency-Key` header to repeat the
+request safely when its answer was lost. `autoApprove` is only carried over when the caller
 may decide approvals. A run that wrote to GitHub under a completion policy without
 completing is refused; recover its queue item first.
 
@@ -424,8 +432,8 @@ completing is refused; recover its queue item first.
 - In the queue, **Add to queue** takes one item per line: `key` or `key|repository`.
   Items with the same key are added once. A pending item has **Run**; **Run N pending**
   starts all pending items. Failed or cancelled items offer **Retry**, **Requeue** and
-  **Runs and recovery** in their "More actions" menu, and a running item offers
-  **Cancel item**. An item held after a write to GitHub or GitLab shows **Recover**
+  **Runs and recovery** in their "More actions" menu, and a pending or running item
+  offers **Cancel item**. An item held after a write to GitHub or GitLab shows **Recover**
   instead; see [Recover a queue item](#recover-a-queue-item). **Open run** goes
   to the team run of an item.
 - Team Studio (`/agent-teams/new`, `/agent-teams/<id>/edit`) asks before you leave with
@@ -440,14 +448,18 @@ looks again every minute and when you choose **Check again**.
 
 | Line | What it says |
 | --- | --- |
-| Badge | **Ready**: work starts and its result can be verified. **Starts, not verified**: work starts, and this ORBIT version cannot verify the result on that code host yet (GitLab today). **Not verified**: no completion policy. **Setup needed**: something below keeps work from starting. |
+| Badge | **Ready**: work starts and its result can be verified. **Starts, not verified**: work starts, and this ORBIT version cannot verify the result on that code host yet (GitLab, except [one setup](#the-gitlab-setup-that-can-be-verified)). **Not verified**: no completion policy. **Setup needed**: something below keeps work from starting. |
 | Instance | The host the connection's `baseUrl` names. A GitLab completion policy is not started on a connection without one. |
 | Reads, Connection allows | The repository, project or group of the source, and the connection's allow-list. |
 | Access | What the code host reports for the credential, and whether that is enough: read access for a read-only policy, push (GitHub) or Developer (GitLab) for a change. **Refused** means the code host no longer accepts the token. |
 | Profile | **Issue read** for a read-only policy: the agent is offered reads only. **Supervised change** otherwise: writes go through the broker, under policy and approvals, and each is recorded. |
 | Required checks | Each check and the tool it starts on the worker. |
 | What the first agent may do | What the broker would decide for reading the issue, pushing and opening a change request. |
-| Workers | Each worker, whether it may take the work, and what to change when it may not. |
+| Workers | Each worker, whether it may take the work, and what to change when it may not. A worker for another harness, one whose setup is turned off or does not serve the team's first agent, and one started for a single run do not count. |
+
+A team with `autoLaunch` starts a worker for each step from its worker setup, so it needs
+no worker online. It does need a worker launcher, and a setup that is turned on and runs
+the harness of the first step.
 
 Work under a completion policy is taken only by a worker that keeps the code host's
 credential out of the agent's reach. A worker says so itself, after looking for a
@@ -499,9 +511,9 @@ what was found, and `GET /api/v1/team-runs/<id>/delivery` returns the comparison
 - A write whose answer was lost stays "unconfirmed" and the run writes nothing more.
   ORBIT then looks for the merge request it left on GitLab.
 
-The delivery result is still **Not verified**, also when every requirement is met: these
-paths were checked against a GitLab stand-in only, so ORBIT does not claim a verified
-completion on GitLab yet. The issue gets the failed label, not the done label, and the item
+The delivery result is still **Not verified**, also when every requirement is met: ORBIT
+does not claim a verified completion on GitLab, except for
+[one setup](#the-gitlab-setup-that-can-be-verified). The issue gets the failed label, not the done label, and the item
 is closed as failed. Look at the issue, the branch and its merge requests yourself. Such a
 run is never started again automatically: once it wrote, its item is held, and Run, Retry
 and Requeue are refused until you resolve or close the attempt; see
@@ -525,6 +537,29 @@ the runtime of each check (`node`, `python3` or `cargo`) and the project's test
 dependencies, because nothing is installed or downloaded when a check runs; the agent needs
 a GitLab connector binding with `repo.checkout`, and a harness with the tool broker. See
 [worker prerequisites](../decisions/0019-github-completion.md#worker-prerequisites).
+
+### The GitLab setup that can be verified
+
+ORBIT can verify the delivery in one GitLab setup, which was
+[tested against a live instance](../development/provider-conformance.md#live-project-qualification-762-701).
+You turn it on yourself: set `"deliveryProfile": "gitlab-ce-19.6.4-project-v1"` in the
+connection's configuration (**Advanced** on the connection's form, or the API). It applies only when all of this
+is true:
+
+- The instance is GitLab Community Edition, version 19.6.4 exactly, and the connection has
+  its `baseUrl`.
+- The work source names one `project` by its path, not a group. If the connection has
+  `allowedProjects`, the project is in it.
+- The project is private and not archived, its default branch is `main`, and issues, merge
+  requests and the automatic closing of referenced issues are on.
+- The connection's token has exactly the Developer role on the project itself (not a higher
+  one), and no access through a group.
+- The completion policy is a tested change with target `main`, branch prefix `orbit/` and only
+  the check `node-test-v1`.
+
+ORBIT asks GitLab when a run starts and again before it verifies the result. If something
+differs, the result is **Not verified**. A run that started before you set the profile never
+gets it.
 
 ## Recover a queue item
 
@@ -558,8 +593,9 @@ showed. An attempt can be resolved once, and its evidence stays with it when a n
 starts. If a refusal names what GitHub holds (an open pull request, a branch, a missing
 issue link), fix that on GitHub and submit again.
 
-On GitLab, **Accept the merge request** is listed and never available: ORBIT cannot verify
-a delivery on GitLab yet, so every GitLab run that wrote ends held. Look at the merge
+On GitLab, **Accept the merge request** is listed but not available, because ORBIT cannot
+verify the delivery, so every run that wrote ends held. The exception is
+[one setup](#the-gitlab-setup-that-can-be-verified). Look at the merge
 request yourself. If it is the work, merge or keep it and **Close the attempt**; if it is
 not, close it, delete the branch and **Confirm nothing exists**, then Retry.
 

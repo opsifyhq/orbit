@@ -23,9 +23,9 @@
 // Nothing here talks to a real GitLab or GitHub. It shows what ORBIT hands to a
 // harness and what a stand-in accepts, not what a provider does.
 const { chromium } = require("playwright-core");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const { createServer } = require("node:http");
-const { mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, existsSync } = require("node:fs");
+const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } = require("node:fs");
 const { randomBytes } = require("node:crypto");
 const assert = require("node:assert/strict");
 const { setTimeout: sleep } = require("node:timers/promises");
@@ -39,14 +39,11 @@ const CHECK = "node-test-v1";
 const GITLAB_TOKEN = "glpat-fixture-" + randomBytes(12).toString("hex");
 const GITHUB_TOKEN = "ghp-fixture-" + randomBytes(12).toString("hex");
 const DECOY = "decoy-" + randomBytes(8).toString("hex");
-const children = [];
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
 const sql = (query) => docker("exec", db, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c", query);
 
 const root = mkdtempSync(require("node:os").tmpdir() + "/orbit-broker-only-");
-const logs = root + "/logs";
-mkdirSync(logs);
 // Two homes. The first holds a stored login for the code hosts, as a developer's
 // machine does; the second holds nothing.
 const reachable = root + "/home-with-a-login";
@@ -284,52 +281,9 @@ const github = createServer(async (req, res) => {
   json(res, 200, { number, state: "open", title: "Issue " + number, html_url: "https://github.com/sample/docs/issues/" + number, labels: named() });
 });
 
-// Every process writes its output to a file, so the journey can search it.
-function start(name, bin, args, env) {
-  const out = openSync(logs + "/" + name + ".log", "a");
-  const child = spawn(bin, args, {
-    stdio: ["ignore", out, out],
-    env: {
-      PATH: process.cwd() + "/scripts/review:" + process.env.PATH,
-      HOME: clean,
-      ORBIT_OUTBOUND_ALLOWED_HOSTS: "127.0.0.1",
-      ...env,
-    },
-  });
-  children.push(child);
-  return child;
-}
-async function until(test, label, tries = 300) {
-  for (let i = 0; i < tries; i++) {
-    if (await test()) return;
-    await sleep(200);
-  }
-  throw Error("Timeout waiting for " + label);
-}
-// Every answer of the API is kept for the search at the end.
+// Every answer of the API is kept, so the journey can search it and the logs at the end.
 const answers = [];
-async function request(path, sent, method) {
-  const r = await fetch(
-    api + "/api/v1/" + path,
-    sent === undefined
-      ? {}
-      : { method: method ?? "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sent) },
-  );
-  const text = await r.text();
-  answers.push(text);
-  let parsed = null;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    /* Not JSON. */
-  }
-  return { status: r.status, body: parsed };
-}
-async function created(path, sent) {
-  const r = await request(path, sent);
-  assert.ok(r.status < 300, path + " HTTP " + r.status + " " + JSON.stringify(r.body));
-  return r.body;
-}
+const { children, start, until, request, created, logs } = require("./journey.cjs")({ api, home: clean, answers });
 const encoded = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 
 let browser;
@@ -346,7 +300,7 @@ async function main() {
       return false;
     }
   }, "postgres");
-  start("api", "target/debug/orbit-api", [], {
+  start("target/debug/orbit-api", [], {
     ORBIT_HTTP_ADDR: api.slice(7),
     ORBIT_DATABASE_URL: "postgres://postgres:fixture@127.0.0.1:" + port + "/postgres",
     ORBIT_DEV_AUTH_ALLOW_ANONYMOUS: "true",
@@ -354,7 +308,7 @@ async function main() {
     ORBIT_SEED_DEMO: "false",
   });
   await until(() => fetch(api + "/api/v1/agents").then((r) => r.ok).catch(() => false), "API");
-  start("web", "apps/web/node_modules/.bin/next", ["start", "apps/web", "-H", "127.0.0.1", "-p", "13303"], {
+  start("apps/web/node_modules/.bin/next", ["start", "apps/web", "-H", "127.0.0.1", "-p", "13303"], {
     ORBIT_API_INTERNAL_URL: api,
   });
 
@@ -474,14 +428,14 @@ async function main() {
   console.log("1. no worker may take the work yet");
   const startWorker = async (name, home, harnesses) => {
     const { token } = await created("worker-tokens", { name, harnesses: harnesses.split(",") });
-    start(name, "target/debug/orbit-worker", [], {
+    start("target/debug/orbit-worker", [], {
       HOME: home,
       ORBIT_API_URL: api,
       ORBIT_WORKER_TOKEN: token,
       ORBIT_WORKER_ID: name,
       ORBIT_WORKER_HARNESSES: harnesses,
       ORBIT_WORKER_POLL_MS: "150",
-    });
+    }, name);
     await until(async () => (await request("workers")).body.items.some((worker) => worker.workerId === name && worker.live), name);
   };
   await startWorker("worker-with-a-login", reachable, "claude_code");
@@ -897,9 +851,9 @@ async function main() {
   // 7. The credentials are in no log, event, stored record a person reads, or answer.
   console.log("7. the credential is nowhere it can be read");
   const places = {
-    "API log": readFileSync(logs + "/api.log", "utf8"),
+    "API log": readFileSync(logs + "/orbit-api.log", "utf8"),
     "worker logs": readFileSync(logs + "/worker-clean.log", "utf8") + readFileSync(logs + "/worker-with-a-login.log", "utf8"),
-    "web log": readFileSync(logs + "/web.log", "utf8"),
+    "web log": readFileSync(logs + "/next.log", "utf8"),
     "API answers": answers.join("\n"),
     "execution events": sql("select coalesce(string_agg(message || ' ' || data::text, ' '), '') from execution_events"),
     "executions": sql("select coalesce(string_agg(input::text || ' ' || coalesce(output::text, '') || ' ' || coalesce(error::text, ''), ' '), '') from executions"),
@@ -930,6 +884,6 @@ main()
     gitlab.close();
     github.close();
     docker("stop", "-t", "1", db);
-    if (process.exitCode && process.env.KEEP_LOGS) console.error("logs kept in " + logs);
+    if (process.exitCode && process.env.KEEP_LOGS) console.error("files kept in " + root);
     else rmSync(root, { recursive: true, force: true });
   });

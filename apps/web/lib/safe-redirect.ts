@@ -15,7 +15,6 @@
 export function safeNextPath(value: string | null | undefined): string {
   if (!value || typeof value !== "string") return "/";
   if (!value.startsWith("/") || value.startsWith("//") || value.startsWith("/\\")) return "/";
-  // eslint-disable-next-line no-control-regex
   if (/[\u0000-\u001f\u007f\\]/.test(value)) return "/";
   if (typeof window === "undefined") return value;
   try {

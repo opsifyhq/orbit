@@ -1,24 +1,14 @@
-# Next.js 16.4.6 bundles these language packages; no newer Next.js release is available
-# yet. Re-check every dependency-watch run and remove this file entry after the upgrade.
-CVE-2026-102276
-CVE-2026-102278
-CVE-2026-109383
-CVE-2026-109869
-CVE-2026-19534
-CVE-2026-87018
-
-# kubectl 1.35.11 is the current patch for the cluster's 1.35 minor, but still embeds
-# golang.org/x/net and x/text versions with fixed upstream findings. The launcher only
-# calls the configured Kubernetes API, not untrusted user input; remove these after the
-# next kubectl patch includes the dependency bumps.
+# kubectl 1.35.11 (launcher image, versions.json) embeds golang.org/x/net and x/text versions
+# with fixed upstream findings. The launcher only calls the configured Kubernetes API, not
+# untrusted user input; remove these after an update to a patch with the dependency bumps.
 CVE-2026-39821
 CVE-2026-78661
 CVE-2026-78669
 CVE-2026-56851
 
-# npm 12.2.3 (bundled in the Pi worker image for agent package management) ships node-tar
-# with these fixed upstream findings. There is no npm release with the patched tar yet;
-# Pi agents may need npm at runtime, so do not remove it. Re-check with dependency-watch.
+# npm 11.21.3 (part of the Node image, kept in the Pi worker image for agent package
+# management) ships node-tar 7.5.22 with these fixed upstream findings. Pi agents may need
+# npm at runtime, so do not remove it. Re-check with dependency-watch.
 CVE-2026-140240
 CVE-2026-140241
 CVE-2026-140242
@@ -32,16 +22,16 @@ CVE-2026-140250
 CVE-2026-140251
 CVE-2026-140252
 
-# npm 12.2.3 bundles node-tar 7.5.22; no npm release with tar 8 is available yet. The web
-# and Pi images keep npm for builds/agent package management. Remove after npm upgrades.
+# The same node-tar 7.5.22. The web and Pi images keep npm for builds/agent package
+# management. Remove after npm upgrades.
 CVE-2026-140234
 CVE-2026-140235
 CVE-2026-140236
 CVE-2026-140238
 CVE-2026-140239
 
-# Pi 1.7.0 (current) pins cross-spawn 7.0.6 and minimatch 11.0.3 exactly. The cross-spawn
+# Pi 1.5.2 (versions.json) pins cross-spawn 7.0.6 and minimatch 11.0.3 exactly. The cross-spawn
 # advisory is Windows-only and the worker is Linux; minimatch is a bounded DoS. Remove
-# after a Pi release updates these dependencies.
+# after moving to a Pi release with newer versions of both (1.11.0 has them).
 CVE-2026-137199
 CVE-2026-140008

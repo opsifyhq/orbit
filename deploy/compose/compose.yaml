@@ -44,8 +44,36 @@ services:
       ORBIT_AUTH_MODE: ${ORBIT_AUTH_MODE:-dev}
       ORBIT_DEV_AUTH_ALLOW_ANONYMOUS: ${ORBIT_DEV_AUTH_ALLOW_ANONYMOUS:-true}
       ORBIT_DEV_TOKEN: ${ORBIT_DEV_TOKEN:-orbit-dev-token}
+      # A name without a value is passed on when .env sets it. Otherwise it stays out of the
+      # container and the API uses its own default.
+      ORBIT_DEV_USER_EMAIL:
+      ORBIT_DEV_USER_NAME:
+      ORBIT_DEV_USER_ROLE:
+      ORBIT_DEFAULT_ORG_SLUG:
+      ORBIT_DEFAULT_ORG_NAME:
+      ORBIT_ALLOW_API_TOKENS:
+      ORBIT_OIDC_ISSUER:
+      ORBIT_OIDC_AUDIENCE:
+      ORBIT_OIDC_CLIENT_ID:
+      ORBIT_OIDC_CLIENT_SECRET:
+      ORBIT_OIDC_REDIRECT_URI:
+      ORBIT_OIDC_JWKS_URL:
+      ORBIT_OIDC_SCOPES:
+      ORBIT_OIDC_AUTO_PROVISION:
+      ORBIT_OIDC_DEFAULT_ROLE:
+      ORBIT_OIDC_ROLE_CLAIM:
+      ORBIT_OIDC_EMAIL_CLAIM:
+      ORBIT_OIDC_GROUP_ROLES:
+      ORBIT_OIDC_TEAM_GROUPS:
+      ORBIT_OIDC_AUTO_CREATE_TEAMS:
+      ORBIT_OIDC_REQUIRE_MAPPED_GROUP:
+      ORBIT_OIDC_SYNC_ROLES:
+      ORBIT_OIDC_REQUIRE_VERIFIED_EMAIL:
+      ORBIT_OIDC_CLOCK_SKEW_SECONDS:
       ORBIT_SEED_DEMO: ${ORBIT_SEED_DEMO:-true}
       ORBIT_DATABASE_URL: postgres://orbit:orbit@db:5432/orbit
+      ORBIT_DB_MAX_CONNECTIONS:
+      ORBIT_DB_AUTO_MIGRATE:
       ORBIT_MASTER_KEY: ${ORBIT_MASTER_KEY:-b3JiaXQtZGV2LW1hc3Rlci1rZXktMzItYnl0ZXMhISE=}
       ORBIT_EVENTS_DRIVER: ${ORBIT_EVENTS_DRIVER:-nats}
       ORBIT_NATS_URL: nats://nats:4222
@@ -110,9 +138,8 @@ services:
       ORBIT_WORKER_TOOLS: ${ORBIT_WORKER_TOOLS:-}
       # Build with: docker build -f deploy/docker/worker-tools.Dockerfile -t orbit-worker-tools:dev .
       ORBIT_LAUNCHER_TOOLS_IMAGE: ${ORBIT_LAUNCHER_TOOLS_IMAGE:-orbit-worker-tools:dev}
-      ORBIT_OPENCODE_AUTH_EXPORT: /auth/auth-export.json
+      # Paths on the host: the Docker daemon mounts them into the workers it starts.
       ORBIT_OPENCODE_AUTH_HOST_PATH: ${ORBIT_OPENCODE_AUTH_HOST_PATH:-}
-      ORBIT_PI_AGENT_DIR: /auth/pi-agent
       ORBIT_PI_AGENT_HOST_DIR: ${ORBIT_PI_AGENT_HOST_DIR:-}
       # Prefer local builds (orbit-worker:dev, orbit-worker-opencode:dev, orbit-worker-pi:dev)
       # over pulling published images; an empty target strips the prefix.
@@ -125,8 +152,6 @@ services:
       - "${DOCKER_GID:-0}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      # Must exist as a file before `docker compose up`; otherwise Docker creates a directory.
-      - ../../.orbit-auth-export.json:/auth/auth-export.json:ro
     restart: unless-stopped
 
   web:
@@ -136,7 +161,7 @@ services:
     image: orbit-web:dev
     environment:
       ORBIT_API_INTERNAL_URL: http://api:8080
-      ORBIT_WEB_DEV_TOKEN: ${ORBIT_DEV_TOKEN:-orbit-dev-token}
+      ORBIT_WEB_DEV_TOKEN: ${ORBIT_WEB_DEV_TOKEN-${ORBIT_DEV_TOKEN:-orbit-dev-token}}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:

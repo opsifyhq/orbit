@@ -41,7 +41,6 @@ pub struct NewSelfLearningProposal<'a> {
     pub resource_id: Uuid,
     pub source_execution_id: Option<Uuid>,
     pub base_version: i32,
-    pub change_proposal_id: Option<Uuid>,
     pub before_text: &'a str,
     pub after_text: &'a str,
     pub evidence: &'a serde_json::Value,
@@ -55,46 +54,76 @@ pub struct NewSelfLearningProposal<'a> {
     pub model: Option<&'a str>,
 }
 
+/// When a claim is given up: its replica stopped. One analysis makes at most one model call
+/// of two minutes.
+const ABANDONED: &str = "a.status = 'running' AND a.created_at < now() - interval '15 minutes'";
+
 impl Store {
+    /// Finished runs that nobody analyzed or analyzes, oldest first.
     pub async fn list_executions_pending_self_learning(
         &self,
+        org_id: Option<Uuid>,
         limit: i64,
     ) -> StoreResult<Vec<crate::ExecutionRecord>> {
-        Ok(sqlx::query_as::<_, crate::ExecutionRecord>(
-            r#"
+        Ok(
+            sqlx::query_as::<_, crate::ExecutionRecord>(sqlx::AssertSqlSafe(format!(
+                r#"
             SELECT e.* FROM executions e
             LEFT JOIN self_learning_analyses a ON a.execution_id = e.id
-            WHERE a.execution_id IS NULL
+            WHERE (a.execution_id IS NULL OR ({ABANDONED}))
               AND e.archived_at IS NULL
               AND e.status IN ('succeeded', 'failed', 'timed_out', 'cancelled', 'rejected')
               AND e.finished_at IS NOT NULL
               AND e.finished_at > now() - interval '30 days'
+              AND ($2::uuid IS NULL OR e.org_id = $2)
             ORDER BY e.finished_at ASC
             LIMIT $1
-            "#,
+            "#
+            )))
+            .bind(limit)
+            .bind(org_id)
+            .fetch_all(&self.pool)
+            .await?,
         )
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?)
     }
 
-    pub async fn record_self_learning_analysis(
+    /// Take the analysis of a run, so that no other replica makes the same model call.
+    /// `false` when somebody else is at it or, without `again`, when it was done before.
+    pub async fn claim_self_learning_analysis(
         &self,
         execution_id: Uuid,
         org_id: Uuid,
+        again: bool,
+    ) -> StoreResult<bool> {
+        let claimed = sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"
+            INSERT INTO self_learning_analyses AS a (execution_id, org_id, status)
+            VALUES ($1, $2, 'running')
+            ON CONFLICT (execution_id) DO UPDATE
+              SET status = 'running', error = NULL, created_at = now()
+              WHERE ($3 AND a.status <> 'running') OR ({ABANDONED})
+            "#
+        )))
+        .bind(execution_id)
+        .bind(org_id)
+        .bind(again)
+        .execute(&self.pool)
+        .await?;
+        Ok(claimed.rows_affected() == 1)
+    }
+
+    /// Record how a claimed analysis ended.
+    pub async fn finish_self_learning_analysis(
+        &self,
+        execution_id: Uuid,
         status: &str,
         error: Option<&str>,
     ) -> StoreResult<()> {
         sqlx::query(
-            r#"
-            INSERT INTO self_learning_analyses (execution_id, org_id, status, error)
-            VALUES ($1, $2, $3, $4)
-            ON CONFLICT (execution_id) DO UPDATE
-              SET status = EXCLUDED.status, error = EXCLUDED.error
-            "#,
+            "UPDATE self_learning_analyses SET status = $2, error = $3 \
+             WHERE execution_id = $1 AND status = 'running'",
         )
         .bind(execution_id)
-        .bind(org_id)
         .bind(status)
         .bind(error)
         .execute(&self.pool)
@@ -179,11 +208,16 @@ impl Store {
         .await?)
     }
 
-    pub async fn create_self_learning_proposal(
+    /// Store a change proposal with the self-learning proposal that explains it, or nothing:
+    /// a conflict when the resource got an open proposal in the meantime.
+    pub async fn propose_self_learning_change(
         &self,
+        change: &crate::changes::NewChangeProposal<'_>,
         new: &NewSelfLearningProposal<'_>,
-    ) -> StoreResult<SelfLearningProposal> {
-        sqlx::query_as::<_, SelfLearningProposal>(
+    ) -> StoreResult<(crate::changes::ChangeProposal, SelfLearningProposal)> {
+        let mut tx = self.pool.begin().await?;
+        let change = Self::insert_change_proposal(&mut *tx, change).await?;
+        let proposal = sqlx::query_as::<_, SelfLearningProposal>(
             r#"
             INSERT INTO self_learning_proposals
                 (id, org_id, resource_type, resource_id, source_execution_id, base_version,
@@ -200,7 +234,7 @@ impl Store {
         .bind(new.resource_id)
         .bind(new.source_execution_id)
         .bind(new.base_version)
-        .bind(new.change_proposal_id)
+        .bind(change.id)
         .bind(new.before_text)
         .bind(new.after_text)
         .bind(new.evidence)
@@ -212,7 +246,7 @@ impl Store {
         .bind(new.provider_id)
         .bind(new.model)
         .bind(new.analyzer_version)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|error| {
             if error
@@ -222,9 +256,11 @@ impl Store {
             {
                 StoreError::Conflict("self-learning proposal already exists".into())
             } else {
-                error.into()
+                StoreError::from(error)
             }
-        })
+        })?;
+        tx.commit().await?;
+        Ok((change, proposal))
     }
 
     pub async fn get_self_learning_proposal(

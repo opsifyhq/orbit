@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { useAccessControlAvailable } from "@/components/access-control-available";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -18,6 +19,7 @@ import { Select } from "@/components/ui/select";
 import { listAccessTeams } from "@/lib/access-teams";
 import { request } from "@/lib/http";
 import { useLicense } from "@/lib/queries";
+import { bulkSharingInvalidationKeys } from "@/lib/query-keys";
 import { errorMessage } from "@orbit/api-client";
 
 type BulkResult = {
@@ -38,9 +40,9 @@ export function BulkAccessDialog({
   ids: string[];
   onDone: () => void;
 }) {
+  const queryClient = useQueryClient();
   const license = useLicense();
-  const features = license.data?.license.features ?? [];
-  const enabled = features.includes("teams") && features.includes("resource_permissions");
+  const enabled = useAccessControlAvailable().available && Boolean(license.data);
   const teams = useQuery({
     queryKey: ["access-teams"],
     queryFn: listAccessTeams,
@@ -68,6 +70,9 @@ export function BulkAccessDialog({
         );
       } else {
         toast.success(`${result.updated.length} ${result.updated.length === 1 ? "resource" : "resources"} updated`);
+      }
+      for (const queryKey of bulkSharingInvalidationKeys(resource, result.updated)) {
+        void queryClient.invalidateQueries({ queryKey });
       }
       onOpenChange(false);
       onDone();

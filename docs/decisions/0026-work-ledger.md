@@ -67,7 +67,8 @@ current one.
    queue and gives the attempt back. Whether it had started is a fact the holder
    writes (`work_attempts.started_at`) before it starts anything.
 10. **PostgreSQL is the replay.** Expired leases and waits that came due are
-    found by a pass over the tables (`recover_work`); no event is needed.
+    found by passes over the tables (`recover_lost_work`, `queue_due_work`); no event is
+    needed.
 11. **Work that will not be attempted is admitted and closed in one step**, as
     `settled` / `refused` with its reason, so that a replay is a duplicate and not
     a second refusal.
@@ -114,14 +115,17 @@ treats them as lost:
 
 1. **Follow.** For work under attempt, read the execution its attempt started.
    While it is not finished the lease is renewed, and a cancel requested on the
-   work is passed to the execution. When it is finished the attempt ends.
+   work is passed to the execution. When it is finished the attempt ends. Whether
+   the owner may still have this done is read for each piece of work in every pass;
+   the leases are renewed together, in one statement, before step 2.
 2. **Recover.** Work whose lease ran out goes back to the queue, and waiting work
    whose time came is queued.
 3. **Start.** Claim queued work and create an ordinary execution for the agent,
    through the same preflight, quota and licence checks as a scheduled run.
 
-Recovery is skipped in a pass that could not follow everything, because a read
-failed or more work is under attempt than one pass follows (200). An attempt that
+Leases that ran out are not taken back in a pass that could not follow everything,
+because a read failed or more work is under attempt than one pass follows (200).
+Waiting work whose time came is queued in every pass. An attempt that
 started a run and then loses its lease becomes `uncertain`, and that must come
 from a holder that is gone, not from a read that failed. If the API is away for
 longer than a lease (120 seconds), the first pass after it returns renews what it
@@ -296,8 +300,8 @@ transitions are read the same way as any other work's.
   queue, and the record follows. Who answers for the record is the owner of the
   item's team now. It is shown by the rule for all work, and only to somebody
   who may also see the item's team: a private team's issue titles are not shown
-  through the ledger, also where teams are not isolated. A list can therefore be
-  shorter than its limit.
+  through the ledger, also where teams are not isolated. A list applies this
+  before its limit.
 - **Once the item is gone, what was found is said in the ledger.** An item goes
   when it is removed or its team is deleted, also while it is held. Its record
   then stays `uncertain`: what its run changed outside is still not known, and

@@ -4,7 +4,7 @@
   "version": "0.46.0",
   "packageManager": "pnpm@12.18.0",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.18"
   },
   "scripts": {
     "dev": "pnpm --filter @orbit/web dev",

@@ -55,7 +55,7 @@ export function AuthSecretField({ form }: { form: WorkerFormApi }) {
         autoCapitalize="none"
         list={suggestions.length ? "wp-auth-allowed" : undefined}
         onChange={(event) => form.set({ authSecret: event.target.value })}
-        placeholder={harness && harness !== "mock" ? `orbit-${harness}-auth` : undefined}
+        placeholder={harness && harness !== "mock" ? `orbit-${harness.replaceAll("_", "-")}-auth` : undefined}
       />
     </Field>
       {/* Outside the Field, which wires a lone control to its label, hint and error. */}

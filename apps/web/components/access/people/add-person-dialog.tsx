@@ -26,6 +26,7 @@ import {
   DEFAULT_TEAM_ROLE,
   ORG_ROLE_HINTS,
   TEAM_ROLES,
+  isDefaultTeam,
   orgRoleLabel,
 } from "@/lib/access";
 import { api } from "@/lib/api";
@@ -35,7 +36,6 @@ import { unwrap } from "@/lib/queries";
 import {
   PEOPLE_KEYS,
   canGrantRole,
-  isDefaultTeam,
   personName,
   useAccessTeams,
   useCustomRoles,

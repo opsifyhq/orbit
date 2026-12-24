@@ -25,6 +25,10 @@ result and receipts. A Helm rollback does not revert SQL, Secrets or remote effe
 
 ## Rehearsal
 
+This drill is written for 0.42.0 to 0.43.0 and refuses a newer target. Another pair of
+versions first needs its versions, checksums and number of migrations in
+scripts/helm/upgrade.py.
+
 Use the published orbit-0.42.0.tgz as PREVIOUS_CHART. The SHA-256 verified by
 scripts/helm/upgrade.py is
 `74549a77abf6ea441650517ffa77d748914e8a475326290562e628fb94e45933`.

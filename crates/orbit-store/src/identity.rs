@@ -96,6 +96,21 @@ impl Store {
         display_name: &str,
         role: UserRole,
     ) -> StoreResult<User> {
+        self.create_user_in_teams(org_id, email, display_name, role.as_str(), &[])
+            .await
+    }
+
+    /// A person with a role (built-in or custom) and access teams (id and team role), or
+    /// nobody when one of the teams cannot be joined.
+    pub async fn create_user_in_teams(
+        &self,
+        org_id: Uuid,
+        email: &str,
+        display_name: &str,
+        role: &str,
+        teams: &[(Uuid, &str)],
+    ) -> StoreResult<User> {
+        let mut tx = self.begin().await?;
         let user = sqlx::query_as::<_, User>(
             r#"
             INSERT INTO users (id, org_id, email, display_name, role)
@@ -107,16 +122,20 @@ impl Store {
         .bind(org_id)
         .bind(email.trim().to_lowercase())
         .bind(display_name)
-        .bind(role.as_str())
-        .fetch_one(&self.pool)
+        .bind(role)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
             if is_unique(&e) {
                 StoreError::Conflict(format!("user '{email}' already exists in organization"))
             } else {
-                e.into()
+                StoreError::from(e)
             }
         })?;
+        for (team_id, team_role) in teams {
+            Self::join_team(&mut *tx, *team_id, user.id, team_role).await?;
+        }
+        tx.commit().await?;
         Ok(user)
     }
 

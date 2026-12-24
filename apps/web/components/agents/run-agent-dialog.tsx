@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Play } from "lucide-react";
 import { toast } from "sonner";
 
@@ -83,6 +83,9 @@ export function RunAgentDialog({
   const [submitting, setSubmitting] = useState(false);
   // Null until the person picks a harness here; a follow-up then keeps the one it continues.
   const [harnessChoice, setHarness] = useState<string | null>(null);
+  // The same request sent again is one run; a changed one is another. The harness picked here
+  // counts, not the one derived from the polled worker list: that would renew a retry's key.
+  useEffect(() => setIdempotencyKey(randomId()), [open, task, payloadText, harnessChoice]);
   const [changingHarness, setChangingHarness] = useState(false);
   const [taskError, setTaskError] = useState<string | null>(null);
   const [payloadError, setPayloadError] = useState<string | null>(null);
@@ -197,7 +200,6 @@ export function RunAgentDialog({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setIdempotencyKey(randomId());
           setLimit(null);
           setFailure(null);
           setTaskError(null);

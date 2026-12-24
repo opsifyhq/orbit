@@ -1100,6 +1100,25 @@ async fn team_patch_merges_and_refuses_stale_writes() {
     assert!(cleared["definition"]["repository"].is_null());
     assert_eq!(cleared["definition"]["timeoutSeconds"], 120);
 
+    // Every wrong field at once, not one for each attempt.
+    let (status, refused) = send(
+        &app.router,
+        auth_patch(
+            &path,
+            "orbit-dev-token",
+            json!({ "timeoutSeconds": 0, "repository": "acme" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let fields: Vec<_> = refused["error"]["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(fields, ["timeoutSeconds", "repository"]);
+
     // A write based on an older read is refused; one based on the current read passes.
     let (status, body) = send(
         &app.router,
@@ -1223,6 +1242,37 @@ async fn deleting_a_team_stops_its_executions() {
         cancel_requested,
         "a detached execution must still be stopped"
     );
+}
+
+/// #997: a refused delete changes nothing, so the team's work goes on.
+#[tokio::test]
+async fn a_team_that_a_responsibility_uses_keeps_its_runs() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "delete-team").await;
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let run = start_run(&app, team).await;
+    let spec = crate::responsibilities::with(
+        crate::responsibilities::report("Hourly", app.agent_id, &[], owner.id),
+        "/actor",
+        json!({ "kind": "team", "id": team }),
+    );
+    let (status, body) = crate::responsibilities::create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let (status, body) = send(
+        &app.router,
+        auth_delete(&format!("/api/v1/agent-teams/{team}"), &token),
+    )
+    .await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    assert!(body.to_string().contains("Hourly"), "{body}");
+    let run = app.store.get_team_run(app.org_id, run).await.unwrap();
+    assert_eq!(run.status, "running");
+    let (_, status, cancel_requested) = run_execution(run.id).await;
+    assert_eq!((status.as_str(), cancel_requested), ("queued", false));
 }
 
 // ---------------------------------------------------------------------------

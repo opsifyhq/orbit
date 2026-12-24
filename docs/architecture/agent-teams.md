@@ -70,9 +70,11 @@ The team `definition` (`TeamDefinition` in `crates/orbit-api/src/team_runs.rs`):
 | `harness` | harness for the steps; a run may override it with `harness` (`harnessOverride` is accepted as an alias), and the fallbacks are the agent's legacy harness, then the installation default |
 | `model` | team-level model override |
 | `connectionIds` | connections injected into every step in addition to the agents' own bindings |
+| `nativeSubagentConnections` | `native` mode only: the subagents use their own connector bindings. Off by default; a team whose subagents have bindings is then refused |
 | `envMappingIds` | environment mappings injected into every step |
 | `repository`, `branch`, `repositories[]` | checkout settings (see Model) |
 | `workSource` | automatic issue discovery (see Work source and queue) |
+| `autonomy` | one autonomy level and approval mode for the team; when empty, each step follows its agent's own (see [Team autonomy](../guide/agent-teams.md#team-autonomy)) |
 | `workerProfileId`, `autoLaunch` | when `autoLaunch` is true, the API launches a worker from the profile for each step's execution |
 | `timeoutSeconds` | wall-clock timeout per step, 1 to 86400; when empty, each step uses its agent's own timeout (`spec.resources.timeoutSeconds`), but at least 3600 |
 
@@ -148,8 +150,9 @@ The example loop skill lives at
 feedback, tests, commit/push, PR creation, checks and issue labels.
 
 Native mode currently requires an OpenCode primary agent. Subagent tool calls are
-visible as one ORBIT execution; connector policy is enforced against the primary agent's
-binding for the whole native team.
+visible as one ORBIT execution. The connector tools come from the primary agent's bindings
+and the team's connections. With `nativeSubagentConnections`, the subagents bring their own
+bindings too; see [ADR 0033](../decisions/0033-native-subagent-connector-bindings.md).
 
 Pi does **not** have an equivalent primary/subagent configuration in the tested 1.5.2
 release, so native Agent Teams are rejected for Pi. Pi can still use **pipeline** mode:
@@ -199,7 +202,10 @@ team, its agents and connections, and the run records the owner as its requester
 without an owner (or with a disabled owner) does not auto-run; its items stay `pending` and
 `lastPollError` says why, until an owner is set or the items are started by hand. When the
 preflight refuses a claimed item, the item becomes `failed` with the reason (retryable once
-the access is fixed). Later steps of an `autoLaunch` team launch as the run's requester, or
+the access is fixed). A start that only comes too early is not a refusal: when the license's
+daily limit or an agent's hourly quota is reached, no harness is available or the storage
+fails, the item returns to `pending` without spending an attempt, the poll starts no other
+item and `lastPollError` says why. Later steps of an `autoLaunch` team launch as the run's requester, or
 as the team owner when the requester no longer exists.
 
 A claim the source refuses withdraws the item. `lastPollAt` / `lastPollError` are
@@ -244,8 +250,10 @@ queued or completed that still carry them. A poll reads past those.
 GitLab is listed and paged the same way (`order_by=created_at&sort=asc`), per project
 or per group with its nested groups, and goes through the same dispatcher. The tests
 run the claim, recovery, paging, time budget and throttling cases for both code hosts
-against counting stand-ins (#699). None of this has been run against a live GitLab,
-so it is evidence about ORBIT's dispatcher, not about a GitLab instance.
+against counting stand-ins (#699). Paging and competing claims were also seen once
+against a live GitLab CE 19.6.4
+([record](../development/provider-conformance.md#live-project-qualification-762-701)); the
+time budget and throttling only against the stand-ins.
 
 - **Boards.** The issue listing is not narrowed to a board. An enabled source with a
   `boardId` fails validation (`workSource.boardId`), and a definition stored before
@@ -473,9 +481,11 @@ A GitHub run stores the policy as a version 1 `completionSnapshot`. A GitLab
 run stores a version 2 `deliveryBinding` with the project id and path GitLab
 returned at start ([ADR 0020](../decisions/0020-shared-delivery-contracts.md)),
 and its start is refused when the project cannot be resolved. The same
-evaluator decides both. GitLab guarantees none of the evidence yet, so a
-finished GitLab policy run has the result `unverified`, never `completed`: see
-[GitLab policy runs](../decisions/0019-github-completion.md#gitlab-policy-runs-695).
+evaluator decides both. GitLab guarantees none of the evidence by default, so a
+finished GitLab policy run has the result `unverified`, never `completed` (see
+[GitLab policy runs](../decisions/0019-github-completion.md#gitlab-policy-runs-695)),
+unless the connection opts in to the
+[qualified project profile](../decisions/0020-shared-delivery-contracts.md#opt-in-gitlab-project-qualification-762).
 Its worker check receipts are bound to the attempt, the instance and the
 project id (#696) and are listed in the result; they count once the delivered
 commit is read from GitLab (#698).
@@ -510,9 +520,9 @@ comment was sent as wrote it. A copy by somebody else, a duplicate, or a
 marked comment that cannot be attributed sets `hold` on the operation and
 waits for a person; it is never answered with a second comment. An operation
 is tied to the code host and the instance it was planned for. On GitLab only
-the labels operation is planned today, because no GitLab result is `completed`
-yet. A team without a policy has no such operations: its issue is updated in
-one pass when the run ends. See "Issue synchronization" and "Issue
+the labels operation is planned unless the result is `completed`, which needs the
+qualified project profile. A team without a policy has no such operations: its
+issue is updated in one pass when the run ends. See "Issue synchronization" and "Issue
 synchronization on both code hosts" in the ADR.
 
 ## Closing the loop
@@ -547,8 +557,8 @@ ended by the platform because its worker went away (`worker_lost`, `worker_oom`,
 `worker_evicted`, `worker_exited` or `harness_unresponsive`): its side effects are unknown,
 so its item ends `failed` and an operator decides whether to run it again. Nothing runs after
 such a step either, even through a workflow's "failed" line. The decision is read from the
-stored execution error, so it holds whichever path (reaper, launch poller, team-run loop or
-outcome reconciler) handles the run first, and across API restarts. `worker_did_not_start`
+stored execution error, so it holds whichever path (reaper, launch poller or outcome loop)
+handles the run first, and across API restarts. `worker_did_not_start`
 is not in that list: nothing ran, so the item keeps its retry. Operators can retry, requeue or cancel an item from the UI or
 `POST …/queue/{item_id}/{retry|requeue|cancel}`:
 
@@ -577,14 +587,23 @@ bounded:
   by its agent's `maxExecutionsPerHour` (429) or the licence's daily execution limit (402)
   waits the same way for up to 65 minutes, because those limits clear by themselves. Any
   other client-class refusal (access lost, harness unavailable) fails the run immediately.
+- **Interrupted starts.** When the API stops between creating a run and its first step, or
+  between a step and the worker that auto-launch starts for it, the loop finishes the start
+  once it is 120 seconds old. The limits and the retry window above apply. A run from a work
+  contract is started again by the work dispatcher instead.
 - **Model overrides.** A step's model override, else the team's, is recorded with the step
   execution and applied when the worker fetches its context, so the step runs (and the
   provider access check covers) the overridden model. Native-team subagents get their
   step's override the same way.
 - **Stale queue claims.** A queue item that is `running` but has no run attached for more
   than 600 seconds (for example the API died between claiming and creating the run)
-  returns to `pending` with the error "start interrupted; re-queued". The same loop also
-  re-applies run outcomes to queue items that were never closed.
+  returns to `pending` with the error "start interrupted; re-queued". The run and the
+  item's link to it are written together, so such an item never has a run somewhere.
+- **Outcomes.** The team-run loop only ends a run (`team_runs.outcome_due_at`). A loop of
+  its own, also every 2 seconds, then decides the delivery, updates the source issue and
+  closes the queue item, and tries again until that is settled. So the item of a run that
+  just ended can still say `running` for a few seconds, or longer while the code host does
+  not answer.
 - **Cancel during a step start.** Cancelling a run (or its queue item, or deleting the
   team) asks the run's live executions to stop again after the run is marked cancelled.
   A step start checks the run again after creating its execution and, if the run ended
@@ -595,7 +614,8 @@ bounded:
   replaying it would hand the team's connections, mappings and subagents to anyone who
   can view the execution. Rerun the whole team run instead with
   `POST /api/v1/team-runs/{run_id}/rerun`: it starts a new run (201) from the original
-  run's input and definition snapshot, with `rerunOf` set to the original run. Only a
+  run's input and definition snapshot, with `rerunOf` set to the original run. The same
+  `Idempotency-Key` header returns the run it already started (200). Only a
   terminal run (`succeeded`, `failed` or `cancelled`) can be rerun; an active run, or one
   without a definition snapshot, is refused with 409. It needs `executions:create` and use
   access to the team, and the same preflight as a new run; `autoApprove` is dropped unless
@@ -608,8 +628,8 @@ bounded:
   the first write the worker records. The statements that claim, retry or requeue an item
   refuse a held one, and so does the rerun of that run. The hold lifts only through one
   recorded resolution per attempt, made after a fresh read of the code host: the existing
-  pull request is accepted as the delivery (GitHub only; no GitLab delivery can be
-  verified yet), or its absence is confirmed. A person with manage access can also close
+  pull request is accepted as the delivery (on GitLab only with the qualified project
+  profile), or its absence is confirmed. A person with manage access can also close
   an attempt without a verification; the item then stays held and starts nothing unless
   an absence is confirmed later. See ADR 0019:
   [recovery](../decisions/0019-github-completion.md#recovery-after-a-github-write-663) and

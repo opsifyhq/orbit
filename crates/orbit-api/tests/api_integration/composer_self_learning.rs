@@ -77,6 +77,7 @@ async fn composer_does_not_call_a_provider_the_caller_cannot_use() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("composer-private-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": format!("http://{addr}/v1") }),
@@ -131,6 +132,7 @@ async fn self_learning_settings_refuse_a_provider_the_caller_cannot_use() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("learning-private-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": "http://provider.example.test/v1" }),
@@ -204,28 +206,57 @@ async fn self_learning_list_limits_what_the_caller_can_see() {
     let private_agent = create_demo_agent(&app.store, app.org_id, alice.id).await;
     make_private(&app.store, app.org_id, "agents", private_agent, alice.id).await;
     for resource_id in [app.agent_id, private_agent] {
+        let change = orbit_store::changes::NewChangeProposal {
+            org_id: app.org_id,
+            resource_type: "agent",
+            resource_id,
+            base_version: 1,
+            proposed: &json!({}),
+            reason: "test",
+            kind: "edit",
+            restore_from: None,
+            author_type: "api_token",
+            author_user_id: None,
+            author_email: None,
+            author_token_id: None,
+            client: None,
+        };
+        let proposal = orbit_store::self_learning::NewSelfLearningProposal {
+            org_id: app.org_id,
+            resource_type: "agent",
+            resource_id,
+            source_execution_id: None,
+            base_version: 1,
+            before_text: "before",
+            after_text: "after",
+            evidence: &json!({}),
+            rationale: "test",
+            confidence: "medium",
+            risk: "low",
+            estimated_tool_calls_saved: 0,
+            estimated_tokens_saved: 0,
+            analyzer_version: 2,
+            provider_id: None,
+            model: None,
+        };
         app.store
-            .create_self_learning_proposal(&orbit_store::self_learning::NewSelfLearningProposal {
-                org_id: app.org_id,
-                resource_type: "agent",
-                resource_id,
-                source_execution_id: None,
-                base_version: 1,
-                change_proposal_id: None,
-                before_text: "before",
-                after_text: "after",
-                evidence: &json!({}),
-                rationale: "test",
-                confidence: "medium",
-                risk: "low",
-                estimated_tool_calls_saved: 0,
-                estimated_tokens_saved: 0,
-                analyzer_version: 2,
-                provider_id: None,
-                model: None,
-            })
+            .propose_self_learning_change(&change, &proposal)
             .await
             .unwrap();
+        // A second proposal for the same version is refused as a whole: nothing of it
+        // stays behind on the Changes page.
+        let again = app
+            .store
+            .propose_self_learning_change(&change, &proposal)
+            .await;
+        assert!(matches!(again, Err(orbit_store::StoreError::Conflict(_))));
+        let changes: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM change_proposals WHERE resource_id = $1")
+                .bind(resource_id)
+                .fetch_one(app.store.pool())
+                .await
+                .unwrap();
+        assert_eq!(changes, 1);
     }
     let token = token_for(&app.store, app.org_id, bob.id, "bob").await;
     let (status, body) = send(
@@ -271,6 +302,7 @@ async fn composer_model_json_is_untrusted_and_invalid_json_falls_back() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("composer-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": format!("http://{addr}/v1") }),
@@ -426,6 +458,7 @@ async fn call_model_after(
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("broken-key-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": format!("http://{addr}/v1") }),
@@ -486,6 +519,114 @@ async fn analyze(app: &TestApp, run: &orbit_store::ExecutionRecord, settings: Va
     let result = orbit_api::self_learning::analyze_execution_now(&app.state, run).await;
     let _ = app.store.delete_platform_setting("self_learning").await;
     result.unwrap().to_string()
+}
+
+async fn analysis_status(app: &TestApp, execution_id: Uuid) -> String {
+    sqlx::query_scalar("SELECT status FROM self_learning_analyses WHERE execution_id = $1")
+        .bind(execution_id)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap()
+}
+
+/// Two replicas share the runs: each run costs one model call, leaves one entry on the
+/// Changes page and keeps its result.
+#[tokio::test]
+async fn replicas_analyze_a_run_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = calls.clone();
+    let mock = axum::Router::new().route(
+        "/v1/chat/completions",
+        axum::routing::post(move || {
+            let seen = seen.clone();
+            async move {
+                seen.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                axum::Json(json!({"choices": [{"message": {"content": "{}"}}]}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let provider = app
+        .store
+        .create_provider(
+            app.org_id,
+            None,
+            "self-learning",
+            "openai_compatible",
+            &json!({ "baseUrl": format!("http://{addr}/v1") }),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let _guard = self_learning_setting().lock().await;
+    let run = wasteful_run(&app, None).await;
+    let settings = json!({
+        "enabled": true, "resources": ["agent"], "providerId": provider.id, "model": "m",
+        "enabledAt": run.created_at,
+    });
+    app.store
+        .set_platform_setting("self_learning", &settings, None)
+        .await
+        .unwrap();
+    let pass = || orbit_api::self_learning::analyze_pending_in(&app.state, Some(app.org_id));
+    let (first, second) = tokio::join!(pass(), pass());
+    let _ = app.store.delete_platform_setting("self_learning").await;
+    assert_eq!(first.unwrap() + second.unwrap(), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "model calls");
+    assert_eq!(analysis_status(&app, run.id).await, "proposed");
+    let changes: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM change_proposals WHERE org_id = $1")
+            .bind(app.org_id)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(changes, 1);
+}
+
+/// An analysis that stopped half way is taken over, but not one that is still going.
+#[tokio::test]
+async fn a_stopped_analysis_is_taken_over() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let _guard = self_learning_setting().lock().await;
+    let settings = json!({ "enabled": true, "resources": ["agent"] });
+    let run = wasteful_run(&app, None).await;
+    sqlx::query(
+        "INSERT INTO self_learning_analyses (execution_id, org_id, status) VALUES ($1, $2, 'running')",
+    )
+    .bind(run.id)
+    .bind(app.org_id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(analyze(&app, &run, settings.clone()).await, "running");
+    let pending = || {
+        app.store
+            .list_executions_pending_self_learning(Some(app.org_id), 10)
+    };
+    assert!(pending().await.unwrap().is_empty());
+    sqlx::query(
+        "UPDATE self_learning_analyses SET created_at = now() - interval '16 minutes' WHERE execution_id = $1",
+    )
+    .bind(run.id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(pending().await.unwrap().len(), 1);
+    assert_eq!(analyze(&app, &run, settings.clone()).await, "proposed");
+    assert_eq!(analysis_status(&app, run.id).await, "proposed");
+    // A person may ask again for a run that was analyzed; the loop does not come back to it.
+    assert!(pending().await.unwrap().is_empty());
+    assert_eq!(analyze(&app, &run, settings).await, "no_signals");
 }
 
 async fn agent_proposals(app: &TestApp) -> Vec<orbit_store::self_learning::SelfLearningProposal> {

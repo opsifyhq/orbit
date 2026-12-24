@@ -24,12 +24,52 @@ fn build_or_default(builder: reqwest::ClientBuilder) -> reqwest::Client {
 
 /// Same as [`client_with_custom_ca`] but returns the builder so callers can add policy.
 pub fn client_builder_with_custom_ca(timeout: Duration) -> reqwest::ClientBuilder {
-    let paths: Vec<(&'static str, String)> =
-        ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"]
-            .into_iter()
-            .filter_map(|var| std::env::var(var).ok().map(|path| (var, path)))
-            .collect();
-    client_builder_with_ca_files(timeout, &paths)
+    client_builder_with_ca_files(timeout, &ca_bundle_files())
+}
+
+/// The bundle files the environment names, each with its variable (for the log).
+fn ca_bundle_files() -> Vec<(&'static str, String)> {
+    ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"]
+        .into_iter()
+        .filter_map(|var| std::env::var(var).ok().map(|path| (var, path)))
+        .collect()
+}
+
+/// The certificates of the CA bundles the environment names, one PEM block each, for a
+/// client that is not `reqwest`.
+pub fn custom_ca_certificates() -> Vec<Vec<u8>> {
+    certificates_of(&ca_bundle_files())
+}
+
+fn certificates_of(paths: &[(&str, String)]) -> Vec<Vec<u8>> {
+    let bundles = read_bundles(paths);
+    let blocks = bundles.iter().flat_map(|(var, path, pem)| {
+        let blocks = certificate_blocks(pem);
+        if blocks.is_empty() {
+            tracing::warn!(path, variable = var, "CA bundle holds no certificate");
+        }
+        blocks
+    });
+    blocks.collect()
+}
+
+/// Read each bundle once. One that cannot be read is logged and left out.
+fn read_bundles<'a>(paths: &'a [(&'a str, String)]) -> Vec<(&'a str, &'a str, Vec<u8>)> {
+    let mut seen = BTreeSet::new();
+    let mut bundles = Vec::new();
+    for (var, path) in paths {
+        let path = path.trim();
+        if path.is_empty() || !seen.insert(path) {
+            continue;
+        }
+        match std::fs::read(path) {
+            Ok(pem) => bundles.push((*var, path, pem)),
+            Err(error) => {
+                tracing::warn!(%error, path, variable = var, "failed to read CA bundle");
+            }
+        }
+    }
+    bundles
 }
 
 /// [`client_builder_with_custom_ca`] with the bundle files given, each named by the
@@ -41,23 +81,9 @@ pub fn client_builder_with_ca_files(
     paths: &[(&str, String)],
 ) -> reqwest::ClientBuilder {
     let mut builder = reqwest::Client::builder().timeout(timeout);
-    let mut seen = BTreeSet::new();
     let mut added = 0usize;
 
-    for (var, path) in paths {
-        let var = *var;
-        let path = path.trim();
-        if path.is_empty() || !seen.insert(path.to_string()) {
-            continue;
-        }
-        let pem = match std::fs::read(path) {
-            Ok(pem) => pem,
-            Err(error) => {
-                tracing::warn!(%error, path, variable = var, "failed to read CA bundle");
-                continue;
-            }
-        };
-
+    for (var, path, pem) in read_bundles(paths) {
         match reqwest::Certificate::from_pem_bundle(&pem) {
             Ok(certificates) => {
                 for certificate in certificates {
@@ -471,6 +497,45 @@ pub fn guarded_client_with_policy(timeout: Duration, policy: OutboundPolicy) -> 
     ))
 }
 
+/// [`guarded_client_with_policy`] for requests that change something. It follows only the
+/// redirects that keep the method and the body (307, 308). Any other one would turn a POST
+/// into a GET, whose answer reads as if the write was done; here it is the answer itself.
+pub fn guarded_write_client(timeout: Duration, policy: OutboundPolicy) -> reqwest::Client {
+    build_or_default(guard(
+        client_builder_with_custom_ca(timeout),
+        policy,
+        |status| matches!(status.as_u16(), 307 | 308),
+    ))
+}
+
+/// The guarded clients of a connection that is read and written.
+#[derive(Clone)]
+pub struct GuardedHttp {
+    reads: reqwest::Client,
+    writes: reqwest::Client,
+}
+
+impl GuardedHttp {
+    pub fn new(timeout: Duration, policy: OutboundPolicy) -> Self {
+        Self {
+            reads: guarded_client_with_policy(timeout, policy.clone()),
+            writes: guarded_write_client(timeout, policy),
+        }
+    }
+
+    pub fn request(
+        &self,
+        method: reqwest::Method,
+        url: impl reqwest::IntoUrl,
+    ) -> reqwest::RequestBuilder {
+        if method.is_safe() {
+            self.reads.request(method, url)
+        } else {
+            self.writes.request(method, url)
+        }
+    }
+}
+
 /// Apply the outbound guard (refusing resolver, same-host redirects only) to a client
 /// builder that needs its own TLS settings, such as a Kubernetes client with a cluster CA
 /// or client certificate. IP-literal hosts never reach the resolver: pair this with
@@ -479,12 +544,20 @@ pub fn guard_client_builder(
     builder: reqwest::ClientBuilder,
     policy: OutboundPolicy,
 ) -> reqwest::ClientBuilder {
-    let redirect = reqwest::redirect::Policy::custom(|attempt| {
+    guard(builder, policy, |_| true)
+}
+
+fn guard(
+    builder: reqwest::ClientBuilder,
+    policy: OutboundPolicy,
+    follows: fn(reqwest::StatusCode) -> bool,
+) -> reqwest::ClientBuilder {
+    let redirect = reqwest::redirect::Policy::custom(move |attempt| {
         let same_host = attempt
             .previous()
             .last()
             .is_some_and(|prev| prev.host_str() == attempt.url().host_str());
-        if attempt.previous().len() >= 3 || !same_host {
+        if attempt.previous().len() >= 3 || !same_host || !follows(attempt.status()) {
             attempt.stop()
         } else {
             attempt.follow()
@@ -898,6 +971,27 @@ mod tests {
             .await
             .unwrap_err();
         assert!(describe_request_error(&error).contains("not_listed"));
+    }
+
+    #[test]
+    fn a_bundle_that_cannot_be_read_does_not_hide_the_others() {
+        let dir = std::env::temp_dir().join(format!("orbit-ca-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let block =
+            |text: &str| format!("-----BEGIN CERTIFICATE-----\n{text}\n-----END CERTIFICATE-----");
+        let named = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        std::fs::write(
+            named("two.pem"),
+            format!("{}\n# note\n{}\n", block("A"), block("B")),
+        )
+        .unwrap();
+        let found = certificates_of(&[
+            ("SSL_CERT_FILE", named("missing.pem")),
+            ("REQUESTS_CA_BUNDLE", named("two.pem")),
+            ("NODE_EXTRA_CA_CERTS", named("two.pem")),
+        ]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, [block("A").into_bytes(), block("B").into_bytes()]);
     }
 
     #[test]

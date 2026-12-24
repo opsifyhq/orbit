@@ -69,7 +69,8 @@ team:<team-id>:<team-run-id>
 ```
 
 `messageId` is used as ORBIT's idempotency key, so retrying the same A2A message returns the
-same task instead of creating duplicate work. For an agent, `contextId` resumes the latest
+same task instead of creating duplicate work. An id longer than 153 bytes (154 for a team)
+is refused. For an agent, `contextId` resumes the latest
 recorded harness session for that agent and context. Team contexts are echoed but team steps
 are not resumed across runs yet.
 

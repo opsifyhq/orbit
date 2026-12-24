@@ -1,5 +1,7 @@
 //! Resource visibility sharing (ADR 0011).
 
+use std::collections::HashMap;
+
 use chrono::{DateTime, Utc};
 use sqlx::FromRow;
 use uuid::Uuid;
@@ -47,6 +49,35 @@ impl Store {
             .fetch_optional(&self.pool)
             .await?
             .ok_or_else(|| StoreError::NotFound(resource.into()))
+    }
+
+    /// [`Self::resource_ownership`] of several resources with one query. One that does not
+    /// exist is left out.
+    pub async fn resource_ownerships(
+        &self,
+        org_id: Uuid,
+        resource: &str,
+        ids: &[Uuid],
+    ) -> StoreResult<HashMap<Uuid, (Option<Uuid>, Option<Uuid>, String)>> {
+        let table = table(resource)?;
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let query = format!(
+            "SELECT id, owner_user_id, owner_team_id, visibility FROM {table} WHERE org_id = $1 AND id = ANY($2)"
+        );
+        // Safe: `table` comes from the SHAREABLE_RESOURCES allowlist; all values are bound.
+        let rows = sqlx::query_as::<_, (Uuid, Option<Uuid>, Option<Uuid>, String)>(
+            sqlx::AssertSqlSafe(query),
+        )
+        .bind(org_id)
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, user, team, visibility)| (id, (user, team, visibility)))
+            .collect())
     }
 
     pub async fn set_resource_visibility(

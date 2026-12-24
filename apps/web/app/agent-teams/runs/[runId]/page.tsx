@@ -2,7 +2,7 @@
 
 import { scrollBehavior } from "@/lib/motion";
 import { LoadFailure } from "@/components/load-failure";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { ChevronDown, ExternalLink, RotateCw, Square } from "lucide-react";
@@ -37,10 +37,13 @@ import { useConfirm } from "@/components/ui/confirm";
 import { queryKeys, useAgentTeam, useAllAgents, useMe, useTeamRun } from "@/lib/queries";
 import { hasOutput, runTabName, teamResultStep } from "@/lib/run-view";
 import { ranButNotDelivered, resultCodeHost } from "@/lib/delivery-result";
+import { ownerOnlySentence } from "@/lib/role-can";
 import { canStopTeamRun } from "@/lib/run-controls";
 import { cancelTeamRun, chooseStepOutcome, rerunTeamRun, retryTeamStep } from "@/lib/teams";
 import { cn, formatDateTime, formatDuration, relativeTime } from "@/lib/utils";
 import { hasPermission } from "@/lib/access";
+import { randomId } from "@/lib/browser";
+import { rerunProblem, wasRefused } from "@/lib/http";
 
 const DONE_STEP = new Set(["succeeded", "completed"]);
 
@@ -73,9 +76,12 @@ export default function TeamRunPage() {
       : null,
     "Team runs",
   );
+  // Kept while it is not known whether a run was started, so pressing again finds that run.
+  const rerunKey = useRef(randomId());
   const rerun = useMutation({
-    mutationFn: () => rerunTeamRun(params.runId),
+    mutationFn: () => rerunTeamRun(params.runId, rerunKey.current),
     onSuccess: (detail) => {
+      rerunKey.current = randomId();
       queryClient.setQueryData(queryKeys.teamRun(detail.run.id), detail);
       toast.success("New run started");
       void queryClient.invalidateQueries({ queryKey: queryKeys.teamRuns });
@@ -83,7 +89,10 @@ export default function TeamRunPage() {
       router.push(`/agent-teams/runs/${detail.run.id}`);
     },
     onMutate: () => setProblem(null),
-    onError: (error) => setProblem({ title: "The run was not started again", message: errorMessage(error) }),
+    onError: (error) => {
+      if (wasRefused(error)) rerunKey.current = randomId();
+      setProblem(rerunProblem(error));
+    },
   });
   const stop = useMutation({
     mutationFn: () => cancelTeamRun(params.runId),
@@ -203,17 +212,18 @@ export default function TeamRunPage() {
   }
 
   // Choosing a step's outcome or running it again starts work, like a new run.
-  const canRun = hasPermission(me.data?.permissions, "executions:create");
+  const canUseTeam = team.data?.canUse;
+  const canRun = hasPermission(me.data?.permissions, "executions:create") && canUseTeam !== false;
   return (
     <div className="space-y-6">
       <PageHeader
         back={{ href: "/agent-teams/runs", label: "Team runs" }}
         actions={
-          canStopTeamRun(detail.status, me.data?.permissions) ? (
+          canStopTeamRun(detail.status, me.data?.permissions, canUseTeam) ? (
             <Button variant="destructive" loading={stop.isPending} onClick={() => void confirmStop()}>
               <Square /> Stop run
             </Button>
-          ) : hasPermission(me.data?.permissions, "executions:create") &&
+          ) : canRun &&
             ["succeeded", "failed", "cancelled"].includes(detail.status) ? (
             <Button loading={rerun.isPending} onClick={() => rerun.mutate()}>
               <RotateCw /> Run again
@@ -232,6 +242,12 @@ export default function TeamRunPage() {
           </>
         }
       />
+
+      {canUseTeam === false && hasPermission(me.data?.permissions, "executions:create") ? (
+        <p className="text-[13px] text-muted-foreground">
+          {ownerOnlySentence("stop, repeat or decide runs of this agent team", "use")}
+        </p>
+      ) : null}
 
       {problem ? (
         <ActionNotice title={problem.title} onDismiss={() => setProblem(null)}>
@@ -327,7 +343,7 @@ export default function TeamRunPage() {
         finished={["succeeded", "failed", "cancelled"].includes(detail.status)}
         delivery={detail.delivery?.result}
         finishedAt={detail.finishedAt}
-        canRetry={hasPermission(me.data?.permissions, "executions:create")}
+        canRetry={canRun}
       />
 
       {workflow ? (

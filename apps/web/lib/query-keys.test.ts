@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { queryKeys, sharingInvalidationKeys } from "./query-keys.ts";
+import { bulkSharingInvalidationKeys, queryKeys, sharingInvalidationKeys } from "./query-keys.ts";
 
 /** Whether invalidating `key` refreshes `query` (React Query matches by key prefix). */
 const covers = (keys: (readonly unknown[])[], query: readonly unknown[]) =>
@@ -25,6 +25,19 @@ test("an access change refreshes the resource's real list and detail queries (#4
     assert.ok(covers(keys, ["team-resources", "t1"]), `${resource}: access team resource lists`);
     assert.ok(!keys.some((key) => key[0] === resource && resource.includes("_")), `${resource}: no snake_case key`);
   }
+});
+
+test("a bulk access change refreshes each list once", () => {
+  const ids = ["a1", "a2", "a3"];
+  const keys = bulkSharingInvalidationKeys("agents", ids);
+  const times = (key: readonly unknown[]) => keys.filter((item) => JSON.stringify(item) === JSON.stringify(key)).length;
+  assert.equal(times(["team-resources"]), 1);
+  assert.equal(times(["agents"]), 1);
+  for (const id of ids) {
+    assert.equal(times(["sharing", "agents", id]), 1);
+    assert.equal(times(queryKeys.agent(id)), 1);
+  }
+  assert.deepEqual(bulkSharingInvalidationKeys("agents", []), []);
 });
 
 test("refreshing a run's record does not reread its whole event history", () => {

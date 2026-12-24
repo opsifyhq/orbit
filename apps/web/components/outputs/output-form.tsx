@@ -29,11 +29,13 @@ import {
   credentialPairMissing,
   eventsLabel,
   kindLabel,
+  s3EndpointIssue,
   type OutputKind,
 } from "@/lib/output-meta";
 import { hasPermission } from "@/lib/access";
 import { explainOutputIssue, outputFieldOfPath, type OutputProblem } from "@/lib/output-errors";
 import type { OutputInput, OutputView } from "@/lib/outputs";
+import { partialAgents } from "@/lib/agent-list";
 import { useAgentTeams, useAllAgents, useMe } from "@/lib/queries";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { titleCase } from "@/lib/utils";
@@ -218,6 +220,7 @@ export function OutputForm({
   useUnsavedChanges(draft);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }));
 
+  const partial = partialAgents(agents.data);
   const agentList = (agents.data?.items ?? []).filter((agent) => agent.status !== "archived" || draft.agentIds.includes(agent.id));
   const teamList = teams.data ?? [];
   const agentNames = draft.agentIds
@@ -270,9 +273,8 @@ export function OutputForm({
     if (draft.s3Provider === "rustfs" && !draft.s3Endpoint.trim()) {
       issues.push({ section: "destination", message: "Enter the RustFS endpoint." });
     }
-    if (draft.s3Endpoint.trim() && !/^https?:\/\/\S+$/i.test(draft.s3Endpoint.trim())) {
-      issues.push({ section: "destination", message: "The S3 endpoint must start with https:// or http://." });
-    }
+    const endpointIssue = s3EndpointIssue(draft.s3Endpoint);
+    if (endpointIssue) issues.push({ section: "destination", message: endpointIssue, atField: true });
     if (draft.s3KeyPrefix && !draft.s3KeyPrefix.endsWith("/")) {
       issues.push({ section: "destination", message: "The key prefix must end with /." });
     }
@@ -442,11 +444,13 @@ export function OutputForm({
       ? draft.smtpHost
         ? draft.smtpTo || "recipient not set"
         : "server not set"
-      : url
-        ? "new URL"
-        : storedCredential
-          ? "credential stored"
-          : "no URL";
+      : isS3
+        ? draft.s3Bucket.trim() || "bucket not set"
+        : url
+          ? "new URL"
+          : storedCredential
+            ? "credential stored"
+            : "no URL";
   const summary: Record<SectionId, { value: string; missing?: boolean }> = {
     destination: {
       value: draft.name.trim() ? `${kindName} · ${destinationDetail}` : "Name not set",
@@ -459,7 +463,11 @@ export function OutputForm({
               !draft.smtpFrom.trim() ||
               !draft.smtpTo.trim() ||
               credentialPairMissing(draft.smtpUsername, draft.smtpPassword, storedCredential)
-            : !url && !storedCredential),
+            : isS3
+              ? !draft.s3Bucket.trim() ||
+                (draft.s3Provider === "rustfs" && !draft.s3Endpoint.trim()) ||
+                credentialPairMissing(draft.s3AccessKeyId, draft.s3SecretAccessKey, storedCredential, draft.s3SessionToken)
+              : !url && !storedCredential),
     },
     trigger: {
       value: `${scopeValue} · ${eventsLabel(draft.events).toLowerCase()}`,
@@ -648,6 +656,7 @@ export function OutputForm({
                       htmlFor="output-s3-endpoint"
                       optional={draft.s3Provider === "amazon"}
                       hint={draft.s3Provider === "rustfs" ? "Required for RustFS." : "Optional VPC/custom endpoint."}
+                      error={(showIssues && s3EndpointIssue(draft.s3Endpoint)) || undefined}
                     >
                       <Input
                         id="output-s3-endpoint"
@@ -919,6 +928,7 @@ export function OutputForm({
                       ))}
                     </div>
                   )}
+                  {partial ? <p className="text-[13px] text-muted-foreground">{partial}</p> : null}
                 </div>
               ) : null}
               {draft.scope === "team" ? (

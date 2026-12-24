@@ -8,7 +8,7 @@ use orbit_contracts::{
     redact_secret, telegram_error, telegram_message_parts, OutputKind, TelegramTarget,
 };
 use orbit_domain::ValidationIssue;
-use orbit_security::OutboundPolicy;
+use orbit_security::{OutboundError, OutboundPolicy};
 use orbit_store::outputs::DeliveryOutcome;
 use orbit_store::{
     Approval, ExecutionRecord, Output, OutputDeliveryJob, Store, StoreError, TeamRun,
@@ -160,7 +160,7 @@ pub async fn send(
                 .map_err(|error| SendError {
                     status: None,
                     message: format!("SMTP host refused: {error}"),
-                    retryable: false,
+                    retryable: matches!(error, OutboundError::Dns),
                 })?;
         let settings_for_send = settings.clone();
         let text = text.to_string();
@@ -200,15 +200,15 @@ pub async fn send(
         )
         .await;
     }
-    guard_webhook_url(&secret, &state.outbound)
+    orbit_security::check_outbound_url(&secret, &state.outbound)
         .await
         .map_err(|error| SendError {
             status: None,
-            message: error.message,
-            retryable: false,
+            message: error.to_string(),
+            retryable: matches!(error, OutboundError::Dns),
         })?;
     // The policy the URL was just checked against also guards the connection.
-    let client = orbit_security::guarded_client_with_policy(
+    let client = orbit_security::guarded_write_client(
         std::time::Duration::from_secs(15),
         state.outbound.clone(),
     );
@@ -330,9 +330,9 @@ pub async fn send_telegram_with_progress(
                 "telegram endpoint refused by outbound policy ({})",
                 error.category()
             ),
-            retryable: false,
+            retryable: matches!(error, OutboundError::Dns),
         })?;
-    let client = orbit_security::guarded_client_with_policy(
+    let client = orbit_security::guarded_write_client(
         std::time::Duration::from_secs(15),
         endpoint.policy.clone(),
     );
@@ -414,6 +414,13 @@ const DELIVERY_LEASE: chrono::Duration = chrono::Duration::seconds(120);
 
 const MAX_DELIVERIES_PER_TICK: usize = 25;
 
+/// How many are sent at once. An output has one of these at a time, so a receiver that
+/// does not answer holds up its own notifications only.
+const CONCURRENT_DELIVERIES: usize = 8;
+
+/// After this a tick starts no more sends: the next one also sees what ended meanwhile.
+const TICK_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Background outbox loop: enqueue finished runs, then claim and deliver due rows.
 ///
 /// Safe to run on every replica and concurrently: rows are claimed one at a time with a
@@ -429,19 +436,29 @@ pub async fn deliver_pending(state: &AppState) {
     if let Err(error) = state.store.enqueue_approval_deliveries().await {
         tracing::error!(%error, "approval notification enqueue failed");
     }
-    for _ in 0..MAX_DELIVERIES_PER_TICK {
-        let job = match state.store.claim_output_deliveries(1, DELIVERY_LEASE).await {
-            Ok(mut jobs) => match jobs.pop() {
-                Some(job) => job,
-                None => break,
-            },
+    let started = std::time::Instant::now();
+    // Claims take turns: two at once would not see that the other took the same output.
+    let left = tokio::sync::Mutex::new(MAX_DELIVERIES_PER_TICK);
+    let next = || async {
+        let mut left = left.lock().await;
+        if *left == 0 || started.elapsed() > TICK_BUDGET {
+            return None;
+        }
+        *left -= 1;
+        match state.store.claim_output_deliveries(1, DELIVERY_LEASE).await {
+            Ok(mut jobs) => jobs.pop(),
             Err(error) => {
                 tracing::error!(%error, "output delivery claim failed");
-                break;
+                None
             }
-        };
-        process_delivery(state, job).await;
-    }
+        }
+    };
+    futures::future::join_all((0..CONCURRENT_DELIVERIES).map(|_| async {
+        while let Some(job) = next().await {
+            process_delivery(state, job).await;
+        }
+    }))
+    .await;
 }
 
 async fn process_delivery(state: &AppState, job: OutputDeliveryJob) {
@@ -501,7 +518,7 @@ async fn attempt_delivery(state: &AppState, job: &OutputDeliveryJob) -> AttemptR
         .execution_id
         .or(approval.as_ref().map(|approval| approval.execution_id))
     {
-        Some(id) => match state.store.get_execution_by_id_any_org(id).await {
+        Some(id) => match state.store.get_execution_by_id(id).await {
             Ok(execution) => Some(execution),
             Err(StoreError::NotFound(_)) => return skipped("execution was deleted"),
             Err(error) => return retry(error),

@@ -32,13 +32,10 @@ import {
 } from "./data";
 
 /** What a role change does that is worth stopping for, or null when it is routine. */
-function roleChangeConsequence(person: Person, next: string, isSelf: boolean): string | null {
-  const name = isSelf ? "You" : personName(person);
+function roleChangeConsequence(person: Person, next: string): string | null {
+  const name = personName(person);
   const from = person.role;
   if (from === next) return null;
-  if (isSelf) {
-    return "You may lose access to this page straight away, and only another owner can change it back.";
-  }
   if (next === "owner") {
     return `${name} gets full control, including people, roles and installation-wide settings. Only an owner can take it away again.`;
   }
@@ -53,16 +50,14 @@ function roleChangeConsequence(person: Person, next: string, isSelf: boolean): s
 
 /**
  * The role picker for one person. Routine changes apply with an undo toast; changes to or
- * from Owner or Admin (and any change to your own role) say what they do before the button
- * commits them.
+ * from Owner or Admin say what they do before the button commits them.
  */
 function RoleDialog({ person, onClose }: { person: Person; onClose: () => void }) {
-  const { myId, myRole, permissions } = usePeoplePermissions();
+  const { myRole, permissions } = usePeoplePermissions();
   const roles = useCustomRoles();
   const { setRole } = usePersonMutations();
   const queryClient = useQueryClient();
   const [choice, setChoice] = useState(person.role);
-  const isSelf = person.id === myId;
   const customRoles = roles.data ?? [];
   const options = [
     ...BUILTIN_ORG_ROLES.map((role) => ({ value: role, description: ORG_ROLE_HINTS[role] })),
@@ -75,7 +70,7 @@ function RoleDialog({ person, onClose }: { person: Person; onClose: () => void }
   if (!options.some((option) => option.value === person.role)) {
     options.push({ value: person.role, description: "Current role" });
   }
-  const consequence = roleChangeConsequence(person, choice, isSelf);
+  const consequence = roleChangeConsequence(person, choice);
   const name = personName(person);
 
   function apply() {
@@ -119,8 +114,8 @@ function RoleDialog({ person, onClose }: { person: Person; onClose: () => void }
         <DialogHeader>
           <DialogTitle>Change role · {name}</DialogTitle>
           <DialogDescription>
-            The organization role decides what {isSelf ? "you" : "they"} may do everywhere. Access
-            teams add resources on top of it.
+            The organization role decides what they may do everywhere. Access teams
+            add resources on top of it.
           </DialogDescription>
         </DialogHeader>
         <div role="radiogroup" aria-label="Organization role" className="space-y-2">

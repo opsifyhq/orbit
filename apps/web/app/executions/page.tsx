@@ -2,7 +2,7 @@
 
 export const dynamic = "force-dynamic";
 
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Activity, CalendarClock, ChevronDown, ChevronRight, Play, Workflow } from "lucide-react";
@@ -10,7 +10,7 @@ import { Activity, CalendarClock, ChevronDown, ChevronRight, Play, Workflow } fr
 import { useCan } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -20,8 +20,10 @@ import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ExecutionListHeader, ExecutionRow } from "@/components/executions/execution-row";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
-import { APPROVALS_PAGE_LIMIT, useAgentTeams, useAllAgents, useApprovals, usePagedExecutions, useTeamRuns } from "@/lib/queries";
+import { partialAgents } from "@/lib/agent-list";
+import { APPROVALS_PAGE_LIMIT, useAgentTeams, useAllAgents, useApprovals, usePagedExecutions, useTeamRunsOf } from "@/lib/queries";
 import { PERIODS, periodParam, periodSince, runFilter, runFilterOptions } from "@/lib/run-filters";
+import { useUrlText } from "@/lib/use-url-text";
 import { plural } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -61,7 +63,8 @@ function Executions() {
   // Fixed while the period is chosen, so the pages of one list belong together.
   const since = useMemo(() => periodSince(period), [period]);
   const q = searchParams.get("q") ?? "";
-  const [search, setSearch] = useState(q);
+  // The server does the filtering; avoid a request for every keystroke.
+  const [search, setSearch, settleSearch] = useUrlText(q, (text) => setParam("q", text, ""));
   const archiveParam = searchParams.get("view");
   const archived: ArchiveFilter =
     archiveParam === "archived" || archiveParam === "all" ? archiveParam : "active";
@@ -95,23 +98,17 @@ function Executions() {
 
   function setParam(key: string, value: string, fallback: string) {
     const next = new URLSearchParams(searchParams.toString());
+    const text = settleSearch();
+    if (text) next.set("q", text);
+    else next.delete("q");
     if (value === fallback) next.delete(key);
     else next.set(key, value);
     const query = next.toString();
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }
 
-  // The server does the filtering; avoid a request for every keystroke.
-  const pushSearch = useRef(setParam);
-  pushSearch.current = setParam;
-  useEffect(() => {
-    if (search.trim() === q) return;
-    const timer = window.setTimeout(() => pushSearch.current("q", search.trim(), ""), 250);
-    return () => window.clearTimeout(timer);
-  }, [search, q]);
-
   function clearFilters() {
-    setSearch("");
+    settleSearch("");
     router.replace(pathname, { scroll: false });
   }
 
@@ -123,7 +120,6 @@ function Executions() {
     agentId: agentId || undefined,
     archived: archived === "all" ? undefined : archived === "archived",
   });
-  const executions = paged.first;
 
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set());
   const [expandedSchedules, setExpandedSchedules] = useState<Set<string>>(() => new Set());
@@ -134,7 +130,7 @@ function Executions() {
       { kind: "team" | "schedule" | "standalone"; items: typeof paged.items }
     >();
     for (const execution of paged.items) {
-      const teamRunId = (execution as typeof execution & { teamRunId?: string | null }).teamRunId;
+      const teamRunId = execution.teamRunId;
       const scheduled = execution.triggerSource === "schedule";
       const key = teamRunId
         ? `team:${teamRunId}`
@@ -172,9 +168,9 @@ function Executions() {
     });
   }
 
-  // Team-run groups are named after their team and task, not a run id (#456). The runs
-  // list covers the recent runs; an older group falls back to the id.
-  const teamRuns = useTeamRuns({ limit: 100 });
+  // Team-run groups are named after their team and task, not a run id (#456). A group whose
+  // run has not loaded, or that this person may not see, falls back to the id.
+  const teamRuns = useTeamRunsOf(paged.items);
   const teams = useAgentTeams();
   const teamRunInfo = useMemo(() => {
     const teamNames = new Map((teams.data ?? []).map((team) => [team.id, team.name]));
@@ -236,6 +232,7 @@ function Executions() {
                   {agent.name}
                 </option>
               ))}
+              {partialAgents(agents.data) ? <option disabled>{partialAgents(agents.data)}</option> : null}
             </Select>
           </label>
           <label className="flex shrink-0 items-center gap-2 text-[13px] text-muted-foreground">
@@ -263,10 +260,11 @@ function Executions() {
         </div>
       </div>
 
-      {executions.isLoading ? (
+      <StaleNotice what="This list" query={paged} />
+      {paged.isLoading ? (
         <ListSkeleton />
-      ) : executions.isError ? (
-        <LoadError title="Executions could not be loaded" query={executions} />
+      ) : paged.isLoadingError ? (
+        <LoadError title="Executions could not be loaded" query={paged} />
       ) : shown ? (
         <>
           <Card className="overflow-hidden">
@@ -334,19 +332,24 @@ function Executions() {
           </Card>
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
             <p className="tabular text-[13px] text-muted-foreground" role="status">
-              {paged.hasMore
+              {paged.hasNextPage
                 ? `Showing the latest ${shown} of ${total}.`
                 : `${plural(total, "execution")}.`}
             </p>
-            {paged.hasMore ? (
-              <Button variant="outline" size="sm" onClick={() => void paged.loadMore()} loading={paged.loadingMore}>
+            {paged.hasNextPage ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void paged.fetchNextPage()}
+                loading={paged.isFetchingNextPage}
+              >
                 Load older
               </Button>
             ) : null}
           </div>
-          {paged.loadError ? (
+          {paged.nextPageError ? (
             <Callout tone="danger" title="Older executions could not be loaded">
-              {errorMessage(paged.loadError)}
+              {errorMessage(paged.nextPageError)}
             </Callout>
           ) : null}
         </>

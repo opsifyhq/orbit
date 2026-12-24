@@ -74,7 +74,7 @@ Then:
 ## Flow 4 — Versioning and editing (3 min)
 
 1. **Edit** the agent → change instructions and autonomy to **L3 Prepare**.
-2. **Save new version** → detail shows version 2.
+2. **Save changes** → detail shows version 2.
 3. **Versions** tab: v2 current, v1 preserved with checksum/timestamps.
 4. Edit again and save without changes → saved, no new version. Set autonomy back to the
    version 1 level and save → version 3, with the same checksum as version 1.
@@ -117,7 +117,7 @@ Then:
    installation**: platform/feature readiness.
 9. **Your account → API tokens → New token** → token shown once; copy works; list shows
    prefix only; revoke it.
-10. **Logs** (`/logs`): recent audit activity contains agent/execution/provider/token actions.
+10. **Audit log** (`/logs`): recent audit activity contains agent/execution/provider/token actions.
 
 ---
 
@@ -148,8 +148,8 @@ worker, plus a GitHub connection for a public repo (no credential needed for rea
 3. Run: “Use tools.orbit.github_issues_list({owner:'cli',repo:'cli',state:'open'})
    and return 3 titles.”
 4. Expected: `succeeded`; timeline shows the broker ready, the `issues.list` tool call,
-   and completion. Reasoning/step/usage noise is hidden by default; click
-   “show verbose” to reveal it.
+   and completion. Reasoning/step/usage noise is hidden by default; choose
+   **Everything** to reveal it.
 5. `pwd` in a harness shell must print `/tmp/orbit-workspaces/<execution-id>`, never the
    ORBIT repository directory.
 
@@ -169,8 +169,7 @@ worker, plus a GitHub connection for a public repo (no credential needed for rea
 
 ## Flow 9 — Approvals / GitHub writes
 
-These are the acceptance steps for the broker milestone; the backend/API exists, the
-approvals UI is still being finished.
+These are the acceptance steps for approvals of GitHub writes.
 
 1. Create a GitHub connection (fine-grained PAT or read-only public access) with
    `allowedRepositories` set to a test repo.
@@ -190,20 +189,20 @@ approvals UI is still being finished.
 
 | Step | Expected |
 |---|---|
-| Open `/work` (sidebar **Start work**) | The Studio layout: a section rail (Who, What, When, Where, Then) that shows each answer, one section on screen at a time, and the start button in the rail (pinned at the bottom on phones) |
-| Who → Agent or Agent Team | Active and draft agents (drafts marked); teams are listed |
-| Who → New agent / New team | Opens the normal Studio with **Start work** as Back. Saving returns to `/work`, restores the task/payload and selects the new resource. Cancel also returns without losing the draft. No run starts automatically |
-| Resource lists | Agents, teams, connections, providers, skills, environments, worker profiles and outputs all expose the owning/target team and visibility; team/visibility filters and **Select all** are present where bulk actions apply |
-| What | Task, plus optional name and repository (hidden for a schedule: a schedule only carries its task) |
-| When → Now | Default; **Start work** queues one execution |
-| When → On a schedule | Schedule picker: Minutes, Hourly, Daily, Weekly, Monthly or Custom, with only the controls that frequency needs, a time zone (yours by default), a plain-English summary, the next three runs and the cron it stores. The button reads **Create schedule**; saving adds a schedule trigger with this task and time zone to the agent (new version) and opens the agent, where it reads e.g. “Every weekday at 09:00 Amsterdam time”. Disabled for an agent team |
-| When → On an event / From a connector | Shown, disabled and marked “Not available yet” |
+| Open `/work` (sidebar **Start work**) | One form: **Who does the work?** and **What should be done?**, then **More options**, folded. Its line says what is set, for example “Now, once, anywhere, no notifications”. The start button stays in view (above the menu bar on phones) |
+| Who → **One agent** or **An agent team** | Active and draft agents (drafts marked); teams are listed. With more than six, a search field and **Show N more** |
+| Who → **Set everything myself** / **New team** | Opens the normal Studio. Saving returns to `/work`, restores what you typed and selects the new resource. Cancel also returns without losing the draft. No run starts automatically |
+| Who → **Guided setup** | Opens in a dialog; closing it after you typed something asks first |
+| Resource lists | Agents, teams, connections, providers, skills, variable sets, worker setups and notifications all show the owning or target team and visibility; team and visibility filters and **Select all** are present where bulk actions apply |
+| What | Task and an optional name. **Repository** only when the agent or team has a GitHub or GitLab connection. A schedule only carries its task |
+| More options → When → **Now** | Default; **Start work** queues one execution |
+| More options → When → **On a schedule** | The part moves into the form itself. Schedule picker: Minutes, Hourly, Daily, Weekly, Monthly or Custom, with only the controls that frequency needs, a time zone (yours by default), a plain-English summary, the next three runs and the cron it stores. The button reads **Create schedule**; saving adds a schedule trigger with this task and time zone to the agent (new version) and opens the agent, where it reads e.g. “Every weekday at 09:00 Amsterdam time”. Disabled for an agent team |
 | When → Custom | Invalid cron shows why (for example “Invalid value for minute: 61”); **Edit as cron** from any other frequency opens it with the current expression |
-| Where | Placement and harness cards, including **Agent default**; harnesses other than the agent's own are disabled. For a schedule, a notice that runs go to any free worker instead |
-| Where → pick a harness | Matching worker profiles are shown, or a create link |
-| Then | “Auto-approve writes” and “Keep the agent running” are shown disabled (not wired yet); outputs for the chosen agent/team |
-| Start with something missing | Jumps to the first section with a problem, marks it in the rail and lists what to fix |
-| Start work | Execution starts, a matching worker profile is created/launched, redirect to the execution |
+| More options → Where | Placement (Anywhere, Local, Docker, Kubernetes) and harness cards, including **Agent default**; any available harness can be chosen. For a schedule, a notice that runs go to any free worker instead |
+| Where → pick a harness without an online worker | The worker setups for it are shown, or **Create setup**. The warning is also shown with **More options** closed |
+| More options → What happens after? | The notifications for the chosen agent or team, with **New notification** and **Manage** |
+| Start with something missing | Goes to the first part with a problem and lists what to fix there. A problem under **More options** is named above it, with a button that opens it |
+| Start work | Execution starts; without an online worker a matching worker setup is reused or created and launched, if ORBIT can start workers; redirect to the execution |
 
 **Watch for:** a schedule whose next runs disagree with the agent page after saving, and controls wrapping off-screen at 360px.
 
@@ -215,7 +214,7 @@ approvals UI is still being finished.
 | Save a team | Card shows mode, agents (primary/subagent), skills, optional work source |
 | Run | Primary executes, then each subagent in order; steps visible in the run dialog |
 | Queue | Enqueue `owner/repo#123`, run pending, retry/requeue/cancel per item |
-| Team Studio → Agents → **Workflow** | The agents chosen so far become a line of steps on the canvas. **Examples** inserts a workflow; dragging from an output dot to another step adds a line in that output's colour and with its condition; letting go over empty canvas adds a connected step; the selected step offers its other outputs (done, failed, always) under its card without moving anything; selecting a step or line opens its fields below the canvas (beside it on very wide screens and in **Full screen**), with **Inputs** and **Outputs** sections; dragging a step enables **Tidy up**, which arranges the steps again; Cmd/Ctrl-click selects several steps and dragging one moves and saves them all; on a touch screen, dragging from an output to empty canvas adds a step too; **Undo** and **Redo** step through changes; **List** shows the same steps as a form and is the default on a phone |
+| Team Studio → Agents → **Steps you draw** | The agents chosen so far become a line of steps on the canvas. **Examples** inserts a workflow; dragging from an output dot to another step adds a line in that output's colour and with its condition; letting go over empty canvas adds a connected step; the selected step offers its other outputs (done, failed, always) under its card without moving anything; selecting a step or line opens its fields below the canvas (beside it on very wide screens and in **Full screen**), with **Inputs** and **Outputs** sections; dragging a step enables **Tidy up**, which arranges the steps again; Cmd/Ctrl-click selects several steps and dragging one moves and saves them all; on a touch screen, dragging from an output to empty canvas adds a step too; **Undo** and **Redo** step through changes; **List** shows the same steps as a form and is the default on a phone |
 | Workflow problems | Saving with a step that no line leads to, a step without an agent, or an outcome line without that outcome names the problem in the Agents section |
 | Run a workflow team | The run page draws the graph: finished steps are coloured, the working step spins, steps and lines not reached are dashed; a step that ran twice shows `2×`; the step list shows **Run 2** and the reported outcome. A run that fails on a loop limit marks the step as **limit reached**. The Run dialog starts with a blank task; blank runs the team's goal. A workflow too large for the card pans, shows a small map and opens whole with the **Open larger** button; at 360px the picture is an overview and **Steps as text** is open |
 | `/agent-teams` list | Same layout as Agents: search, **All / Picks up issues / On demand** filter, status column, row checkboxes with **Change access**, count under the list |
@@ -226,7 +225,7 @@ approvals UI is still being finished.
 
 | Step | Expected |
 |---|---|
-| `/skills` | Rows like Agents: whole row opens the skill, columns Skill / Used by / Updated, **All / In use / Unused** filter, header checkbox selects all shown |
+| `/skills` | Rows like Agents: whole row opens the skill, columns Skill / Used by / Updated, **All / In use / Not used** filter, header checkbox selects all shown |
 | **New skill** | Skill Studio at `/skills/new`: rail with Identity, Instructions, Bundled files, Access control; Create stays in view (pinned on phones) |
 | Create with nothing filled | Jumps to Identity and lists “Enter a name.” and “Enter a slug.” |
 | Name `Release Notes Writer!` | Slug fills in as `release-notes-writer` until edited by hand |
@@ -236,20 +235,21 @@ approvals UI is still being finished.
 | Create | Opens `/skills/<id>`; its SKILL.md frontmatter has `name: <slug>` and the description from the form |
 | Skill page | Formatted / SKILL.md views, bundled files expand to their contents, **Used by** lists agents and teams with links |
 | A skill whose SKILL.md name or description differs (e.g. imported or older) | Warning on the skill page; Edit shows what Save will change; one Save fixes it and keeps other frontmatter keys |
-| Delete a skill an agent uses | The confirmation names the agent; afterwards Agent Studio shows “A selected skill no longer exists” with a remove button, and the agent page marks it missing |
+| Delete a skill an agent uses | Refused before any question: a message names the agent and says to remove the skill there first |
 | Run an agent with the skill | Script is materialized and executable in the workspace |
 
 ## Flow 13 — Workers, launches, and env mappings (4 min)
 
 | Step | Expected |
 |---|---|
-| `/workers` → New profile | Harness, target, driver, image/tag (defaults to `latest`), provider/model |
+| `/workers` → **Advanced setup** | **New worker setup**: harness, target, driver and image version (**Follow the platform** by default, or **Pin a tag**). No provider or model: those belong to the agent |
 | Agents / Shared skills | **Select all** and **Clear** work |
 | Env variable mappings | Add row, choose connection, set the env var name; saved and reloaded |
-| `/environments` (and `/environment-mappings` redirects) | Same layout as Agents: search, **All / In use / Unused / Needs attention** filter with counts, columns Environment · Status · Used by · Updated, row checkboxes with **Change access** |
-| **New environment** | Environment Studio with Details / Variables / Access control; saving with no name, no variable, a bad or duplicate name, or a variable without a source opens the section and lists why |
-| Environment page | Variables with their source, **Used by** with **Attach to a worker** (opens the profile with it ticked), **Edit**, ⋯ **Duplicate** (opens a prefilled copy) and **Delete** (names the profiles that use it) |
-| A variable whose connection was removed | Status **Needs attention**, a callout naming the variable, and the editor says to choose another connection |
+| `/environments` (and `/environment-mappings` redirects) | Same layout as Agents: search, **All / In use / Unused / Needs attention** filter with counts, columns Variable set · Status · Used by · Updated, row checkboxes with **Change access** |
+| **New variable set** | A form with Details / Variables / Access control; saving with no name, no variable, a bad or duplicate name, or a variable without a source opens the section and lists why |
+| Variable set page | Variables with their source, **Used by** with **Attach to a worker** (opens the profile with it ticked), **Edit**, ⋯ **Duplicate** (opens a prefilled copy) and **Delete** (refused while a worker setup uses it, and the message names the setup) |
+| A variable whose connection has no credential | Status **Needs attention** and a callout naming the variable |
+| A variable whose connection the viewer cannot see | The source reads “A connection you cannot see or that was deleted”; the set keeps its status, and the editor says that it cannot be saved with that connection |
 | Enable + Launch | Launch appears in Launches; Pod/Job created when a launcher is configured |
 | Without a launcher | Clear error: no worker launcher configured |
 | Launches filter | Active / History / Archived |
@@ -267,22 +267,22 @@ approvals UI is still being finished.
 | User menu → **Your account** | `/account` shows account details, your API tokens (create, copy once, revoke) and **Sign out** |
 | Execution detail | Timeline with **Story / Everything** and **Follow**; type chips, tool/action text and effect filters with URL state (`?events=tools&tool=github_issues_list`), hidden count and clear, expandable `tool × N` groups (errors/approvals expanded); filters keep applying to live events and do not reorder them; Details rail with trigger, harness, duration, tokens and IDs; Input and Output each switch between Text and JSON and can be copied |
 
-## Flow 15 — Outputs (3 min)
+## Flow 15 — Notifications (3 min)
 
 | Step | Expected |
 |---|---|
-| `/outputs` | Same layout as Agents: search, **All / On / Failing / Off / Cannot send** filter with counts, columns Output · Status · Sends · Updated, count under the list; the whole row opens the output |
-| New output | Output Studio with Destination / Trigger / Message; Create with no name or URL jumps to Destination and lists both |
+| `/outputs` | Same layout as Agents: search, **All / On / Failing / Off / Cannot send** filter with counts, columns Notification · Status · Sends · Updated, count under the list; the whole row opens the notification |
+| **New notification** | A form with Destination / Trigger / Message; Create with no name or URL jumps to Destination and lists both |
 | Trigger | **Every agent / One agent / One agent team**; choosing one shows its picker; no events chosen blocks saving |
 | Message | The example updates with the note; for **Webhook** it shows the JSON body |
-| Output page | Status On, **Send test**, **Edit**, ⋯ **Turn off** (status Off and a callout with **Turn on**), **Delete output** returns to the list |
+| Notification page | Status On, **Send test**, **Edit**, ⋯ **Turn off** (status Off and a callout with **Turn on**), **Delete notification** returns to the list |
 | Edit | The URL field says a URL is stored; saving with it empty keeps it |
-| Create with **On** unticked | The output starts Off |
+| Create with **On** unticked | The notification starts Off |
 | After a run that matches | **Recent deliveries** lists it (Delivered, Refused, Retrying with the next try, or Gave up) with its run, HTTP status and error; a refused or abandoned last delivery shows **Failing** in the list and a callout on the page |
-| A member opens an organisation-wide output | Deliveries show their status but not which run they were about |
+| A member opens an organisation-wide notification | Deliveries show their status but not which run they were about |
 | 360 px | Rows collapse to name, status and one meta line; Save is pinned above the tab bar |
 | A URL that points at `http://169.254.169.254/` | Refused; Destination shows the server's reason (cloud-metadata addresses are always blocked) |
-| An organisation-wide output as a non-admin | Refused: only an owner or admin may manage it |
+| An organisation-wide notification as a non-admin | Refused: only an owner or admin may manage it |
 
 ## Flow 16 — Access: people, teams, roles and policy (8 min)
 
@@ -309,7 +309,7 @@ licence messages instead.
 | `/access/roles` → new custom role | Built-in roles are explained; permissions are picked from grouped lists; you cannot add one you do not hold |
 | `/access/policy` | Strict team isolation asks for confirmation with its impact; sign-in group mappings (group → org role, group → access team) save and say a restart applies them |
 | Change a user's role | The audit log shows `user.role_changed`; you cannot change your own role |
-| Logs (`/logs`) → **Access teams** filter | Shows `access_team.*` entries; people changes show as `user.created`, `user.deactivated`, `user.reactivated` |
+| Audit log (`/logs`) → **Access teams** filter | Shows `access_team.*` entries; people changes show as `user.created`, `user.deactivated`, `user.reactivated` |
 
 ## Flow 17 — Harnesses and the in-app handbook (3 min)
 
@@ -392,8 +392,9 @@ For each failure: page, action, expected vs actual, request id (response header
 
 ## Browser approval regression
 
-From the repository root with Docker running, leave loopback ports 13266 and
-18266 free. Run the following on a machine with Chromium system dependencies.
+From the repository root with Docker running, leave loopback ports 13266, 13295 to 13307,
+18266 and 18295 to 18307 free: the script runs every review journey. Run the following on a
+machine with Chromium system dependencies.
 
 ```sh
 pnpm install --frozen-lockfile

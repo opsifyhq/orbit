@@ -144,6 +144,8 @@ spec:
             {{- if eq .Values.outbound.mode "allowlist" }}
             {{- include "orbit.outboundEnv" . | nindent 12 }}
             {{- end }}
+            - name: ORBIT_LOG_FORMAT
+              value: {{ .Values.platform.logFormat | quote }}
             - name: ORBIT_LAUNCHER_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -152,6 +154,9 @@ spec:
             {{- with include "orbit.launcherImagePullSecret" . }}
             - name: ORBIT_LAUNCHER_IMAGE_PULL_SECRET
               value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.launcher.extraEnv }}
+            {{- toYaml . | nindent 12 }}
             {{- end }}
           ports:
             - name: http

@@ -19,7 +19,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -147,9 +147,10 @@ export function ApiTokens({ canManage }: { canManage: boolean }) {
         }
         actions={newTokenButton}
       >
+        <StaleNotice what="This list" query={tokens} />
         {tokens.isLoading ? (
           <ListSkeleton rows={2} />
-        ) : tokens.isError ? (
+        ) : tokens.isLoadingError ? (
           <LoadError title="API tokens could not be loaded" query={tokens} />
         ) : tokens.data?.length ? (
           <Card className="overflow-hidden">

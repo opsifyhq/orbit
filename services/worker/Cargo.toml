@@ -44,3 +44,5 @@ similar.workspace = true
 # The two-worker failover test runs the real control plane in-process.
 orbit-events.workspace = true
 sqlx.workspace = true
+# A paused clock, for waits of hours.
+tokio = { workspace = true, features = ["test-util"] }

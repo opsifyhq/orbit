@@ -6,9 +6,8 @@ import { requestRaw } from "./http";
 /*
  * Portable export/import (#80).
  *
- * These types mirror `orbit_contracts::portable` and are written by hand because the
- * generated client does not know the new endpoint yet; replace them with the generated
- * types after `pnpm api:generate` has run against a build that includes /api/v1/import.
+ * These types mirror `orbit_contracts::portable` and are written by hand. The generated
+ * client has them too; #454 is about using those instead.
  *
  * Requests deliberately use relative URLs so they go through the same-origin web proxy
  * (`NEXT_PUBLIC_ORBIT_API_URL` may point at an API host the browser cannot reach).

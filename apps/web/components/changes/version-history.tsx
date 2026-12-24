@@ -50,6 +50,7 @@ export function VersionHistory({
   versions,
   loading,
   canRestore = true,
+  canPropose = false,
 }: {
   resource: ChangeResource;
   resourceId: string;
@@ -57,6 +58,8 @@ export function VersionHistory({
   versions: VersionRow[];
   loading?: boolean;
   canRestore?: boolean;
+  /** The viewer cannot change this item, but may propose to. */
+  canPropose?: boolean;
 }) {
   const router = useRouter();
   const queryClient = useQueryClient();
@@ -64,6 +67,7 @@ export function VersionHistory({
   // Restoring writes a new version, so it needs a role that can change agents and skills.
   const canWrite = useCan("agents:write").allowed;
   const review = useChangeReview();
+  const proposes = !canRestore || review.data?.reviewRequiredForMe === true;
   const pending = useChangeProposals({ status: "pending", resourceType: resource, resourceId });
   const sorted = [...versions].sort((a, b) => b.version - a.version);
   const oldest = sorted.at(-1)?.version;
@@ -97,7 +101,7 @@ export function VersionHistory({
   }
 
   async function restore(version: number) {
-    if (review.data?.reviewRequiredForMe) {
+    if (proposes) {
       setProposing(version);
       return;
     }
@@ -205,10 +209,10 @@ export function VersionHistory({
                         >
                           <GitCompareArrows /> Compare
                         </Button>
-                        {canRestore && canWrite ? (
+                        {(canRestore || canPropose) && canWrite ? (
                           <Button size="sm" variant="outline" onClick={() => void restore(row.version)}>
                             <RotateCcw />
-                            {review.data?.reviewRequiredForMe ? "Propose restore" : "Restore"}
+                            {proposes ? "Propose restore" : "Restore"}
                           </Button>
                         ) : null}
                       </>

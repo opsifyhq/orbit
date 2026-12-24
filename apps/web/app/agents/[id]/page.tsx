@@ -6,7 +6,7 @@ import { useCan } from "@/components/role-gate";
 import { useWorkerReadiness } from "@/components/worker-readiness";
 import { agentRunBlockers } from "@/lib/worker-readiness";
 import { whoCan } from "@/lib/role-can";
-import { StatusGlyph } from "@/components/ui/status";
+import { Status, StatusGlyph, executionStatusMeta } from "@/components/ui/status";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -37,7 +37,6 @@ import { VersionHistory } from "@/components/changes/version-history";
 import { LinkedOutputs } from "@/components/outputs/linked-outputs";
 import { SelfLearningProposals } from "@/components/self-learning-proposals";
 import { ExecutionListHeader, ExecutionRow, executionTask } from "@/components/executions/execution-row";
-import { executionStatusMeta } from "@/components/ui/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -52,12 +51,13 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { EmptyState } from "@/components/ui/empty-state";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Markdown } from "@/components/ui/markdown";
 import { PageHeader } from "@/components/ui/page-header";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { describeAgent } from "@/lib/agent-starting-points";
 import { Skeleton } from "@/components/ui/skeleton";
-import { AgentStatusBadge, ExecutionStatusBadge } from "@/components/ui/status-badge";
+import { AgentStatusBadge, WAITING_FOR_APPROVAL } from "@/components/ui/status-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import { errorStatus, request } from "@/lib/http";
@@ -69,7 +69,7 @@ import { useHashTab } from "@/lib/use-hash-tab";
 import { useConfirmAgentDelete } from "@/components/agents/use-confirm-agent-delete";
 import { deleteFailureMessage } from "@/lib/delete-impact";
 import { canRestartRuntime, runtimePhase, runtimeReason, runtimeTone } from "@/lib/runtime-phase";
-import { formatDateTime, formatDuration, formatTimeout, relativeTime, titleCase } from "@/lib/utils";
+import { formatDateTime, formatDuration, formatTimeout, isTerminalStatus, relativeTime, titleCase } from "@/lib/utils";
 import type { ExecutionRecord } from "@/lib/types";
 import { autonomyName, brandName, capabilityLabel, cronDescription } from "@/lib/presentation";
 
@@ -91,8 +91,12 @@ export default function AgentDetailPage() {
   // Also what the platform allows on this agent: an Operator cannot change one they do
   // not own.
   const canWrite = useCan("agents:write", agent.data?.canManage);
-  const canRun = useCan("executions:create");
-  const canCancel = useCan("executions:cancel");
+  const canRun = useCan("executions:create", agent.data?.canUse, "use");
+  // Somebody who may use the agent but not change it proposes the change instead.
+  const canPropose = canWrite.notMine && agent.data?.canUse === true;
+  // Running 24/7 changes the agent for everybody, so the platform asks to manage it as well.
+  const canKeepRunning = useCan("executions:create", agent.data?.canManage).allowed;
+  const canStopRunning = useCan("executions:cancel", agent.data?.canManage).allowed;
   const readiness = useWorkerReadiness();
   const skillList = useSkills();
   const outputs = useOutputs();
@@ -248,7 +252,7 @@ export default function AgentDetailPage() {
 
   const data = agent.data;
   // Restarting stops the runtime and starts it again, so it needs both.
-  const canRestart = canRun.allowed && canCancel.allowed;
+  const canRestart = canKeepRunning && canStopRunning;
   const parsedSpec = agentSpecSchema.safeParse(data.spec);
   if (!parsedSpec.success) {
     return (
@@ -391,15 +395,15 @@ export default function AgentDetailPage() {
                 agentPlacement={spec.harness?.placement}
               />
             ) : null}
-            {data.status === "active" && !runtime.isError && runtime.data && canCancel.allowed ? (
+            {data.status === "active" && !runtime.isError && runtime.data && canStopRunning ? (
               <Button variant="outline" loading={stopRuntime.isPending} onClick={() => stopRuntime.mutate()}>
                 Stop 24/7
               </Button>
             ) : null}
-            {!archived && canWrite.allowed ? (
+            {!archived && (canWrite.allowed || canPropose) ? (
               <Button asChild variant="outline">
                 <Link href={`/agents/${data.id}/edit`}>
-                  <Pencil /> Edit
+                  <Pencil /> {canWrite.allowed ? "Edit" : "Propose a change"}
                 </Link>
               </Button>
             ) : null}
@@ -423,7 +427,7 @@ export default function AgentDetailPage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {data.status === "active" && !runtime.isError && !runtime.data && canRun.allowed ? (
+                {data.status === "active" && !runtime.isError && !runtime.data && canKeepRunning ? (
                   <DropdownMenuItem disabled={blocked || startRuntime.isPending} onSelect={() => void keepRunning()}>
                     <InfinityIcon /> Keep running (24/7)
                   </DropdownMenuItem>
@@ -446,6 +450,10 @@ export default function AgentDetailPage() {
           </>
         }
       />
+
+      {canRun.notMine && !archived ? (
+        <p className="text-[13px] text-muted-foreground">{canRun.reason("run this agent")}</p>
+      ) : null}
 
       <PendingChanges resource="agent" id={agentId} />
 
@@ -662,7 +670,7 @@ export default function AgentDetailPage() {
                       {data.triggers.map((trigger) => (
                         <li key={trigger.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 first:pt-0 last:pb-0">
                           <Badge variant="secondary">{titleCase(trigger.kind)}</Badge>
-                          <span className="min-w-0 flex-1 text-sm">
+                          <span className="min-w-0 flex-1 basis-44 text-sm">
                             <span className="block truncate">
                               {trigger.kind === "schedule"
                                 ? cronDescription(
@@ -676,7 +684,7 @@ export default function AgentDetailPage() {
                                     : "Started by hand"}
                             </span>
                             {(trigger.config as { task?: string }).task ? (
-                              <span className="mt-0.5 line-clamp-2 block text-[13px] text-muted-foreground">
+                              <span className="mt-0.5 line-clamp-2 text-[13px] text-muted-foreground">
                                 {(trigger.config as { task?: string }).task}
                               </span>
                             ) : null}
@@ -729,8 +737,11 @@ export default function AgentDetailPage() {
                                   {skill.name}
                                 </Link>
                               ) : (
-                                <span key={slug} className="text-warning" title="This skill no longer exists">
-                                  {slug} (missing)
+                                <span
+                                  key={slug}
+                                  title={skillList.data ? "Not visible to you, or removed" : undefined}
+                                >
+                                  {slug}
                                 </span>
                               );
                             })}
@@ -798,13 +809,14 @@ export default function AgentDetailPage() {
 
               <A2aPublish kind="agent" id={data.id} enabled={data.a2aEnabled} canManage={data.canManage} />
 
-              <LinkedOutputs outputs={outputs.data ?? []} scope="agent" id={agentId} />
+              <LinkedOutputs query={outputs} scope="agent" id={agentId} />
               <SelfLearningProposals resourceType="agent" resourceId={agentId} />
             </div>
           </div>
         </TabsContent>
 
-        <TabsContent value="executions">
+        <TabsContent value="executions" className="space-y-4">
+          <StaleNotice what="This list" query={executions} />
           {executions.isLoading ? (
             <Card className="overflow-hidden">
               {Array.from({ length: 3 }).map((_, index) => (
@@ -824,6 +836,8 @@ export default function AgentDetailPage() {
                 ),
               )}
             </Card>
+          ) : executions.isLoadingError ? (
+            <LoadError title="Executions could not be loaded" query={executions} />
           ) : (
             <EmptyState
               icon={<Play />}
@@ -851,14 +865,19 @@ export default function AgentDetailPage() {
         </TabsContent>
 
         <TabsContent value="versions">
-          <VersionHistory
-            resource="agent"
-            resourceId={data.id}
-            currentVersion={data.currentVersion}
-            versions={versions.data ?? []}
-            loading={versions.isLoading}
-            canRestore={!archived && canWrite.allowed}
-          />
+          {versions.isLoadingError ? (
+            <LoadError title="The versions could not be loaded" query={versions} />
+          ) : (
+            <VersionHistory
+              resource="agent"
+              resourceId={data.id}
+              currentVersion={data.currentVersion}
+              versions={versions.data ?? []}
+              loading={versions.isLoading}
+              canRestore={!archived && canWrite.allowed}
+              canPropose={!archived && canPropose}
+            />
+          )}
         </TabsContent>
 
         <TabsContent value="memory">
@@ -905,13 +924,15 @@ export default function AgentDetailPage() {
  * (links do not nest), so the task and the team run are separate links.
  */
 function TeamStepRow({ execution, teamRunId }: { execution: ExecutionRecord; teamRunId: string }) {
-  const status = executionStatusMeta(execution.status);
+  // A worker keeps a run that waits for a person "running".
+  const waits = execution.waitingForApproval && !isTerminalStatus(execution.status);
+  const status = waits ? WAITING_FOR_APPROVAL : executionStatusMeta(execution.status);
   return (
     <div className="border-b transition-colors [container-type:inline-size] last:border-b-0 hover:bg-muted/50">
-      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3 sm:px-5 [@container(min-width:32rem)]:grid-cols-[8.5rem_minmax(0,1fr)_auto]">
-        <ExecutionStatusBadge status={execution.status} className="hidden [@container(min-width:32rem)]:inline-flex" />
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3 sm:px-5 [@container(min-width:32rem)]:grid-cols-[10.5rem_minmax(0,1fr)_auto]">
+        <Status meta={status} className="hidden [@container(min-width:32rem)]:inline-flex" />
         <span aria-hidden className="[@container(min-width:32rem)]:hidden">
-          <ExecutionStatusBadge status={execution.status} hideLabel className="h-4 w-4" />
+          <Status meta={status} hideLabel className="h-4 w-4" />
         </span>
         <div className="min-w-0">
           <Link

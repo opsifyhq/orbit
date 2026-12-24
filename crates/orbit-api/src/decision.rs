@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::model_client::{sanitize, truncate};
+
 pub const AUTO_MODE_SETTING_KEY: &str = "auto_mode";
 pub const DECISION_SOURCE: &str = "auto_mode";
 
@@ -367,62 +369,17 @@ fn parse_decision_json_or_word(content: &str) -> Result<(String, String, String)
 }
 
 fn sanitize_for_model(value: &Value) -> Value {
-    fn walk(value: &Value, depth: usize) -> Value {
-        if depth > 12 {
-            return Value::String("[truncated]".into());
-        }
-        match value {
-            Value::Object(map) => Value::Object(
-                map.iter()
-                    .map(|(key, value)| {
-                        let normalized = key.to_ascii_lowercase();
-                        let sensitive = [
-                            "token",
-                            "secret",
-                            "password",
-                            "passwd",
-                            "apikey",
-                            "api_key",
-                            "authorization",
-                            "credential",
-                            "privatekey",
-                            "private_key",
-                            "content",
-                            "body",
-                            "patch",
-                            "diff",
-                            "oldstring",
-                            "newstring",
-                            "filetext",
-                            "file_text",
-                        ]
-                        .iter()
-                        .any(|needle| normalized.contains(needle));
-                        let sanitized = if sensitive {
-                            Value::String("[redacted]".into())
-                        } else {
-                            walk(value, depth + 1)
-                        };
-                        (key.clone(), sanitized)
-                    })
-                    .collect(),
-            ),
-            Value::Array(items) => {
-                Value::Array(items.iter().map(|item| walk(item, depth + 1)).collect())
-            }
-            Value::String(text) => Value::String(truncate(&text.replace('\0', " "), 4_000)),
-            other => other.clone(),
-        }
-    }
-    walk(value, 0)
-}
-
-fn truncate(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        value.to_string()
-    } else {
-        value.chars().take(max_chars).collect::<String>() + "…[truncated]"
-    }
+    let content = [
+        "content",
+        "body",
+        "patch",
+        "diff",
+        "oldstring",
+        "newstring",
+        "filetext",
+        "file_text",
+    ];
+    sanitize(value, &content, 4_000)
 }
 
 /// Append the Layer 5 audit event and return it so the caller can publish it on SSE.

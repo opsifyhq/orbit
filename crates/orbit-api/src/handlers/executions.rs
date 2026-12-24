@@ -15,53 +15,67 @@ use orbit_security::{AuthContext, Permission};
 use orbit_store::executions::EventFilter;
 use orbit_store::ExecutionRecord;
 
+use crate::access::AccessScope;
 use crate::audit;
 use crate::dto::{
     CreateExecutionRequest, EventListQuery, EventStreamQuery, ExecutionEventPage,
-    ExecutionListQuery, ExecutionPage,
+    ExecutionListQuery, ExecutionPage, ExecutionView,
 };
 use crate::error::ApiError;
 use crate::handlers::{limit, parse_spec};
 use crate::state::AppState;
+
+/// An execution with the agent that ran and the caller's access. Not yet a permission.
+async fn load_execution(
+    state: &AppState,
+    auth: &AuthContext,
+    execution_id: Uuid,
+) -> Result<(ExecutionRecord, orbit_store::Agent, AccessScope), ApiError> {
+    let execution = state.store.get_execution(auth.org_id, execution_id).await?;
+    let agent = state
+        .store
+        .get_agent(auth.org_id, execution.agent_id)
+        .await?;
+    let access = AccessScope::load(state, auth).await?;
+    Ok((execution, agent, access))
+}
+
+fn check_execution_view(access: &AccessScope, agent: &orbit_store::Agent) -> Result<(), ApiError> {
+    access.require_view(
+        "execution",
+        agent.owner_user_id,
+        agent.owner_team_id,
+        &agent.visibility,
+    )
+}
+
+/// Controlling an execution (cancel) needs use rights on its agent, not just view.
+fn check_execution_use(access: &AccessScope, agent: &orbit_store::Agent) -> Result<(), ApiError> {
+    access.require_use(
+        "execution",
+        agent.owner_user_id,
+        agent.owner_team_id,
+        &agent.visibility,
+    )
+}
 
 pub(super) async fn require_execution_view(
     state: &AppState,
     auth: &AuthContext,
     execution_id: Uuid,
 ) -> Result<ExecutionRecord, ApiError> {
-    let execution = state.store.get_execution(auth.org_id, execution_id).await?;
-    let agent = state
-        .store
-        .get_agent(auth.org_id, execution.agent_id)
-        .await?;
-    let access = crate::access::AccessScope::load(state, auth).await?;
-    access.require_view(
-        "execution",
-        agent.owner_user_id,
-        agent.owner_team_id,
-        &agent.visibility,
-    )?;
+    let (execution, agent, access) = load_execution(state, auth, execution_id).await?;
+    check_execution_view(&access, &agent)?;
     Ok(execution)
 }
 
-/// Controlling an execution (cancel) needs use rights on its agent, not just view.
 pub(super) async fn require_execution_use(
     state: &AppState,
     auth: &AuthContext,
     execution_id: Uuid,
 ) -> Result<ExecutionRecord, ApiError> {
-    let execution = state.store.get_execution(auth.org_id, execution_id).await?;
-    let agent = state
-        .store
-        .get_agent(auth.org_id, execution.agent_id)
-        .await?;
-    let access = crate::access::AccessScope::load(state, auth).await?;
-    access.require_use(
-        "execution",
-        agent.owner_user_id,
-        agent.owner_team_id,
-        &agent.visibility,
-    )?;
+    let (execution, agent, access) = load_execution(state, auth, execution_id).await?;
+    check_execution_use(&access, &agent)?;
     Ok(execution)
 }
 
@@ -148,7 +162,7 @@ pub async fn list_executions(
     auth.require(Permission::ExecutionsRead)?;
     let status = status_filter(query.status.as_deref())?;
     let q = bounded_event_term(query.q.as_deref(), "q")?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let access = AccessScope::load(&state, &auth).await?;
     let store_access = access.store_access();
     let (mut items, next_cursor, total) = state
         .store
@@ -189,16 +203,20 @@ pub async fn manifests(
     ))
 }
 
-#[utoipa::path(get, path = "/api/v1/executions/{execution_id}", tag = "executions", responses((status = 200, body = ExecutionRecord)))]
+#[utoipa::path(get, path = "/api/v1/executions/{execution_id}", tag = "executions", responses((status = 200, body = ExecutionView)))]
 pub async fn get_execution(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(execution_id): Path<Uuid>,
-) -> Result<Json<ExecutionRecord>, ApiError> {
+) -> Result<Json<ExecutionView>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
-    let mut run = require_execution_view(&state, &auth, execution_id).await?;
-    hide_starter(&auth, std::slice::from_mut(&mut run));
-    Ok(Json(run))
+    let (mut execution, agent, access) = load_execution(&state, &auth, execution_id).await?;
+    check_execution_view(&access, &agent)?;
+    hide_starter(&auth, std::slice::from_mut(&mut execution));
+    Ok(Json(ExecutionView {
+        execution,
+        can_use: check_execution_use(&access, &agent).is_ok(),
+    }))
 }
 
 #[utoipa::path(get, path = "/api/v1/executions/{execution_id}/events", tag = "executions", params(EventListQuery), responses((status = 200, body = ExecutionEventPage)))]
@@ -276,7 +294,7 @@ pub async fn execute_agent(
     auth.require(Permission::ExecutionsCreate)?;
 
     let agent = state.store.get_agent(auth.org_id, agent_id).await?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let access = AccessScope::load(&state, &auth).await?;
     access.require_use(
         "agent",
         agent.owner_user_id,
@@ -329,7 +347,7 @@ pub async fn execute_agent(
         Some(value) => crate::preflight::parse_harness("harness", value)?,
         None => match spec.harness.as_ref().map(|harness| harness.kind) {
             Some(kind) => kind,
-            None => state.default_harness().await.ok_or_else(|| {
+            None => state.default_harness().await?.ok_or_else(|| {
                 ApiError::validation(vec![orbit_domain::ValidationIssue::new(
                     "harness",
                     "agent has no legacy harness and no default harness is configured",
@@ -366,24 +384,7 @@ pub async fn execute_agent(
     };
     let placement = placement.as_str();
 
-    let idempotency_key = headers
-        .get("idempotency-key")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .or(body.idempotency_key.clone())
-        .filter(|key| !key.trim().is_empty());
-    // A longer key was dropped silently before, so a retry created a second execution.
-    if idempotency_key
-        .as_ref()
-        .is_some_and(|key| key.len() > MAX_IDEMPOTENCY_KEY_BYTES)
-    {
-        return Err(ApiError::validation(vec![
-            orbit_domain::ValidationIssue::new(
-                "idempotencyKey",
-                format!("an idempotency key is at most {MAX_IDEMPOTENCY_KEY_BYTES} bytes"),
-            ),
-        ]));
-    }
+    let idempotency_key = super::idempotency_key(&headers, body.idempotency_key.clone())?;
 
     // Keys the platform generates for its own executions share the per-organization
     // namespace. A caller must not be able to claim one, which would both replay another
@@ -534,9 +535,6 @@ pub async fn execute_agent(
     Ok((StatusCode::ACCEPTED, Json(execution)))
 }
 
-/// The longest idempotency key a client may send.
-const MAX_IDEMPOTENCY_KEY_BYTES: usize = 200;
-
 /// Prefixes of idempotency keys the platform generates (team steps, scheduled triggers,
 /// continuous runtimes, reruns and work runs).
 const RESERVED_IDEMPOTENCY_PREFIXES: [&str; 5] =
@@ -612,8 +610,24 @@ pub async fn stream_execution_events(
                 yield Ok(Event::default().event("shutdown").data("{}"));
                 break;
             }
-            let execution = match store.get_execution(org_id, execution_id).await {
-                Ok(execution) => execution,
+            // The status is read before the events, so a run that ends in between has its
+            // last events sent by the next turn.
+            let read = if snapshot_sent {
+                store.execution_status(Some(org_id), execution_id).await
+            } else {
+                match store.get_execution(org_id, execution_id).await {
+                    Ok(execution) => {
+                        yield Ok(Event::default()
+                            .event("snapshot")
+                            .data(serde_json::to_string(&execution).unwrap_or_default()));
+                        snapshot_sent = true;
+                        Ok(ExecutionStatus::parse(&execution.status))
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+            let status = match read {
+                Ok(status) => status,
                 Err(err) => {
                     // The envelope's message: a storage error's own text is not sent.
                     yield Ok(Event::default().event("error").data(
@@ -622,12 +636,6 @@ pub async fn stream_execution_events(
                     break;
                 }
             };
-            if !snapshot_sent {
-                yield Ok(Event::default()
-                    .event("snapshot")
-                    .data(serde_json::to_string(&execution).unwrap_or_default()));
-                snapshot_sent = true;
-            }
 
             match store
                 .list_execution_events(org_id, execution_id, last, 100)
@@ -653,13 +661,15 @@ pub async fn stream_execution_events(
                 }
             }
 
-            let terminal = ExecutionStatus::parse(&execution.status)
-                .map(|status| status.is_terminal())
-                .unwrap_or(false);
-            if terminal {
-                yield Ok(Event::default()
-                    .event("done")
-                    .data(serde_json::to_string(&execution).unwrap_or_default()));
+            if status.is_some_and(|status| status.is_terminal()) {
+                yield Ok(match store.get_execution(org_id, execution_id).await {
+                    Ok(execution) => Event::default()
+                        .event("done")
+                        .data(serde_json::to_string(&execution).unwrap_or_default()),
+                    Err(err) => Event::default().event("error").data(
+                        serde_json::json!({ "message": ApiError::from(err).message }).to_string(),
+                    ),
+                });
                 break;
             }
             tokio::select! {
@@ -676,11 +686,12 @@ pub async fn stream_execution_events(
     ))
 }
 
-#[utoipa::path(post, path = "/api/v1/executions/{execution_id}/rerun", tag = "executions", responses((status = 202, body = ExecutionRecord)))]
+#[utoipa::path(post, path = "/api/v1/executions/{execution_id}/rerun", tag = "executions", params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created.")), responses((status = 202, body = ExecutionRecord)))]
 pub async fn rerun_execution(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(execution_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Result<(StatusCode, Json<ExecutionRecord>), ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     let original = require_execution_view(&state, &auth, execution_id).await?;
@@ -702,7 +713,7 @@ pub async fn rerun_execution(
             "this execution is a team step and cannot be rerun on its own; re-run the team instead",
         ));
     }
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let access = AccessScope::load(&state, &auth).await?;
     crate::preflight::require_skills_use(
         &state,
         auth.org_id,
@@ -723,7 +734,7 @@ pub async fn rerun_execution(
         .map_err(|_| ApiError::internal("stored execution has an unknown harness"))?;
     // Same preflight as a fresh execution (#140): the rerun replays the original version's
     // spec, so its connections/provider must still be usable by the caller.
-    crate::preflight::Preflight {
+    let preflight = crate::preflight::Preflight {
         state: &state,
         org_id: auth.org_id,
         access: &access,
@@ -731,9 +742,22 @@ pub async fn rerun_execution(
         spec: &spec,
         harness: harness_kind,
         extra_connection_ids: &[],
+    };
+    preflight.authorize_access().await?;
+    let key = super::idempotency_key(&headers, None)?;
+    let idempotency_key = super::rerun_key(original.id, key.as_deref());
+    // A repeated request gets its run before the quota, which that run may have used up.
+    if key.is_some() {
+        if let Some(existing) = state
+            .store
+            .get_execution_by_idempotency_key(auth.org_id, &idempotency_key)
+            .await?
+        {
+            return Ok((StatusCode::ACCEPTED, Json(existing)));
+        }
     }
-    .run()
-    .await?;
+    preflight.check_harness().await?;
+    preflight.check_quota().await?;
     let mut input = original.input.clone();
     // #194: an approval override only survives a rerun by someone who may decide approvals.
     if !auth.can(Permission::ApprovalsDecide) {
@@ -744,7 +768,6 @@ pub async fn rerun_execution(
     if let Some(object) = input.as_object_mut() {
         object.insert("rerunOf".into(), serde_json::json!(original.id));
     }
-    let idempotency_key = format!("rerun:{}:{}", original.id, Uuid::now_v7());
     let execution = crate::preflight::create_execution_within_agent_limits(
         &state,
         orbit_store::executions::NewExecution {

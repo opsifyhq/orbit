@@ -134,13 +134,32 @@ export function listTeamRuns(
   return request<TeamRunPage>(`/api/v1/team-runs${query ? `?${query}` : ""}`);
 }
 
+/** The most run ids one request may name. */
+const RUN_IDS_PER_REQUEST = 100;
+
+/** The named runs, without what makes a run large (its definition and output). */
+export async function listTeamRunsById(ids: readonly string[]): Promise<TeamRun[]> {
+  const requests = [];
+  for (let start = 0; start < ids.length; start += RUN_IDS_PER_REQUEST) {
+    const named = ids.slice(start, start + RUN_IDS_PER_REQUEST).join(",");
+    requests.push(request<TeamRunPage>(`/api/v1/team-runs?ids=${named}&details=false`));
+  }
+  return (await Promise.all(requests)).flatMap((page) => page.items);
+}
+
 export function getTeamRun(runId: string): Promise<TeamRunDetail> {
   return request<TeamRunDetail>(`/api/v1/team-runs/${runId}`);
 }
 
-/** Start a fresh run from a terminal team run's input and definition snapshot. */
-export function rerunTeamRun(runId: string): Promise<TeamRunDetail> {
-  return request<TeamRunDetail>(`/api/v1/team-runs/${runId}/rerun`, { method: "POST" });
+/**
+ * Start a fresh run from a terminal team run's input and definition snapshot. The same
+ * `idempotencyKey` returns the run the first request created.
+ */
+export function rerunTeamRun(runId: string, idempotencyKey: string): Promise<TeamRunDetail> {
+  return request<TeamRunDetail>(`/api/v1/team-runs/${runId}/rerun`, {
+    method: "POST",
+    headers: { "idempotency-key": idempotencyKey },
+  });
 }
 
 /** Stop a running team run and the step executions still live in it. */

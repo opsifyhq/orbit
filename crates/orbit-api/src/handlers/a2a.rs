@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use orbit_domain::ValidationIssue;
 use orbit_security::{AuthContext, Permission};
 use orbit_store::{Agent, AgentTeam, ExecutionRecord, TeamRun};
 
@@ -196,26 +197,26 @@ pub async fn team_card_invoke_legacy(
     team_card(state, auth, team_id, headers).await
 }
 
-#[utoipa::path(post, path = "/a2a/agents/{agent_id}", tag = "a2a", responses((status = 200)))]
+#[utoipa::path(post, path = "/a2a/agents/{agent_id}", tag = "a2a", request_body = Value, responses((status = 200)))]
 pub async fn agent_rpc(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(agent_id): Path<Uuid>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    ApiJson(body): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let version = negotiated_version(&headers)?;
     let agent = published_agent(&state, &auth, agent_id).await?;
     rpc(&state, &auth, "agent", agent.id, body, version).await
 }
 
-#[utoipa::path(post, path = "/a2a/teams/{team_id}", tag = "a2a", responses((status = 200)))]
+#[utoipa::path(post, path = "/a2a/teams/{team_id}", tag = "a2a", request_body = Value, responses((status = 200)))]
 pub async fn team_rpc(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(team_id): Path<Uuid>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    ApiJson(body): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let version = negotiated_version(&headers)?;
     let team = published_team(&state, &auth, team_id).await?;
@@ -242,24 +243,24 @@ pub async fn team_card_invoke(
     team_card(state, auth, team_id, headers).await
 }
 
-#[utoipa::path(post, path = "/a2a/agents/{agent_id}/invoke", tag = "a2a", responses((status = 200)))]
+#[utoipa::path(post, path = "/a2a/agents/{agent_id}/invoke", tag = "a2a", request_body = Value, responses((status = 200)))]
 pub async fn agent_rpc_invoke(
     state: State<AppState>,
     auth: Extension<AuthContext>,
     agent_id: Path<Uuid>,
     headers: HeaderMap,
-    body: Json<Value>,
+    body: ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     agent_rpc(state, auth, agent_id, headers, body).await
 }
 
-#[utoipa::path(post, path = "/a2a/teams/{team_id}/invoke", tag = "a2a", responses((status = 200)))]
+#[utoipa::path(post, path = "/a2a/teams/{team_id}/invoke", tag = "a2a", request_body = Value, responses((status = 200)))]
 pub async fn team_rpc_invoke(
     state: State<AppState>,
     auth: Extension<AuthContext>,
     team_id: Path<Uuid>,
     headers: HeaderMap,
-    body: Json<Value>,
+    body: ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     team_rpc(state, auth, team_id, headers, body).await
 }
@@ -435,13 +436,12 @@ async fn send(
         .filter(|value| !value.trim().is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| Uuid::now_v7().to_string());
-    let context_id = message
+    let named_context = message
         .get("contextId")
         .or_else(|| message.get("context_id"))
         .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| Uuid::now_v7().to_string());
+        .filter(|value| !value.trim().is_empty());
+    let context_id = named_context.map_or_else(|| Uuid::now_v7().to_string(), str::to_string);
     let text = message_text(&message);
     if text.trim().is_empty() {
         return Err(ApiError::bad_request("A2A message needs a text part"));
@@ -453,14 +453,24 @@ async fn send(
             "parts": message.get("parts").cloned().unwrap_or(Value::Null),
         }
     });
-    let idempotency_key = format!("a2a:{kind}:{resource_id}:{message_id}");
-    let session_ref = if kind == "agent" {
-        state
-            .store
-            .find_a2a_context_session(auth.org_id, resource_id, &context_id)
-            .await?
-    } else {
-        None
+    let prefix = format!("a2a:{kind}:{resource_id}:");
+    let longest = super::MAX_IDEMPOTENCY_KEY_BYTES - prefix.len();
+    if message_id.len() > longest {
+        return Err(ApiError::validation(vec![ValidationIssue::new(
+            "messageId",
+            format!("a message id is at most {longest} bytes"),
+        )]));
+    }
+    let idempotency_key = format!("{prefix}{message_id}");
+    // Only a context the client names can have an earlier run.
+    let session_ref = match named_context {
+        Some(context_id) if kind == "agent" => {
+            state
+                .store
+                .find_a2a_context_session(auth.org_id, resource_id, context_id)
+                .await?
+        }
+        _ => None,
     };
     if kind == "agent" {
         let (_, Json(execution)) = crate::handlers::executions::execute_agent(

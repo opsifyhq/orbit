@@ -9,7 +9,7 @@ export const TEAM_ROLES = [
   {
     value: "lead",
     label: "Manager",
-    hint: "Uses the team's resources, changes their access and manages membership.",
+    hint: "Uses and manages the team's resources and its membership. Changing who can see them also needs a role that can change settings.",
   },
   {
     value: "member",
@@ -135,6 +135,9 @@ export const ACCESS_DOCS = {
 /** The access team every person starts in. Its wide default reach is by design. */
 export const DEFAULT_TEAM_SLUG = "default";
 
+/** It cannot be picked, left or deleted by hand. */
+export const isDefaultTeam = (team: { slug: string } | undefined) => team?.slug === DEFAULT_TEAM_SLUG;
+
 /**
  * Resource types an access team can own, in display order, as the team resources API
  * names them (`type`), with the matching key of its summary counts.
@@ -153,6 +156,36 @@ export const TEAM_RESOURCE_TYPES = [
 
 export function teamResourceTypeLabel(value: string): string {
   return TEAM_RESOURCE_TYPES.find((item) => item.value === value)?.label ?? value;
+}
+
+/** What a trigger starts. */
+export type TriggerTarget = { agentId?: string | null; agentTeamId?: string | null };
+
+/** The page that shows a resource of an access team, or null when it has none of its own. */
+export function teamResourceHref(type: string, id: string, trigger?: TriggerTarget): string | null {
+  switch (type) {
+    case "agents":
+      return `/agents/${id}`;
+    case "agent_teams":
+      return `/agent-teams/${id}`;
+    case "skills":
+      return `/skills/${id}`;
+    case "connections":
+      return `/connections/${id}`;
+    case "providers":
+      return `/models/${id}`;
+    case "env_mappings":
+      return `/environments/${id}`;
+    case "worker_profiles":
+      return `/workers?edit=${id}`;
+    case "tool_policies":
+      return "/workers";
+    case "triggers":
+      if (trigger?.agentId) return `/agents/${trigger.agentId}`;
+      return trigger?.agentTeamId ? `/agent-teams/${trigger.agentTeamId}` : null;
+    default:
+      return null;
+  }
 }
 
 /**

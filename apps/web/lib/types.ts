@@ -4,6 +4,8 @@ export type AgentSummary = components["schemas"]["AgentSummary"];
 export type AgentDetail = components["schemas"]["AgentDetail"];
 export type AgentVersionView = components["schemas"]["AgentVersionView"];
 export type ExecutionRecord = components["schemas"]["ExecutionRecord"];
+/** One run as its own page reads it: with whether this person may act on it. */
+export type ExecutionView = components["schemas"]["ExecutionView"];
 export type ExecutionEventRecord = components["schemas"]["ExecutionEventRecord"];
 export type HarnessView = components["schemas"]["HarnessView"];
 export type ProviderView = components["schemas"]["ProviderView"];
@@ -21,10 +23,11 @@ export type User = components["schemas"]["User"];
 export type AgentDefinition = components["schemas"]["AgentDefinition"];
 export type AgentSpec = components["schemas"]["AgentSpec"];
 export type ProviderProbeResponse = components["schemas"]["ProviderProbeResponse"];
-export type Trigger = components["schemas"]["Trigger"];
-export type ApprovalWithExecution = components["schemas"]["ApprovalWithExecution"];
+export type Trigger = components["schemas"]["TriggerView"];
+export type ApprovalWithExecution = components["schemas"]["ApprovalView"];
 export type WorkerView = components["schemas"]["WorkerView"];
 export type Skill = components["schemas"]["Skill"];
+export type SkillView = components["schemas"]["SkillView"];
 export type WorkerProfile = components["schemas"]["WorkerProfile"];
 export type WorkerBootstrap = components["schemas"]["WorkerBootstrap"];
 // Generated from the API schema so the UI cannot drift from the server contract.
@@ -35,7 +38,7 @@ export type TeamRepository = components["schemas"]["RepositorySpec"];
 
 // The API schema types these JSON columns as `unknown`; the UI reads known keys from
 // them, so narrow just those fields while every other field comes from the generated schema.
-export type AgentTeam = Omit<components["schemas"]["AgentTeam"], "definition"> & {
+export type AgentTeam = Omit<components["schemas"]["AgentTeamView"], "definition"> & {
   definition: {
     mode?: "pipeline" | "native" | "workflow";
     workflow?: Workflow | null;

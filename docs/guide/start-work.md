@@ -19,9 +19,9 @@ opens in a dialog: closing it after you typed something asks "Close guided setup
 
 ## Read your first GitHub issue
 
-Choose **Read a GitHub issue** from Start work. Paste a github.com issue URL,
-select a GitHub connection and confirm the repository and number. Ask an
-administrator for a connection scoped to that repository with read-only Issues
+Choose **Read a GitHub issue** on Start work. The button is there once there is a GitHub
+connection. Paste a github.com issue URL, select a GitHub connection and confirm the
+repository and number. Ask an administrator for a connection scoped to that repository with read-only Issues
 access. The first run creates a reusable Observe agent with only `issues.get`.
 If you lack agent creation rights, ask an administrator to create the reader
 and grant you use access. You need permission to start and view runs.
@@ -36,7 +36,8 @@ appropriate access team.
 
 ## Read your first GitLab issue
 
-**Read a GitLab issue** does the same for GitLab. Select a GitLab connection first:
+**Read a GitLab issue** does the same for GitLab, once there is a GitLab connection. Select
+that connection first:
 the page shows the instance the connection points at and reads an issue link only
 from that instance (`<instance>/<group>/<project>/-/issues/<number>`), never from
 another host. Where people reach GitLab at another address than the connection's,
@@ -54,8 +55,9 @@ a card. Agents that are Active or Draft are offered, and a Draft agent carries a
 badge: you can run it by hand, but its schedules only fire once it is activated. Each
 agent card shows its description, cut to one line, its harness (or "Any harness") and its
 autonomy level; write in the [description](agents.md) what the agent is for. Archived and Paused
-agents are not offered. With more than six, a search field appears and the rest is behind
-**Show more**.
+agents are not offered. An agent or team you may only look at is greyed and comes last; the page
+says whom to ask. With more than six, a search field appears and the rest is behind
+**Show N more**.
 
 ## Describe the task
 
@@ -63,9 +65,10 @@ Under **What should be done?**, fill in:
 
 - **Task** (required): the outcome you want, as you would describe it to a colleague.
 - **Name** (optional): shown in the executions list instead of the agent name.
-- **Repository** (optional, `owner/repo`): checked out into the workspace when the agent
-  has a GitHub or GitLab connector that allows it. If the agent has no connector, Start
-  work warns that the repository will not be checked out.
+- **Repository** (optional, `owner/repo`): shown when the chosen agent or team has a GitHub
+  or GitLab connection. It is checked out into the workspace when the connector allows it.
+  When you filled it in and then choose an agent without such a connector, the field stays
+  and Start work warns that the repository will not be checked out.
 
 For a schedule, only **Task** is shown; it is sent to the agent every time the schedule
 fires.
@@ -79,7 +82,8 @@ the form itself, under the task:
 - **Now**: runs once, as soon as you start it.
 - **On a schedule**: repeats. This page schedules agents only, so the option is disabled
   for an agent team ("Team schedules are set in Team Studio"); see
-  [Scheduled runs](agent-teams.md#scheduled-runs).
+  [Scheduled runs](agent-teams.md#scheduled-runs). The agent must be one you may change. For
+  another agent the page says so and leads to a proposal.
 
 Starting work from an event or a connector message is not available yet. Event and webhook
 triggers can be saved on an agent, but nothing fires them; see [Agents](agents.md#triggers).
@@ -96,13 +100,13 @@ does, and opens the agent page. Nothing runs until the schedule next fires. To c
 remove the schedule later, edit the agent's Triggers in Agent Studio. To see every schedule,
 or pause one, open **Executions → Schedules** ([Schedules](executions.md#schedules)).
 
-A schedule fires only while the agent is **Active**, and skips a tick when the agent is
-already at its concurrent-run limit. After five consecutive failures to start a run, ORBIT
-disables the trigger. A schedule runs on the agent's own harness or the installation
-default harness. When there is neither, an Owner chooses one under **Who does the work?**
-and that becomes the default. For anyone else Start work refuses to create the schedule;
-ask an Owner to set **Settings → General → Default harness** ([Settings](settings.md)).
-If a schedule does not run, see
+A schedule fires only while the agent is **Active**, and skips a tick when no run can start
+then, for example because the agent is already at its concurrent-run limit. After five
+consecutive failures to start a run, ORBIT disables the trigger. A schedule runs on the
+agent's own harness or the installation default harness. When there is neither, an Owner
+chooses one under **Who does the work?** and that becomes the default. For anyone else Start
+work refuses to create the schedule; ask an Owner to set **Settings → General → Installation
+default harness** ([Settings](settings.md)). If a schedule does not run, see
 [A schedule never fires](troubleshooting.md#a-schedule-never-fires).
 
 ## Choose where it runs
@@ -114,9 +118,10 @@ For a run you start now, open **More options** and look under **Where should it 
 - **Harness**: **Agent default** (the agent's own harness, or the installation default),
   or a specific harness. When the agent has none and there is no default, the only harness
   with a worker online is chosen for you. With more than one, **Harness** is asked under
-  **Who does the work?** instead, and an Owner can make the answer the default there. A harness that is not available is disabled. A harness
-  stored on an older agent is its default, not a lock: the harness you pick here wins for
-  this run.
+  **Who does the work?** instead, and an Owner can make the answer the default there. Only
+  harnesses that are available and enabled are listed; one you chose before it was turned off
+  stays in the list, disabled. A harness stored on an older agent is its default, not a
+  lock: the harness you pick here wins for this run.
 
 The page tells you when no matching worker is online, also with **More options** closed.
 Inside, it then lists the worker setups for that harness, or offers **Create setup**. When you start

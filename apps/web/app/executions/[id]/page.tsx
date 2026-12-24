@@ -20,6 +20,7 @@ import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
 import { Badge } from "@/components/ui/badge";
 import { DataPanel } from "@/components/executions/data-panel";
 import { ExecutionTimeline } from "@/components/executions/execution-timeline";
+import { LoadError } from "@/components/ui/load-error";
 import { StoredArtifacts } from "@/components/executions/stored-artifacts";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -33,8 +34,8 @@ import { Status } from "@/components/ui/status";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { api } from "@/lib/api";
-import { copyText } from "@/lib/browser";
-import { errorStatus, request } from "@/lib/http";
+import { copyText, randomId } from "@/lib/browser";
+import { errorStatus, request, rerunProblem, wasRefused } from "@/lib/http";
 import {
   queryKeys,
   unwrap,
@@ -60,6 +61,7 @@ import { actionCounts, dispatchedModel, lastAgentMessage, runActions, runAgainWo
 import { ActionSubject, ApprovalDetails } from "@/components/approvals/approval-details";
 import { ExecutionProposals } from "@/components/execution-proposals";
 import { gitReview } from "@/lib/approval-arguments";
+import { whoDecides } from "@/lib/role-can";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { guaranteeWait } from "@/lib/readiness";
 import { actionMarkers, continuedRunId, hasOutput, runContinuing, runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
@@ -111,21 +113,21 @@ function ExecutionDetail() {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   // Cancel, run again, follow up and deciding an approval show only to a role that can.
-  const canCancel = useCan("executions:cancel");
-  const canRun = useCan("executions:create");
-  const canDecide = useCan("approvals:decide");
   const executionQuery = useExecution(executionId);
+  const canCancel = useCan("executions:cancel", executionQuery.data?.canUse, "use");
+  const canRun = useCan("executions:create", executionQuery.data?.canUse, "use");
+  const canDecide = useCan("approvals:decide");
   const eventsQuery = useExecutionEvents(executionId);
-  // The stream continues where the fetched page ends instead of replaying all of it.
-  // If that fetch fails the stream still starts, from the beginning.
+  // The stream continues where the fetched page ends instead of replaying all of it. If that
+  // fetch fails, the stream of a run that is still going starts from the beginning.
   const fetchedThrough = eventsQuery.data?.items.at(-1)?.seq ?? 0;
   const terminalFromRest = executionQuery.data
     ? isTerminalStatus(executionQuery.data.status)
     : false;
   const live = useExecutionStream(executionId, {
     // A finished run needs no live connection, unless its history was too long to read
-    // in full: then the stream replays the rest and closes. Staying off when the history
-    // request fails prevents a reconnect loop with no cursor to resume from.
+    // in full: then the stream replays the rest and closes. When the history of a finished
+    // run fails to load, the timeline offers to try again.
     enabled:
       !eventsQuery.isLoading && (!terminalFromRest || eventsQuery.data?.complete === false),
     afterSeq: fetchedThrough,
@@ -245,10 +247,17 @@ function ExecutionDetail() {
   });
 
   // The API re-queues the execution with its original input and harness.
+  // The key is kept while it is not known whether a run was started, so pressing again
+  // finds that run.
+  const rerunKey = useRef(randomId());
   const rerun = useMutation({
     mutationFn: async () =>
-      request<{ id: string }>(`/api/v1/executions/${executionId}/rerun`, { method: "POST" }),
+      request<{ id: string }>(`/api/v1/executions/${executionId}/rerun`, {
+        method: "POST",
+        headers: { "idempotency-key": rerunKey.current },
+      }),
     onSuccess: (created) => {
+      rerunKey.current = randomId();
       toast.success("Execution queued");
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
       router.push(`/executions/${created.id}`);
@@ -258,9 +267,10 @@ function ExecutionDetail() {
       setProblem(null);
     },
     onError: (error) => {
+      if (wasRefused(error)) rerunKey.current = randomId();
       const refusal = concurrencyRefusal(error);
       if (refusal) setRerunLimit(refusal);
-      else setProblem({ title: "The run was not started again", message: errorMessage(error) });
+      else setProblem(rerunProblem(error));
     },
   });
 
@@ -389,8 +399,9 @@ function ExecutionDetail() {
   );
   // A long history is read by the stream: only its end says that nothing else was done.
   const historyRead =
-    !active && (eventsQuery.data?.complete || Boolean(live.execution && isTerminalStatus(live.execution.status)));
-  const counts = actionCounts(actions, Boolean(historyRead));
+    !active &&
+    Boolean(eventsQuery.data?.complete || (live.execution && isTerminalStatus(live.execution.status)));
+  const counts = actionCounts(actions, historyRead);
 
   const waitedForApproval = events.some((event) => /^approval requested/.test(event.message));
 
@@ -407,7 +418,7 @@ function ExecutionDetail() {
    * something, or may have, and when no worker is online to take another.
    */
   async function runAgain() {
-    const repeats = runAgainWords(actions);
+    const repeats = runAgainWords(actions, historyRead);
     if (repeats && !(await confirm(repeats))) return;
     const check = readiness.check(execution!.harnessKind, execution!.placement, execution!.agentId);
     if (check.state === "offline") {
@@ -426,7 +437,7 @@ function ExecutionDetail() {
   // Workers are added and started by a role that can change settings; others read who to ask.
   const workerStep = readiness.nextStep(execution.harnessKind, execution.placement, execution.agentId);
   // With a matching worker online the next step is to look at it, not to add another.
-  const step = matchingWorkers(execution, workers.data ?? []).length
+  const step = matchingWorkers(execution, workers.data ?? [], readiness.setups).length
     ? { label: "Open Workers", href: "/workers" }
     : workerStep;
   const workersButton = readiness.canManageWorkers ? (
@@ -443,7 +454,11 @@ function ExecutionDetail() {
     </Button>
   ) : null;
   // The notice above says what a queued run waits for; the timeline starts with its first event.
-  const timeline = execution.status === "queued" && events.length <= 1 ? null : (
+  const timeline = !events.length && eventsQuery.isLoadingError ? (
+    <LoadError title="The history of this run could not be loaded" query={eventsQuery} />
+  ) : !events.length && eventsQuery.isLoading ? (
+    <Skeleton className="h-24" />
+  ) : execution.status === "queued" && events.length <= 1 ? null : (
     <div className="space-y-2">
     {counts ? <p className="text-sm text-muted-foreground">{counts}</p> : null}
     <ExecutionTimeline
@@ -555,6 +570,14 @@ function ExecutionDetail() {
         }
       />
 
+      {active ? (
+        canCancel.notMine ? (
+          <p className="text-[13px] text-muted-foreground">{canCancel.reason("cancel a run of this agent")}</p>
+        ) : null
+      ) : canRun.notMine && !openTeamRun && task ? (
+        <p className="text-[13px] text-muted-foreground">{canRun.reason("run this again or follow it up")}</p>
+      ) : null}
+
       {rerunLimit ? (
         <ConcurrencyNotice agentId={execution.agentId} agentName={execution.agentName} refusal={rerunLimit} />
       ) : null}
@@ -653,7 +676,7 @@ function ExecutionDetail() {
           stickyAction
           tone="warning"
           title="Paused: waiting for approval"
-          action={
+          action={!pendingApproval.canDecide ? undefined : (
             <div className="flex gap-2">
               <Button
                 size="sm"
@@ -717,7 +740,7 @@ function ExecutionDetail() {
                 </Button>
               )}
             </div>
-          }
+          )}
         >
           The agent wants to{" "}
           <span className="font-medium text-foreground">
@@ -726,7 +749,8 @@ function ExecutionDetail() {
             ).toLowerCase()}
           </span>
           . Nothing happens until someone approves or rejects it
-          {pendingApproval.expiresAt ? `, and the request expires ${relativeTime(pendingApproval.expiresAt)}` : ""}.
+          {pendingApproval.expiresAt ? `, and the request expires ${relativeTime(pendingApproval.expiresAt)}` : ""}.{" "}
+          {whoDecides(pendingApproval)}
           <div className="mt-3">
             <ApprovalDetails approval={pendingApproval} />
           </div>
@@ -769,15 +793,21 @@ function ExecutionDetail() {
         </Callout>
       ) : execution.status === "queued" ? (
         <Callout
-          tone={missingToolsFor(execution, workers.data ?? []) ? "warning" : "info"}
-          title={missingToolsFor(execution, workers.data ?? []) ? "No worker has the tools this run needs" : "Waiting for a worker"}
+          tone={missingToolsFor(execution, workers.data ?? [], readiness.setups) ? "warning" : "info"}
+          title={missingToolsFor(execution, workers.data ?? [], readiness.setups) ? "No worker has the tools this run needs" : "Waiting for a worker"}
           action={workersButton}
         >
-          {queuedHint(execution, workers.data ?? [], workers.isLoading, {
-            canManageWorkers: readiness.canManageWorkers,
-            roleKnown: readiness.roleKnown,
-            ask: readiness.ask,
-          })}{" "}
+          {queuedHint(
+            execution,
+            workers.data ?? [],
+            workers.isLoading,
+            {
+              canManageWorkers: readiness.canManageWorkers,
+              roleKnown: readiness.roleKnown,
+              ask: readiness.ask,
+            },
+            readiness.setups,
+          )}{" "}
           {guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.need}
         </Callout>
       ) : null}

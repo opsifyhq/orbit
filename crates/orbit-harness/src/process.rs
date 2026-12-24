@@ -22,6 +22,41 @@ use tokio_util::sync::CancellationToken;
 
 use crate::stream;
 
+/// The request of the Pi and OpenCode policy plugins to the broker, in TypeScript. Not
+/// `fetch`: that gives up after about five minutes without an answer, and the broker
+/// answers only when a person has decided. `node:http` has no such limit, and the harness's
+/// own timeout and cancel still end the wait.
+pub(crate) const BROKER_POST_TS: &str = r#"import { request as httpRequest } from "node:http";
+
+function brokerPost(url: string, token: string, payload: unknown): Promise<{ ok: boolean; body: any }> {
+  return new Promise((resolve, reject) => {
+    const text = JSON.stringify(payload);
+    const request = httpRequest(url, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": Buffer.byteLength(text),
+        authorization: `Bearer ${token}`,
+      },
+    }, (response) => {
+      let answer = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { answer += chunk; });
+      response.on("error", reject);
+      response.on("end", () => {
+        let body: any = {};
+        try { body = JSON.parse(answer) ?? {}; } catch { /* the status decides */ }
+        const status = response.statusCode ?? 0;
+        resolve({ ok: status >= 200 && status < 300, body });
+      });
+    });
+    request.on("error", reject);
+    request.end(text);
+  });
+}
+
+"#;
+
 /// Longest session id a CLI adapter passes on to resume.
 pub(crate) const MAX_SESSION_REF_CHARS: usize = 128;
 

@@ -547,6 +547,16 @@ pub enum DelayReason {
     HourlyQuota,
 }
 
+impl DelayReason {
+    /// The reason a skipped schedule reports.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::HarnessUnavailable => "harness_unavailable",
+            Self::HourlyQuota => "hourly_quota",
+        }
+    }
+}
+
 /// The outcome of [`evaluate_background`]. Callers decide what each verdict means for
 /// them (fail and audit, halt, skip the tick, retry later).
 #[derive(Debug)]
@@ -578,7 +588,23 @@ pub struct BackgroundPreflight<'a> {
 /// team step): load the stored identity, check team use and [`Preflight::authorize_access`]
 /// for it, then harness availability and the hourly quota. Unowned (legacy) resources skip
 /// the identity checks and run under platform authority.
-pub async fn evaluate_background(input: &BackgroundPreflight<'_>) -> BackgroundVerdict {
+///
+/// `Err` is a temporary storage failure: nothing was decided, so the caller tries again
+/// instead of refusing the run.
+pub async fn evaluate_background(
+    input: &BackgroundPreflight<'_>,
+) -> Result<BackgroundVerdict, ApiError> {
+    match background_verdict(input).await {
+        BackgroundVerdict::Denied(error) | BackgroundVerdict::Delayed(_, error)
+            if error.is_transient() =>
+        {
+            Err(error)
+        }
+        verdict => Ok(verdict),
+    }
+}
+
+async fn background_verdict(input: &BackgroundPreflight<'_>) -> BackgroundVerdict {
     // Even legacy unowned schedules without an access scope must respect limits.
     if let Err(error) = require_supported_limits(input.spec) {
         return BackgroundVerdict::Denied(error);
@@ -699,12 +725,11 @@ pub async fn fail_team_run(
     error: &ApiError,
 ) -> anyhow::Result<()> {
     let message = format!("next step could not start: {}", error.message);
-    // The delivery result reads the run's own status and error, so pass the updated run.
-    let run = &state
+    // Its outcome is applied by `team_runs::reconcile_team_outcomes`.
+    state
         .store
-        .update_team_run(run.id, "failed", None, Some(&message))
+        .finish_team_run(run.id, "failed", None, Some(&message))
         .await?;
-    crate::team_outcomes::close_queue_loop(state, run, "failed", Some(&message)).await?;
     Ok(())
 }
 

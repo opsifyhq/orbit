@@ -4,7 +4,7 @@
 //! control-plane responsibilities, so they now run in `orbit-api` and keep workers
 //! token-only.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use orbit_contracts::{subjects, OrbitEvent};
@@ -75,10 +75,13 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
     handles.push(supervise("reaper", &state, |reaper_state| async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(15));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut listening = Listening::default();
         loop {
             ticker.tick().await;
             let tick = Tick::start(&reaper_state, "reaper");
-            let reaped = reap(&reaper_state).await;
+            let reachable = reaper_state.store.health().await.is_ok();
+            let heard = listening.long_enough(reachable, Instant::now());
+            let reaped = reap(&reaper_state, heard, heard).await;
             revoke_finished_launch_tokens(&reaper_state).await;
             tick.done(reaped);
         }
@@ -127,25 +130,43 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
                     }
                 }
             }
-            if let Err(error) = crate::team_runs::reconcile_team_outcomes(&team_state).await {
-                ok = false;
-                tracing::warn!(%error, "team outcome reconciliation failed");
-            }
-            if let Err(error) = crate::issue_sync::run_due(&team_state).await {
-                ok = false;
-                tracing::warn!(%error, "issue synchronization failed");
-            }
-            if let Err(error) = crate::github_delivery::retry_unreadable(&team_state).await {
-                ok = false;
-                tracing::warn!(%error, "delivery verification retry failed");
-            }
-            if let Err(error) = crate::gitlab_delivery::retry_unreadable(&team_state).await {
-                ok = false;
-                tracing::warn!(%error, "GitLab delivery verification retry failed");
-            }
             tick.done(ok);
         }
     }));
+
+    // Apart from the loop above: these ask code hosts, and one that does not answer must
+    // not keep any team's next step waiting.
+    handles.push(supervise(
+        "team_outcomes",
+        &state,
+        |outcome_state| async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(2));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let tick = Tick::start(&outcome_state, "team_outcomes");
+                let mut ok = true;
+                if let Err(error) = crate::team_runs::reconcile_team_outcomes(&outcome_state).await
+                {
+                    ok = false;
+                    tracing::warn!(%error, "team outcome reconciliation failed");
+                }
+                if let Err(error) = crate::issue_sync::run_due(&outcome_state).await {
+                    ok = false;
+                    tracing::warn!(%error, "issue synchronization failed");
+                }
+                if let Err(error) = crate::github_delivery::retry_unreadable(&outcome_state).await {
+                    ok = false;
+                    tracing::warn!(%error, "delivery verification retry failed");
+                }
+                if let Err(error) = crate::gitlab_delivery::retry_unreadable(&outcome_state).await {
+                    ok = false;
+                    tracing::warn!(%error, "GitLab delivery verification retry failed");
+                }
+                tick.done(ok);
+            }
+        },
+    ));
 
     handles.push(supervise(
         "dispatcher",
@@ -184,10 +205,25 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
     handles.push(supervise("worker_tags", &state, |tag_state| async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let holder = Uuid::now_v7();
+        let mut starting = true;
         loop {
             ticker.tick().await;
             let tick = Tick::start(&tag_state, "worker_tags");
-            let result = reconcile_worker_tags(&tag_state).await;
+            let result = async {
+                if tag_state.launcher_url.is_some()
+                    && tag_state
+                        .store
+                        .lead_worker_updates(holder, starting)
+                        .await?
+                {
+                    starting = false;
+                    let tag = crate::images::image_tag();
+                    reconcile_worker_tags_in(&tag_state, None, &tag).await?;
+                }
+                anyhow::Ok(())
+            }
+            .await;
             tick.done(result.is_ok());
             if let Err(error) = result {
                 tracing::warn!(%error, "worker tag reconciliation failed");
@@ -496,8 +532,9 @@ pub async fn responsibility_tick(state: &AppState, org: Option<Uuid>) -> anyhow:
 
 /// Decide one occurrence of a responsibility and record what became of it.
 ///
-/// Nothing is started: see `responsibilities::occurrence_gate`. When storage is away
-/// the occurrence is left as it is and decided on a later tick.
+/// One that passes `responsibilities::occurrence_decision` is admitted as work, which
+/// `work_runs` starts. When storage is away the occurrence is left as it is and decided on
+/// a later tick.
 pub async fn dispatch_occurrence(
     state: &AppState,
     mut pending: orbit_store::responsibilities::PendingOccurrence,
@@ -806,7 +843,7 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
         .or_else(|| spec.harness.as_ref().map(|harness| harness.kind))
     {
         Some(kind) => kind,
-        None => match state.default_harness().await {
+        None => match state.default_harness().await? {
             Some(kind) => kind,
             None => {
                 tracing::warn!(trigger_id = %trigger.id, "scheduled trigger skipped: no harness configured");
@@ -835,7 +872,7 @@ async fn fire_trigger_inner(state: &AppState, trigger: Trigger) -> anyhow::Resul
         extra_connection_ids: &[],
         team: None,
     })
-    .await;
+    .await?;
     match verdict {
         crate::preflight::BackgroundVerdict::Allowed => {}
         crate::preflight::BackgroundVerdict::Denied(error) => {
@@ -1009,21 +1046,49 @@ async fn fire_team_trigger(
     start_scheduled_team(state, trigger.id, run, &definition).await
 }
 
+/// A tick held back by a limit or a harness is skipped like an agent's (see
+/// [`audit_license_skip`]); any other error fails it.
+async fn skip_delayed(
+    state: &AppState,
+    run: &orbit_store::TeamRun,
+    trigger_id: Uuid,
+    error: crate::error::ApiError,
+) -> anyhow::Result<FireOutcome> {
+    let Some(reason) = error.delay() else {
+        return Err(error.into());
+    };
+    if reason == "license_limit" {
+        audit_license_skip(state, run.org_id, "trigger", trigger_id, &error.message).await;
+    } else {
+        tracing::info!(%trigger_id, team_id = %run.team_id, reason, error = %error.message, "scheduled team trigger skipped");
+    }
+    Ok(FireOutcome::Skipped(reason))
+}
+
 async fn start_scheduled_team(
     state: &AppState,
     trigger_id: Uuid,
     run: orbit_store::TeamRun,
     definition: &crate::team_runs::TeamDefinition,
 ) -> anyhow::Result<FireOutcome> {
-    let started = async {
-        let first = crate::team_runs::start_first_steps(state, &run, definition).await?;
-        for step in &first.started {
-            crate::team_runs::auto_launch_step(state, &run, definition, step, None).await?;
-        }
-        Ok::<_, crate::error::ApiError>(first)
-    }
-    .await;
+    // Under the run's turn: the team loop starts a run that waits too long for its steps.
+    let started = crate::team_runs::start_missing_first_steps(state, &run, definition).await;
     if let Err(error) = started {
+        // Nothing started yet and the storage may answer next time: the occurrence stays
+        // pending and `resume_fire` starts this run again.
+        if error.is_transient()
+            && state
+                .store
+                .list_team_steps(run.id)
+                .await
+                .map_or(true, |steps| steps.is_empty())
+        {
+            return Err(error.into());
+        }
+        // A run that started nothing is taken away, so a skipped tick leaves none behind.
+        if error.delay().is_some() && state.store.delete_stepless_team_run(run.id).await? {
+            return skip_delayed(state, &run, trigger_id, error).await;
+        }
         if let Ok(cancelled) = state
             .store
             .request_team_run_cancel(run.org_id, run.id)
@@ -1035,7 +1100,7 @@ async fn start_scheduled_team(
             .store
             .update_team_run(run.id, "failed", None, Some(&error.message))
             .await;
-        return Err(error.into());
+        return skip_delayed(state, &run, trigger_id, error).await;
     }
     tracing::info!(
         team_id = %run.team_id,
@@ -1086,8 +1151,31 @@ async fn revoke_finished_launch_tokens(state: &AppState) {
     }
 }
 
-/// Returns `false` when any of the reaper's steps failed (each is logged).
-async fn reap(state: &AppState) -> bool {
+/// Since when workers could report without a break. They report through this API into the
+/// database, so while either was away a silent worker says nothing about the worker.
+#[derive(Default)]
+struct Listening {
+    since: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl Listening {
+    /// Note one check of the database. True once every worker had time to report again.
+    fn long_enough(&mut self, reachable: bool, now: Instant) -> bool {
+        const STALE: Duration = Duration::from_secs(HEARTBEAT_STALE_SECONDS as u64);
+        // A long gap between two checks is an outage in which a call hung and did not fail.
+        const GAP: Duration = Duration::from_secs(60);
+        if !reachable || self.last.is_some_and(|last| now - last > GAP) {
+            self.since = None;
+        }
+        self.last = Some(now);
+        reachable && now - *self.since.get_or_insert(now) >= STALE
+    }
+}
+
+/// Returns `false` when any of the reaper's steps failed (each is logged). `lost_workers`
+/// and `leases` say whether to end runs whose worker, or whose lease, went silent.
+async fn reap(state: &AppState, lost_workers: bool, leases: bool) -> bool {
     let mut ok = true;
     // Workers killed by the cluster (SIGKILL, eviction, node loss) cannot call `offline`.
     // Keep their row long enough to explain the gap, then prune it so the UI does not
@@ -1139,11 +1227,15 @@ async fn reap(state: &AppState) -> bool {
         }
     }
 
-    match state
-        .store
-        .reap_orphaned_executions(HEARTBEAT_STALE_SECONDS)
-        .await
-    {
+    let lost = if lost_workers {
+        state
+            .store
+            .reap_orphaned_executions(HEARTBEAT_STALE_SECONDS)
+            .await
+    } else {
+        Ok(Vec::new())
+    };
+    match lost {
         Ok(rows) => {
             for execution in rows {
                 tracing::warn!(
@@ -1168,11 +1260,15 @@ async fn reap(state: &AppState) -> bool {
 
     // A live worker that stops reporting an execution leaves its lease to expire. The
     // outcome is genuinely unknown, so end it as failed rather than running forever.
-    match state
-        .store
-        .reap_expired_execution_leases(HEARTBEAT_STALE_SECONDS)
-        .await
-    {
+    let unresponsive = if leases {
+        state
+            .store
+            .reap_expired_execution_leases(HEARTBEAT_STALE_SECONDS)
+            .await
+    } else {
+        Ok(Vec::new())
+    };
+    match unresponsive {
         Ok(rows) => {
             for execution in rows {
                 tracing::warn!(
@@ -1217,7 +1313,7 @@ async fn reap(state: &AppState) -> bool {
                 let data = execution.error.clone().unwrap_or_else(
                     || serde_json::json!({ "code": "worker_did_not_start", "retryable": true }),
                 );
-                report_ended_execution(state, &execution, message, &data).await;
+                record_ended_execution(state, &execution, message, &data).await;
             }
         }
         Err(error) => {
@@ -1256,8 +1352,23 @@ async fn reap(state: &AppState) -> bool {
     ok
 }
 
-/// Record why the platform ended an execution and tell subscribers.
+/// Record why the platform ended an execution and tell subscribers. A run that was asked to
+/// cancel ended as cancelled; how its worker was lost is then not a failure of the run.
 pub(crate) async fn report_ended_execution(
+    state: &AppState,
+    execution: &orbit_store::ExecutionRecord,
+    message: &str,
+    data: &serde_json::Value,
+) {
+    if execution.status == ExecutionStatus::Cancelled.as_str() {
+        let message = "execution cancelled; its worker was gone before it confirmed the cancel";
+        record_ended_execution(state, execution, message, &serde_json::json!({})).await;
+    } else {
+        record_ended_execution(state, execution, message, data).await;
+    }
+}
+
+async fn record_ended_execution(
     state: &AppState,
     execution: &orbit_store::ExecutionRecord,
     message: &str,
@@ -1306,22 +1417,31 @@ pub(crate) async fn report_ended_execution(
 }
 
 /// End executions left over from a previous API process before background loops start.
-/// The reaper is idempotent; a failed pass is retried by the regular tick.
+/// The reaper is idempotent; a failed pass is retried by the regular tick. No worker could
+/// report while no API ran, so a silent worker is left to a later tick.
 pub async fn reconcile_startup(state: &AppState) {
-    let ok = reap(state).await;
+    let ok = reap(state, false, true).await;
     tracing::info!(ok, "startup execution reconciliation completed");
 }
 
-/// Relaunch platform-follow worker profiles when ORBIT_IMAGE_TAG changes. The old token
-/// is revoked first (no new claims), active executions drain, then the launcher stops and
-/// replaces the worker.
-async fn reconcile_worker_tags(state: &AppState) -> anyhow::Result<()> {
+/// Replace the workers of platform-follow setups that run another image than `tag`. A
+/// worker first finishes the runs it has while it gets no new ones; only then is it stopped,
+/// which revokes its token. Tests pass their own organization (see
+/// `refresh_active_launches_in`).
+#[doc(hidden)]
+pub async fn reconcile_worker_tags_in(
+    state: &AppState,
+    org_id: Option<Uuid>,
+    tag: &str,
+) -> anyhow::Result<()> {
     if state.launcher_url.is_none() {
         return Ok(());
     }
-    let tag = crate::images::image_tag();
     let profiles = state.store.list_platform_follow_profiles().await?;
     for profile in profiles {
+        if org_id.is_some_and(|org_id| org_id != profile.org_id) {
+            continue;
+        }
         let Some(user_id) = profile.owner_user_id else {
             continue;
         };
@@ -1336,11 +1456,12 @@ async fn reconcile_worker_tags(state: &AppState) -> anyhow::Result<()> {
             scopes: Vec::new(),
             token_id: None,
         };
-        let launches = state
+        // A launch for a single run is not replaced: it ends with its run.
+        let Some(launch) = state
             .store
-            .active_launches_for_profile(profile.org_id, profile.id)
-            .await?;
-        if launches.is_empty() {
+            .find_live_launch_for_profile(profile.org_id, profile.id)
+            .await?
+        else {
             // A failed old-version launch can leave a platform-follow profile with no live
             // launch. Relaunch it once on the desired tag; if the new launch fails too its
             // image already equals `desired`, so this does not loop.
@@ -1388,60 +1509,56 @@ async fn reconcile_worker_tags(state: &AppState) -> anyhow::Result<()> {
                 }
             }
             continue;
+        };
+        if launch.image == desired {
+            continue;
         }
-        for launch in launches
-            .into_iter()
-            .filter(|launch| launch.image != desired)
-        {
-            if let Some(token_id) = launch.worker_token_id {
-                let _ = state
+        if let Some(token_id) = launch.worker_token_id {
+            // A claim that came in just before the drain may still be taking a run, so
+            // the worker is stopped no earlier than in the next pass.
+            let draining = state.store.drain_worker_token(token_id).await?;
+            if !draining
+                || state
                     .store
-                    .revoke_worker_token(profile.org_id, token_id)
-                    .await;
-            }
-            if let Some(worker_id) = &launch.worker_id {
-                if state
-                    .store
-                    .has_active_executions_for_worker(profile.org_id, worker_id)
+                    .worker_token_has_open_executions(profile.org_id, token_id)
                     .await?
-                {
-                    tracing::info!(profile = %profile.name, %worker_id, "worker update waiting for drain");
-                    continue;
-                }
+            {
+                tracing::info!(profile = %profile.name, launch_id = %launch.id, "worker update waits until its runs have finished");
+                continue;
             }
-            let old_image = launch.image.clone();
-            match crate::launches::stop_launch_internal(state, &auth, launch).await {
-                Ok(_) => {}
-                Err(error) => {
-                    tracing::warn!(profile = %profile.name, %error, "could not stop old worker");
-                    continue;
-                }
+        }
+        let old_image = launch.image.clone();
+        match crate::launches::stop_launch_internal(state, &auth, launch).await {
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(profile = %profile.name, %error, "could not stop old worker");
+                continue;
             }
-            match crate::launches::launch_profile_internal(state, &auth, profile.id, None).await {
-                Ok(new_launch) => {
-                    tracing::info!(
-                        profile = %profile.name,
-                        old = %old_image,
-                        new = %new_launch.image,
-                        "worker auto-relaunched for platform tag"
-                    );
-                    crate::audit::record(
-                        state,
-                        &auth,
-                        "worker.auto_relaunched",
-                        Some("worker_profile"),
-                        Some(profile.id),
-                        serde_json::json!({
-                            "oldImage": old_image,
-                            "newImage": new_launch.image,
-                            "launchId": new_launch.id,
-                        }),
-                    )
-                    .await;
-                }
-                Err(error) => {
-                    tracing::error!(profile = %profile.name, %error, "worker auto-relaunch failed");
-                }
+        }
+        match crate::launches::launch_profile_internal(state, &auth, profile.id, None).await {
+            Ok(new_launch) => {
+                tracing::info!(
+                    profile = %profile.name,
+                    old = %old_image,
+                    new = %new_launch.image,
+                    "worker auto-relaunched for platform tag"
+                );
+                crate::audit::record(
+                    state,
+                    &auth,
+                    "worker.auto_relaunched",
+                    Some("worker_profile"),
+                    Some(profile.id),
+                    serde_json::json!({
+                        "oldImage": old_image,
+                        "newImage": new_launch.image,
+                        "launchId": new_launch.id,
+                    }),
+                )
+                .await;
+            }
+            Err(error) => {
+                tracing::error!(profile = %profile.name, %error, "worker auto-relaunch failed");
             }
         }
     }
@@ -1621,6 +1738,7 @@ async fn advance_runtime(
         .store
         .claim_agent_runtime_tick(
             runtime.id,
+            runtime.last_execution_id,
             chrono::Utc::now() + chrono::Duration::seconds(5),
         )
         .await
@@ -1707,7 +1825,8 @@ async fn advance_runtime(
         extra_connection_ids: &[],
         team: None,
     })
-    .await;
+    .await
+    .map_err(|error| RuntimeTickError::Transient(error.into()))?;
     match verdict {
         crate::preflight::BackgroundVerdict::Allowed => {}
         crate::preflight::BackgroundVerdict::Denied(error) => {
@@ -1854,8 +1973,33 @@ async fn advance_runtime(
 
 #[cfg(test)]
 mod tests {
-    use super::{license_phase, opt_in_retention_days};
+    use super::{license_phase, opt_in_retention_days, Listening};
     use orbit_security::LicenseStatus;
+    use std::time::{Duration, Instant};
+
+    /// Silent workers are judged only after 90 seconds in which they could report.
+    #[test]
+    fn workers_get_time_to_report_after_an_outage() {
+        let start = Instant::now();
+        let mut listening = Listening::default();
+        let mut heard = |reachable, second| {
+            listening.long_enough(reachable, start + Duration::from_secs(second))
+        };
+        for second in [0, 15, 30, 45, 60, 75] {
+            assert!(!heard(true, second), "{second}");
+        }
+        assert!(heard(true, 90));
+        assert!(heard(true, 105));
+        // The database went away: count again from its return.
+        assert!(!heard(false, 120));
+        assert!(!heard(true, 135));
+        assert!(!heard(true, 195));
+        assert!(heard(true, 225));
+        // A check that hung through an outage and then succeeded.
+        assert!(!heard(true, 400));
+        assert!(!heard(true, 460));
+        assert!(heard(true, 490));
+    }
 
     #[test]
     fn opt_in_retention_parsing() {

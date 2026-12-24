@@ -36,7 +36,7 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { AUTONOMY_LEVELS } from "@orbit/contracts";
-import { brandName } from "@/lib/presentation";
+import { brandName, UNSEEN_CONNECTION } from "@/lib/presentation";
 import { browserTimeZone } from "@/lib/schedule";
 import {
   useAllAgents,
@@ -57,6 +57,7 @@ import {
   type SourceNumbers,
 } from "@/lib/team-draft";
 import type { AgentTeam, TeamRepository, WorkSource } from "@/lib/types";
+import { partialAgents } from "@/lib/agent-list";
 import { cn, plural } from "@/lib/utils";
 
 import {
@@ -378,7 +379,14 @@ export function TeamForm({
   const agentOptions = (agents.data?.items ?? []).filter((agent) => agent.status !== "archived");
   // The editor gets archived agents too, so a step that still names one says "Archived agent".
   const workflowAgents = (agents.data?.items ?? []).map((agent) => ({ ...agent, archived: agent.status === "archived" }));
-  const agentsState: AgentListState = agents.isError ? "error" : agents.isPending ? "loading" : "ready";
+  const partial = partialAgents(agents.data);
+  const agentsState: AgentListState = agents.isError
+    ? "error"
+    : agents.isPending
+      ? "loading"
+      : partial
+        ? "partial"
+        : "ready";
   const agentById = new Map((agents.data?.items ?? []).map((agent) => [agent.id, agent]));
   const primary = agentById.get(draft.steps[0]?.agentId ?? "");
   const isWorkflow = draft.mode === "workflow";
@@ -711,6 +719,7 @@ export function TeamForm({
                 />
               ))}
             </div>
+            {partial ? <p className="text-[13px] text-muted-foreground">{partial}</p> : null}
 
             {isWorkflow ? (
               <WorkflowEditor
@@ -1021,7 +1030,7 @@ export function TeamForm({
                     <Select
                       id="ws-provider"
                       value={source.provider}
-                      onChange={(event) => patchWorkSource({ provider: event.target.value as WorkSource["provider"] })}
+                      onChange={(event) => patchWorkSource({ provider: event.target.value as WorkSource["provider"], connectionId: null })}
                     >
                       <option value="github">GitHub</option>
                       <option value="gitlab">GitLab</option>
@@ -1034,6 +1043,11 @@ export function TeamForm({
                       onChange={(event) => patchWorkSource({ connectionId: event.target.value || null })}
                     >
                       <option value="">Choose a connection…</option>
+                      {source.connectionId &&
+                      connections.isSuccess &&
+                      !connections.data.some((connection) => connection.id === source.connectionId) ? (
+                        <option value={source.connectionId}>{UNSEEN_CONNECTION}</option>
+                      ) : null}
                       {(connections.data ?? [])
                         .filter((connection) => connection.connectorSlug === source.provider)
                         .map((connection) => (
@@ -1238,6 +1252,7 @@ export function TeamForm({
           </FormSection>
 
           <FormSection id="skills" active={active} go={go} description="Skills every agent in the team can use, on top of its own.">
+            {sectionIssues("skills")}
             <SkillPicker
               skills={skills.data ?? []}
               value={draft.skills}
@@ -1260,6 +1275,7 @@ export function TeamForm({
             go={go}
             description="Connections and worker variables the team's runs get, in addition to each agent's own."
           >
+            {sectionIssues("connections")}
             <div className="space-y-2">
               <p className="text-sm font-medium">Connections</p>
               <CheckList
@@ -1309,6 +1325,7 @@ export function TeamForm({
           </FormSection>
 
           <FormSection id="worker" active={active} go={go} description="Where the team's runs execute and how long they may take.">
+            {sectionIssues("worker")}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Worker setup" htmlFor="team-worker" optional>
                 <Select id="team-worker" value={draft.workerProfileId} onChange={(event) => set("workerProfileId", event.target.value)}>

@@ -10,7 +10,7 @@
 // worker with the mock harness, the web app and a GitLab stand-in. Nothing here talks
 // to a real GitLab: it shows what ORBIT stores and says, not that GitLab accepts it.
 const { chromium } = require("playwright-core");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const { createServer } = require("node:http");
 const assert = require("node:assert/strict");
 const { setTimeout: sleep } = require("node:timers/promises");
@@ -19,7 +19,6 @@ const api = "http://127.0.0.1:18295";
 const web = "http://127.0.0.1:13295";
 const PROJECT = "sample/platform/docs";
 const PROJECT_ID = 4711;
-const children = [];
 // Every process gets an empty home. A worker whose home holds a code-host login
 // (a netrc, an SSH key, a CLI login) takes no work under a completion policy (#703).
 const home = require("node:fs").mkdtempSync(require("node:os").tmpdir() + "/orbit-journey-home-");
@@ -88,35 +87,12 @@ const gitlab = createServer((req, res) => {
   });
 });
 
-function start(bin, args, env) {
-  const child = spawn(bin, args, {
-    stdio: "ignore",
-    env: { PATH: process.env.PATH, HOME: home, ORBIT_OUTBOUND_ALLOWED_HOSTS: "127.0.0.1", ...env },
-  });
-  children.push(child);
-  return child;
-}
-async function until(test, label, tries = 150) {
-  for (let i = 0; i < tries; i++) {
-    if (await test()) return;
-    await sleep(200);
-  }
-  throw Error("Timeout waiting for " + label);
-}
-async function request(path, body, method) {
-  const r = await fetch(
-    api + "/api/v1/" + path,
-    body === undefined
-      ? {}
-      : { method: method ?? "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
-  );
-  return { status: r.status, body: await r.json().catch(() => null) };
-}
-async function created(path, body) {
-  const r = await request(path, body);
-  assert.ok(r.status < 300, path + " HTTP " + r.status + " " + JSON.stringify(r.body));
-  return r.body;
-}
+const { children, start, until, request, created } = require("./journey.cjs")({
+  api,
+  home,
+  env: { PATH: process.env.PATH },
+  tries: 150,
+});
 
 async function main() {
   await new Promise((resolve) => gitlab.listen(0, "127.0.0.1", resolve));

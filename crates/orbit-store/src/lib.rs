@@ -112,6 +112,15 @@ impl From<orbit_security::SecurityError> for StoreError {
 }
 
 impl StoreError {
+    /// The answer to a write of a named row: a name in use is a conflict.
+    pub(crate) fn of_named(error: sqlx::Error, kind: &str, name: &str) -> Self {
+        let error = Self::from(error);
+        if error.is_unique_violation() {
+            return Self::Conflict(format!("{kind} '{name}' already exists"));
+        }
+        error
+    }
+
     pub fn is_unique_violation(&self) -> bool {
         match self {
             Self::Database(err) => err
@@ -354,6 +363,13 @@ impl Store {
             .as_deref()
             .ok_or_else(|| StoreError::Internal("secret cipher is not configured".into()))
     }
+}
+
+/// `text` for use inside a `LIKE` pattern: its wildcards match literally.
+pub(crate) fn like_literal(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
 }
 
 /// Decode an opaque cursor supplied by a client into `(timestamp, id)`.

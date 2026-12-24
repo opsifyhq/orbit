@@ -35,8 +35,6 @@ export function createOrbitClient(options: OrbitClientOptions) {
   return client;
 }
 
-export type OrbitClient = ReturnType<typeof createOrbitClient>;
-
 /** Error envelope returned by every failing ORBIT API call. */
 export interface OrbitApiErrorBody {
   error: {

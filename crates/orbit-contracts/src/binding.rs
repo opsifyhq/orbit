@@ -251,8 +251,8 @@ impl DeliveryBinding {
         run: Uuid,
         input: &serde_json::Value,
     ) -> Result<Option<Self>, &'static str> {
-        // A work contract (ADR 0023) is a record this build does not run. A run that
-        // carries one is refused by every reader, so none reads it as legacy.
+        // A run that carries a work contract (ADR 0023) is refused by every reader of a
+        // delivery contract, so none reads it as legacy.
         if input.get(crate::work_contract::RUN_INPUT_KEY).is_some() {
             return Err(crate::work_contract::NOT_RUN);
         }
@@ -342,8 +342,6 @@ impl RunContract {
     }
 }
 
-/// A change request and the revision it carries, as evidence of one attempt.
-///
 /// What a worker is told about the attempt it works for (#697): the digest it puts
 /// on version 2 proposals, and the repository the attempt is bound to, so it can
 /// refuse a write whose target resolves elsewhere before a reviewer is asked.
@@ -479,8 +477,8 @@ pub fn evidence_basis(run_input: &serde_json::Value) -> Result<EvidenceBasis, &'
 pub fn contract_version(
     run_input: &serde_json::Value,
 ) -> Result<Option<ContractVersion>, &'static str> {
-    // A work contract (ADR 0023) is a record no code path of this build runs. A run
-    // that carries one is refused here, so it is never read as a run without a policy.
+    // A run that carries a work contract (ADR 0023) is refused here, so it is never read
+    // as a run without a policy.
     if run_input.get(crate::work_contract::RUN_INPUT_KEY).is_some() {
         return Err(crate::work_contract::NOT_RUN);
     }

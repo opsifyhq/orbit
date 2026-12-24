@@ -1,5 +1,7 @@
 "use client";
 
+import { errorMessage } from "@orbit/api-client";
+
 import { API_BASE_URL, getAccessToken, setAccessToken } from "./api.ts";
 import { ApiError, networkError } from "./api-error.ts";
 import { permissionMessage } from "./permission-message.ts";
@@ -31,6 +33,25 @@ export function isNoAccessError(error: unknown): boolean {
 export function isPermanentClientError(error: unknown): boolean {
   const status = errorStatus(error);
   return status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429;
+}
+
+/**
+ * The API refused the request, so it did nothing. Without an answer, or with an error of the
+ * server or of a proxy in front of it, what was asked for may have happened.
+ */
+export function wasRefused(error: unknown): boolean {
+  const status = errorStatus(error);
+  return status !== undefined && status >= 400 && status < 500 && status !== 408;
+}
+
+/** What to say when "Run again" failed. The page keeps its key unless the API refused. */
+export function rerunProblem(error: unknown): { title: string; message: string } {
+  return wasRefused(error)
+    ? { title: "The run was not started again", message: errorMessage(error) }
+    : {
+        title: "The run may have started again",
+        message: `${errorMessage(error).replace(/\.?$/, ".")} Press Run again: if it did start, you get that run and not a second one.`,
+      };
 }
 
 /**

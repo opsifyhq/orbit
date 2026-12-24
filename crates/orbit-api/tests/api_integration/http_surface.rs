@@ -90,6 +90,45 @@ async fn readyz_depends_on_database_only() {
     assert_eq!(body["degraded"], json!(["eventBus"]));
 }
 
+/// An event bus that never answers does not keep the readiness probe waiting: the probe
+/// gives up after three seconds and takes the pod out of the Service.
+#[tokio::test]
+async fn readyz_does_not_wait_for_the_event_bus() {
+    struct SilentBus(orbit_events::MemoryEventBus);
+    #[async_trait::async_trait]
+    impl orbit_events::EventBus for SilentBus {
+        fn driver(&self) -> &'static str {
+            "nats"
+        }
+        async fn publish(&self, event: orbit_contracts::OrbitEvent) -> Result<(), EventBusError> {
+            self.0.publish(event).await
+        }
+        async fn subscribe(
+            &self,
+            filter: orbit_contracts::SubjectFilter,
+        ) -> Result<orbit_events::EventStream, EventBusError> {
+            self.0.subscribe(filter).await
+        }
+        async fn health(&self) -> Result<(), EventBusError> {
+            std::future::pending().await
+        }
+    }
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let mut state = app.state.clone();
+    state.bus = Arc::new(SilentBus(orbit_events::MemoryEventBus::new(8)));
+    let router = build_router(state);
+    let answer = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        send(&router, get("/readyz")),
+    );
+    let (status, body) = answer.await.expect("an answer within two seconds");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "ready");
+    assert_eq!(body["checks"]["eventBus"], "unavailable");
+}
+
 #[tokio::test]
 async fn execution_sse_stream_ends_on_shutdown() {
     let Some(app) = test_app(true).await else {

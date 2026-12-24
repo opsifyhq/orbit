@@ -8,6 +8,17 @@ use uuid::Uuid;
 use crate::models::WorkerTokenRecord;
 use crate::{Store, StoreError, StoreResult};
 
+/// How long a drain lasts without being renewed.
+const DRAIN_MINUTES: i64 = 5;
+
+impl WorkerTokenRecord {
+    /// The worker finishes the runs it has and takes no new ones.
+    pub fn is_draining(&self) -> bool {
+        self.draining_at
+            .is_some_and(|at| Utc::now() - at < chrono::Duration::minutes(DRAIN_MINUTES))
+    }
+}
+
 impl Store {
     #[allow(clippy::too_many_arguments)]
     pub async fn create_worker_token(
@@ -104,6 +115,48 @@ impl Store {
         Ok(result.rows_affected() == 1)
     }
 
+    /// Let the worker of a token finish its runs without taking new ones. The caller renews
+    /// this while it waits, so a drain that nobody goes on with (the release was rolled
+    /// back, the setup changed) ends by itself. Returns whether it was draining already.
+    pub async fn drain_worker_token(&self, token_id: Uuid) -> StoreResult<bool> {
+        let already = sqlx::query_scalar::<_, bool>(
+            r#"
+            WITH before AS (SELECT id, draining_at FROM worker_tokens WHERE id = $1 FOR UPDATE)
+            UPDATE worker_tokens t SET draining_at = now()
+            FROM before WHERE t.id = before.id
+            RETURNING COALESCE(before.draining_at > now() - make_interval(mins => $2), false)
+            "#,
+        )
+        .bind(token_id)
+        .bind(DRAIN_MINUTES as i32)
+        .fetch_optional(&self.pool)
+        .await?;
+        // A token that no longer exists takes nothing either.
+        Ok(already.unwrap_or(true))
+    }
+
+    /// Whether a run that was taken with this token has not ended yet.
+    pub async fn worker_token_has_open_executions(
+        &self,
+        org_id: Uuid,
+        token_id: Uuid,
+    ) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            r#"
+            SELECT EXISTS (
+                SELECT 1 FROM executions
+                WHERE org_id = $1
+                  AND status IN ('dispatched', 'running', 'awaiting_approval')
+                  AND serving_token(worker_token_id, contract_worker_token_id) = $2
+            )
+            "#,
+        )
+        .bind(org_id)
+        .bind(token_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     pub async fn revoke_worker_token(&self, org_id: Uuid, token_id: Uuid) -> StoreResult<()> {
         let result = sqlx::query(
             "UPDATE worker_tokens SET revoked_at = now() WHERE org_id = $1 AND id = $2 AND revoked_at IS NULL",
@@ -149,11 +202,18 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("worker token".into()))
     }
 
-    pub async fn list_worker_tokens(&self, org_id: Uuid) -> StoreResult<Vec<WorkerTokenRecord>> {
+    /// Every launch issues a token, so the revoked ones are left to who asks for them.
+    pub async fn list_worker_tokens(
+        &self,
+        org_id: Uuid,
+        include_revoked: bool,
+    ) -> StoreResult<Vec<WorkerTokenRecord>> {
         Ok(sqlx::query_as::<_, WorkerTokenRecord>(
-            "SELECT * FROM worker_tokens WHERE org_id = $1 ORDER BY created_at DESC",
+            "SELECT * FROM worker_tokens WHERE org_id = $1 AND ($2 OR revoked_at IS NULL) \
+             ORDER BY created_at DESC",
         )
         .bind(org_id)
+        .bind(include_revoked)
         .fetch_all(&self.pool)
         .await?)
     }

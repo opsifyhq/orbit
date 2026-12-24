@@ -89,7 +89,8 @@ Worker pods do not mount a service-account token, run as non-root, and drop all
 capabilities.
 
 Token lifecycle: the token is revoked when the launch is stopped, when launching fails,
-and by the API's reaper once the single execution of a launch has finished. Stopping or
+and by the API's reaper three minutes after the single execution of a launch has finished,
+so that the worker can repeat a report whose answer was lost. Stopping or
 archiving a launch is done through `POST /api/v1/worker-launches/{id}/{stop,archive}`.
 
 ## Tool broker and MCP bridge

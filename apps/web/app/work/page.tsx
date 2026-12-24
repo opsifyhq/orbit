@@ -39,6 +39,7 @@ import { Select } from "@/components/ui/select";
 import {
   queryKeys,
   unwrap,
+  useAgent,
   useAllAgents,
   useAgentTeams,
   useConnections,
@@ -65,6 +66,9 @@ import {
 import { saveDefaultHarness } from "@/lib/default-harness";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
 import { errorMessage } from "@orbit/api-client";
+import { partialAgents } from "@/lib/agent-list";
+import { ownerOnlySentence } from "@/lib/role-can";
+import { requestKeyFor, type RequestKey } from "@/lib/issue-reader";
 import { cn, plural, titleCase } from "@/lib/utils";
 import { brandName, autonomyName } from "@/lib/presentation";
 import { browserTimeZone, cronError, describeSchedule } from "@/lib/schedule";
@@ -155,7 +159,7 @@ function WorkComposer() {
   const started = useRef(false);
   // The request key of the last start and what it was for. It is kept with the draft: after
   // a reload before the answer, the same form gets the run that exists, not a second one.
-  const request = useRef<{ key: string; of: string } | null>(null);
+  const request = useRef<RequestKey | null>(null);
   useEffect(() => {
     const raw = sessionStorage.getItem(WORK_DRAFT_KEY);
     let draftTeam = false;
@@ -291,7 +295,7 @@ function WorkComposer() {
   /** The key of this start: the last one again, until what is being started changes. */
   function requestKey(): string {
     const of = JSON.stringify([who, task, name, repository, harness, where]);
-    if (request.current?.of !== of) request.current = { key: randomId(), of };
+    request.current = requestKeyFor(request.current, of, randomId);
     saveWorkDraft();
     return request.current.key;
   }
@@ -507,6 +511,8 @@ function WorkComposer() {
   const onlyHarness = noStoredHarness ? (readiness.onlyHarness(where, who) ?? "") : "";
   const chosenHarness = harness || onlyHarness;
   const scheduled = when === "schedule" && whoType === "agent";
+  // A schedule is saved on the agent, so it must be one this person may change.
+  const canSchedule = useCan("agents:write", useAgent(scheduled ? who : "").data?.canManage);
   // Asked in the form itself when the run depends on the answer. A schedule has nobody to
   // ask later, so its harness has to become the default.
   const asksHarness = noStoredHarness && (scheduled ? canChangeSettings.allowed : !onlyHarness);
@@ -540,15 +546,16 @@ function WorkComposer() {
   const agentOptions = (agents.data?.items ?? []).filter(
     (agent) => agent.status === "active" || agent.status === "draft",
   );
+  // Some may be looked at only: they are listed, but cannot be chosen.
+  const listed = whoType === "agent" ? agentOptions : (teams.data ?? []);
+  const mine = listed.filter((option) => option.canUse);
+  const lockedNote =
+    listed.length > mine.length
+      ? `You may look at the greyed ${whoType === "agent" ? "agents" : "agent teams"}, not start work with them. Ask their owner, a lead of their team, an Owner or an Admin.`
+      : null;
   // One agent or team to choose from: it is chosen.
   const onlyChoice =
-    whoType === "agent"
-      ? agentOptions.length === 1 && agents.data && !agents.data.nextCursor
-        ? agentOptions[0].id
-        : ""
-      : teams.data?.length === 1
-        ? teams.data[0].id
-        : "";
+    mine.length === 1 && (whoType === "team" || (agents.data && !agents.data.nextCursor)) ? mine[0].id : "";
   useEffect(() => {
     if (restored && onlyChoice) setWho((current) => current || onlyChoice);
   }, [restored, onlyChoice]);
@@ -557,11 +564,18 @@ function WorkComposer() {
   const scheduleHarness = selectedAgent?.harness || defaultHarness || (asksHarness ? chosenHarness : "");
   const scheduleProblem = scheduled ? cronError(schedule.cron, schedule.timezone) : null;
 
+  const whoName = (whoType === "agent" ? selectedAgent?.name : selectedTeam?.name) ?? null;
+
   // ------------------------------------------------------------------ validation
   const issues: Issue[] = [];
   if (!who) issues.push({ section: "who", message: `Choose the ${whoType === "agent" ? "agent" : "team"} that does the work.` });
+  // A draft can name one whose access changed since.
+  else if ((whoType === "agent" ? selectedAgent : selectedTeam)?.canUse === false)
+    issues.push({ section: "who", message: ownerOnlySentence(`start work with ${whoName}`, "use") });
   if (!task.trim()) issues.push({ section: "what", message: "Describe the task." });
   if (scheduleProblem) issues.push({ section: "when", message: scheduleProblem });
+  if (scheduled && canSchedule.notMine)
+    issues.push({ section: "when", message: canSchedule.reason("add a schedule to this agent") });
   if (scheduled && noStoredHarness && !canChangeSettings.allowed)
     issues.push({
       section: "when",
@@ -601,7 +615,6 @@ function WorkComposer() {
   }
 
   // ------------------------------------------------------------------ summaries
-  const whoName = (whoType === "agent" ? selectedAgent?.name : selectedTeam?.name) ?? null;
   const scheduleSummary = useMemo(() => describeSchedule(schedule.cron, schedule.timezone), [schedule]);
   const optionsSummary = [
     scheduled ? scheduleSummary : "Now, once",
@@ -633,6 +646,7 @@ function WorkComposer() {
   // A choice that is made is part of the form; one that is not sits under More options.
   const whenSection = (
     <FormSection id="when" main={scheduled}>
+      {sectionIssues("when")}
       <div role="radiogroup" aria-label="When" className="choice-grid">
         <ChoiceCard
           selected={when === "manual"}
@@ -681,14 +695,33 @@ function WorkComposer() {
       {scheduled ? (
         <>
           <ScheduleEditor id="work-schedule" value={schedule} onChange={setSchedule} />
-          <Callout
-            tone={selectedAgent?.status === "draft" ? "warning" : "info"}
-            title={selectedAgent ? `This adds a schedule to ${selectedAgent.name}` : "This adds a schedule to the agent you choose"}
-          >
-            The agent gets the task every time the schedule fires, until you remove the schedule
-            in Agent Studio.
-            {selectedAgent?.status === "draft" ? " This agent is still a draft: schedules only fire once it is activated." : ""}
-          </Callout>
+          {canSchedule.notMine ? (
+            <Callout
+              tone="warning"
+              title={`You cannot add a schedule to ${selectedAgent?.name ?? "this agent"}`}
+              action={
+                selectedAgent?.canUse ? (
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`/agents/${who}/edit#triggers`} onClick={saveWorkDraft}>
+                      Propose it
+                    </Link>
+                  </Button>
+                ) : undefined
+              }
+            >
+              {canSchedule.reason("change this agent")} Choose another agent
+              {selectedAgent?.canUse ? ", or propose the schedule in Agent Studio." : "."}
+            </Callout>
+          ) : (
+            <Callout
+              tone={selectedAgent?.status === "draft" ? "warning" : "info"}
+              title={selectedAgent ? `This adds a schedule to ${selectedAgent.name}` : "This adds a schedule to the agent you choose"}
+            >
+              The agent gets the task every time the schedule fires, until you remove the schedule
+              in Agent Studio.
+              {selectedAgent?.status === "draft" ? " This agent is still a draft: schedules only fire once it is activated." : ""}
+            </Callout>
+          )}
         </>
       ) : null}
     </FormSection>
@@ -783,7 +816,7 @@ function WorkComposer() {
                   <Skeleton className="h-16 rounded-lg" />
                   <Skeleton className="h-16 rounded-lg" />
                 </div>
-              ) : agents.isError ? (
+              ) : agents.isLoadingError ? (
                 <LoadError title="Agents could not be loaded" query={agents} />
               ) : agentOptions.length ? (
                 <WhoPicker
@@ -798,7 +831,9 @@ function WorkComposer() {
                     about: agent.description?.trim(),
                     detail: `${agent.harness ? `${brandName(agent.harness)} by default` : "Any harness"}, ${autonomyName(agent.autonomyLevel).toLowerCase()}`,
                     trailing: agent.status === "draft" ? <Badge variant="secondary">Draft</Badge> : undefined,
+                    locked: !agent.canUse,
                   }))}
+                  note={[lockedNote, partialAgents(agents.data)].filter(Boolean).join(" ")}
                 />
               ) : (
                 <p className="text-sm text-muted-foreground">
@@ -811,7 +846,7 @@ function WorkComposer() {
                 <Skeleton className="h-16 rounded-lg" />
                 <Skeleton className="h-16 rounded-lg" />
               </div>
-            ) : teams.isError ? (
+            ) : teams.isLoadingError ? (
               <LoadError title="Agent teams could not be loaded" query={teams} />
             ) : (teams.data ?? []).length ? (
               <WhoPicker
@@ -824,7 +859,9 @@ function WorkComposer() {
                   id: team.id,
                   name: team.name,
                   detail: `${titleCase(team.definition.mode ?? "pipeline")}, ${plural(team.definition.steps?.length ?? 0, "agent")}`,
+                  locked: !team.canUse,
                 }))}
+                note={lockedNote}
               />
             ) : (
               <p className="text-sm text-muted-foreground">

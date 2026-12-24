@@ -399,7 +399,7 @@ pub async fn resolve_claim(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path((team_id, item_id)): Path<(Uuid, Uuid)>,
-    Json(decision): Json<ClaimDecision>,
+    crate::extract::ApiJson(decision): crate::extract::ApiJson<ClaimDecision>,
 ) -> Result<Json<TeamQueueItem>, ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     fetch_item(&state, &auth, team_id, item_id).await?;

@@ -13,8 +13,8 @@
 //! Work is not an attempt. One piece of work can take several attempts, and an
 //! attempt can have child executions; the work stays one record with one owner.
 //!
-//! This build admits work and keeps its ownership. It starts no attempt:
-//! `orbit_contracts::work_contract::NOT_RUN`.
+//! This build starts attempts for the contracts `work_contract::Support::of_this_build`
+//! names. It closes other work with `work_contract::NOT_RUN`.
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};

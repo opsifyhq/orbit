@@ -85,8 +85,6 @@ async fn env() -> Option<Env> {
         dev: DevAuthConfig {
             email: user.email.clone(),
             display_name: user.display_name.clone(),
-            org_slug: default_org.slug.clone(),
-            org_name: default_org.name.clone(),
             role: UserRole::Owner,
             allow_anonymous: false,
             dev_token: "test-token".into(),
@@ -884,6 +882,76 @@ async fn a_teams_missing_skill_and_unknown_harness_are_reported_by_a_dry_run() {
     );
 }
 
+/// What the save of a team or a worker setup refuses is in the plan already: a bundle
+/// that stops at its second document would leave the first one behind.
+#[tokio::test]
+async fn the_plan_reports_what_saving_a_team_or_setup_would_refuse() {
+    let Some(env) = env().await else { return };
+    let org = owner_org(&env, "plan-checks").await;
+    let agent = "apiVersion: orbit.io/v1\nkind: Agent\nmetadata:\n  name: Planned\nspec:\n  model:\n    management: harness\n  instructions:\n    system: hi\n";
+    let team = "kind: AgentTeam\nspec:\n  mode: pipeline\n  steps:\n    - agent: Planned\n";
+    let graph = "kind: AgentTeam\nspec:\n  mode: workflow\n  workflow:\n    nodes:\n      - { id: a, name: A, agent: Planned }\n    edges:\n      - { id: l1, from: start, to: nowhere, when: always }\n";
+    let setup = "kind: WorkerProfile\nspec:\n  harnessKind: mock\n";
+    for (document, path) in [
+        (
+            format!("{team}  timeoutSeconds: 0\n"),
+            "spec.timeoutSeconds",
+        ),
+        (
+            format!("{team}  repository: not a repo\n"),
+            "spec.repository",
+        ),
+        (
+            format!("{team}  triggers:\n    - {{ type: schedule, cron: nonsense }}\n"),
+            "spec.triggers[0].cron",
+        ),
+        (
+            format!("{team}  triggers:\n    - {{ type: webhook }}\n"),
+            "spec.triggers[0]",
+        ),
+        (
+            format!("{team}  repositories:\n    - {{ provider: github, repository: nope }}\n"),
+            "spec.repositories.repository",
+        ),
+        (
+            format!("{team}  workSource: {{ provider: svn, repository: acme/app }}\n"),
+            "spec.workSource.provider",
+        ),
+        (graph.to_string(), "spec.workflow.edges[0].to"),
+        (format!("{setup}  tools: [no-such-tool]\n"), "spec.tools"),
+        (format!("{setup}  replicas: 0\n"), "spec.replicas"),
+        (format!("{setup}  env:\n    1ABC: x\n"), "spec.env.1ABC"),
+        (
+            format!("{setup}  env:\n    ORBIT_WORKER_ID: x\n"),
+            "spec.env.ORBIT_WORKER_ID",
+        ),
+    ] {
+        let bundle =
+            format!("{agent}---\napiVersion: orbit.io/v1\nmetadata:\n  name: Second\n{document}");
+        let dry = call(
+            &env,
+            import_request(&org, "?dryRun=true", &bundle, "b.yaml"),
+        )
+        .await;
+        assert_eq!(dry.status, StatusCode::OK, "{path}: {}", dry.text);
+        let report = dry.json();
+        assert_eq!(report["valid"], false, "{path}: {}", dry.text);
+        let issues = report["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|item| item["issues"].as_array().unwrap())
+            .map(|issue| issue["path"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(issues.contains(&path), "{path}: {issues:?}");
+
+        let real = call(&env, import_request(&org, "", &bundle, "b.yaml")).await;
+        assert_eq!(real.status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+        let agents = call(&env, get(&org, "/api/v1/agents")).await.json();
+        assert_eq!(agents["items"], json!([]), "{path}");
+    }
+}
+
 #[tokio::test]
 async fn portable_import_rejects_unsupported_output_cap() {
     let Some(env) = env().await else { return };
@@ -1569,6 +1637,7 @@ async fn an_update_import_keeps_a_stored_gateway_header() {
     env.store
         .create_provider(
             org.id,
+            None,
             "gateway",
             "openai_compatible",
             &config("0123abcd"),

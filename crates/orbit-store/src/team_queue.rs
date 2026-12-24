@@ -746,6 +746,15 @@ impl Store {
         item_id: Uuid,
         team_run_id: Uuid,
     ) -> StoreResult<bool> {
+        Self::link_team_run(&self.pool, org_id, item_id, team_run_id).await
+    }
+
+    pub(crate) async fn link_team_run(
+        executor: impl sqlx::PgExecutor<'_>,
+        org_id: Uuid,
+        item_id: Uuid,
+        team_run_id: Uuid,
+    ) -> StoreResult<bool> {
         let result = sqlx::query(
             r#"
             UPDATE team_queue_items
@@ -758,7 +767,7 @@ impl Store {
         .bind(org_id)
         .bind(item_id)
         .bind(team_run_id)
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
         Ok(result.rows_affected() == 1)
     }
@@ -805,6 +814,37 @@ impl Store {
         .bind(org_id)
         .bind(item_id)
         .bind(error)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// A claimed item whose start has to wait although nothing about it is wrong: back to
+    /// `pending` as it was before the claim, with the reason and without spending an
+    /// attempt. `run` is the run made for it, which the caller took away or cancelled.
+    /// `false` when anything of that run was started, or the claim is no longer held.
+    pub async fn release_unstarted_team_queue_item(
+        &self,
+        item: &TeamQueueItem,
+        run: Option<Uuid>,
+        error: &str,
+    ) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE team_queue_items
+            SET status = 'pending', error = $4, team_run_id = NULL, claim_held = $5,
+                updated_at = now()
+            WHERE org_id = $1 AND id = $2 AND status = 'running'
+              AND (team_run_id IS NULL OR team_run_id = $3)
+              AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.team_run_id = $3
+                              AND (e.status <> 'cancelled' OR e.started_at IS NOT NULL))
+            "#,
+        )
+        .bind(item.org_id)
+        .bind(item.id)
+        .bind(run)
+        .bind(error)
+        .bind(item.claim_held)
         .execute(&self.pool)
         .await?;
         Ok(result.rows_affected() == 1)
@@ -933,13 +973,15 @@ impl Store {
     /// Take the lease for applying one run's outcome. The finalizer and the reconciler,
     /// or two replicas, may reach the same run at once; the second must see what the
     /// first decided and wrote. Holds no connection. A lease left by a crashed holder
-    /// expires after `OUTCOME_LEASE_SECS`.
+    /// expires after `OUTCOME_LEASE_SECS`. The run goes behind the others whose outcome is
+    /// due, so outcomes that keep failing cannot hold back the rest.
     ///
     /// Returns the lease's token, for [`Self::release_team_run_outcome`]; `None` while
     /// another caller holds it.
     pub async fn claim_team_run_outcome(&self, run_id: Uuid) -> StoreResult<Option<DateTime<Utc>>> {
         Ok(sqlx::query_scalar(
-            "UPDATE team_runs SET outcome_claimed_at = clock_timestamp() WHERE id = $1
+            "UPDATE team_runs SET outcome_claimed_at = clock_timestamp(), outcome_due_at = now()
+             WHERE id = $1
              AND (outcome_claimed_at IS NULL
                   OR outcome_claimed_at < now() - make_interval(secs => $2))
              RETURNING outcome_claimed_at",
@@ -953,17 +995,25 @@ impl Store {
     /// Release the outcome lease, but only if `claimed_at` (the token returned by
     /// [`Self::claim_team_run_outcome`]) is still the current lease. A holder whose
     /// lease expired and was taken over must not clear the new holder's lease.
+    ///
+    /// `applied`: the outcome was applied, so nothing is due any more unless the delivery
+    /// result is still pending.
     pub async fn release_team_run_outcome(
         &self,
         run_id: Uuid,
         claimed_at: DateTime<Utc>,
+        applied: bool,
     ) -> StoreResult<bool> {
         let released = sqlx::query(
-            "UPDATE team_runs SET outcome_claimed_at = NULL \
+            "UPDATE team_runs SET outcome_claimed_at = NULL, \
+                 outcome_due_at = CASE \
+                     WHEN $3 AND delivery->>'result' IS DISTINCT FROM 'pending' THEN NULL \
+                     ELSE outcome_due_at END \
              WHERE id = $1 AND outcome_claimed_at = $2",
         )
         .bind(run_id)
         .bind(claimed_at)
+        .bind(applied)
         .execute(&self.pool)
         .await?;
         Ok(released.rows_affected() > 0)
@@ -993,8 +1043,9 @@ impl Store {
         Ok(())
     }
 
-    /// Terminal runs whose delivery result is still pending and that no open queue
-    /// item brings back to the reconciler, such as a direct rerun.
+    /// Terminal runs whose outcome is due or whose delivery result is still pending, and
+    /// that no open queue item brings back to the reconciler, such as a direct rerun. The
+    /// one that waits longest since its last try comes first.
     pub async fn list_team_runs_pending_delivery(
         &self,
         limit: i64,
@@ -1002,12 +1053,12 @@ impl Store {
     ) -> StoreResult<Vec<crate::TeamRun>> {
         Ok(sqlx::query_as::<_, crate::TeamRun>(
             r#"SELECT r.* FROM team_runs r
-               WHERE r.delivery->>'result' = 'pending'
+               WHERE (r.outcome_due_at IS NOT NULL OR r.delivery->>'result' = 'pending')
                  AND r.status IN ('succeeded', 'failed', 'cancelled')
                  AND NOT EXISTS (SELECT 1 FROM team_queue_items q
                                  WHERE q.team_run_id = r.id AND q.status = 'running')
                  AND ($2::uuid IS NULL OR r.org_id = $2)
-               ORDER BY r.updated_at ASC LIMIT $1"#,
+               ORDER BY COALESCE(r.outcome_due_at, r.updated_at) ASC LIMIT $1"#,
         )
         .bind(limit.clamp(1, 500))
         .bind(org_id)
@@ -1076,7 +1127,8 @@ impl Store {
     }
 
     /// Terminal runs whose queue item is still `running`: the outcome was never
-    /// (fully) applied and must be retried.
+    /// (fully) applied and must be retried. The one that waits longest since its last
+    /// try comes first.
     pub async fn list_team_runs_pending_outcome(
         &self,
         limit: i64,
@@ -1088,7 +1140,7 @@ impl Store {
             JOIN team_queue_items q ON q.team_run_id = r.id
             WHERE q.status = 'running' AND r.status IN ('succeeded', 'failed', 'cancelled')
               AND ($2::uuid IS NULL OR r.org_id = $2)
-            ORDER BY r.updated_at ASC
+            ORDER BY COALESCE(r.outcome_due_at, r.updated_at) ASC
             LIMIT $1
             "#,
         )

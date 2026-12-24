@@ -5,6 +5,8 @@ set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 spec="${1:-"$root/target/orbit-openapi.json"}"
+# The test that writes the file runs in crates/orbit-api.
+case "$spec" in /*) ;; *) spec="$PWD/$spec" ;; esac
 
 mkdir -p "$(dirname "$spec")"
 cd "$root"

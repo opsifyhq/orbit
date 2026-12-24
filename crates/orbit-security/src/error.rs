@@ -13,14 +13,3 @@ pub enum SecurityError {
     #[error("internal security error: {0}")]
     Internal(String),
 }
-
-impl SecurityError {
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::Config(_) | Self::Secret(_) | Self::Internal(_) => "internal",
-            Self::Unauthorized => "unauthorized",
-            Self::Forbidden(_) => "forbidden",
-            Self::Unavailable(_) => "unavailable",
-        }
-    }
-}

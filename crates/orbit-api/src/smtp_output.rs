@@ -286,53 +286,14 @@ pub fn send(
 
 fn tls_parameters(host: &str) -> Result<TlsParameters, String> {
     let mut builder = TlsParameters::builder(host.to_string());
-    for path in ca_bundle_paths() {
-        let Ok(pem) = std::fs::read(&path) else {
-            continue;
-        };
-        for block in certificate_blocks(&pem) {
-            if let Ok(certificate) = Certificate::from_pem(&block) {
-                builder = builder.add_root_certificate(certificate);
-            }
+    for block in orbit_security::custom_ca_certificates() {
+        if let Ok(certificate) = Certificate::from_pem(&block) {
+            builder = builder.add_root_certificate(certificate);
         }
     }
     builder
         .build()
         .map_err(|error| format!("could not build SMTP TLS parameters: {error}"))
-}
-
-fn ca_bundle_paths() -> Vec<std::path::PathBuf> {
-    let mut seen = std::collections::BTreeSet::new();
-    ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"]
-        .into_iter()
-        .filter_map(|name| std::env::var(name).ok())
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty() && seen.insert(value.clone()))
-        .map(std::path::PathBuf::from)
-        .collect()
-}
-
-fn certificate_blocks(pem: &[u8]) -> Vec<Vec<u8>> {
-    const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
-    const END: &[u8] = b"-----END CERTIFICATE-----";
-    let mut blocks = Vec::new();
-    let mut cursor = 0;
-    while let Some(start) = find(&pem[cursor..], BEGIN) {
-        let start = cursor + start;
-        let Some(end) = find(&pem[start..], END) else {
-            break;
-        };
-        let end = start + end + END.len();
-        blocks.push(pem[start..end].to_vec());
-        cursor = end;
-    }
-    blocks
-}
-
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
 }
 
 /// Validate an SMTP config at save time without connecting.

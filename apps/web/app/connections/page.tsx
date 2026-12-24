@@ -1,14 +1,15 @@
 "use client";
 
-import { Fragment, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, Suspense, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Cable, CircleHelp, Eye, PencilLine, Plus, RotateCcw, SlidersHorizontal, Webhook } from "lucide-react";
 
 import { useCan } from "@/components/role-gate";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -61,8 +62,9 @@ import { connectionUsageSummary, useConnectionUsage, type ConnectionUsers } from
 import { connectionStatus, initials, type Capability } from "@/lib/connections";
 import { docRoute } from "@/lib/docs";
 import { capabilityLabel, humanizeIdentifier } from "@/lib/presentation";
-import { queryKeys, useConnections, useConnectors } from "@/lib/queries";
+import { useConnections, useConnectors } from "@/lib/queries";
 import type { ConnectionView, ConnectorView } from "@/lib/types";
+import { useUrlText } from "@/lib/use-url-text";
 import { relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -94,7 +96,6 @@ function Connections() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const params = useMemo(() => readParams(searchParams), [searchParams]);
-  const queryClient = useQueryClient();
   // Adding and importing connections is for roles that manage connections. Changing
   // access in bulk is for roles that can change settings.
   const canWrite = useCan("connections:write");
@@ -106,7 +107,7 @@ function Connections() {
   const accessTeams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams, staleTime: 60_000 });
 
   // The search box answers each keystroke; the URL follows shortly after.
-  const [query, setQuery] = useState(params.q);
+  const [query, setQuery, settleQuery] = useUrlText(params.q, (q) => navigate({ ...params, q }));
   const [filtersOpen, setFiltersOpen] = useState(() => secondaryFilterCount(params) > 0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -116,19 +117,12 @@ function Connections() {
     router.replace(search ? `${pathname}?${search}` : pathname, { scroll: false });
   }
   function update(change: Partial<ConnectionListParams>) {
-    navigate({ ...params, q: query, ...change });
+    navigate({ ...params, q: settleQuery(), ...change });
   }
   function resetFilters() {
-    setQuery("");
+    settleQuery("");
     navigate({ ...DEFAULT_PARAMS, sort: params.sort });
   }
-
-  useEffect(() => {
-    if (query === params.q) return;
-    const timer = window.setTimeout(() => navigate({ ...params, q: query }), 250);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the typed text schedules a write
-  }, [query]);
 
   // The effect of every capability, so allowed scopes can be counted by what they can do.
   const effectBySlug = useMemo(() => {
@@ -154,7 +148,7 @@ function Connections() {
   const all = useMemo(() => connections.data ?? [], [connections.data]);
   const { visible, counts } = useMemo(
     () => listConnections(all, live, scopeLabel),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `live` is rebuilt from these each render
+    // `live` is rebuilt from these each render
     [all, scopeLabel, query, params.status, params.team, params.access, params.sort],
   );
   const perConnector = useMemo(() => {
@@ -355,20 +349,11 @@ function Connections() {
             </Callout>
           ) : null}
 
+          <StaleNotice what="This list" query={connections} />
           {connections.isLoading ? (
             <ListSkeleton />
-          ) : connections.isError ? (
-            <Callout
-              tone="danger"
-              title="Connections could not be loaded"
-              action={
-                <Button size="sm" variant="outline" onClick={() => void connections.refetch()} loading={connections.isFetching}>
-                  Try again
-                </Button>
-              }
-            >
-              {errorMessage(connections.error)}
-            </Callout>
+          ) : connections.isLoadingError ? (
+            <LoadError title="Connections could not be loaded" query={connections} />
           ) : visible.length ? (
             <>
               <ListCard
@@ -426,7 +411,7 @@ function Connections() {
             <EmptyState
               icon={<Cable />}
               title={query.trim() ? `No connections match “${query.trim()}”` : "No connections in this view"}
-              description={`${describeFilters(live, teamName)} Reset the filters to see all ${all.length} connections.`}
+              description={`${describeFilters(live, teamName)} Reset the filters to see ${all.length === 1 ? "the one connection" : `all ${all.length} connections`}.`}
               action={
                 <Button variant="outline" onClick={resetFilters}>
                   <RotateCcw /> Reset filters
@@ -442,10 +427,7 @@ function Connections() {
         onOpenChange={setBulkOpen}
         resource="connections"
         ids={selectedIds}
-        onDone={() => {
-          setSelected(new Set());
-          void queryClient.invalidateQueries({ queryKey: queryKeys.connections });
-        }}
+        onDone={() => setSelected(new Set())}
       />
 
       <Catalogue
@@ -636,8 +618,7 @@ function Catalogue({
   );
 }
 
-/** A connector an agent can use today: it has agent tools and is not the test double. */
-// The mock connector is the demo's local target (#950 U9): agents can call it.
+/** A connector an agent can use today, also the mock one: it is the demo's local target (#950 U9). */
 const isReady = (connector: ConnectorView) => Boolean(connector.agentTools);
 
 /** Services agents can use come first; the rest sit under their own, quieter heading. */

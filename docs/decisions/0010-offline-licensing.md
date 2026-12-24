@@ -137,3 +137,10 @@ a separate, optional workflow.
 - No hardware/MAC fingerprint binding; no DR-hostile checks.
 - No obfuscation of the license check; signature plus honest licensing is the mechanism.
 - No license data in prompts, worker events or telemetry by default.
+
+## Amendment (2026-12-24): a renewal needs a restart with the Helm chart
+
+The Helm chart mounts the license file with `subPath`, and Kubernetes does not update such
+a mount when the Secret changes. With the chart, restart the API after a renewal. The API
+does re-read a file that it can see change; see
+[Renew a license](../guide/licensing.md#renew-a-license).

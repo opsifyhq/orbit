@@ -130,7 +130,7 @@ clients in `services/worker/src/{github,gitlab,x,s3}.rs`, `crates/orbit-kubernet
   "name": "GitLab",
   "version": "0.1.0",
   "auth": ["oauth2", "api_token"],
-  "webhooks": true,
+  "webhooks": false,
   "capabilities": [
     { "id": "issues.list", "effect": "read" },
     { "id": "issues.create", "effect": "write" },
@@ -197,8 +197,9 @@ kept as they are and count towards neither.
   `kubernetes`, `s3`, `x`, `webhook` (see the table below).
 - **Connections** stored with encrypted credentials; create / list / update / delete.
   The API never returns the credential (`hasCredential` only).
-- **GitHub** through the tool broker (reads implemented; writes are approval-gated and
-  still need live end-to-end verification).
+- **GitHub** through the tool broker (reads and approval-gated writes). Commit, push and
+  pull request creation ran once against a live repository
+  ([record](../development/github-smoke.md)); the other writes still need that.
 - **GitLab** through the tool broker.
 - **Kubernetes** through the tool broker: inspection and controlled recovery (restart a deployment, delete a pod) using a ServiceAccount
   token or a static kubeconfig (client in `crates/orbit-kubernetes`; see
@@ -232,8 +233,9 @@ kept as they are and count towards neither.
   `allowedRepositories` / `allowedProjects`. Git refuses to run when the repository config
   sets `url.*` (rewrites) or `http.*` (proxy, TLS, extra headers) keys.
 - **Several connectors**: every supported binding of the agent (and of its team)
-  contributes its tools, one binding per connector type; a later binding of the same type
-  is ignored with a warning event. A binding without agent tools (X `posts.search`, which
+  contributes its tools. When a connector is bound more than once, every such binding needs
+  a unique `alias`, which becomes part of its tool names (`kubernetes_prod_pods_list`); a
+  definition without them is refused. A binding without agent tools (X `posts.search`, which
   hydrates the prompt instead) does not count.
 - **Capability enforcement**: the broker evaluates `evaluate_capability` (autonomy ×
   effect × grant) before every call; writes below L4 create approvals.

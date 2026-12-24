@@ -33,15 +33,6 @@ impl AutonomyLevel {
         }
     }
 
-    pub fn description(&self) -> &'static str {
-        match self.0 {
-            1 => "Read-only access to connected services; writes are denied.",
-            2 => "Analyse and propose actions; writes are denied (raise to Prepare for approval-gated writes).",
-            3 => "Prepare writes and side effects; a human must approve.",
-            _ => "Execute allowlisted actions within platform policies.",
-        }
-    }
-
     /// Could this level ever execute the given capability effect without approval?
     pub fn permits_effect_without_approval(&self, effect: CapabilityEffect) -> bool {
         match effect {

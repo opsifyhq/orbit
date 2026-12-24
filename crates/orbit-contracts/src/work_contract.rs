@@ -23,7 +23,8 @@ pub const WORK_CONTRACT_VERSION: u8 = 1;
 /// The key of a run's input that holds its work contract.
 pub const RUN_INPUT_KEY: &str = "workContract";
 
-/// What every reader of a run's contract answers for a run that carries one.
+/// What a reader answers for a run whose work contract it does not run: every reader of a
+/// delivery contract, and [`admit`] for a contract outside [`Support::of_this_build`].
 pub const NOT_RUN: &str = "this build does not run work contracts";
 
 /// A contract is small: it names things, it does not carry them.
@@ -149,16 +150,16 @@ impl SubjectRef {
         }
     }
 
-    /// What the subject is, without how it is addressed: a repository's path and a
-    /// cluster's address are left out wherever a stable id is known, so a rename or a
-    /// new address is not another subject. Where no id is known the place is all
-    /// there is, and it is what identifies.
     /// What identifies the subject for `tenant`, as one string. A rename or a new
     /// address does not change it. `WorkContract::resource_digest` is this.
     pub fn resource_digest(&self, tenant: Uuid) -> String {
         canonical_checksum(&(tenant, self.identity()))
     }
 
+    /// What the subject is, without how it is addressed: a repository's path and a
+    /// cluster's address are left out wherever a stable id is known, so a rename or a
+    /// new address is not another subject. Where no id is known the place is all
+    /// there is, and it is what identifies.
     fn identity(&self) -> serde_json::Value {
         use serde_json::json;
         match self {

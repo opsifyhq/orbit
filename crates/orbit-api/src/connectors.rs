@@ -1,8 +1,6 @@
-//! Built-in connector manifests.
-//!
-//! Phase 0 ships manifests and connection management. Capability invocation, OAuth
-//! flows and webhook verification are implemented in Phase 2; manifests are already the
-//! contract the platform and UI consume.
+//! Built-in connector manifests: what a connection needs and which capabilities exist. The
+//! worker's tool broker runs them (`BROKER_CONNECTORS`); OAuth flows and inbound webhooks
+//! are not implemented.
 
 use orbit_contracts::{
     x_posts_create_input_schema, AuthMethod, CapabilityDescriptor, ConnectorManifest,
@@ -71,7 +69,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
             version: "0.1.0".into(),
             description: "Telegram bot messaging.".into(),
             auth: vec![AuthMethod::ApiToken],
-            webhooks: true,
+            webhooks: false,
             capabilities: vec![
                 capability(
                     "messages.list",
@@ -238,7 +236,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
             version: "0.3.0".into(),
             description: "GitLab projects, group issue boards, issues, merge requests and pipelines.".into(),
             auth: vec![AuthMethod::OAuth2, AuthMethod::ApiToken],
-            webhooks: true,
+            webhooks: false,
             capabilities: vec![
                 capability("projects.list", "List projects", "Lists accessible projects.", CapabilityEffect::Read),
                 capability("group_issues.list", "List group issues", "Lists issues across a GitLab group.", CapabilityEffect::Read),
@@ -365,7 +363,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                 "type": "object",
                 "properties": {
                     "provider": { "type": "string", "default": "amazon", "description": "amazon or rustfs" },
-                    "endpoint": { "type": "string", "description": "Base URL; required for RustFS, optional for Amazon S3" },
+                    "endpoint": { "type": "string", "description": "Scheme, host and port, without a path; required for RustFS, optional for Amazon S3" },
                     "region": { "type": "string", "default": "us-east-1" },
                     "allowedBuckets": { "type": "array", "items": { "type": "string" }, "description": "Bucket allowlist. Empty denies every operation; the single entry * allows every bucket the credential can reach." },
                     "defaultBucket": { "type": "string", "description": "Bucket used when a tool omits it" },

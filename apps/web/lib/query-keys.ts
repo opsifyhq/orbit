@@ -6,6 +6,8 @@ export const queryKeys = {
   meta: ["meta"] as const,
   me: ["me"] as const,
   dashboard: ["dashboard"] as const,
+  /** Under `dashboard`, so what refreshes that refreshes these too. */
+  dashboardCounters: ["dashboard", "counters"] as const,
   agents: (params?: Record<string, unknown>) => ["agents", params ?? {}] as const,
   agent: (id: string) => ["agent", id] as const,
   agentVersions: (id: string) => ["agent", id, "versions"] as const,
@@ -72,4 +74,10 @@ export function sharingInvalidationKeys(resource: string, id: string): (readonly
       keys.push([resource]);
   }
   return keys;
+}
+
+/** `sharingInvalidationKeys` for several resources, each query once: every repeat reads it again. */
+export function bulkSharingInvalidationKeys(resource: string, ids: string[]): (readonly unknown[])[] {
+  const keys = ids.flatMap((id) => sharingInvalidationKeys(resource, id));
+  return [...new Map(keys.map((key) => [JSON.stringify(key), key])).values()];
 }

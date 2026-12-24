@@ -26,6 +26,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { LoadError } from "@/components/ui/load-error";
 import { Markdown } from "@/components/ui/markdown";
 import { PageHeader } from "@/components/ui/page-header";
 import { Segmented } from "@/components/ui/segmented";
@@ -37,8 +38,9 @@ import { ACCESS_LABEL } from "@/lib/agent-list";
 import { parseSkill } from "@/lib/skill-md";
 import { deleteSkill } from "@/lib/skills";
 import { useSkillUsage, type SkillUser } from "@/lib/skill-usage";
+import { deleteFailureMessage, deleteQuestion, stillUsedMessage } from "@/lib/delete-impact";
 import { SelfLearningProposals } from "@/components/self-learning-proposals";
-import { cn, formatDateTime, relativeTime, titleCase } from "@/lib/utils";
+import { cn, formatDateTime, plural, relativeTime, titleCase } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
 const USER_ICON: Record<SkillUser["kind"], React.ReactNode> = {
@@ -66,8 +68,11 @@ export default function SkillPage() {
   const skill = useSkill(skillId);
   useResourceTitle(skill.data?.name, "Skills");
   const canWrite = useCan("agents:write", skill.data?.canManage);
+  // Somebody who may use the skill but not change it proposes the change instead.
+  const canPropose = canWrite.notMine && skill.data?.canUse === true;
   const versions = useSkillVersions(skillId);
-  const { usersOf, isLoading: usageLoading, isKnown: usageKnown } = useSkillUsage();
+  const usage = useSkillUsage();
+  const { usersOf, isLoading: usageLoading, isKnown: usageKnown } = usage;
   const [view, setView] = useState<"rendered" | "source">("rendered");
   const [openFile, setOpenFile] = useState<string | null>(null);
 
@@ -78,7 +83,7 @@ export default function SkillPage() {
       await queryClient.invalidateQueries({ queryKey: queryKeys.skills });
       router.push("/skills");
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onError: (error) => toast.error(deleteFailureMessage("skill", error, errorMessage(error))),
   });
 
   const doc = useMemo(() => (skill.data ? parseSkill(skill.data.content) : null), [skill.data]);
@@ -111,17 +116,16 @@ export default function SkillPage() {
   const descriptionDrift = (doc.description || "") !== (data.description || "").replace(/\s+/g, " ").trim();
 
   async function confirmDelete() {
-    const names = users.map((user) => user.name);
-    const shown = names.slice(0, 4).join(", ") + (names.length > 4 ? ` and ${names.length - 4} more` : "");
+    // The API refuses this delete; say so now instead of after a confirmation.
+    if (users.length) {
+      toast.error(
+        stillUsedMessage("skill", users.map((user) => `${user.kind === "agent" ? "agent" : "agent team"} ${user.name}`)),
+      );
+      return;
+    }
     const confirmed = await confirm({
       title: `Delete ${data.name}?`,
-      description: users.length
-        ? users.length === 1
-          ? `${shown} uses this skill. It runs without it from now on, and its settings show the missing skill so you can remove it before saving them again. This cannot be undone.`
-          : `${shown} use this skill. They run without it from now on, and their settings show the missing skill so you can remove it before saving them again. This cannot be undone.`
-        : usageKnown
-          ? "Nothing uses this skill. This cannot be undone."
-          : "ORBIT could not check which agents use this skill. Any that do will run without it from now on. This cannot be undone.",
+      description: deleteQuestion("skill", usageKnown),
       confirmLabel: "Delete skill",
       destructive: true,
     });
@@ -143,10 +147,10 @@ export default function SkillPage() {
         }
         actions={
           <>
-            {canWrite.allowed ? (
+            {canWrite.allowed || canPropose ? (
               <Button asChild variant="outline">
                 <Link href={`/skills/${data.id}/edit`}>
-                  <Pencil /> Edit
+                  <Pencil /> {canWrite.allowed ? "Edit" : "Propose a change"}
                 </Link>
               </Button>
             ) : null}
@@ -252,7 +256,7 @@ export default function SkillPage() {
                           <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1 truncate font-mono text-xs">{file.path}</span>
                           <span className="tabular shrink-0 text-xs text-muted-foreground">
-                            {file.content.split("\n").length} lines
+                            {plural(file.content.split("\n").length, "line")}
                           </span>
                         </button>
                         {open ? (
@@ -273,14 +277,19 @@ export default function SkillPage() {
               Versions
             </h2>
             <SelfLearningProposals resourceType="skill" resourceId={skillId} />
-            <VersionHistory
-              resource="skill"
-              resourceId={data.id}
-              currentVersion={data.version}
-              versions={versions.data ?? []}
-              loading={versions.isLoading}
-              canRestore={canWrite.allowed}
-            />
+            {versions.isLoadingError ? (
+              <LoadError title="The versions could not be loaded" query={versions} />
+            ) : (
+              <VersionHistory
+                resource="skill"
+                resourceId={data.id}
+                currentVersion={data.version}
+                versions={versions.data ?? []}
+                loading={versions.isLoading}
+                canRestore={canWrite.allowed}
+                canPropose={canPropose}
+              />
+            )}
           </section>
         </div>
 
@@ -307,6 +316,19 @@ export default function SkillPage() {
                     </li>
                   ))}
                 </ul>
+              ) : !usageKnown ? (
+                <div className="space-y-2 text-[13px] text-muted-foreground">
+                  <p>
+                    {usage.partial
+                      ? "None of the agents that were loaded uses it. There are more agents."
+                      : "Where it is used could not be loaded."}
+                  </p>
+                  {usage.isError ? (
+                    <Button size="sm" variant="outline" onClick={usage.refetch} loading={usage.isRefetching}>
+                      Try again
+                    </Button>
+                  ) : null}
+                </div>
               ) : (
                 <p className="text-[13px] text-muted-foreground">
                   Nothing uses it yet. Attach it in an agent&apos;s{" "}

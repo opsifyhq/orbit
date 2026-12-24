@@ -21,7 +21,7 @@ import { TeamQueue } from "@/components/teams/team-queue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useConfirm } from "@/components/ui/confirm";
 import { DescriptionList } from "@/components/ui/description-list";
@@ -69,9 +69,9 @@ export default function AgentTeamPage() {
   const confirm = useConfirm();
   // Running needs a role that can start executions. Editing and deleting a team need a
   // role that can change settings.
-  const canRun = useCan("executions:create");
-  const canManage = useCan("settings:write");
   const team = useAgentTeam(teamId);
+  const canRun = useCan("executions:create", team.data?.canUse, "use");
+  const canManage = useCan("settings:write");
   useResourceTitle(team.data?.name, "Agent teams");
   const agents = useAllAgents();
   const skills = useSkills();
@@ -204,6 +204,10 @@ export default function AgentTeamPage() {
           </>
         }
       />
+
+      {canRun.notMine ? (
+        <p className="text-[13px] text-muted-foreground">{canRun.reason("run this agent team")}</p>
+      ) : null}
 
       {deleteProblem ? (
         <ActionNotice title="The agent team was not deleted" onDismiss={() => setDeleteProblem(null)}>
@@ -394,15 +398,16 @@ export default function AgentTeamPage() {
                 </CardContent>
               </Card>
 
-              <LinkedOutputs outputs={outputs.data ?? []} scope="team" id={teamId} />
+              <LinkedOutputs query={outputs} scope="team" id={teamId} />
             </div>
           </div>
         </TabsContent>
 
-        <TabsContent value="runs">
+        <TabsContent value="runs" className="space-y-3">
+          <StaleNotice what="This list" query={runs} />
           {runs.isLoading ? (
             <Skeleton className="h-40 rounded-xl" />
-          ) : runs.isError ? (
+          ) : runs.isLoadingError ? (
             <LoadError title="Runs could not be loaded" query={runs} />
           ) : !teamRuns.length ? (
             <EmptyState
@@ -424,9 +429,10 @@ export default function AgentTeamPage() {
               <ul>
                 {teamRuns.map((run) => (
                   <li key={run.id} className="group relative border-b last:border-b-0">
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3.5 transition-colors group-hover:bg-muted/50 sm:px-5 md:grid-cols-[8rem_minmax(0,1fr)_6.5rem]">
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3.5 transition-colors group-hover:bg-muted/50 sm:px-5 md:grid-cols-[10.5rem_minmax(0,1fr)_6.5rem]">
                       <ExecutionStatusBadge
                         status={run.status}
+                        waitingForApproval={run.waitingForApproval}
                         className="col-start-2 row-start-1 justify-self-end md:col-start-auto md:justify-self-start"
                       />
                       <div className="col-start-1 row-start-1 min-w-0 md:col-start-auto">

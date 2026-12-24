@@ -55,8 +55,8 @@ no such default and fails with "No API key found" until it gets credentials.
 
 To give the workers model credentials:
 
-- **ORBIT-managed providers.** Add a provider on the Models page and pick it on the
-  agent. This path has not yet been tried with these workers.
+- **ORBIT-managed providers.** Add a provider on the **Model providers** page and
+  pick it on the agent. This path has not yet been tried with these workers.
 - **Harness-managed auth.** Put it in the gitignored `.orbit-local/` folder. The workers
   mount it read-only and copy it into the container at start, the same way the Helm
   chart's init containers do:

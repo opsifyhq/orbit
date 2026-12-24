@@ -4,8 +4,10 @@ use chrono::Utc;
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::executions::expire_pending_approvals;
 use crate::models::{AgentTeam, TeamRun, TeamStep};
-use crate::{decode_cursor, page_of, Store, StoreError, StoreResult};
+use crate::observe::FinishCause;
+use crate::{decode_cursor, like_literal, page_of, Store, StoreError, StoreResult};
 
 /// What [`Store::settle_step_of_ended_run`] changed for a step whose run had ended.
 #[derive(Debug)]
@@ -49,8 +51,8 @@ impl Store {
     ) -> StoreResult<AgentTeam> {
         sqlx::query_as::<_, AgentTeam>(
             r#"
-            INSERT INTO agent_teams (id, org_id, name, description, definition, created_by)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO agent_teams (id, org_id, name, description, definition, created_by, owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $6)
             RETURNING *
             "#,
         )
@@ -106,6 +108,8 @@ impl Store {
         .await?)
     }
 
+    /// Leaves `updated_at` alone, as `set_team_scan_progress` does: it tells an open form
+    /// whether a person changed the team.
     pub async fn set_team_poll_status(
         &self,
         org_id: Uuid,
@@ -115,7 +119,7 @@ impl Store {
         sqlx::query_as::<_, AgentTeam>(
             r#"
             UPDATE agent_teams
-            SET last_poll_at = now(), last_poll_error = $3, updated_at = now()
+            SET last_poll_at = now(), last_poll_error = $3
             WHERE org_id = $1 AND id = $2
             RETURNING *
             "#,
@@ -142,7 +146,7 @@ impl Store {
             r#"
             UPDATE agent_teams
             SET last_poll_at = now(), last_poll_error = $3, work_source_page = $4,
-                work_source_not_before = $5, updated_at = now()
+                work_source_not_before = $5
             WHERE org_id = $1 AND id = $2
             RETURNING *
             "#,
@@ -211,26 +215,43 @@ impl Store {
 
     pub async fn delete_agent_team(&self, org_id: Uuid, team_id: Uuid) -> StoreResult<()> {
         let mut tx = self.pool.begin().await?;
+        Self::delete_agent_team_in(&mut tx, org_id, team_id).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Whether `delete_agent_team` would go through, by the same SQL and rolled back.
+    pub async fn check_delete_agent_team(&self, org_id: Uuid, team_id: Uuid) -> StoreResult<()> {
+        let mut tx = self.pool.begin().await?;
+        Self::delete_agent_team_in(&mut tx, org_id, team_id).await?;
+        tx.rollback().await?;
+        Ok(())
+    }
+
+    async fn delete_agent_team_in(
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        org_id: Uuid,
+        team_id: Uuid,
+    ) -> StoreResult<()> {
         let found: Option<Uuid> = sqlx::query_scalar(
             "SELECT id FROM agent_teams WHERE org_id = $1 AND id = $2 FOR UPDATE",
         )
         .bind(org_id)
         .bind(team_id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
         if found.is_none() {
             return Err(StoreError::NotFound("agent team".into()));
         }
         // A responsibility that acts through the team would be left with nobody to
         // act and no schedule (#738). Retire it or give it another actor first.
-        let used_by = crate::in_use::team_used_by(&mut tx, org_id, team_id).await?;
+        let used_by = crate::in_use::team_used_by(tx, org_id, team_id).await?;
         StoreError::refuse_in_use("agent team", used_by)?;
         sqlx::query("DELETE FROM agent_teams WHERE org_id = $1 AND id = $2")
             .bind(org_id)
             .bind(team_id)
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
-        tx.commit().await?;
         Ok(())
     }
 
@@ -311,6 +332,51 @@ impl Store {
         requested_by: Option<Uuid>,
         idempotency_key: Option<&str>,
     ) -> StoreResult<TeamRun> {
+        Self::insert_team_run(
+            &self.pool,
+            org_id,
+            team_id,
+            id,
+            input,
+            requested_by,
+            idempotency_key,
+        )
+        .await
+    }
+
+    /// The run a claimed queue item starts, created together with the item's link to it.
+    /// `None` when the claim was lost (cancelled, or claimed elsewhere): no run exists
+    /// then. In one transaction, so a stop in between cannot leave a run whose item is
+    /// given back to the queue and started a second time.
+    pub async fn create_team_run_for_queue_item(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        id: Uuid,
+        input: &Value,
+        requested_by: Option<Uuid>,
+        item_id: Uuid,
+    ) -> StoreResult<Option<TeamRun>> {
+        let mut tx = self.pool.begin().await?;
+        let run =
+            Self::insert_team_run(&mut *tx, org_id, team_id, id, input, requested_by, None).await?;
+        if !Self::link_team_run(&mut *tx, org_id, item_id, id).await? {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        tx.commit().await?;
+        Ok(Some(run))
+    }
+
+    async fn insert_team_run(
+        executor: impl sqlx::PgExecutor<'_>,
+        org_id: Uuid,
+        team_id: Uuid,
+        id: Uuid,
+        input: &Value,
+        requested_by: Option<Uuid>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<TeamRun> {
         sqlx::query_as::<_, TeamRun>(
             r#"
             INSERT INTO team_runs (id, org_id, team_id, status, input, requested_by,
@@ -331,7 +397,7 @@ impl Store {
         .bind(input)
         .bind(requested_by)
         .bind(idempotency_key)
-        .fetch_one(&self.pool)
+        .fetch_one(executor)
         .await
         .map_err(Into::into)
     }
@@ -375,6 +441,26 @@ impl Store {
         limit: i64,
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<(Vec<TeamRun>, Option<String>, i64)> {
+        self.list_team_runs_filtered(
+            org_id, None, archived, team_id, cursor, query, limit, access,
+        )
+        .await
+    }
+
+    /// [`Self::list_team_runs`], with `ids` only the named runs. One that does not exist or
+    /// that `access` does not reach is left out.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_team_runs_filtered(
+        &self,
+        org_id: Uuid,
+        ids: Option<&[Uuid]>,
+        archived: Option<bool>,
+        team_id: Option<Uuid>,
+        cursor: Option<&str>,
+        query: Option<&str>,
+        limit: i64,
+        access: Option<&crate::access::ResourceAccess>,
+    ) -> StoreResult<(Vec<TeamRun>, Option<String>, i64)> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         let (cursor_ts, cursor_id) = match cursor {
             Some(raw) => match decode_cursor(raw)? {
@@ -383,6 +469,7 @@ impl Store {
             },
             None => (None, None),
         };
+        let query = query.map(like_literal);
         let rows = sqlx::query_as::<_, TeamRun>(
             r#"
             SELECT r.*, EXISTS (SELECT 1 FROM approvals p JOIN executions e ON e.id = p.execution_id
@@ -391,6 +478,7 @@ impl Store {
             JOIN agent_teams t ON t.id = r.team_id AND t.org_id = r.org_id
             WHERE r.org_id = $1
               AND ($7::uuid IS NULL OR r.team_id = $7)
+              AND ($12::uuid[] IS NULL OR r.id = ANY($12))
               AND ($2::boolean IS NULL
                    OR ($2 = FALSE AND r.archived_at IS NULL)
                    OR ($2 = TRUE AND r.archived_at IS NOT NULL))
@@ -416,9 +504,10 @@ impl Store {
         .bind(isolation)
         .bind(team_id)
         .bind(limit + 1)
-        .bind(query)
+        .bind(&query)
         .bind(cursor_ts)
         .bind(cursor_id)
+        .bind(ids)
         .fetch_all(&self.pool)
         .await?;
         let total: i64 = sqlx::query_scalar(
@@ -427,6 +516,7 @@ impl Store {
             JOIN agent_teams t ON t.id = r.team_id AND t.org_id = r.org_id
             WHERE r.org_id = $1
               AND ($7::uuid IS NULL OR r.team_id = $7)
+              AND ($9::uuid[] IS NULL OR r.id = ANY($9))
               AND ($2::boolean IS NULL
                    OR ($2 = FALSE AND r.archived_at IS NULL)
                    OR ($2 = TRUE AND r.archived_at IS NOT NULL))
@@ -449,6 +539,7 @@ impl Store {
         .bind(isolation)
         .bind(team_id)
         .bind(query)
+        .bind(ids)
         .fetch_one(&self.pool)
         .await?;
         let (rows, next) = page_of(rows, limit, |row| (row.created_at, row.id));
@@ -677,7 +768,14 @@ impl Store {
         .bind(team_id)
         .fetch_all(&mut *tx)
         .await?;
+        // A cancel means nobody may decide these runs' approvals from here on.
+        for execution in changed.iter().chain(&flagged) {
+            expire_pending_approvals(&mut tx, execution.id).await?;
+        }
         tx.commit().await?;
+        for execution in &changed {
+            self.observe_finished(execution, FinishCause::CancelledWhileQueued);
+        }
         changed.extend(flagged);
         Ok(changed)
     }
@@ -700,7 +798,8 @@ impl Store {
 
     /// Move a `running` run to a terminal status. `None` when it was no longer running.
     /// Steps still `running` are closed in the same statement (#431): a finished run
-    /// must never show a live step, whichever path ended it.
+    /// must never show a live step, whichever path ended it. The run's outcome is due from
+    /// here on, until [`Self::release_team_run_outcome`] settles it.
     pub async fn finish_team_run(
         &self,
         run_id: Uuid,
@@ -713,7 +812,7 @@ impl Store {
             WITH run AS (
                 UPDATE team_runs
                 SET status = $2, output = COALESCE($3, output), error = $4,
-                    finished_at = now(), updated_at = now()
+                    finished_at = now(), updated_at = now(), outcome_due_at = now()
                 WHERE id = $1 AND status = 'running'
                 RETURNING *
             ), closed AS (
@@ -927,7 +1026,13 @@ impl Store {
             .bind(step_id)
             .fetch_optional(&mut *tx)
             .await?;
+        if let Some(execution) = &execution {
+            expire_pending_approvals(&mut tx, execution.id).await?;
+        }
         tx.commit().await?;
+        if let Some(execution) = execution.as_ref().filter(|e| e.status == "cancelled") {
+            self.observe_finished(execution, FinishCause::CancelledWhileQueued);
+        }
         Ok(Some(SettledStep { step, execution }))
     }
 

@@ -16,8 +16,12 @@ const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let shutdown = tokio_util::sync::CancellationToken::new();
-    dotenvy::dotenv().ok();
+    let env_file = dotenvy::dotenv();
     telemetry::init("orbit-api");
+    // Without the error itself: it quotes the line, which can hold a secret.
+    if env_file.is_err_and(|error| !error.not_found()) {
+        tracing::warn!("the .env file could not be read, or not to its end: the settings from the first line with an error on are missing");
+    }
 
     let config = ApiConfig::from_env().context("invalid API configuration")?;
     if config.is_production() {

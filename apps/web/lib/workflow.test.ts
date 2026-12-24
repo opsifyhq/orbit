@@ -435,4 +435,6 @@ test("steps name archived agents and do not call a loading list unavailable", ()
   assert.equal(agentLabel("3", agents), "Unavailable agent");
   assert.equal(agentLabel("3", [], "loading"), "Loading agents…");
   assert.equal(agentLabel("3", [], "error"), "Agents could not be loaded");
+  // The list stops before the last agent: the step's agent may well be there.
+  assert.equal(agentLabel("gone", [], "partial"), "Another agent");
 });

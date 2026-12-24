@@ -90,10 +90,6 @@ pub async fn create_skill(
             &body.required_tools,
         )
         .await?;
-    state
-        .store
-        .assign_resource_owner(auth.org_id, "skills", skill.id, auth.user_id)
-        .await?;
     audit::record(
         &state,
         &auth,
@@ -121,8 +117,11 @@ pub async fn get_skill(
         skill.owner_team_id,
         &skill.visibility,
     )?;
-    let can_manage = access.can_manage(skill.owner_user_id, skill.owner_team_id);
-    Ok(Json(crate::dto::SkillView { skill, can_manage }))
+    Ok(Json(crate::dto::SkillView {
+        can_manage: access.can_manage(skill.owner_user_id, skill.owner_team_id),
+        can_use: access.can_use(skill.owner_user_id, skill.owner_team_id, &skill.visibility),
+        skill,
+    }))
 }
 
 #[utoipa::path(patch, path = "/api/v1/skills/{skill_id}", tag = "skills", request_body = UpdateSkillRequest, responses((status = 200, body = Skill)))]

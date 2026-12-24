@@ -1,6 +1,7 @@
 "use client";
 
 import { request } from "./http";
+import { outputAgentIds } from "./output-meta";
 
 export type OutputKind = "slack" | "mattermost" | "webhook" | "telegram" | "s3" | "smtp";
 
@@ -94,7 +95,7 @@ export function retargetOutput(
   if (scope === "agent") {
     return {
       ...base,
-      agentIds: [...new Set([...(output.agentIds ?? (output.agentId ? [output.agentId] : [])), id])],
+      agentIds: [...new Set([...outputAgentIds(output), id])],
       teamId: null,
     };
   }

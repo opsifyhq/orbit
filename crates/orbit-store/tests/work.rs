@@ -359,6 +359,27 @@ async fn a_crash_before_or_after_admission_leaves_one_piece_of_work() {
     );
 }
 
+/// #997: the leases of a pass are renewed in one statement, each only for its holder.
+#[tokio::test]
+async fn leases_are_renewed_together_and_a_lost_one_is_left_alone() {
+    let Some(world) = world().await else {
+        return;
+    };
+    let mut fences = Vec::new();
+    for _ in 0..3 {
+        world.queued(3).await;
+        fences.push(world.claim("a", 10).await.unwrap().fence());
+    }
+    let before = world.get(fences[1].work_id).await.lease_until;
+    fences[1].generation -= 1;
+    assert_eq!(world.store.renew_work(&fences, 600).await.unwrap(), 2);
+    let soon = Utc::now() + chrono::Duration::seconds(60);
+    assert!(world.get(fences[0].work_id).await.lease_until.unwrap() > soon);
+    assert_eq!(world.get(fences[1].work_id).await.lease_until, before);
+    assert!(world.get(fences[2].work_id).await.lease_until.unwrap() > soon);
+    assert_eq!(world.store.renew_work(&[], 600).await.unwrap(), 0);
+}
+
 #[tokio::test]
 async fn work_has_one_holder_and_an_old_holder_writes_nothing() {
     let Some(world) = world().await else {
@@ -411,7 +432,7 @@ async fn work_has_one_holder_and_an_old_holder_writes_nothing() {
     // Everything the old holder may try is refused, and changes nothing.
     let stale = a.fence();
     let store = &world.store;
-    refused(store.renew_work(stale, 60).await);
+    assert_eq!(store.renew_work(&[stale], 60).await.unwrap(), 0);
     refused(store.start_work_attempt(stale, Started::default()).await);
     refused(
         store
@@ -441,7 +462,7 @@ async fn work_has_one_holder_and_an_old_holder_writes_nothing() {
     );
 
     // A handoff: the new holder goes on with the same attempt, the old one is fenced.
-    store.renew_work(b.fence(), 60).await.unwrap();
+    assert_eq!(store.renew_work(&[b.fence()], 60).await.unwrap(), 1);
     let handed = store.hand_off_work(b.fence(), "c", 60).await.unwrap();
     assert_eq!(
         (handed.holder.as_deref(), handed.generation, handed.attempts),
@@ -464,7 +485,7 @@ async fn work_has_one_holder_and_an_old_holder_writes_nothing() {
         .unwrap();
     assert_eq!(state(&done), ("settled", Some("completed")));
     // After it settled nobody holds it, the last holder included.
-    refused(store.renew_work(c, 60).await);
+    assert_eq!(store.renew_work(&[c], 60).await.unwrap(), 0);
     assert_eq!(
         world.history(work.id).await,
         [
@@ -580,7 +601,7 @@ async fn a_handoff_that_races_a_cancel_or_a_lost_lease_leaves_one_owner() {
         }
         // The fence that was handed on, or lost, writes nothing any more.
         if won == 1 || now.generation != fence.generation {
-            refused(store.renew_work(fence, 60).await);
+            assert_eq!(store.renew_work(&[fence], 60).await.unwrap(), 0);
             refused(
                 store
                     .end_work_attempt(fence, AttemptEnd::Succeeded, None, None)
@@ -874,7 +895,7 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
         (requested.holder.as_deref(), requested.generation),
         (Some("a"), 1)
     );
-    store.renew_work(a.fence(), 60).await.unwrap();
+    assert_eq!(store.renew_work(&[a.fence()], 60).await.unwrap(), 1);
     // Its attempt fails in a way that would be retried. It was cancelled: it ends.
     let ended = store
         .end_work_attempt(
@@ -1072,6 +1093,81 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
         .await
         .unwrap();
     assert_eq!(listed.len(), 6);
+}
+
+/// #997: who may see a piece of work is decided before the limit, so a private team's
+/// queue does not push other work out of the list. The rule is `queue_record_shown` and
+/// `sees` in the API's work handlers.
+#[tokio::test]
+async fn work_is_listed_for_who_may_see_it() {
+    use orbit_store::access::ResourceAccess;
+    let Some(world) = world().await else {
+        return;
+    };
+    let (store, org) = (&world.store, world.org);
+    let mut users = vec![];
+    for name in ["ann", "bob"] {
+        let mail = format!("{name}-{}@example.test", Uuid::now_v7());
+        let role = orbit_domain::UserRole::Operator;
+        users.push(store.ensure_user(org, &mail, name, role).await.unwrap().id);
+    }
+    let (ann, bob) = (users[0], users[1]);
+    let plain = world.queued(3).await.id;
+    // Newer than the plain work: records of the queues of three teams of Ann, private,
+    // shown to all, and deleted.
+    let mut records = vec![];
+    for (name, visibility) in [("closed", "private"), ("open", "org"), ("gone", "private")] {
+        let team = store
+            .create_agent_team(org, name, "", &json!({}), Some(ann))
+            .await
+            .unwrap();
+        store
+            .assign_resource_owner(org, "agent_teams", team.id, ann)
+            .await
+            .unwrap();
+        store
+            .set_resource_visibility(org, "agent_teams", team.id, visibility, None)
+            .await
+            .unwrap();
+        let item = store
+            .try_enqueue_team_item(org, team.id, "acme/app#1", Some("acme/app"), &json!({}), 3)
+            .await
+            .unwrap()
+            .unwrap();
+        store.project_queue_work(item.id).await.unwrap();
+        records.push(
+            sqlx::query_scalar::<_, Uuid>("SELECT id FROM work_items WHERE queue_item_id = $1")
+                .bind(item.id)
+                .fetch_one(store.pool())
+                .await
+                .unwrap(),
+        );
+        if name == "gone" {
+            store.delete_agent_team(org, team.id).await.unwrap();
+        }
+    }
+    let (closed, open, gone) = (records[0], records[1], records[2]);
+    let listed = |user: Uuid, privileged: bool, isolation: bool, limit: i64| async move {
+        let access = ResourceAccess::new(user, privileged, vec![]).with_team_isolation(isolation);
+        store
+            .list_work(org, Some(&access), None, None, limit)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|work| work.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(bob, false, false, 2).await, [open, plain]);
+    assert_eq!(
+        listed(ann, false, false, 9).await,
+        [gone, open, closed, plain]
+    );
+    assert!(listed(bob, false, true, 9).await.is_empty());
+    assert_eq!(listed(ann, false, true, 9).await, [gone, open, closed]);
+    assert_eq!(
+        listed(bob, true, true, 9).await,
+        [gone, open, closed, plain]
+    );
 }
 
 /// The migration adds tables and touches nothing that was there: queue items,

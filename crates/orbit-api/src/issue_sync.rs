@@ -24,9 +24,10 @@ use crate::team_outcomes::WorkSourceConnector;
 use crate::work_sources::WorkSourceDefinition;
 
 /// Operations attempted per scheduled pass, and the time after which a pass stops
-/// starting new ones.
+/// starting new ones. Every pass of the `team_outcomes` loop has this budget of its own, so
+/// a code host that does not answer in one of them does not starve the next.
 const DUE_BATCH: i64 = 20;
-const DUE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+pub(crate) const DUE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Pages of 100 comments read when looking for the completion comment.
 const COMMENT_PAGES: u32 = 10;
@@ -133,8 +134,8 @@ pub(crate) async fn run_now(state: &AppState, run_id: Uuid) {
     }
 }
 
-/// Attempt the operations whose scheduled time has come. Bounded per call, because
-/// the caller's tick also drives team runs: what is left stays due for the next call.
+/// Attempt the operations whose scheduled time has come. Bounded per call, because the
+/// caller's tick has other passes to run: what is left stays due for the next call.
 pub async fn run_due(state: &AppState) -> anyhow::Result<()> {
     run_due_in(state, None).await
 }
@@ -470,13 +471,22 @@ impl Remote<'_> {
 }
 
 async fn attempt(state: &AppState, row: &IssueSyncRow) -> Ended {
+    // A failed read says nothing about the run or its team: only a missing row ends this.
+    let unreadable = || Ended::Retry {
+        reason: "The run could not be read.".into(),
+        settled: false,
+    };
     let run = match state.store.get_team_run(row.org_id, row.team_run_id).await {
         Ok(run) => run,
-        Err(_) => return Ended::Stop("The run no longer exists."),
+        Err(orbit_store::StoreError::NotFound(_)) => {
+            return Ended::Stop("The run no longer exists.")
+        }
+        Err(_) => return unreadable(),
     };
-    let source = crate::team_outcomes::definition_for_run(state, &run)
-        .await
-        .and_then(|definition| definition.work_source);
+    let source = match crate::team_outcomes::definition_for_run(state, &run).await {
+        Ok(definition) => definition.and_then(|definition| definition.work_source),
+        Err(_) => return unreadable(),
+    };
     let Some(source) = source else {
         return Ended::Stop("The team has no work source.");
     };

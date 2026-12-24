@@ -590,7 +590,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_AgentTeam"
+                  "$ref": "#/components/schemas/Page_AgentTeamView"
                 }
               }
             }
@@ -689,7 +689,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentTeam"
+                  "$ref": "#/components/schemas/AgentTeamView"
                 }
               }
             }
@@ -748,7 +748,14 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "409": {
-            "$ref": "#/components/responses/ErrorResponse"
+            "description": "A responsibility that is not retired acts through the team; `details` lists them (path `usedBy`). Nothing was stopped",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -1440,7 +1447,7 @@
           "agent-teams"
         ],
         "summary": "Resolve the item's held attempt. The code host is read inside this call.",
-        "description": "`reconciled` needs the attempt's change request to be there with the authorized\ncommit, its issue link and its checks; the item then closes as succeeded and the\nissue gets the done label and the comment. Not available where ORBIT cannot verify\na delivery yet (GitLab). `absence` needs no open or merged change request and no\nbranch (closed ones are recorded); the hold lifts and new work is allowed.\n`closed` records that an operator dealt with the attempt outside ORBIT: what could\nbe read is stored as it was, nothing is verified, nothing is written to the code\nhost, and the item is not started again. It needs manage access to the team. One\nresolution per attempt; only a verified `absence` may follow a `closed`. It starts\nno run.",
+        "description": "`reconciled` needs the attempt's change request to be there with the authorized\ncommit, its issue link and its checks; the item then closes as succeeded and the\nissue gets the done label and the comment. Not available where ORBIT cannot verify\na delivery (GitLab without the qualified project profile). `absence` needs no open or merged change request and no\nbranch (closed ones are recorded); the hold lifts and new work is allowed.\n`closed` records that an operator dealt with the attempt outside ORBIT: what could\nbe read is stored as it was, nothing is verified, nothing is written to the code\nhost, and the item is not started again. It needs manage access to the team. One\nresolution per attempt; only a verified `absence` may follow a `closed`. It starts\nno run.",
         "operationId": "resolve_recovery",
         "parameters": [
           {
@@ -1919,7 +1926,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "description": "Client-generated key for this run. Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409.",
+            "description": "Client-generated key for this run, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409.",
             "required": false,
             "schema": {
               "type": [
@@ -4067,7 +4074,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_ApprovalWithExecution"
+                  "$ref": "#/components/schemas/Page_ApprovalView"
                 }
               }
             }
@@ -4264,7 +4271,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "404": {
-            "description": "The approval has no GitHub change proposal",
+            "description": "The approval has no Git change proposal",
             "content": {
               "application/json": {
                 "schema": {
@@ -5469,6 +5476,46 @@
         }
       }
     },
+    "/api/v1/dashboard/counters": {
+      "get": {
+        "tags": [
+          "dashboard"
+        ],
+        "operationId": "dashboard_counters",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardCounters"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/dashboard/summary": {
       "get": {
         "tags": [
@@ -6016,7 +6063,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ExecutionRecord"
+                  "$ref": "#/components/schemas/ExecutionView"
                 }
               }
             }
@@ -6364,6 +6411,18 @@
         ],
         "operationId": "rerun_execution",
         "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
           {
             "name": "execution_id",
             "in": "path",
@@ -11376,6 +11435,24 @@
             }
           },
           {
+            "name": "ids",
+            "in": "query",
+            "description": "Only these runs: up to 100 ids, separated by commas. A run that does not exist or\nthat the caller may not see is left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "details",
+            "in": "query",
+            "description": "`false` leaves out what makes a run large: `input.definition` and `output`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "description": "Newest first; 1 to 200, default 100.",
@@ -11869,6 +11946,18 @@
         "operationId": "rerun_run",
         "parameters": [
           {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created (200).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "run_id",
             "in": "path",
             "required": true,
@@ -11879,6 +11968,16 @@
           }
         ],
         "responses": {
+          "200": {
+            "description": "A rerun with this idempotency key already exists and is returned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TeamRunDetail"
+                }
+              }
+            }
+          },
           "201": {
             "content": {
               "application/json": {
@@ -12881,7 +12980,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_Trigger"
+                  "$ref": "#/components/schemas/Page_TriggerView"
                 }
               }
             }
@@ -12929,7 +13028,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Trigger"
+                  "$ref": "#/components/schemas/TriggerView"
                 }
               }
             }
@@ -13031,7 +13130,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Trigger"
+                  "$ref": "#/components/schemas/TriggerView"
                 }
               }
             }
@@ -15572,6 +15671,7 @@
           "a2aEnabled",
           "recentExecutions",
           "canManage",
+          "canUse",
           "createdAt",
           "updatedAt"
         ],
@@ -15582,6 +15682,10 @@
           "canManage": {
             "type": "boolean",
             "description": "Whether the caller may change, pause, archive or delete this agent: its owner, a\nlead of the team that owns it, or an Owner or Admin. The role's permission\n(`agents:write`) is checked apart from this."
+          },
+          "canUse": {
+            "type": "boolean",
+            "description": "Whether the caller may run this agent and propose a change to it. A viewer of the team\nthat owns it may only look. The role's permission is checked apart from this."
           },
           "createdAt": {
             "type": "string",
@@ -15623,7 +15727,7 @@
           "triggers": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Trigger"
+              "$ref": "#/components/schemas/TriggerView"
             }
           },
           "updatedAt": {
@@ -15999,6 +16103,7 @@
           "connectorCount",
           "writeEffects",
           "visibility",
+          "canUse",
           "skills",
           "requiredTools",
           "createdAt",
@@ -16023,6 +16128,10 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "canUse": {
+            "type": "boolean",
+            "description": "Whether the caller may run this agent. A viewer of the team that owns it may only\nlook. The role's permission (`executions:create`) is checked apart from this."
           },
           "connectorCount": {
             "type": "integer",
@@ -16182,6 +16291,26 @@
             "type": "string"
           }
         }
+      },
+      "AgentTeamView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AgentTeam"
+          },
+          {
+            "type": "object",
+            "required": [
+              "canUse"
+            ],
+            "properties": {
+              "canUse": {
+                "type": "boolean",
+                "description": "Whether the caller may run this team, and steer its runs and its queue. A viewer of\nthe access team that owns it may only look. The role's permission is checked apart\nfrom this."
+              }
+            }
+          }
+        ],
+        "description": "An agent team, with what the caller may do with it."
       },
       "AgentVersion": {
         "type": "object",
@@ -16498,7 +16627,7 @@
               "string",
               "null"
             ],
-            "description": "For a GitHub change approval this is the confirmation `reviewed <object ID>`."
+            "description": "For a Git change approval this is the confirmation `reviewed <object ID>`."
           },
           "createdAt": {
             "type": "string",
@@ -16550,7 +16679,7 @@
               "string",
               "null"
             ],
-            "description": "The reviewer's own words on a GitHub change approval (#659)."
+            "description": "The reviewer's own words on a Git change approval (#659)."
           },
           "status": {
             "type": "string"
@@ -16565,7 +16694,7 @@
               "string",
               "null"
             ],
-            "description": "For a GitHub change approval: the confirmation `reviewed <object ID>`."
+            "description": "For a Git change approval (GitHub or GitLab): the confirmation `reviewed <object ID>`."
           },
           "note": {
             "type": [
@@ -16746,6 +16875,31 @@
           }
         }
       },
+      "ApprovalView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ApprovalWithExecution"
+          },
+          {
+            "type": "object",
+            "required": [
+              "canDecide",
+              "needsOtherApprover"
+            ],
+            "properties": {
+              "canDecide": {
+                "type": "boolean",
+                "description": "Whether the caller may approve or reject it while it is pending. It takes the same\naccess as running the agent; somebody who may only look at the agent sees the request\nand cannot decide it."
+              },
+              "needsOtherApprover": {
+                "type": "boolean",
+                "description": "The caller started the run, and the organization asks somebody else to decide."
+              }
+            }
+          }
+        ],
+        "description": "A request in the list, with whether the caller may decide it."
+      },
       "ApprovalWithExecution": {
         "allOf": [
           {
@@ -16771,7 +16925,7 @@
                   "string",
                   "null"
                 ],
-                "description": "For a GitHub change approval this is the confirmation `reviewed <object ID>`."
+                "description": "For a Git change approval this is the confirmation `reviewed <object ID>`."
               },
               "createdAt": {
                 "type": "string",
@@ -16823,7 +16977,7 @@
                   "string",
                   "null"
                 ],
-                "description": "The reviewer's own words on a GitHub change approval (#659)."
+                "description": "The reviewer's own words on a Git change approval (#659)."
               },
               "status": {
                 "type": "string"
@@ -18359,6 +18513,7 @@
           "hasCredential",
           "visibility",
           "canManage",
+          "canUse",
           "createdAt",
           "updatedAt"
         ],
@@ -18366,6 +18521,10 @@
           "canManage": {
             "type": "boolean",
             "description": "Whether the caller may change or delete this connection: its owner, a lead of the\nteam that owns it, or an Owner or Admin. The role's permission\n(`connections:write`) is checked apart from this."
+          },
+          "canUse": {
+            "type": "boolean",
+            "description": "Whether the caller may test this connection and give it to an agent. A viewer of the\nteam that owns it may only look. The role's permission is checked apart from this."
           },
           "config": {},
           "connectorName": {
@@ -18446,7 +18605,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Explicit capability allowlist (`issues.list`, `messages.send`, …).\nEmpty means \"manifest default read capabilities only\" (never write)."
+            "description": "Explicit capability allowlist (`issues.list`, `messages.send`, …).\nEmpty grants nothing: the agent gets no tool of this connection."
           },
           "connectionId": {
             "type": [
@@ -19006,7 +19165,7 @@
               "string",
               "null"
             ],
-            "description": "Client-generated key for this run. The `Idempotency-Key` header takes precedence."
+            "description": "Client-generated key for this run, at most 200 bytes (a longer key is a 422). The\n`Idempotency-Key` header takes precedence."
           },
           "payload": {},
           "task": {
@@ -19301,6 +19460,39 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "DashboardCounters": {
+        "type": "object",
+        "description": "The numbers of [`DashboardSummary`] that every page shows, without the rest.",
+        "required": [
+          "runningExecutions",
+          "queuedExecutions",
+          "waitingExecutions",
+          "pendingApprovals",
+          "pendingChanges"
+        ],
+        "properties": {
+          "pendingApprovals": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pendingChanges": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "queuedExecutions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runningExecutions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "waitingExecutions": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -20382,6 +20574,26 @@
           "rejected"
         ]
       },
+      "ExecutionView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ExecutionRecord"
+          },
+          {
+            "type": "object",
+            "required": [
+              "canUse"
+            ],
+            "properties": {
+              "canUse": {
+                "type": "boolean",
+                "description": "Whether the caller may use the agent that ran, which cancelling this execution,\nfollowing up on it and running it again all need. A viewer of the team that owns the\nagent may only look. The role's permission and whether the agent can run now are\nchecked apart from this."
+              }
+            }
+          }
+        ],
+        "description": "One execution, with what the caller may do with it."
+      },
       "FileChange": {
         "type": "string",
         "enum": [
@@ -21395,7 +21607,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Raw signed flags. Reserved flags remain here because the verifier accepts them and\nexisting gates still read them; use [`LicenseStatus::available_features`] for display."
+            "description": "Raw signed flags. Reserved flags remain here because the verifier accepts them and\nexisting gates still read them; use `available_features` for display."
           },
           "grace": {
             "type": "boolean",
@@ -22481,7 +22693,7 @@
           }
         }
       },
-      "Page_AgentTeam": {
+      "Page_AgentTeamView": {
         "type": "object",
         "description": "The shared list envelope. `total` counts the items available to this request after\naccess filtering; sources that cap their query report the size of that window.",
         "required": [
@@ -22492,83 +22704,24 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "orgId",
-                "visibility",
-                "name",
-                "description",
-                "definition",
-                "a2aEnabled",
-                "createdAt",
-                "updatedAt"
-              ],
-              "properties": {
-                "a2aEnabled": {
-                  "type": "boolean"
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/AgentTeam"
                 },
-                "createdAt": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "createdBy": {
-                  "type": [
-                    "string",
-                    "null"
+                {
+                  "type": "object",
+                  "required": [
+                    "canUse"
                   ],
-                  "format": "uuid"
-                },
-                "definition": {},
-                "description": {
-                  "type": "string"
-                },
-                "id": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "lastPollAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "lastPollError": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "name": {
-                  "type": "string"
-                },
-                "orgId": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "ownerTeamId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid"
-                },
-                "ownerUserId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid"
-                },
-                "updatedAt": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "visibility": {
-                  "type": "string"
+                  "properties": {
+                    "canUse": {
+                      "type": "boolean",
+                      "description": "Whether the caller may run this team, and steer its runs and its queue. A viewer of\nthe access team that owns it may only look. The role's permission is checked apart\nfrom this."
+                    }
+                  }
                 }
-              }
+              ],
+              "description": "An agent team, with what the caller may do with it."
             },
             "description": "Items on this page, in the endpoint's documented order."
           },
@@ -22719,7 +22872,7 @@
           }
         }
       },
-      "Page_ApprovalWithExecution": {
+      "Page_ApprovalView": {
         "type": "object",
         "description": "The shared list envelope. `total` counts the items available to this request after\naccess filtering; sources that cap their query report the size of that window.",
         "required": [
@@ -22732,145 +22885,27 @@
             "items": {
               "allOf": [
                 {
-                  "type": "object",
-                  "required": [
-                    "id",
-                    "orgId",
-                    "executionId",
-                    "status",
-                    "requestedAction",
-                    "createdAt"
-                  ],
-                  "properties": {
-                    "callOutcome": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "description": "Set when the approved action failed: `not_applied` when nothing changed, `unknown`\nwhen it got no usable answer and may have been applied."
-                    },
-                    "comment": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "description": "For a GitHub change approval this is the confirmation `reviewed <object ID>`."
-                    },
-                    "createdAt": {
-                      "type": "string",
-                      "format": "date-time"
-                    },
-                    "decidedAt": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "format": "date-time"
-                    },
-                    "decidedBy": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "format": "uuid"
-                    },
-                    "decidedByEmail": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "description": "The decider's email (joined from `users`); `null` while pending or if the user\nwas removed."
-                    },
-                    "executionId": {
-                      "type": "string",
-                      "format": "uuid"
-                    },
-                    "expiresAt": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "format": "date-time"
-                    },
-                    "id": {
-                      "type": "string",
-                      "format": "uuid"
-                    },
-                    "orgId": {
-                      "type": "string",
-                      "format": "uuid"
-                    },
-                    "requestedAction": {},
-                    "reviewNote": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "description": "The reviewer's own words on a GitHub change approval (#659)."
-                    },
-                    "status": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/ApprovalWithExecution"
                 },
                 {
                   "type": "object",
                   "required": [
-                    "agentName",
-                    "agentId",
-                    "executionStatus"
+                    "canDecide",
+                    "needsOtherApprover"
                   ],
                   "properties": {
-                    "agentId": {
-                      "type": "string",
-                      "format": "uuid"
+                    "canDecide": {
+                      "type": "boolean",
+                      "description": "Whether the caller may approve or reject it while it is pending. It takes the same\naccess as running the agent; somebody who may only look at the agent sees the request\nand cannot decide it."
                     },
-                    "agentName": {
-                      "type": "string"
-                    },
-                    "agentVersion": {
-                      "type": [
-                        "integer",
-                        "null"
-                      ],
-                      "format": "int32",
-                      "description": "The agent version the run uses."
-                    },
-                    "executionStatus": {
-                      "type": "string"
-                    },
-                    "requestedByEmail": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "description": "Who started the run, when a person or their API token did."
-                    },
-                    "task": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "description": "What the run was asked to do, so requests of one agent can be told apart."
-                    },
-                    "teamRunId": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "format": "uuid",
-                      "description": "The agent team run the run is a step of."
-                    },
-                    "triggerSource": {
-                      "type": [
-                        "string",
-                        "null"
-                      ],
-                      "description": "How the run started: `manual`, `schedule`, `api` and so on."
+                    "needsOtherApprover": {
+                      "type": "boolean",
+                      "description": "The caller started the run, and the organization asks somebody else to decide."
                     }
                   }
                 }
-              ]
+              ],
+              "description": "A request in the list, with whether the caller may decide it."
             },
             "description": "Items on this page, in the endpoint's documented order."
           },
@@ -22911,6 +22946,7 @@
                 "hasCredential",
                 "visibility",
                 "canManage",
+                "canUse",
                 "createdAt",
                 "updatedAt"
               ],
@@ -22918,6 +22954,10 @@
                 "canManage": {
                   "type": "boolean",
                   "description": "Whether the caller may change or delete this connection: its owner, a lead of the\nteam that owns it, or an Owner or Admin. The role's permission\n(`connections:write`) is checked apart from this."
+                },
+                "canUse": {
+                  "type": "boolean",
+                  "description": "Whether the caller may test this connection and give it to an agent. A viewer of the\nteam that owns it may only look. The role's permission is checked apart from this."
                 },
                 "config": {},
                 "connectorName": {
@@ -24171,7 +24211,7 @@
           }
         }
       },
-      "Page_Trigger": {
+      "Page_TriggerView": {
         "type": "object",
         "description": "The shared list envelope. `total` counts the items available to this request after\naccess filtering; sources that cap their query report the size of that window.",
         "required": [
@@ -24182,119 +24222,29 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "orgId",
-                "visibility",
-                "kind",
-                "enabled",
-                "config",
-                "createdAt",
-                "updatedAt"
-              ],
-              "properties": {
-                "agentId": {
-                  "type": [
-                    "string",
-                    "null"
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Trigger"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "canPause",
+                    "canResume"
                   ],
-                  "format": "uuid"
-                },
-                "agentTeamId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid"
-                },
-                "config": {},
-                "createdAt": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "enabled": {
-                  "type": "boolean"
-                },
-                "harnessKind": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "id": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "kind": {
-                  "type": "string"
-                },
-                "lastFiredAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "lastRunAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time",
-                  "description": "The occurrence that started it. `last_fired_at` also moves when one is skipped."
-                },
-                "lastRunId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid",
-                  "description": "The latest run it started: an execution, or a team run for a team's schedule. Filled\nby the trigger lists."
-                },
-                "lastRunStatus": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "lastRunWaitingForApproval": {
-                  "type": "boolean",
-                  "description": "That run waits for a person to decide an action."
-                },
-                "nextRunAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "orgId": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "ownerTeamId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid"
-                },
-                "ownerUserId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid"
-                },
-                "updatedAt": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "visibility": {
-                  "type": "string"
+                  "properties": {
+                    "canPause": {
+                      "type": "boolean",
+                      "description": "Whether the caller may pause or delete it: whoever manages the trigger, or the\nagent or team it runs."
+                    },
+                    "canResume": {
+                      "type": "boolean",
+                      "description": "Whether the caller may turn it on. A trigger that a person owns fires as that\nperson, so managing only the agent or team it runs is not enough."
+                    }
+                  }
                 }
-              }
+              ],
+              "description": "A trigger, with what the caller may do with it. The role's permission\n(`triggers:write`) is checked apart from both answers."
             },
             "description": "Items on this page, in the endpoint's documented order."
           },
@@ -27138,12 +27088,17 @@
           {
             "type": "object",
             "required": [
-              "canManage"
+              "canManage",
+              "canUse"
             ],
             "properties": {
               "canManage": {
                 "type": "boolean",
                 "description": "Whether the caller may change or delete this skill: its owner, a lead of the team\nthat owns it, or an Owner or Admin. The role's permission (`agents:write`) is\nchecked apart from this."
+              },
+              "canUse": {
+                "type": "boolean",
+                "description": "Whether the caller may give this skill to an agent and propose a change to it. A\nviewer of the team that owns it may only look. The role's permission is checked\napart from this."
               }
             }
           }
@@ -27546,7 +27501,7 @@
           },
           "roles": {
             "$ref": "#/components/schemas/TeamRoleCounts",
-            "description": "Member counts by team role. Decimal role names avoid colliding with reserved words."
+            "description": "Member counts by team role."
           }
         }
       },
@@ -28858,6 +28813,31 @@
           }
         ]
       },
+      "TriggerView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Trigger"
+          },
+          {
+            "type": "object",
+            "required": [
+              "canPause",
+              "canResume"
+            ],
+            "properties": {
+              "canPause": {
+                "type": "boolean",
+                "description": "Whether the caller may pause or delete it: whoever manages the trigger, or the\nagent or team it runs."
+              },
+              "canResume": {
+                "type": "boolean",
+                "description": "Whether the caller may turn it on. A trigger that a person owns fires as that\nperson, so managing only the agent or team it runs is not enough."
+              }
+            }
+          }
+        ],
+        "description": "A trigger, with what the caller may do with it. The role's permission\n(`triggers:write`) is checked apart from both answers."
+      },
       "UnresolvedReference": {
         "type": "object",
         "required": [
@@ -30004,7 +29984,7 @@
           },
           "eligible": {
             "type": "boolean",
-            "description": "Live, and nothing below is missing."
+            "description": "Live, served by the queue, and nothing below is missing."
           },
           "isolation": {
             "type": "array",
@@ -30029,6 +30009,13 @@
               "type": "string"
             },
             "description": "Check runtimes the worker did not report."
+          },
+          "notServed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the queue gives the worker none of this work, whatever it declares: another\nharness, its setup, or a worker started for one run. Follows the worker's name."
           },
           "profile": {
             "type": [

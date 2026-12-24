@@ -16,6 +16,8 @@ pub struct WorkerAuth {
     pub profile_id: Option<Uuid>,
     pub name: String,
     pub harnesses: Vec<String>,
+    /// The worker is about to be replaced and gets no new runs.
+    pub draining: bool,
 }
 
 impl FromRequestParts<AppState> for WorkerAuth {
@@ -53,6 +55,7 @@ impl FromRequestParts<AppState> for WorkerAuth {
             });
         }
         Ok(Self {
+            draining: record.is_draining(),
             token_id: record.id,
             org_id: record.org_id,
             profile_id: record.profile_id,

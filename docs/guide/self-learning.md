@@ -23,15 +23,17 @@ Configure under **Settings → General → Self-learning** (`/settings/self-lear
 A run is considered when it made at least `minToolCalls` tool calls and used at least
 `minTokens` tokens; the token minimum does not apply when the harness reports no tokens.
 Per-organization budgets are enforced; archived agents and executions without usable trace
-events are skipped. Analysis is idempotent per terminal execution and failures are audited
-without affecting the run.
+events are skipped. Each terminal execution is analyzed once, also with several API
+replicas, and failures are audited without affecting the run. An analysis that a stopped
+replica left behind is taken over after 15 minutes.
 
 The background pass analyzes only executions that finished after self-learning was turned
 on. Turning it on records the time as `enabledAt`; turning it off clears it. Executions that
 finished earlier are recorded as skipped, so enabling it does not work through a backlog.
 While self-learning is on, `POST /api/v1/self-learning/analyze/{execution_id}` analyzes
-one terminal execution on request, whenever it finished; while it is off, the call reports
-`skipped`.
+one terminal execution on request, whenever it finished and also when it was analyzed
+before. The call reports `running` when that execution is being analyzed at the moment, and
+`skipped` while self-learning is off.
 
 ## Proposals and review
 

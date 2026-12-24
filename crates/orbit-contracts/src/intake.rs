@@ -1004,8 +1004,8 @@ pub struct Durable<'a> {
     _made_by_turn: (),
 }
 
-/// The other side, for sources that are read. A target contract: no adapter in this
-/// release implements it.
+/// The other side, for sources that are read. The Kubernetes connector's observation reader
+/// implements it.
 #[async_trait]
 pub trait SourceReader: Send {
     fn descriptor(&self) -> SourceDescriptor;

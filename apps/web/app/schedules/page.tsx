@@ -13,7 +13,7 @@ import { useCan } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { ListCount, ListSkeleton, SearchField } from "@/components/ui/resource-list";
 import { useConfirm } from "@/components/ui/confirm";
@@ -21,8 +21,10 @@ import { Status, type StatusMeta } from "@/components/ui/status";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { api } from "@/lib/api";
 import { queryKeys, unwrap, useAgentTeams, useAllAgents, useTriggers } from "@/lib/queries";
+import { ownerOnlySentence } from "@/lib/role-can";
 import { describeSchedule } from "@/lib/schedule";
 import { lastRun, scheduleConfig, scheduleRows, type ScheduleState } from "@/lib/schedule-list";
+import type { Trigger } from "@/lib/types";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -49,7 +51,9 @@ export default function SchedulesPage() {
   const teamById = useMemo(() => new Map((teams.data ?? []).map((team) => [team.id, team])), [teams.data]);
   const rows = useMemo(
     () =>
-      scheduleRows(triggers.data ?? [], (id) => agentById.get(id)?.status).map((row) => {
+      scheduleRows(triggers.data ?? [], (id) =>
+        agents.isPending ? undefined : (agentById.get(id)?.status ?? null),
+      ).map((row) => {
         const { trigger } = row;
         const team = Boolean(trigger.agentTeamId);
         const name = team ? teamById.get(trigger.agentTeamId ?? "")?.name : agentById.get(trigger.agentId ?? "")?.name;
@@ -57,11 +61,11 @@ export default function SchedulesPage() {
           ...row,
           config: scheduleConfig(trigger.config),
           last: lastRun(trigger),
-          name: name ?? (team ? "Agent team" : "Agent"),
+          name: name ?? (team ? "Agent team" : agents.isPending ? "Agent" : "Another agent"),
           href: team ? `/agent-teams/${trigger.agentTeamId}` : `/agents/${trigger.agentId}`,
         };
       }),
-    [triggers.data, agentById, teamById],
+    [triggers.data, agents.isPending, agentById, teamById],
   );
   const term = search.trim().toLowerCase();
   const shown = term ? rows.filter((row) => `${row.name} ${row.config.task}`.toLowerCase().includes(term)) : rows;
@@ -79,12 +83,14 @@ export default function SchedulesPage() {
     },
   });
 
-  async function change(id: string, name: string, enabled: boolean) {
+  async function change({ id, enabled: on, canResume }: Trigger, name: string) {
+    const enabled = !on;
     if (!enabled) {
       const confirmed = await confirm({
         title: `Pause the schedule of ${name}?`,
-        description:
-          "It starts nothing until someone resumes it. A run it already started goes on: cancel that on its own page.",
+        description: `It starts nothing until someone resumes it. ${
+          canResume ? "" : `${ownerOnlySentence("resume this schedule")} `
+        }A run it already started goes on: cancel that on its own page.`,
         confirmLabel: "Pause schedule",
       });
       if (!confirmed) return;
@@ -108,9 +114,10 @@ export default function SchedulesPage() {
         }
       />
 
+      <StaleNotice what="This list" query={triggers} />
       {triggers.isLoading ? (
         <ListSkeleton />
-      ) : triggers.isError ? (
+      ) : triggers.isLoadingError ? (
         <LoadError title="Schedules could not be loaded" query={triggers} />
       ) : rows.length ? (
         <>
@@ -133,6 +140,9 @@ export default function SchedulesPage() {
                           <p className="line-clamp-2 break-words text-[13px] text-muted-foreground">{config.task}</p>
                         ) : null}
                         {state.note ? <p className="text-[13px] text-warning">{state.note}</p> : null}
+                        {canWrite.allowed && !trigger.enabled && trigger.canPause && !trigger.canResume ? (
+                          <p className="text-[13px] text-muted-foreground">{ownerOnlySentence("resume this schedule")}</p>
+                        ) : null}
                       </div>
                       <div className="shrink-0 text-[13px] text-muted-foreground sm:text-right">
                         <p>{state.nextRunAt ? `Next ${formatDateTime(state.nextRunAt)}` : "No next run"}</p>
@@ -147,14 +157,14 @@ export default function SchedulesPage() {
                           <p>{trigger.lastFiredAt ? `Last ${relativeTime(trigger.lastFiredAt)}` : "Has not run yet"}</p>
                         )}
                       </div>
-                      {canWrite.allowed ? (
+                      {canWrite.allowed && (trigger.enabled ? trigger.canPause : trigger.canResume) ? (
                         <Button
                           size="sm"
                           variant="outline"
                           className="self-start sm:self-center"
                           aria-label={`${trigger.enabled ? "Pause" : "Resume"} the schedule of ${name}`}
                           loading={toggle.isPending && toggle.variables.id === trigger.id}
-                          onClick={() => void change(trigger.id, name, !trigger.enabled)}
+                          onClick={() => void change(trigger, name)}
                         >
                           {trigger.enabled ? <Pause /> : <Play />} {trigger.enabled ? "Pause" : "Resume"}
                         </Button>

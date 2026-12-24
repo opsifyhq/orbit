@@ -94,7 +94,7 @@ pub async fn start(
         Some(value) => crate::preflight::parse_harness("harness", value)?,
         None => match spec.harness.as_ref().map(|harness| harness.kind) {
             Some(kind) => kind,
-            None => state.default_harness().await.ok_or_else(|| {
+            None => state.default_harness().await?.ok_or_else(|| {
                 ApiError::validation(vec![orbit_domain::ValidationIssue::new(
                     "harness",
                     "no harness and no organization default is configured",

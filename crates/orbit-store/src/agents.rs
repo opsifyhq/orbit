@@ -7,7 +7,7 @@ use orbit_domain::{new_id, slugify, AgentDefinition, AgentStatus, ValidationRepo
 
 use crate::models::{Agent, AgentActivity, AgentCounts, AgentVersion, AgentWithSpec};
 use crate::triggers::sync_agent_triggers;
-use crate::{decode_cursor, page_of, Store, StoreError, StoreResult};
+use crate::{decode_cursor, like_literal, page_of, Store, StoreError, StoreResult};
 
 impl Store {
     /// Create an agent and its first immutable version.
@@ -27,8 +27,8 @@ impl Store {
 
         let agent = sqlx::query_as::<_, Agent>(
             r#"
-            INSERT INTO agents (id, org_id, slug, name, description, status, current_version, labels, created_by)
-            VALUES ($1, $2, $3, $4, $5, 'draft', 1, $6, $7)
+            INSERT INTO agents (id, org_id, slug, name, description, status, current_version, labels, created_by, owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, 'draft', 1, $6, $7, $7)
             RETURNING *
             "#,
         )
@@ -803,11 +803,7 @@ impl AgentListFilter<'_> {
         self.query
             .unwrap_or_default()
             .split_whitespace()
-            .map(|term| {
-                term.replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_")
-            })
+            .map(like_literal)
             .collect()
     }
 }

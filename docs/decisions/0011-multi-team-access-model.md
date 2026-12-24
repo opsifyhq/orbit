@@ -73,3 +73,10 @@ The decision above is what the code does. Resource tables carry `owner_user_id`,
 `owner_team_id` and `visibility`, and the access predicate is applied in the store and
 handlers. This note only records that the "implementation in progress" status is
 obsolete.
+
+## Amendment (2026-12-24)
+
+- Explicit grants were not built. A resource is shared through its owner team and its
+  visibility only.
+- The interface says "Access teams" and "Agent teams"
+  ([ADR 0030](0030-interface-vocabulary.md)), not "Teams" and "Workflows".

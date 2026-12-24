@@ -13,7 +13,7 @@
 //
 // Nothing here talks to a real GitHub.
 const { chromium } = require("playwright-core");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const { createServer } = require("node:http");
 const { mkdtempSync, readFileSync, rmSync } = require("node:fs");
 const assert = require("node:assert/strict");
@@ -24,7 +24,6 @@ const ROLES = {
   owner: { api: "http://127.0.0.1:18306", web: "http://127.0.0.1:13306" },
   viewer: { api: "http://127.0.0.1:18307", web: "http://127.0.0.1:13307" },
 };
-const children = [];
 const home = mkdtempSync(require("node:os").tmpdir() + "/orbit-journey-home-");
 process.on("exit", () => rmSync(home, { recursive: true, force: true }));
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
@@ -61,39 +60,9 @@ const github = createServer(async (req, res) => {
   json(201, { id: comments.length, html_url: "https://github.example/42#" + comments.length });
 });
 
-function start(bin, args, env) {
-  const child = spawn(bin, args, {
-    stdio: "ignore",
-    env: {
-      PATH: process.cwd() + "/scripts/review:" + process.env.PATH,
-      HOME: home,
-      ORBIT_OUTBOUND_ALLOWED_HOSTS: "127.0.0.1",
-      ...env,
-    },
-  });
-  children.push(child);
-  return child;
-}
-async function until(test, label, tries = 300) {
-  for (let i = 0; i < tries; i++) {
-    const value = await test();
-    if (value) return value;
-    await sleep(200);
-  }
-  throw Error("Timeout waiting for " + label);
-}
-async function request(path, body, role = "owner") {
-  const r = await fetch(
-    ROLES[role].api + "/api/v1/" + path,
-    body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
-  );
-  return { status: r.status, body: await r.json().catch(() => null) };
-}
-async function created(path, body) {
-  const r = await request(path, body);
-  assert.ok(r.status < 300, path + " HTTP " + r.status + " " + JSON.stringify(r.body));
-  return r.body;
-}
+const journey = require("./journey.cjs")({ api: ROLES.owner.api, home });
+const { children, start, until, created } = journey;
+const request = (path, body, role = "owner") => journey.request(path, body, "POST", ROLES[role].api);
 
 const COMMENT = "Comment on issue #42 in example/docs";
 const comment = (repo = "docs") => ["github_issues_comment", { owner: "example", repo, number: 42, body: "The intro is fixed." }];
@@ -322,6 +291,18 @@ async function main() {
     );
     await sees(page, new RegExp("\\d\\d:\\d\\d:\\d\\d.* " + zone.replace(/[+]/g, "\\+")));
   }
+  // Opening a run right after typing stays on that run, also when its page takes longer than
+  // the list waits before it writes the text to the address.
+  await owner.route("**/executions/" + lost.id + "?_rsc=*", async (route) => {
+    await sleep(600);
+    await route.continue().catch(() => {});
+  });
+  await owner.goto("/executions");
+  await row(owner, lost.id).waitFor();
+  await main(owner).getByRole("searchbox", { name: "Filter executions by text" }).fill("example/docs #42");
+  await row(owner, lost.id).click();
+  await owner.waitForURL("**/executions/" + lost.id);
+  await owner.unrouteAll({ behavior: "ignoreErrors" });
   console.log("PASS a run is found by its ID and its target, and its times name a zone");
 
   // A refused credential: the run names the connection, and the connection says so too.

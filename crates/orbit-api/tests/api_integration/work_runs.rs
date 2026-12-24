@@ -400,6 +400,59 @@ async fn a_failed_run_is_tried_again_within_the_budget_and_then_fails() {
     drain(&app).await;
 }
 
+/// #997: work whose time came is queued also in a pass that could not follow all other
+/// work. Only taking back lost leases has to wait for a complete pass.
+#[tokio::test]
+async fn due_work_is_queued_while_other_work_cannot_be_followed() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let due = admitted(&app, "Due", 2).await;
+    tick(&app.state).await.unwrap();
+    run_to(&app, due.agent, "failed").await;
+    tick(&app.state).await.unwrap();
+    let waiting = only_work(&app, &due).await;
+    assert_eq!(waiting["state"], "waiting", "{waiting}");
+    let stuck = admitted(&app, "Stuck", 2).await;
+    tick(&app.state).await.unwrap();
+    let followed = only_work(&app, &stuck).await;
+    assert_eq!(followed["state"], "active", "{followed}");
+
+    let pool = app.store.pool();
+    sqlx::query("UPDATE work_items SET next_at = now() - interval '1 second' WHERE id = $1")
+        .bind(waiting["id"].as_str().unwrap().parse::<Uuid>().unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    // The lease of the other work cannot be renewed.
+    let stuck_id = followed["id"].as_str().unwrap();
+    let failing = format!("fail_renewal_{}", stuck_id.replace('-', "_"));
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION {failing}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+           IF NEW.id = '{stuck_id}' THEN \
+             RAISE EXCEPTION 'too many connections' USING ERRCODE = '53300'; \
+           END IF; RETURN NEW; END $$; \
+         CREATE TRIGGER {failing} BEFORE UPDATE ON work_items \
+           FOR EACH ROW EXECUTE FUNCTION {failing}();"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    let ticked = tick(&app.state).await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {failing} ON work_items; DROP FUNCTION {failing}();"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+    ticked.unwrap();
+    assert_eq!(runs_of(&app, due.agent).await.len(), 2, "tried again");
+    drain(&app).await;
+}
+
 #[tokio::test]
 async fn a_dispatcher_that_died_after_creating_the_run_finds_the_same_run_again() {
     let Some(app) = delivery_app().await else {
@@ -534,6 +587,72 @@ async fn cancelled_work_stops_its_run_and_a_cancelled_run_cancels_its_work() {
     assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
     assert_eq!(hook.count(), 0);
     drain(&app).await;
+}
+
+/// A cancelled run whose worker is replaced before it confirmed the cancel is cancelled,
+/// not failed: a failure would start the work again.
+#[tokio::test]
+async fn cancelled_work_stays_cancelled_when_its_worker_restarts() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    make_output(&app, &hook, "webhook").await;
+    let duty = admitted(&app, "Lose the worker", 2).await;
+    tick(&app.state).await.unwrap();
+    let execution = runs_of(&app, duty.agent).await[0].0;
+    let (token, worker_id) = worker(&app, "restarting").await;
+    while claim_as(&app, &token, &worker_id).await != Some(execution) {}
+    app.store
+        .mark_execution_running(execution, None)
+        .await
+        .unwrap();
+    let beat = |active: Vec<Uuid>| {
+        let request = worker_request(
+            "POST",
+            "/api/v1/worker/heartbeat",
+            &token,
+            Some(json!({
+                "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+                "bootId": Uuid::now_v7(), "startedAt": chrono::Utc::now(),
+                "activeExecutionIds": active,
+            })),
+        );
+        send(&app.router, request)
+    };
+    assert_eq!(beat(vec![execution]).await.0, StatusCode::NO_CONTENT);
+    app.store
+        .request_execution_cancel(app.org_id, execution)
+        .await
+        .unwrap();
+    assert_eq!(beat(vec![]).await.0, StatusCode::NO_CONTENT);
+
+    let run = app
+        .store
+        .get_execution(app.org_id, execution)
+        .await
+        .unwrap();
+    assert_eq!((run.status.as_str(), run.error), ("cancelled", None));
+    let events = app
+        .store
+        .list_execution_events(app.org_id, execution, 0, 100)
+        .await
+        .unwrap();
+    let last = events.last().unwrap();
+    assert!(
+        last.message.starts_with("execution cancelled"),
+        "{}",
+        last.message
+    );
+    assert!(last.data.get("code").is_none(), "{}", last.data);
+
+    tick(&app.state).await.unwrap();
+    let body = detail(&app, &duty).await;
+    assert_eq!(body["work"]["state"], "settled", "{body}");
+    assert_eq!(body["work"]["outcome"], "cancelled");
+    tick(&app.state).await.unwrap();
+    assert_eq!(runs_of(&app, duty.agent).await.len(), 1);
 }
 
 #[tokio::test]
@@ -2844,6 +2963,19 @@ async fn a_teams_report_runs_through_its_steps_and_completes_when_its_output_was
     run_to(&app, team.agents[1], "succeeded").await;
     turn(&app, run).await;
     assert_eq!(team_runs_of(&app, team.team).await[0].1, "succeeded");
+
+    // Its work decides whether it was delivered: the run claims nothing of its own (#997).
+    reconcile_own_outcomes(&app).await.unwrap();
+    let ended = app.store.get_team_run(app.org_id, run).await.unwrap();
+    assert_eq!(ended.delivery, None);
+    let verified: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM github_delivery_verifications WHERE team_run_id = $1",
+    )
+    .bind(run)
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    assert_eq!(verified, 0);
 
     // The run's success alone completes nothing: the evidence is the delivery.
     tick(&app.state).await.unwrap();

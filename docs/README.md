@@ -33,14 +33,13 @@ Read these in order:
 
 ## Use ORBIT
 
-Within this group the sections follow the app's sidebar, so most screens are documented in
-the section of the same name.
+The sections follow what you want to do, not the app's sidebar.
 
 | Section | What it covers |
 |---|---|
 | **Run work** | [Start work](guide/start-work.md), [executions](guide/executions.md), [approvals](guide/approvals.md), [from an issue to a pull request](guide/issue-to-change.md) and [troubleshooting](guide/troubleshooting.md) |
-| **Build** | [Agents](guide/agents.md), [agent teams](guide/agent-teams.md), [skills](guide/skills.md), [tool policies](guide/tool-policies.md), [export and import](guide/portable-export-import.md) and [versions and change review](guide/change-review.md) |
-| **Connect** | [Connections](guide/connections.md), [model providers](guide/providers.md), [notifications](guide/outputs.md), [CLI tools](guide/cli-tools.md), the [Kubernetes connector](guide/kubernetes-connector.md), the [Exchange on-premises connector](guide/exchange-connector.md) and the [control-plane MCP server](guide/control-plane-mcp.md) |
+| **Build** | [Agents](guide/agents.md), [agent teams](guide/agent-teams.md), [skills](guide/skills.md), [guided setup](guide/composer.md), [self-learning proposals](guide/self-learning.md), [tool policies](guide/tool-policies.md), [export and import](guide/portable-export-import.md) and [versions and change review](guide/change-review.md) |
+| **Connect** | [Connections](guide/connections.md), [model providers](guide/providers.md), [notifications](guide/outputs.md), [CLI tools](guide/cli-tools.md), the [Kubernetes connector](guide/kubernetes-connector.md), the [Exchange on-premises connector](guide/exchange-connector.md), the [X connector](guide/x-connector.md), [agents over A2A](guide/a2a.md) and the [control-plane MCP server](guide/control-plane-mcp.md) |
 
 A few screens are not one page each: **Review → Changes** is covered by
 [versions and change review](guide/change-review.md), **Worker variables** by

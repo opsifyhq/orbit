@@ -51,17 +51,16 @@ test("draftIssues lists what blocks a save by section", () => {
   assert.deepEqual(draftIssues("x", toRows(mapping)), []);
 });
 
-test("variables from a missing or credential-less connection make it need attention", () => {
+test("only a variable whose connection has no credential needs attention", () => {
   const connections = new Map([
     ["c1", { id: "c1", name: "GitLab", connectorSlug: "gitlab", hasCredential: true }],
     ["c2", { id: "c2", name: "Bare", connectorSlug: "webhook", hasCredential: false }],
   ]);
-  assert.deepEqual(brokenVariables(mapping, connections), [
-    { envVar: "OLD_TOKEN", reason: "missing" },
-    { envVar: "BARE", reason: "no_credential" },
-  ]);
+  // OLD_TOKEN comes from a connection that is not in the list: the viewer may not see it,
+  // and the variable works.
+  assert.deepEqual(brokenVariables(mapping, connections), ["BARE"]);
   assert.deepEqual(brokenVariables(mapping, null), [], "unknown until connections load");
-  assert.equal(envState(2, 0), "attention");
+  assert.equal(envState(1, 0), "attention");
   assert.equal(envState(0, 1), "in_use");
   assert.equal(envState(0, 0), "unused");
   assert.equal(variableSummary(mapping), "GITLAB_TOKEN, SLACK_URL and 2 more");

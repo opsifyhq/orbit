@@ -241,6 +241,7 @@ pub async fn create_provider(
         .store
         .create_provider(
             auth.org_id,
+            Some(auth.user_id),
             body.name.trim(),
             kind.as_str(),
             &config,
@@ -258,10 +259,6 @@ pub async fn create_provider(
         }
     };
 
-    state
-        .store
-        .assign_resource_owner(auth.org_id, "providers", provider.id, auth.user_id)
-        .await?;
     audit::record(
         &state,
         &auth,
@@ -862,6 +859,12 @@ pub(crate) async fn validate_connection_config(
             issues.push(orbit_domain::ValidationIssue::new(field, error.to_string()));
         }
     }
+    // Only the S3 connector has an `endpoint`.
+    if !issues.iter().any(|issue| issue.path == "endpoint") {
+        if let Some(message) = orbit_s3::S3Config::endpoint_issue(config) {
+            issues.push(orbit_domain::ValidationIssue::new("endpoint", message));
+        }
+    }
     issues.extend(limit_issues(config));
     for (field, message) in orbit_kubernetes::config_issues(config) {
         issues.push(orbit_domain::ValidationIssue::new(field, message));
@@ -1033,10 +1036,6 @@ pub async fn create_connection(
         }
     };
 
-    state
-        .store
-        .assign_resource_owner(auth.org_id, "connections", connection.id, auth.user_id)
-        .await?;
     let row = state
         .store
         .get_connection_with_connector(auth.org_id, connection.id)
@@ -1623,11 +1622,13 @@ async fn probe_supported_connection(
     );
     let (url, request) = match slug {
         "gitlab" | "github" => {
-            let base = config
-                .get("baseUrl")
-                .and_then(|value| value.as_str())
-                .unwrap_or("")
-                .trim_end_matches('/');
+            let base = if slug == "github" {
+                crate::team_outcomes::api_base(slug, config).unwrap_or_default()
+            } else {
+                // No default: nothing says that the token is for gitlab.com (ADR 0020).
+                let base = config.get("baseUrl").and_then(|value| value.as_str());
+                base.unwrap_or("").trim_end_matches('/').to_string()
+            };
             if base.is_empty() {
                 return (false, None, "connection config is missing baseUrl".into());
             }
@@ -1846,4 +1847,26 @@ pub async fn list_workers(
         })
         .collect();
     Ok(Json(Page::from_vec(items, &query, 100)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A GitHub connection without a `baseUrl` is checked where its runs go. The policy
+    /// lists no host, so the check ends before it leaves the machine.
+    #[tokio::test]
+    async fn a_connection_test_uses_the_default_github_address() {
+        let policy = orbit_security::OutboundPolicy::new(false, "").allowlist_only();
+        for (slug, config, expected) in [
+            ("github", json!({}), "endpoint refused"),
+            ("github", json!({ "baseUrl": "" }), "missing baseUrl"),
+            ("gitlab", json!({}), "missing baseUrl"),
+        ] {
+            let (ok, _, message) = probe_supported_connection(slug, &config, None, &policy).await;
+            assert!(!ok);
+            assert!(message.contains(expected), "{slug} {config}: {message}");
+        }
+    }
 }

@@ -1,8 +1,8 @@
 import { Archive, ArchiveRestore, Boxes, Rocket, ScrollText, Square, Trash2 } from "lucide-react";
 
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Callout } from "@/components/ui/callout";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Section } from "@/components/ui/section";
@@ -14,7 +14,6 @@ import { launchEndActions, type LaunchView } from "@/lib/run-controls";
 import type { WorkerLaunch } from "@/lib/types";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { launchErrorParts } from "@/lib/worker-launches";
-import { errorMessage } from "@orbit/api-client";
 
 import { LaunchError } from "./launch-error";
 import { ImageRef, isActive, launchStatusMeta, targetLabel } from "./shared";
@@ -222,24 +221,15 @@ export function LaunchesSection({
         </>
       }
     >
+      <StaleNotice what="This list" query={launches} />
       {launches.isLoading ? (
         <Card className="overflow-hidden">
           <div className="px-5 py-4">
             <Skeleton className="h-12" />
           </div>
         </Card>
-      ) : launches.isError ? (
-        <Callout
-          tone="danger"
-          title="Launches could not be loaded"
-          action={
-            <Button size="sm" variant="outline" onClick={() => void launches.refetch()}>
-              Try again
-            </Button>
-          }
-        >
-          {errorMessage(launches.error)}
-        </Callout>
+      ) : launches.isLoadingError ? (
+        <LoadError title="Launches could not be loaded" query={launches} />
       ) : !launchList.length ? (
         <EmptyState
           icon={<Rocket />}

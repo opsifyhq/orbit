@@ -65,6 +65,9 @@ jobs:
       - name: Check version alignment
         run: ./scripts/check-versions.sh
 
+      - name: Test the validator of the release evidence
+        run: python3 scripts/test-github-release.py
+
       # A release tag must name the version that is actually in the tree; otherwise the
       # images get the tag's version while the chart still deploys the previous one.
       - name: Check the tag matches the version
@@ -174,6 +177,11 @@ jobs:
           cargo test -p orbit-worker opencode_turns_reach -- --ignored
           cargo test -p orbit-worker opencode_code_fetch_obeys_this_broker -- --ignored
 
+      # Restarts a PostgreSQL container of its own between writing and replaying decisions.
+      - name: Stored decisions survive a database restart
+        if: ${{ github.event_name != 'pull_request' }}
+        run: ./scripts/test-decision-restart.sh
+
   # ---------------------------------------------------------------- MSRV
   # Cargo.toml declares `rust-version`; CI otherwise builds only the pinned toolchain from
   # rust-toolchain.toml. Type-check every crate and target on the declared minimum so a
@@ -239,6 +247,9 @@ jobs:
       - name: Documentation links and paths
         run: pnpm docs:check
 
+      - name: Tests of the docs check and the package clean-up
+        run: node --test scripts/check-docs.test.mjs scripts/cleanup-packages.test.mjs
+
       - name: Verify the offline delegation benchmark and scoring rules
         run: |
           python3 -B -m unittest discover scripts/incident
@@ -281,6 +292,9 @@ jobs:
         uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
         with:
           path: ./
+          # A tag push lists no commits, and the action then scans nothing. With a head it
+          # scans the history of the tag. Empty keeps the action's own choice.
+          head: ${{ startsWith(github.ref, 'refs/tags/v') && github.sha || '' }}
           # Fail only on verified (live) secrets; unverified matches are ignored.
           extra_args: --only-verified  # the action adds --fail itself
 
@@ -573,7 +587,9 @@ jobs:
   images:
     name: Build container images
     runs-on: ubuntu-latest
-    needs: [rust, msrv, web]
+    # An image, a chart and a release cannot be taken back, so every check comes first.
+    # The later jobs wait for these through the image jobs.
+    needs: [rust, msrv, web, helm, helm-values, secrets]
     if: ${{ github.event.inputs.push_images == 'true' || startsWith(github.ref, 'refs/tags/v') }}
     permissions:
       contents: read
@@ -636,7 +652,7 @@ jobs:
   worker-image:
     name: Build base worker image
     runs-on: ubuntu-latest
-    needs: [rust, msrv, web]
+    needs: [rust, msrv, web, helm, helm-values, secrets]
     if: ${{ github.event.inputs.push_images == 'true' || startsWith(github.ref, 'refs/tags/v') }}
     permissions:
       contents: read
@@ -742,8 +758,8 @@ jobs:
 
   # ---------------------------------------------------------------- image scan
   # Published images are scanned before the chart or GitHub release is allowed to exist.
-  # Only fixable CRITICAL/HIGH findings fail the build; unfixed upstream findings are
-  # reported in the job summary but do not hold a release forever.
+  # Only fixable CRITICAL findings fail the build; fixable HIGH findings are reported in
+  # the job log.
   image-scan:
     name: Scan image (${{ matrix.image }})
     runs-on: ubuntu-latest

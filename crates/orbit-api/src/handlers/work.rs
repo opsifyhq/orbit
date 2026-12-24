@@ -357,21 +357,18 @@ pub async fn list_work(
         }
     }
     let access = AccessScope::load(&state, &auth).await?;
-    let only_owner = (!sees_all(&access)).then_some(access.user_id);
-    let listed = state
-        .store
-        .list_work(auth.org_id, only_owner, query.state.as_deref(), None, limit)
-        .await?;
-    // Records of queue items are checked one by one: who may see them depends on
-    // the item's team. A page can therefore be shorter than its limit.
-    let mut shown = Vec::with_capacity(listed.len());
-    for work in listed {
-        // Listed for one owner means the caller answers for it.
-        if work.queue_item_id.is_none() || sees(&state, &access, &work, only_owner).await? {
-            shown.push(work);
-        }
-    }
-    Ok(Json(shown))
+    Ok(Json(
+        state
+            .store
+            .list_work(
+                auth.org_id,
+                Some(&access.store_access()),
+                query.state.as_deref(),
+                None,
+                limit,
+            )
+            .await?,
+    ))
 }
 
 #[utoipa::path(get, path = "/api/v1/work/{work_id}", tag = "work", responses((status = 200, body = WorkDetail), (status = 404, description = "No such work, or not the caller's to see")))]

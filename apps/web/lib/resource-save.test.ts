@@ -26,6 +26,16 @@ test("a refused access change on edit keeps the user on the form", () => {
   assert.match(outcome.message, /^Agent team saved, but access could not be updated/);
 });
 
+test("a proposal whose access change was refused does not leave the form", () => {
+  const proposed = { mode: "edit", saved: "Change submitted for review", href: "/changes/p1" } as const;
+  assert.equal(resourceSaveOutcome({ ...proposed, accessSaved: true }).href, "/changes/p1");
+  assert.deepEqual(resourceSaveOutcome({ ...proposed, accessSaved: false }), {
+    tone: "warning",
+    message: "Change submitted for review, but access could not be updated. Fix it and use Save access.",
+    href: null,
+  });
+});
+
 test("a refused access change on create goes to the edit page, not the create form", () => {
   const outcome = resourceSaveOutcome({
     mode: "create",

@@ -191,3 +191,6 @@ export function cleanDescription(value: string | null | undefined): string {
   }
   return text.replace(/\s+/g, " ");
 }
+
+/** Stands for a connection that is named somewhere but not in the viewer's list. */
+export const UNSEEN_CONNECTION = "A connection you cannot see or that was deleted";

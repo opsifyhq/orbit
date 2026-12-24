@@ -64,3 +64,12 @@ test('critical checks survive removal of the schema on all supported Helm versio
     ]) render(path, value, error);
   }
 });
+
+test('the launcher takes its own extra variables and the log format', () => {
+  const launcher = values => render(chart, values, null, '', ['--show-only', 'templates/launcher.yaml']);
+  const output = launcher('platform.logFormat=json,launcher.extraEnv[0].name=RUST_LOG,launcher.extraEnv[0].value=debug,extraEnv[0].name=API_ONLY,extraEnv[0].value=x');
+  assert.match(output, /- name: ORBIT_LOG_FORMAT\n\s+value: "json"/);
+  assert.match(output, /- name: RUST_LOG\n\s+value: debug/);
+  // Shared extra variables can hold a credential the launcher has no use for.
+  assert.doesNotMatch(output, /API_ONLY/);
+});

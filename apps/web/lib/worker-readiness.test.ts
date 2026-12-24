@@ -13,6 +13,7 @@ import {
   harnessWorkerNote,
   installationReadiness,
   liveWorkerCount,
+  matchingWorkers,
   missingToolsFor,
   queuedHint,
   reusableWorkerSetup,
@@ -483,4 +484,32 @@ test("a queued run names the tools no matching worker has", () => {
   assert.deepEqual(missingToolsFor(run, workers), ["helm"]);
   assert.match(queuedHint(run, workers, false, role), /worker lacks helm\. Ask an Admin to add it/);
   assert.equal(missingToolsFor({ ...run, placement: "docker" }, workers), null);
+});
+
+test("a queued run does not count a worker whose setup leaves its agent out", () => {
+  const role = { canManageWorkers: true, roleKnown: true, ask: "an Admin" };
+  const run = { harnessKind: "opencode", placement: "auto", agentId: "a1" };
+  const online = (more: object) => ({
+    ...worker(["opencode"]),
+    lastHeartbeatAt: new Date().toISOString(),
+    freeSlots: 1,
+    ...more,
+  });
+  const none = online({ agentScope: "none" });
+  const picky = online({ agentScope: "selected", profileId: "s1" });
+  const setups = [{ id: "s1", harnessKind: "opencode", enabled: true, target: "local", agentScope: "selected", agentIds: ["a2"] }];
+
+  assert.deepEqual(matchingWorkers(run, [none, picky], setups), []);
+  assert.equal(
+    queuedHint(run, [none], false, role, setups),
+    "It needs an OpenCode worker. The online OpenCode worker does not take runs of this agent. Check its worker setup, or add another worker.",
+  );
+  assert.equal(
+    queuedHint(run, [none, picky], false, { ...role, canManageWorkers: false }, setups),
+    "It needs an OpenCode worker. None of the 2 online OpenCode workers takes runs of this agent. Ask an Admin to check the worker setups.",
+  );
+  // A setup this person cannot read, or no word about the scope: not known, so still counted.
+  assert.equal(matchingWorkers(run, [picky], undefined).length, 1);
+  assert.equal(matchingWorkers(run, [online({})], setups).length, 1);
+  assert.equal(matchingWorkers({ ...run, agentId: "a2" }, [picky], setups).length, 1);
 });

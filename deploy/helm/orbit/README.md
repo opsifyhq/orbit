@@ -130,7 +130,7 @@ operation remain unqualified by these examples.
 
 ```bash
 helm upgrade --install orbit deploy/helm/orbit \
-  --namespace orbit \
+  --namespace orbit --create-namespace \
   --set ingress.host=orbit.example.com \
   --set auth.acknowledgeInsecureDev=true
 ```
@@ -153,8 +153,9 @@ curl http://orbit.example.com/healthz
 curl http://orbit.example.com/readyz
 ```
 
-Custom/external workers (your own cluster, laptop or Docker host) still need a token from
-`POST /api/v1/worker-tokens` or **Workers → tokens**. That flow is documented in
+Custom/external workers (your own cluster, laptop or Docker host) still need a token. The web
+app shows one with the command that starts a worker by hand from a worker setup. An Owner can
+also issue one without a setup, with `POST /api/v1/worker-tokens`; see
 `docs/development/deployment.md`.
 
 ## Production
@@ -187,12 +188,18 @@ Checklist:
 ```bash
 helm upgrade orbit deploy/helm/orbit -n orbit -f my-values.yaml
 helm history orbit -n orbit
-helm rollback orbit 1 -n orbit
 
+# deletes the bundled PostgreSQL and NATS claims with the release; take a backup first
 helm uninstall orbit -n orbit
-# bundled data lives in PVCs; delete them explicitly for a clean slate
-kubectl -n orbit delete pvc -l app.kubernetes.io/instance=orbit
 ```
+
+**Uninstalling deletes the bundled data.** The claims of the bundled PostgreSQL and NATS
+belong to the release and go with it. Read [RECOVERY.md](RECOVERY.md) before you remove a
+release whose data you want to keep.
+
+`helm rollback` puts the chart back, not the database: an older API does not start on a
+database that newer migrations have changed. [UPGRADES.md](UPGRADES.md) says when a rollback
+is safe.
 
 Migrations run automatically when the API starts (`api.autoMigrate`, which sets
 `ORBIT_DB_AUTO_MIGRATE`) and are append-only. They take an advisory lock, so several API
@@ -320,10 +327,12 @@ single executions). The settings below only apply to fixed Deployments.
 | `launcher.token` | `""` | internal API↔launcher token; generated and reused from the release Secret when empty |
 | `launcher.authSecrets` | `orbit-opencode-auth*,orbit-pi-auth*` | harness auth Secrets a worker profile may mount (`authSecretName`): exact names or `prefix*`, comma-separated; enforced by the API and the launcher |
 | `launcher.imagePullSecret` | `""` | registry secret for launched pods; defaults to the first `imagePullSecrets` entry |
+| `launcher.extraEnv` | `[]` | extra env for the launcher, for example `RUST_LOG` or `ORBIT_LAUNCHER_JOB_DEADLINE_SECONDS` |
 | `launcher.admissionPolicy.enabled` | `true` | ValidatingAdmissionPolicies limiting what the launcher ServiceAccount may create (Kubernetes 1.30+, cluster-scoped) |
 
-The launcher gets namespaced RBAC for Pods/Jobs only; the API never receives cluster
-credentials. Because RBAC cannot limit `create` by name or content, the chart adds
+The launcher gets a namespaced Role: it may create, read and delete Pods, Deployments and
+Jobs, read Pod logs, and create and delete Secrets without reading them. The API never
+receives cluster credentials. Because RBAC cannot limit `create` by name or content, the chart adds
 admission policies so the launcher can create only `orbit-worker-<launch>` workloads and
 Opaque `-env` Secrets, and only pods that mount the allowed harness auth Secrets (see
 `docs/development/kubernetes-launcher.md`). Set `launcher.token` explicitly (or provide `launcher-token` in
@@ -338,7 +347,8 @@ because `helm template` cannot look up the stored token.
 | `license.key` | `license.jwt` | key inside that Secret |
 | `license.value` | `""` | inline token for dev/test (not recommended) |
 
-Mount at `/etc/orbit-license.jwt`; the API hot-reloads it (~60s) and exposes the status via
+The chart mounts the file at `/etc/orbit-license.jwt` with `subPath`, which Kubernetes does
+not refresh in a running pod: restart the API after you replace the license. The status is in
 `/api/v1/meta`. No installation ID or outbound call is used.
 
 ### Authentication and secrets
@@ -384,7 +394,7 @@ applied on the next API start.
 | `ingress.host` | `orbit.example.com` | |
 | `ingress.ingressClassName` | `nginx` | |
 | `ingress.tls.enabled` / `.secretName` | `false` / `orbit-tls` | |
-| `ingress.annotations` | SSE-friendly nginx | keep `proxy-buffering: off` |
+| `ingress.annotations` | SSE-friendly nginx, bodies up to 4 MB | keep `proxy-buffering: off`, and `proxy-body-size` above `platform.bodyLimitBytes` |
 | `caCertificates.enabled` / `.secretName` / `.key` | `false` / `""` / `ca-bundle.crt` | private CA bundle for every workload |
 | `networkPolicy.enabled` | `false` | NetworkPolicies for workers, the database, NATS, the launcher and API egress; needs a CNI that enforces them |
 | `networkPolicy.worker.extraEgress` | `[]` | extra worker egress, e.g. a private Git or model server |
@@ -395,7 +405,7 @@ applied on the next API start.
 | `outbound.mode` | `open` | `allowlist`: only `outbound.allowedHosts` pass in the API and every worker; needs `networkPolicy.enabled`, a non-empty list and no worker rule for every address |
 | `serviceAccount.create` / `.name` / `.annotations` | `true` / `""` / `{}` | namespaced, no cluster-admin |
 | `podAnnotations` | `{}` | |
-| `extraEnv` | `[]` | extra env for backend workloads |
+| `extraEnv` | `[]` | extra env for the API and the fixed workers |
 | `podSecurityContext` / `containerSecurityContext` | non-root, read-only root | |
 | `nodeSelector` / `tolerations` / `affinity` / `topologySpreadConstraints` | `{}` / `[]` / `{}` / `[]` | every Deployment, bundled storage included; refused while `launcher.enabled=true` ([PLACEMENT.md](PLACEMENT.md)) |
 | `terminationGracePeriodSeconds` | `30` | |

@@ -102,7 +102,7 @@ pub struct TeamResourceCounts {
 #[derive(Debug, Clone, Default, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamAccessSummary {
-    /// Member counts by team role. Decimal role names avoid colliding with reserved words.
+    /// Member counts by team role.
     pub roles: TeamRoleCounts,
     /// Visible resources relevant to this team, grouped by resource type.
     pub resources: TeamResourceCounts,
@@ -146,6 +146,11 @@ pub struct TeamRunListQuery {
     pub archived: Option<bool>,
     /// Only runs of this agent team.
     pub team_id: Option<Uuid>,
+    /// Only these runs: up to 100 ids, separated by commas. A run that does not exist or
+    /// that the caller may not see is left out.
+    pub ids: Option<String>,
+    /// `false` leaves out what makes a run large: `input.definition` and `output`.
+    pub details: Option<bool>,
     /// Newest first; 1 to 200, default 100.
     pub limit: Option<u32>,
     /// Opaque cursor from the previous page.
@@ -166,6 +171,27 @@ pub struct TeamScopedRunListQuery {
     pub cursor: Option<String>,
     /// Case-insensitive substring of the task, team name or run status.
     pub q: Option<String>,
+}
+
+/// An agent team, with what the caller may do with it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTeamView {
+    #[serde(flatten)]
+    pub team: orbit_store::AgentTeam,
+    /// Whether the caller may run this team, and steer its runs and its queue. A viewer of
+    /// the access team that owns it may only look. The role's permission is checked apart
+    /// from this.
+    pub can_use: bool,
+}
+
+impl AgentTeamView {
+    pub fn for_caller(team: orbit_store::AgentTeam, access: &crate::access::AccessScope) -> Self {
+        Self {
+            can_use: access.can_use(team.owner_user_id, team.owner_team_id, &team.visibility),
+            team,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -243,6 +269,9 @@ pub struct AgentSummary {
     pub owner_team_id: Option<Uuid>,
     /// `private`, `team` or `org`.
     pub visibility: String,
+    /// Whether the caller may run this agent. A viewer of the team that owns it may only
+    /// look. The role's permission (`executions:create`) is checked apart from this.
+    pub can_use: bool,
     /// Slugs of the skills in the current version, so a skill can show which agents use it.
     pub skills: Vec<String>,
     /// Command-line tools the current version requires itself (ADR 0018); its skills'
@@ -330,7 +359,11 @@ fn write_effects(spec: &AgentSpec) -> Vec<&'static str> {
 }
 
 impl AgentSummary {
-    pub fn from_parts(agent: &Agent, spec: Option<&AgentSpec>) -> Self {
+    pub fn from_parts(
+        agent: &Agent,
+        spec: Option<&AgentSpec>,
+        access: &crate::access::AccessScope,
+    ) -> Self {
         Self {
             id: agent.id,
             slug: agent.slug.clone(),
@@ -346,6 +379,7 @@ impl AgentSummary {
             write_effects: spec.map(write_effects).unwrap_or_default(),
             owner_team_id: agent.owner_team_id,
             visibility: agent.visibility.clone(),
+            can_use: access.can_use(agent.owner_user_id, agent.owner_team_id, &agent.visibility),
             skills: spec.map(|s| s.skills.clone()).unwrap_or_default(),
             required_tools: spec.map(|s| s.required_tools.clone()).unwrap_or_default(),
             activity: None,
@@ -369,13 +403,16 @@ pub struct AgentDetail {
     pub definition_yaml: String,
     pub version_id: Uuid,
     pub version_created_at: DateTime<Utc>,
-    pub triggers: Vec<Trigger>,
+    pub triggers: Vec<TriggerView>,
     pub a2a_enabled: bool,
     pub recent_executions: Vec<ExecutionRecord>,
     /// Whether the caller may change, pause, archive or delete this agent: its owner, a
     /// lead of the team that owns it, or an Owner or Admin. The role's permission
     /// (`agents:write`) is checked apart from this.
     pub can_manage: bool,
+    /// Whether the caller may run this agent and propose a change to it. A viewer of the team
+    /// that owns it may only look. The role's permission is checked apart from this.
+    pub can_use: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -471,6 +508,19 @@ pub struct ExecutionPage {
     pub items: Vec<ExecutionRecord>,
     pub next_cursor: Option<String>,
     pub total: i64,
+}
+
+/// One execution, with what the caller may do with it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExecutionView {
+    #[serde(flatten)]
+    pub execution: ExecutionRecord,
+    /// Whether the caller may use the agent that ran, which cancelling this execution,
+    /// following up on it and running it again all need. A viewer of the team that owns the
+    /// agent may only look. The role's permission and whether the agent can run now are
+    /// checked apart from this.
+    pub can_use: bool,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -725,6 +775,9 @@ pub struct ConnectionView {
     /// team that owns it, or an Owner or Admin. The role's permission
     /// (`connections:write`) is checked apart from this.
     pub can_manage: bool,
+    /// Whether the caller may test this connection and give it to an agent. A viewer of the
+    /// team that owns it may only look. The role's permission is checked apart from this.
+    pub can_use: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -734,8 +787,14 @@ impl ConnectionView {
     pub fn for_caller(row: ConnectionWithConnector, access: &crate::access::AccessScope) -> Self {
         let can_manage =
             access.can_manage(row.connection.owner_user_id, row.connection.owner_team_id);
+        let can_use = access.can_use(
+            row.connection.owner_user_id,
+            row.connection.owner_team_id,
+            &row.connection.visibility,
+        );
         Self {
             can_manage,
+            can_use,
             id: row.connection.id,
             name: row.connection.name,
             status: row.connection.status,
@@ -764,6 +823,10 @@ pub struct SkillView {
     /// that owns it, or an Owner or Admin. The role's permission (`agents:write`) is
     /// checked apart from this.
     pub can_manage: bool,
+    /// Whether the caller may give this skill to an agent and propose a change to it. A
+    /// viewer of the team that owns it may only look. The role's permission is checked
+    /// apart from this.
+    pub can_use: bool,
 }
 
 /// One record that uses a connection.
@@ -790,6 +853,21 @@ pub struct ConnectionUsage {
 }
 
 // ----------------------------------------------------------------- triggers
+
+/// A trigger, with what the caller may do with it. The role's permission
+/// (`triggers:write`) is checked apart from both answers.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerView {
+    #[serde(flatten)]
+    pub trigger: Trigger,
+    /// Whether the caller may pause or delete it: whoever manages the trigger, or the
+    /// agent or team it runs.
+    pub can_pause: bool,
+    /// Whether the caller may turn it on. A trigger that a person owns fires as that
+    /// person, so managing only the agent or team it runs is not enough.
+    pub can_resume: bool,
+}
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

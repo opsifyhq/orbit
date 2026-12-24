@@ -167,7 +167,7 @@ pub struct ConnectorBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
     /// Explicit capability allowlist (`issues.list`, `messages.send`, …).
-    /// Empty means "manifest default read capabilities only" (never write).
+    /// Empty grants nothing: the agent gets no tool of this connection.
     #[serde(default)]
     pub capabilities: Vec<String>,
 }
@@ -502,11 +502,12 @@ impl AgentSpec {
             .run_defaults
             .task
             .as_deref()
-            .is_some_and(|task| task.chars().count() > 200_000)
+            // The limit for the task of a run, which this one pre-fills.
+            .is_some_and(|task| task.trim().len() > 96 * 1024)
         {
             report.push(
                 "spec.runDefaults.task",
-                "default task must be <= 200000 characters",
+                "default task must be <= 98304 bytes (96 KiB) so it fits the harness prompt limit",
             );
         }
 
@@ -1056,6 +1057,18 @@ spec:
         let spec = minimal_spec();
         assert!(spec.connectors.is_empty());
         assert!(spec.validate().is_valid(), "{:?}", spec.validate());
+    }
+
+    /// The same limit as for the task of a run, which the default pre-fills.
+    #[test]
+    fn a_default_task_must_be_one_that_can_be_started() {
+        let mut spec = minimal_spec();
+        spec.run_defaults.task = Some("é".repeat(48 * 1024));
+        assert!(spec.validate().is_valid(), "{:?}", spec.validate());
+        spec.run_defaults.task = Some("é".repeat(48 * 1024) + "x");
+        let report = spec.validate();
+        let paths = report.issues.iter().map(|issue| issue.path.as_str());
+        assert_eq!(paths.collect::<Vec<_>>(), ["spec.runDefaults.task"]);
     }
 
     #[test]

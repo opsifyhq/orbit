@@ -82,9 +82,18 @@ export function readinessState(view: ProviderReadiness): { label: string; tone: 
  * A problem in the words of the page. The API names guarantees by their identifiers;
  * here the rows of the same card carry that detail.
  */
-export function problemText(problem: { code: string; message: string }, view: ProviderReadiness): string {
+export function problemText(
+  problem: { code: string; message: string; blocking?: boolean },
+  view: ProviderReadiness,
+): string {
   const host = codeHostName(view.codeHost);
-  if (problem.code === "no_worker" && view.workers.some((worker) => worker.live)) {
+  // The page lists the workers only for a team with a completion policy.
+  if (
+    problem.code === "no_worker" &&
+    problem.blocking &&
+    view.profile &&
+    view.workers.some((worker) => worker.live)
+  ) {
     return "No online worker may take this work. It waits until one can. Each worker below says what to change.";
   }
   if (problem.code === "adapter_guarantees") {
@@ -164,6 +173,7 @@ export function workerReason(worker: WorkerReadiness, host: string | null | unde
   const name = codeHostName(host);
   const reasons: string[] = [];
   if (!worker.live) reasons.push("It is offline.");
+  if (worker.notServed) reasons.push(`It ${worker.notServed}.`);
   if (worker.profileHandsOutToken) {
     reasons.push(
       `Its setup gives the agent a ${name} token. Turn that off in the setup, or use another worker for this work.`,

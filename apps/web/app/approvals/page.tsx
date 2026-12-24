@@ -11,7 +11,7 @@ import { RoleGate, useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -29,6 +29,7 @@ import {
 import { Field } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { approvalTitle, gitReview } from "@/lib/approval-arguments";
+import { whoDecides } from "@/lib/role-can";
 import { endedEarly } from "@/lib/git-review";
 import { approvedButFailed } from "@/lib/run-view";
 import { APPROVALS_PAGE_LIMIT, queryKeys, unwrap, useApprovals } from "@/lib/queries";
@@ -118,6 +119,25 @@ function ApprovalsQueue() {
   );
   const pendingCapped = (pending.data?.length ?? 0) >= APPROVALS_PAGE_LIMIT;
 
+  // "Review change" on a run links to one card. The browser cannot find it by itself: the
+  // cards are drawn after the list has loaded.
+  const lookedForLink = useRef(false);
+  const [linkMissing, setLinkMissing] = useState(false);
+  useEffect(() => {
+    if (lookedForLink.current || !pending.data) return;
+    const id = window.location.hash.slice(1);
+    const card = id.startsWith("approval-") ? document.getElementById(id) : null;
+    // A list kept from before may lack it: wait for the new one.
+    if (id.startsWith("approval-") && !card && pending.isFetching) return;
+    lookedForLink.current = true;
+    if (card) {
+      card.scrollIntoView({ block: "start" });
+      card.focus({ preventScroll: true });
+    } else if (id.startsWith("approval-")) {
+      setLinkMissing(true);
+    }
+  }, [pending.data, pending.isFetching]);
+
   const decide = useMutation({
     mutationFn: async ({
       approval,
@@ -195,9 +215,26 @@ function ApprovalsQueue() {
       />
 
       <Section title="Waiting for a decision" count={pending.data?.length}>
+        {linkMissing ? (
+          <Callout
+            tone="info"
+            title="The request you opened is not in this list"
+            className="mb-3"
+            action={
+              <Button size="sm" variant="ghost" onClick={() => setLinkMissing(false)}>
+                Dismiss
+              </Button>
+            }
+          >
+            {pendingCapped
+              ? "It was decided or has ended, or it is older than the requests shown here."
+              : "It was decided or has ended. Recent decisions are below."}
+          </Callout>
+        ) : null}
+        <StaleNotice what="This list" query={pending} />
         {pending.isLoading ? (
           <Skeleton className="h-40 rounded-xl" />
-        ) : pending.isError ? (
+        ) : pending.isLoadingError ? (
           <LoadError title="Approvals could not be loaded" query={pending} />
         ) : cards.length ? (
           <>
@@ -212,7 +249,7 @@ function ApprovalsQueue() {
           ) : null}
           <ul className="space-y-3">
             {cards.map(({ approval, decision }) => (
-              <li key={approval.id} id={`approval-${approval.id}`} className="scroll-mt-24 scroll-mb-24">
+              <li key={approval.id} id={`approval-${approval.id}`} tabIndex={-1} className="scroll-mb-24 scroll-mt-24 rounded-xl">
                 <ApprovalCard
                   approval={approval}
                   pending={approval.id in deciding}
@@ -245,9 +282,10 @@ function ApprovalsQueue() {
       </Section>
 
       <Section title="Recent decisions">
+        <StaleNotice what="This list" query={decided} />
         {decided.isLoading ? (
           <Skeleton className="h-24 rounded-xl" />
-        ) : decided.isError && !decided.data ? (
+        ) : decided.isLoadingError ? (
           <LoadError title="Decisions could not be loaded" query={decided} />
         ) : history.length ? (
           <Card className="overflow-hidden">
@@ -463,7 +501,7 @@ function ApprovalCard({
           </p>
         </div>
         <ApprovalDetails approval={approval} />
-        {review?.blocked ? (
+        {!approval.canDecide ? null : review?.blocked ? (
           <Callout tone="warning" title="Review unavailable">
             Reject this request and ask the worker for a complete Git proposal.
           </Callout>
@@ -487,6 +525,8 @@ function ApprovalCard({
               ) : null}
               {settled === "approved" ? "Approved" : settled === "rejected" ? "Rejected" : "No longer waiting"}
             </p>
+          ) : !approval.canDecide ? (
+            <p className="text-[13px] text-muted-foreground sm:max-w-[52ch] sm:text-right">{whoDecides(approval)}</p>
           ) : (
             <div className="flex shrink-0 flex-col gap-1.5 sm:items-end">
               <div className="flex gap-2">

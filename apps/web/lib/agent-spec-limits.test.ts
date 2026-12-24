@@ -47,12 +47,52 @@ test("an event subject uses the API's characters and length", () => {
   }
 });
 
+test("a default task must be one that can be started", () => {
+  const agent = validAgent();
+  // Bytes, not letters: é takes two.
+  agent.spec.runDefaults = { task: "é".repeat(48 * 1024) };
+  assert.deepEqual(pathsOf(agent), []);
+  agent.spec.runDefaults = { task: `${"é".repeat(48 * 1024)}x` };
+  assert.deepEqual(pathsOf(agent), ["spec.runDefaults.task"]);
+  assert.ok(agentSpecSchema.safeParse(agent.spec).success, "a stored one still loads");
+});
+
 test("a stored spec over a cap still loads, so Studio can repair it", () => {
   const agent = validAgent();
   agent.spec.instructions.constraints = Array.from({ length: 51 }, (_, i) => `rule ${i}`);
   agent.spec.triggers = [{ type: "event", subject: "has space" }];
   assert.ok(agentSpecSchema.safeParse(agent.spec).success);
   assert.notDeepEqual(pathsOf(agent), []);
+});
+
+test("a stored schedule or alias the API accepts loads; saving keeps the API's rules", () => {
+  const agent = validAgent();
+  const schedule = (cron: string) => {
+    agent.spec.triggers = [{ type: "schedule", cron }];
+  };
+  for (const cron of ["@daily", "@Hourly", "@midnight", "0 9 * * 1-5"]) {
+    schedule(cron);
+    assert.ok(agentSpecSchema.safeParse(agent.spec).success, cron);
+    assert.deepEqual(pathsOf(agent), [], cron);
+  }
+  // Saved before the API required five fields: it loads, to be repaired. `@reboot` is no
+  // time, and the API refuses it.
+  for (const cron of ["0 0 9 * * 1-5", "@reboot"]) {
+    schedule(cron);
+    assert.ok(agentSpecSchema.safeParse(agent.spec).success, cron);
+    assert.deepEqual(pathsOf(agent), ["spec.triggers[0].cron"], cron);
+  }
+
+  agent.spec.triggers = [];
+  const alias = (value: string) => {
+    agent.spec.connectors = [{ connector: "github", alias: value, capabilities: [] }];
+  };
+  alias(" prod ");
+  assert.equal(agentSpecSchema.parse(agent.spec).connectors[0].alias, "prod");
+  assert.deepEqual(pathsOf(agent), []);
+  alias("Prod");
+  assert.ok(agentSpecSchema.safeParse(agent.spec).success);
+  assert.deepEqual(pathsOf(agent), ["spec.connectors[0].alias"]);
 });
 
 test("a harness stored with config null loads and saves as an empty config", () => {

@@ -44,7 +44,10 @@ message stays until you dismiss it or **Send test again** succeeds. A test is no
 Recent deliveries, so the status goes back to the last real delivery when you reload.
 
 You can also start from an agent or agent team page: **Add notification** opens the studio
-with that agent or team chosen, and **Link existing** attaches one you already have.
+with that agent or team chosen, and **Link existing** attaches one you already have. A
+notification sends for agents or for one agent team. When linking would take it away from what
+it sends for now, the dialog says so first. An agent's page also lists the notifications for
+every agent.
 
 ## Reference
 
@@ -89,7 +92,8 @@ Creating, changing, deleting and testing notifications needs `settings:write`.
 
 An S3 notification uploads the rendered run text (the same summary plus template note) to
 Amazon S3 or RustFS. Configure the provider, bucket, optional key prefix, endpoint,
-region and path-style toggle. The object key is `<keyPrefix><deliveryId>.txt`, so a retry
+region and path-style toggle. The endpoint is only the scheme, host and port, without a
+path. The object key is `<keyPrefix><deliveryId>.txt`, so a retry
 overwrites the same object instead of creating a duplicate.
 
 A notification writes only to the bucket it names: that bucket is its allowlist, so there is no
@@ -290,7 +294,9 @@ Delivery is **at-least-once** and driven by a background outbox loop on every AP
   API outage of any length still delivers every finished run once. Deliveries are unique per
   `(output, execution)` / `(output, team run)`.
 - **Claim**: rows are claimed atomically (`FOR UPDATE SKIP LOCKED`) with a 120 s lease, so
-  replicas and overlapping ticks never send the same delivery concurrently. A sender that
+  replicas and overlapping ticks never send the same delivery concurrently. Up to eight are
+  sent at the same time, and one at a time per notification, so a receiver that does not
+  answer holds up its own deliveries only. A sender that
   crashes mid-send leaves the row `sending`; it is reclaimed after the lease expires and
   counts as an attempt.
 - **Rendering**: the built-in run summary is used for every kind and the configured template
@@ -305,8 +311,8 @@ Delivery is **at-least-once** and driven by a background outbox loop on every AP
 | Result | Action |
 |---|---|
 | 2xx | `succeeded` |
-| 5xx, 408, 429, network error/timeout | retry with backoff (30 s x attempt); `dead` after 5 attempts |
-| other 4xx / 3xx, missing credential, Telegram auth/chat error, S3 configuration or blocked endpoint | `failed` immediately, never retried |
+| 5xx, 408, 429, network error/timeout, a host name that does not resolve | retry with backoff (30 s x attempt); `dead` after 5 attempts |
+| other 4xx / 3xx, missing credential, Telegram auth/chat error, S3 configuration or blocked endpoint | `failed` immediately, never retried. A 307 or 308 to the same host is followed; any other redirect would lose the message, so set the final address |
 | notification disabled or deleted, run deleted | `skipped` (no request sent) |
 
 - List notifications: `GET /api/v1/outputs`; update/delete via `PATCH/DELETE /api/v1/outputs/{id}`.

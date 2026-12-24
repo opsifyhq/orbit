@@ -9,6 +9,7 @@ import {
   PERMISSION_LABELS,
   ROLE_ABILITIES,
   roleAbilityTable,
+  teamResourceHref,
   teamRoleLabel,
 } from "./access.ts";
 
@@ -50,6 +51,14 @@ test("every API permission has a label and a group", () => {
   const api = [...variantNames().values()].sort();
   assert.deepEqual(Object.keys(PERMISSION_LABELS).sort(), api);
   assert.deepEqual([...ALL_PERMISSIONS].sort(), api);
+});
+
+test("a resource of an access team links to its own page", () => {
+  assert.equal(teamResourceHref("providers", "p1"), "/models/p1");
+  assert.equal(teamResourceHref("worker_profiles", "w1"), "/workers?edit=w1");
+  assert.equal(teamResourceHref("triggers", "t1", { agentTeamId: "a1" }), "/agent-teams/a1");
+  // A trigger is on the page of what it starts, which can still be unknown.
+  assert.equal(teamResourceHref("triggers", "t1"), null);
 });
 
 test("access-team roles never reuse an organization role name", () => {

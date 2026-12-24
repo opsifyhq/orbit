@@ -319,12 +319,15 @@ fn pull_json(pull: &RemotePull) -> Value {
 
 /// Compare the run's receipts with GitHub and store the result. `None` means the
 /// run declares no pull request to verify: no snapshot (legacy, GitLab, direct
-/// starts) or a read-only goal.
+/// starts, assigned work) or a read-only goal.
 pub(crate) async fn verify_run(
     state: &AppState,
     run: &TeamRun,
 ) -> anyhow::Result<Option<GithubDeliveryVerification>> {
     use DeliveryVerification::*;
+    if crate::delivery_result::decided_by_its_work(run) {
+        return Ok(None);
+    }
     let save = |status: DeliveryVerification, reason: String, observed: Value| async move {
         state
             .store
@@ -335,8 +338,8 @@ pub(crate) async fn verify_run(
     };
     let snapshot = match GithubCompletionSnapshot::from_run_input(&run.input) {
         // No version 1 snapshot: a run without a policy, or one bound to another code
-        // host (ADR 0020), whose change request is not GitHub's to show. Reading a
-        // GitLab merge request back is #698.
+        // host (ADR 0020), whose change request is not GitHub's to show:
+        // `gitlab_delivery` reads a GitLab merge request back.
         Ok(None) => return Ok(None),
         Ok(Some(snapshot)) => snapshot,
         Err(_) => {
@@ -494,12 +497,22 @@ pub async fn retry_unreadable_in(
     state: &AppState,
     org_id: Option<uuid::Uuid>,
 ) -> anyhow::Result<()> {
-    for (org_id, run_id) in state
-        .store
-        .claim_due_delivery_verifications(20, org_id)
-        .await?
-    {
-        let run = match state.store.get_team_run(org_id, run_id).await {
+    let started = std::time::Instant::now();
+    // Claimed one by one: a claim moves the next check, so one that is claimed and then
+    // left by the budget would wait for nothing.
+    for _ in 0..20 {
+        if started.elapsed() > crate::issue_sync::DUE_BUDGET {
+            break;
+        }
+        let Some((run_org, run_id)) = state
+            .store
+            .claim_due_delivery_verifications(1, org_id)
+            .await?
+            .pop()
+        else {
+            break;
+        };
+        let run = match state.store.get_team_run(run_org, run_id).await {
             Ok(run) => run,
             Err(error) => {
                 tracing::warn!(%error, %run_id, "delivery verification lost its run");

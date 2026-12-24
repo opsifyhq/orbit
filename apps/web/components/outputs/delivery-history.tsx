@@ -3,14 +3,13 @@
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 
-import { Callout } from "@/components/ui/callout";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
 import { deliveryReason, deliveryStatus } from "@/lib/output-meta";
 import { listOutputDeliveries, type OutputDelivery } from "@/lib/outputs";
 import { formatDateTime, relativeTime } from "@/lib/utils";
-import { errorMessage } from "@orbit/api-client";
 
 const LIMIT = 25;
 
@@ -50,21 +49,20 @@ export function DeliveryHistory({ outputId }: { outputId: string }) {
       <CardHeader>
         <CardTitle>Recent deliveries</CardTitle>
         <p className="text-[13px] text-muted-foreground">
-          One per finished run that matches. ORBIT retries server errors and timeouts up to five times;
-          other refusals are not retried. Test messages are not listed.
+          One per finished run that matches. After a server error or a timeout ORBIT tries again, five
+          times in all; other refusals are not retried. Test messages are not listed.
         </p>
       </CardHeader>
-      <CardContent>
+      <CardContent className="space-y-3">
+        <StaleNotice what="This list" query={deliveries} />
         {deliveries.isLoading ? (
           <div className="space-y-2">
             {Array.from({ length: 3 }).map((_, index) => (
               <Skeleton key={index} className="h-12" />
             ))}
           </div>
-        ) : deliveries.isError ? (
-          <Callout tone="danger" title="Deliveries could not be loaded">
-            {errorMessage(deliveries.error)}
-          </Callout>
+        ) : deliveries.isLoadingError ? (
+          <LoadError title="Deliveries could not be loaded" query={deliveries} />
         ) : !deliveries.data?.length ? (
           <p className="text-[13px] text-muted-foreground">
             Nothing sent yet. A message goes out when a matching run finishes; runs that finished before

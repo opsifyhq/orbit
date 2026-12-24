@@ -358,6 +358,53 @@ pub struct ExternalIssue {
     pub repository_id: Option<u64>,
 }
 
+fn text_of<'a>(item: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+    item.get(name).and_then(serde_json::Value::as_str)
+}
+
+fn labels_of<'a>(
+    item: &'a serde_json::Value,
+    name: impl Fn(&'a serde_json::Value) -> Option<&'a str>,
+) -> Vec<String> {
+    let labels = item.get("labels").and_then(serde_json::Value::as_array);
+    labels
+        .into_iter()
+        .flatten()
+        .filter_map(name)
+        .map(str::to_string)
+        .collect()
+}
+
+/// An issue as GitHub's API returns it, in a listing or alone.
+fn github_issue(item: &serde_json::Value, repository: &str, number: u64) -> ExternalIssue {
+    ExternalIssue {
+        key: format!("{repository}#{number}"),
+        repository: Some(repository.to_string()),
+        project: None,
+        number,
+        title: text_of(item, "title").unwrap_or_default().to_string(),
+        labels: labels_of(item, |label| text_of(label, "name")),
+        url: text_of(item, "html_url").map(str::to_string),
+        closed: text_of(item, "state") == Some("closed"),
+        repository_id: None,
+    }
+}
+
+/// An issue as GitLab's API returns it, in a listing or alone.
+fn gitlab_issue(item: &serde_json::Value, project: &str, iid: u64) -> ExternalIssue {
+    ExternalIssue {
+        key: format!("{project}#{iid}"),
+        repository: Some(project.to_string()),
+        project: Some(project.to_string()),
+        number: iid,
+        title: text_of(item, "title").unwrap_or_default().to_string(),
+        labels: labels_of(item, serde_json::Value::as_str),
+        url: text_of(item, "web_url").map(str::to_string),
+        closed: text_of(item, "state") == Some("closed"),
+        repository_id: item.get("project_id").and_then(serde_json::Value::as_u64),
+    }
+}
+
 /// The provider received the request and refused it (a 4xx answer): nothing was
 /// changed. Any other failure of a write leaves its outcome unknown (#661).
 #[derive(Debug)]
@@ -470,7 +517,7 @@ fn with_auth(
 }
 
 pub(crate) async fn http_json(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     method: reqwest::Method,
     url: &str,
     token: Option<&str>,
@@ -718,12 +765,12 @@ impl std::fmt::Display for PageError {
 }
 
 async fn fetch_page(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     url: &str,
     token: Option<&str>,
     provider: &str,
 ) -> Result<Vec<serde_json::Value>, PageError> {
-    let response = with_auth(client.get(url), token, provider)
+    let response = with_auth(client.request(reqwest::Method::GET, url), token, provider)
         .send()
         .await
         .map_err(|error| PageError::Failed(format!("connector request failed: {error}")))?;
@@ -764,7 +811,7 @@ async fn fetch_page(
 
 /// Page `page` (from 1) of the source's open issues carrying its labels, oldest first.
 pub async fn github_issue_page(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     source: &WorkSourceDefinition,
@@ -788,38 +835,7 @@ pub async fn github_issue_page(
         if item.get("pull_request").is_some() {
             continue;
         }
-        result.issues.push(ExternalIssue {
-            key,
-            repository: Some(repository.to_string()),
-            project: None,
-            number,
-            title: item
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            labels: item
-                .get("labels")
-                .and_then(serde_json::Value::as_array)
-                .map(|labels| {
-                    labels
-                        .iter()
-                        .filter_map(|label| {
-                            label
-                                .get("name")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_string)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            url: item
-                .get("html_url")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string),
-            closed: false,
-            repository_id: None,
-        });
+        result.issues.push(github_issue(&item, repository, number));
     }
     Ok(result)
 }
@@ -863,7 +879,7 @@ fn gitlab_issues_url(
 
 /// Page `page` (from 1) of the source's opened issues carrying its labels, oldest first.
 pub async fn gitlab_issue_page(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     source: &WorkSourceDefinition,
@@ -900,43 +916,15 @@ pub async fn gitlab_issue_page(
             result.unidentified += 1;
             continue;
         };
-        let project = Some(project);
-        let key = format!("{}#{iid}", project.as_deref().unwrap_or_default());
-        result.records.push(key.clone());
-        result.issues.push(ExternalIssue {
-            key,
-            repository: project.clone(),
-            project,
-            number: iid,
-            title: item
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            labels: item
-                .get("labels")
-                .and_then(serde_json::Value::as_array)
-                .map(|labels| {
-                    labels
-                        .iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default(),
-            url: item
-                .get("web_url")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string),
-            closed: false,
-            repository_id: item.get("project_id").and_then(serde_json::Value::as_u64),
-        });
+        let issue = gitlab_issue(&item, &project, iid);
+        result.records.push(issue.key.clone());
+        result.issues.push(issue);
     }
     Ok(result)
 }
 
 pub async fn get_github_issue(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     repository: &str,
@@ -948,47 +936,13 @@ pub async fn get_github_issue(
         base_url.trim_end_matches('/')
     );
     let item = http_json(client, reqwest::Method::GET, &url, token, None, "github").await?;
-    Ok(ExternalIssue {
-        key: format!("{repository}#{number}"),
-        repository: Some(repository.to_string()),
-        project: None,
-        number,
-        title: item
-            .get("title")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        labels: item
-            .get("labels")
-            .and_then(serde_json::Value::as_array)
-            .map(|labels| {
-                labels
-                    .iter()
-                    .filter_map(|label| {
-                        label
-                            .get("name")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        url: item
-            .get("html_url")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
-        closed: item
-            .get("state")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|state| state == "closed"),
-        repository_id: None,
-    })
+    Ok(github_issue(&item, repository, number))
 }
 
 /// A GitLab project as the instance knows it now: its id, which survives a rename or
 /// a transfer, and its full path. `project` is a path or an id.
 pub async fn get_gitlab_project(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     project: &str,
@@ -1010,7 +964,7 @@ pub async fn get_gitlab_project(
 }
 
 pub async fn get_gitlab_issue(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     project: &str,
@@ -1022,43 +976,13 @@ pub async fn get_gitlab_issue(
         encode_gitlab_segment(project)
     );
     let item = http_json(client, reqwest::Method::GET, &url, token, None, "gitlab").await?;
-    Ok(ExternalIssue {
-        key: format!("{project}#{iid}"),
-        repository: Some(project.to_string()),
-        project: Some(project.to_string()),
-        number: iid,
-        title: item
-            .get("title")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        labels: item
-            .get("labels")
-            .and_then(serde_json::Value::as_array)
-            .map(|labels| {
-                labels
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
-        url: item
-            .get("web_url")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
-        closed: item
-            .get("state")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|state| state == "closed"),
-        repository_id: item.get("project_id").and_then(serde_json::Value::as_u64),
-    })
+    Ok(gitlab_issue(&item, project, iid))
 }
 
 /// GitHub's database id of a repository. It survives a rename and a transfer, and a
 /// repository recreated under the same name gets another one.
 pub async fn get_github_repository_id(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     repository: &str,
@@ -1103,7 +1027,7 @@ pub fn owner_key(
 /// partly changed, and only a read says how. A label that is already gone (404 on its
 /// removal) counts as removed.
 pub async fn change_github_labels(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     repository: &str,
@@ -1130,7 +1054,11 @@ pub async fn change_github_labels(
     }
     for label in &change.remove {
         let url = format!("{issue}/{}", encode_segment(label));
-        let request = with_auth(client.delete(&url), token, "github");
+        let request = with_auth(
+            client.request(reqwest::Method::DELETE, &url),
+            token,
+            "github",
+        );
         let status = match request.send().await {
             Ok(response) => response.status(),
             Err(error) => anyhow::bail!("connector request failed: {error}"),
@@ -1149,7 +1077,7 @@ pub async fn change_github_labels(
 }
 
 pub async fn comment_github(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     repository: &str,
@@ -1174,7 +1102,7 @@ pub async fn comment_github(
 }
 
 pub async fn update_gitlab_labels(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     project: &str,
@@ -1216,7 +1144,7 @@ pub async fn update_gitlab_labels(
 }
 
 pub async fn comment_gitlab(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     base_url: &str,
     token: Option<&str>,
     project: &str,
@@ -1542,6 +1470,39 @@ mod tests {
         assert_eq!(encode_gitlab_segment("group/app"), "group%2Fapp");
     }
 
+    fn local_http() -> orbit_security::GuardedHttp {
+        orbit_security::GuardedHttp::new(
+            std::time::Duration::from_secs(5),
+            orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+        )
+    }
+
+    /// Followed as a read, a redirected comment would count as posted: the run then
+    /// records it and never posts it again.
+    #[tokio::test]
+    async fn a_write_to_an_address_that_moved_fails() {
+        use axum::{routing::any, Json, Router};
+        let app = Router::new()
+            .route("/moved", any(|| async { Json(serde_json::json!([])) }))
+            .fallback(|| async {
+                (
+                    axum::http::StatusCode::MOVED_PERMANENTLY,
+                    [("location", "/moved")],
+                )
+            });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = local_http();
+
+        let comment = comment_github(&client, &base, None, "acme/app", 1, "done").await;
+        assert!(comment.is_err());
+        let note = comment_gitlab(&client, &base, None, "acme/app", 1, "done").await;
+        assert!(note.is_err());
+        let read = http_json(&client, reqwest::Method::GET, &base, None, None, "github").await;
+        assert!(read.is_ok(), "{read:?}");
+    }
+
     /// A stand-in for the GitHub API, which refuses a request without a User-Agent.
     async fn github_requiring_user_agent() -> String {
         async fn answer(request: axum::extract::Request) -> axum::response::Response {
@@ -1575,7 +1536,7 @@ mod tests {
     #[tokio::test]
     async fn github_requests_without_a_token_name_their_client() {
         let base = github_requiring_user_agent().await;
-        let client = reqwest::Client::new();
+        let client = local_http();
         let source = WorkSourceDefinition {
             provider: "github".into(),
             repository: Some("acme/app".into()),

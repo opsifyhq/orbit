@@ -18,11 +18,11 @@ import never carries access settings, the importer becomes the owner like for an
 | Model provider | `Provider` | YAML | API key is not included |
 | Worker setup | `WorkerProfile` | YAML | Environment variable *names* only |
 | Agent team | `AgentTeam` | YAML | Agents, worker setup and connections by name |
-| Trigger | `Trigger` | YAML | API only (no page lists triggers on their own) |
+| Trigger | `Trigger` | YAML | API only |
 | Tool policy | `ToolPolicy` | YAML | API only |
 
 In the web app, **Export as YAML** is in the menu of the agent page, the skill page, the
-connection page, the agent team page, the provider card on **Model providers**, and the
+connection page, the agent team page, the provider's page, and the
 worker setup card on **Workers**. **Import** is in the header of Agents, Skills,
 Connections, Model providers, Agent teams and Workers. The import dialog validates the file
 first and shows what would be created or updated, conflicts and missing references before
@@ -334,17 +334,21 @@ may see count). The report lists, per document:
 ignored credential fields and what to set after import.
 
 - With `dryRun=true` the report is always returned with **200**, valid or not.
-- A real import with any problem writes **nothing** and returns the error envelope:
+- A real import makes the same report first. With any problem in it, the import writes
+  **nothing** and returns the error envelope:
   **409** `conflict` if something already exists, otherwise **422** `validation_error`.
   `error.details` has one entry per problem (all of them, not just the first).
 - Success returns the report with `applied: true` and the ids: **201** if something was
   created, **200** if only updates.
 
 Writes go through the same handlers as the UI, so limits, ownership, validation and the
-normal `*.created` / `*.updated` audit entries are identical. Validation is complete before
-the first write; if a database error still interrupts a multi-document bundle, the message
-says how many documents were already imported and re-running with `mode=upsert` finishes
-the job.
+normal `*.created` / `*.updated` audit entries are identical. What can be
+checked in the documents themselves is checked before the first write. Licence limits, the
+right to give a worker infrastructure tools, and the rules of a team that depend on its
+agents and connections (native mode, autonomy, the connection of a work source) are only
+checked when that document is written. When one of these or a database error interrupts a
+multi-document bundle, the message says how many documents were already imported, and
+re-running with `mode=upsert` finishes the job.
 
 ### Credentials are never imported
 
@@ -371,6 +375,6 @@ because of conflicts or validation, and `import.failed` if applying stopped midw
 - Access settings (visibility, owner team) of exported resources.
 - Credentials of any kind, by design.
 - OpenCode-style agent/skill Markdown is a separate importer
-  (`POST /api/v1/import/opencode`; the "Import agent .md" and "Import SKILL.md" buttons on
-  Agents and Skills). SKILL.md files with `name` frontmatter also work with
+  (`POST /api/v1/import/opencode`; for an agent also **Import → OpenCode agent** on
+  Agents). SKILL.md files with `name` frontmatter also work with
   `POST /api/v1/import`.

@@ -110,7 +110,10 @@ pub async fn read(
         &conn.config,
         row.credential.map(|c| c.value),
     );
-    let http = orbit_security::guarded_client(std::time::Duration::from_secs(15));
+    let http = orbit_security::GuardedHttp::new(
+        std::time::Duration::from_secs(15),
+        orbit_security::OutboundPolicy::from_env(),
+    );
     let issue = crate::github::invoke(&http, &config, "issues.get", &args)
         .await
         .map_err(|_| invalid("Check GitHub issue number, repository scope and read access"))?;
@@ -195,7 +198,10 @@ pub async fn read_gitlab(
         &conn.config,
         row.credential.map(|c| c.value),
     );
-    let http = orbit_security::guarded_client(std::time::Duration::from_secs(15));
+    let http = orbit_security::GuardedHttp::new(
+        std::time::Duration::from_secs(15),
+        orbit_security::OutboundPolicy::from_env(),
+    );
     let issue = crate::gitlab::invoke(&http, &config, "issues.get", &args)
         .await
         .map_err(|_| invalid("Check GitLab issue number, project scope and read access"))?;

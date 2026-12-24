@@ -119,7 +119,7 @@ interface StatusView {
 
 /** Friendlier wording for the worker's bookkeeping lines. */
 function describeStatus(message: string, data: Record<string, unknown> = {}): StatusView {
-  let match = message.match(/^execution queued; waiting for an? (\S+) worker(?: \(placement: (\w+)\))?/);
+  let match = message.match(/^execution queued(?: as rerun of \S+)?; waiting for an? (\S+) worker(?: \(placement: (\w+)\))?/);
   if (match) {
     const where = match[2] && match[2] !== "auto" ? ` on ${match[2]}` : "";
     return { title: `Queued, waiting for ${article(brandName(match[1]))} worker${where}`, tone: "muted" };
@@ -143,7 +143,7 @@ function describeStatus(message: string, data: Record<string, unknown> = {}): St
   if (/^repository checkout skipped/.test(message)) {
     return { title: "No repository to check out; the agent starts in an empty workspace", tone: "muted" };
   }
-  match = message.match(/^execution (succeeded|cancelled)/);
+  match = message.match(/^execution (?:finished with status )?(succeeded|cancelled)/);
   if (match) return { title: match[1] === "succeeded" ? "Finished successfully" : "Cancelled", tone: match[1] === "succeeded" ? "success" : "muted" };
   if (/^a worker took this execution but never started it/.test(message)) {
     return { title: "Ended: the worker that took it never started it", tone: "danger" };
@@ -488,15 +488,22 @@ export function actionCounts({ applied, unknown, notDone, unsaid }: RunActions, 
   return counts.length ? `Actions through ORBIT: ${counts.join(", ")}.` : null;
 }
 
-/** The question before a run that changed something, or may have, is started again. */
+/**
+ * The question before a run that changed something, or may have, is started again.
+ * `historyRead` is false when the events are not all there: they cannot say "nothing" then.
+ */
 export function runAgainWords(
   { applied, unknown }: RunActions,
+  historyRead = true,
 ): { title: string; description: string; confirmLabel: string; cancelLabel: string } | null {
-  if (!applied.length && !unknown.length) return null;
+  if (historyRead && !applied.length && !unknown.length) return null;
   const named = (names: string[]) => (names.length > 1 ? `${names[0]}, and ${names.length - 1} more` : names[0]);
   return {
     title: "Run this again?",
     description: [
+      historyRead
+        ? null
+        : "ORBIT could not read all of this run's history, so it cannot say what the run changed.",
       unknown.length
         ? `Not confirmed: ${named(unknown)}. It may have been applied, so check the target first.`
         : null,

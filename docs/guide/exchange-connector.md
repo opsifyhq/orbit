@@ -84,7 +84,8 @@ takes only an attachment id and is not yet bound to a folder.
 `mail.send`, `mail.reply` and `mail.forward` are external side effects. Give them their
 own send connection/binding with a recipient allowlist; a read-only binding cannot send.
 `mail.reply` reuses the original sender and subject; with `replyAll` it also sends to the
-original To recipients and copies its Cc recipients. `mail.forward` carries the original
+original To recipients and copies its Cc recipients, but leaves out the connection's own
+mailbox. `mail.forward` carries the original
 attachments and is refused when one is larger than `maxAttachmentBytes`. `mail.send` accepts attachments as `{name, contentType, contentBase64}` up to
 25 MiB total.
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { composeSkill, filePathError, parseSkill, slugError, slugify, yamlString } from "./skill-md.ts";
+import { composeSkill, filePathError, mergeFiles, parseSkill, slugError, slugify, yamlString } from "./skill-md.ts";
 
 test("parses name, description, extra keys and body", () => {
   const doc = parseSkill(`---
@@ -68,4 +68,24 @@ test("slugs and file paths follow the API rules", () => {
   assert.ok(filePathError("/etc/passwd"));
   assert.ok(filePathError("../up"));
   assert.ok(filePathError("SKILL.md"));
+});
+
+test("uploaded files join the ones that are there now", () => {
+  const now = [
+    { path: "notes.md", content: "edited while the upload was read" },
+    { path: "data.csv", content: "old" },
+  ];
+  assert.deepEqual(
+    mergeFiles(now, [
+      { path: "data.csv", content: "new" },
+      { path: "more.txt", content: "a" },
+      { path: "more.txt", content: "b" },
+    ]),
+    [
+      { path: "notes.md", content: "edited while the upload was read" },
+      { path: "data.csv", content: "new" },
+      { path: "more.txt", content: "b" },
+    ],
+  );
+  assert.equal(slugify("Café résumé"), "cafe-resume");
 });

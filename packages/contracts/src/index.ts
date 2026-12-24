@@ -17,11 +17,13 @@ export const MAX_AGENT_CONSTRAINTS = 50;
 export const MAX_AGENT_TRIGGERS = 20;
 const EVENT_SUBJECT = /^[A-Za-z0-9._>*-]{1,200}$/;
 
-const cronSchema = z
-  .string()
-  .trim()
-  .min(1, "cron expression is required")
-  .refine((value) => value.split(/\s+/).length === 5, "use a 5-field cron expression");
+const CONNECTOR_ALIAS = /^[a-z][a-z0-9_]{0,23}$/;
+
+/** The shape the API takes for a new schedule: five fields, or a nickname its parser knows. */
+export function hasCronShape(cron: string): boolean {
+  const value = cron.trim();
+  return value.split(/\s+/).length === 5 || /^@(yearly|annually|monthly|weekly|daily|midnight|hourly)$/i.test(value);
+}
 
 const connectorBindingSchema = z.object({
   connector: z
@@ -29,17 +31,14 @@ const connectorBindingSchema = z.object({
     .min(1, "connector is required")
     .regex(/^[a-z0-9][a-z0-9_-]{0,62}$/, "invalid connector slug"),
   connectionId: z.string().uuid().nullish(),
-  alias: z
-    .string()
-    .regex(/^[a-z][a-z0-9_]{0,23}$/, "alias must start with a lowercase letter and use lowercase letters, digits or underscores")
-    .nullish(),
+  alias: z.string().trim().nullish(),
   capabilities: z.array(z.string()).default([]),
 });
 
 const triggerSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("schedule"),
-    cron: cronSchema,
+    cron: z.string().trim().min(1, "cron expression is required"),
     timezone: z.string().optional(),
     /** What the agent is asked to do each time the schedule fires. */
     task: z.string().max(20000).optional(),
@@ -152,10 +151,34 @@ export const agentDefinitionSchema = z.object({
         message: `at most ${MAX_AGENT_CONSTRAINTS} constraints`,
       });
     }
+    // The API's limit for the task of a run (bytes, not letters), which this one pre-fills.
+    if (new TextEncoder().encode(spec.runDefaults?.task?.trim()).length > 96 * 1024) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["runDefaults", "task"],
+        message: "the default task must be at most 96 KiB (98304 bytes)",
+      });
+    }
     if (spec.triggers.length > MAX_AGENT_TRIGGERS) {
       ctx.addIssue({ code: "custom", path: ["triggers"], message: `at most ${MAX_AGENT_TRIGGERS} triggers per agent` });
     }
+    spec.connectors.forEach((binding, index) => {
+      if (binding.alias != null && !CONNECTOR_ALIAS.test(binding.alias)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["connectors", index, "alias"],
+          message: "alias must start with a lowercase letter and use lowercase letters, digits or underscores",
+        });
+      }
+    });
     spec.triggers.forEach((trigger, index) => {
+      if (trigger.type === "schedule" && trigger.cron && !hasCronShape(trigger.cron)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["triggers", index, "cron"],
+          message: "use a 5-field cron expression or a nickname such as @daily",
+        });
+      }
       if (trigger.type === "event" && trigger.subject && !EVENT_SUBJECT.test(trigger.subject)) {
         ctx.addIssue({
           code: "custom",

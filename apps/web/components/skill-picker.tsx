@@ -6,6 +6,7 @@ import { Search, X } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Segmented } from "@/components/ui/segmented";
+import { missingChoices } from "@/lib/agent-list";
 import { cleanDescription } from "@/lib/presentation";
 import { cn } from "@/lib/utils";
 
@@ -25,6 +26,7 @@ export function SkillPicker({
   onChange,
   empty,
   noun = SKILL_NOUN,
+  partial,
   className,
 }: {
   skills: SkillOption[];
@@ -33,6 +35,8 @@ export function SkillPicker({
   empty?: ReactNode;
   /** What the list holds, when it is not skills: `{ one: "agent", many: "agents" }`. */
   noun?: { one: string; many: string };
+  /** Set when `skills` is not the whole list: says so, and nothing is called deleted. */
+  partial?: string | null;
   className?: string;
 }) {
   const searchId = useId();
@@ -56,7 +60,7 @@ export function SkillPicker({
 
   // Selected slugs with no skill behind them: deleted since, or not visible to you. The
   // API refuses to save an agent that references them, so they are shown and removable.
-  const missing = value.filter((slug) => !skills.some((skill) => skill.slug === slug));
+  const missing = missingChoices(value, skills, Boolean(partial));
   const missingNotice = missing.length ? (
     <div role="alert" className="rounded-lg border border-warning/35 bg-warning/[0.08] p-3 text-[13px]">
       <p className="font-medium">
@@ -208,6 +212,9 @@ export function SkillPicker({
           );
         })}
       </ul>
+      {partial ? (
+        <p className="text-[13px] text-muted-foreground">{partial} One you chose earlier stays chosen.</p>
+      ) : null}
     </div>
   );
 }

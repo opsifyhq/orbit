@@ -32,6 +32,7 @@ import { describeEvent, isKeyEvent } from "@/lib/execution-events";
 import { useConnections } from "@/lib/queries";
 import type { ExecutionEventRecord } from "@/lib/types";
 import { timelineControlsShown } from "@/lib/run-view";
+import { useUrlText } from "@/lib/use-url-text";
 import { cn, formatDateTime, plural, relativeTime } from "@/lib/utils";
 
 /**
@@ -103,33 +104,11 @@ export function ExecutionTimeline({
   }
 
   function clearFilters() {
+    settleTool("");
     updateFilters(DEFAULT_EVENT_FILTERS);
   }
 
-  // The text field keeps its own value and writes to the URL after a pause. Bound
-  // straight to the URL it lost every trailing space (the URL value is trimmed) and
-  // navigated on each keystroke.
-  const [toolText, setToolText] = useState(filters.tool);
-  const latestFilters = useRef(filters);
-  latestFilters.current = filters;
-  const lastWrittenTool = useRef(filters.tool);
-  useEffect(() => {
-    // Our own write arriving back (after more was typed) must not undo the typing; only
-    // a change from outside the field (Clear filters, back button) replaces the text.
-    if (filters.tool === lastWrittenTool.current) return;
-    lastWrittenTool.current = filters.tool;
-    setToolText(filters.tool);
-  }, [filters.tool]);
-  useEffect(() => {
-    const next = toolText.trim();
-    if (next === latestFilters.current.tool) return;
-    const timer = window.setTimeout(() => {
-      lastWrittenTool.current = next;
-      updateFilters({ ...latestFilters.current, tool: next });
-    }, 250);
-    return () => window.clearTimeout(timer);
-    // `updateFilters` reads the current URL when it runs; only typing should schedule it.
-  }, [toolText]);
+  const [toolText, setToolText, settleTool] = useUrlText(filters.tool, (tool) => updateFilters({ ...filters, tool }));
 
   // Stable, so memoised rows and groups are not rendered again on every stream flush.
   const toggleGroup = useCallback((key: string) => {
@@ -246,7 +225,7 @@ export function ExecutionTimeline({
             size="sm"
             className="w-full flex-wrap sm:w-auto"
             value={filters.type}
-            onChange={(type) => updateFilters({ ...filters, type })}
+            onChange={(type) => updateFilters({ ...filters, tool: settleTool(), type })}
             options={EVENT_TYPE_FILTERS.map((option) => ({ value: option.value, label: option.label }))}
           />
         </div>
@@ -277,7 +256,9 @@ export function ExecutionTimeline({
               <Select
                 id="event-effect-filter"
                 value={filters.effect}
-                onChange={(event) => updateFilters({ ...filters, effect: event.target.value as EventFilters["effect"] })}
+                onChange={(event) =>
+                  updateFilters({ ...filters, tool: settleTool(), effect: event.target.value as EventFilters["effect"] })
+                }
               >
                 {EFFECT_FILTERS.map((option) => (
                   <option key={option.value} value={option.value}>

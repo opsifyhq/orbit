@@ -329,6 +329,25 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("execution".into()))
     }
 
+    /// Only the status, for loops that wait for a run to end: its input and output can be
+    /// large. `None` is a status this build does not know. `org_id` is for callers that
+    /// answer for one organization.
+    pub async fn execution_status(
+        &self,
+        org_id: Option<Uuid>,
+        execution_id: Uuid,
+    ) -> StoreResult<Option<ExecutionStatus>> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM executions WHERE id = $1 AND ($2::uuid IS NULL OR org_id = $2)",
+        )
+        .bind(execution_id)
+        .bind(org_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .map(|status| ExecutionStatus::parse(&status))
+        .ok_or_else(|| StoreError::NotFound("execution".into()))
+    }
+
     pub async fn get_execution_by_idempotency_key(
         &self,
         org_id: Uuid,
@@ -997,6 +1016,23 @@ impl Store {
         })
     }
 
+    /// Whether anything waits in the queue for one of these harnesses. Most claims find
+    /// nothing, so this is asked before the claim's costlier questions.
+    pub async fn has_queued_execution(
+        &self,
+        org_id: Uuid,
+        harnesses: &[String],
+    ) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM executions
+                            WHERE org_id = $1 AND status = 'queued' AND harness_kind = ANY($2))",
+        )
+        .bind(org_id)
+        .bind(harnesses)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Whether a run this trigger started is still in the queue.
     pub async fn trigger_run_is_queued(&self, trigger_id: Uuid) -> StoreResult<bool> {
         Ok(sqlx::query_scalar(
@@ -1117,9 +1153,9 @@ impl Store {
     }
 
     /// Claim only when the worker advertises every broker connector the execution's
-    /// agent version binds. Used by the worker API so an old worker cannot take a run
-    /// whose tools it does not implement (#566), and only when it reported every command-line
-    /// tool the execution requires (ADR 0018).
+    /// agent version binds, and only when it reported every command-line tool the execution
+    /// requires (ADR 0018). For tests: the worker API claims with
+    /// [`Self::claim_next_queued_declared`].
     #[allow(clippy::too_many_arguments)]
     pub async fn claim_next_queued_with_capabilities(
         &self,
@@ -1290,7 +1326,9 @@ impl Store {
                   {team_filter}
                 ORDER BY executions.created_at ASC
                 LIMIT 1
-                FOR UPDATE SKIP LOCKED
+                -- Only the run: a lock on its agent's version would hide the agent's other
+                -- runs from every worker that asks at the same time.
+                FOR UPDATE OF executions SKIP LOCKED
             )
             RETURNING *
             "#
@@ -1359,6 +1397,7 @@ impl Store {
 }
 
 impl Store {
+    /// The execution whatever its organization: the caller checks that.
     pub async fn get_execution_by_id(&self, execution_id: Uuid) -> StoreResult<ExecutionRecord> {
         sqlx::query_as::<_, ExecutionRecord>("SELECT * FROM executions WHERE id = $1")
             .bind(execution_id)
@@ -1453,28 +1492,6 @@ impl Store {
                 .fetch_one(&self.pool)
                 .await?,
         )
-    }
-}
-
-impl Store {
-    pub async fn has_active_executions_for_worker(
-        &self,
-        org_id: Uuid,
-        worker_id: &str,
-    ) -> StoreResult<bool> {
-        Ok(sqlx::query_scalar::<_, bool>(
-            r#"
-            SELECT EXISTS(
-                SELECT 1 FROM executions
-                WHERE org_id = $1 AND worker_id = $2
-                  AND status IN ('running', 'awaiting_approval')
-            )
-            "#,
-        )
-        .bind(org_id)
-        .bind(worker_id)
-        .fetch_one(&self.pool)
-        .await?)
     }
 }
 

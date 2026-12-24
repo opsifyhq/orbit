@@ -6,7 +6,7 @@ import { Megaphone, Plus } from "lucide-react";
 
 import { useCan } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import {
@@ -32,6 +32,7 @@ import {
   type OutputState,
 } from "@/lib/output-meta";
 import type { OutputView } from "@/lib/outputs";
+import { partialAgents } from "@/lib/agent-list";
 import { useAgentTeams, useAllAgents, useOutputs } from "@/lib/queries";
 import { relativeTime } from "@/lib/utils";
 
@@ -93,9 +94,10 @@ export default function OutputsPage() {
           ? [output.agentId]
           : [];
       if (!ids.length) return "Every agent";
-      return ids.map((id) => agentNames.get(id) ?? "An agent you cannot see").join(", ");
+      const other = agents.isSuccess && !partialAgents(agents.data) ? "An agent you cannot see" : "Another agent";
+      return ids.map((id) => agentNames.get(id) ?? other).join(", ");
     };
-  }, [agents.data, teams.data]);
+  }, [agents.data, agents.isSuccess, teams.data]);
 
   const targetAccess = useMemo(() => {
     const agentMap = new Map((agents.data?.items ?? []).map((agent) => [agent.id, agent]));
@@ -165,9 +167,10 @@ export default function OutputsPage() {
         />
       </ListToolbar>
 
+      <StaleNotice what="This list" query={outputs} />
       {outputs.isLoading ? (
         <ListSkeleton />
-      ) : outputs.isError ? (
+      ) : outputs.isLoadingError ? (
         <LoadError title="Notifications could not be loaded" query={outputs} />
       ) : visible.length ? (
         <>
@@ -189,7 +192,7 @@ export default function OutputsPage() {
                         <span className="shrink-0 text-xs text-muted-foreground">{kindLabel(output.kind)}</span>
                       </p>
                       <p className="mt-0.5 line-clamp-1 text-[13px] text-muted-foreground">
-                        {problem ? <span className="text-warning">{problem}</span> : target}
+                        {problem ? <span className="text-warning">{problem.text}</span> : target}
                       </p>
                       <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground [@container(min-width:60rem)]:hidden">
                         {problem ? <span>{target}</span> : null}

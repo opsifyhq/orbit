@@ -96,7 +96,6 @@ export function useEnvMappingUsage() {
       }
     });
     return result;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profiles.data, stamp]);
   const allProfiles = useMemo(
     () => (profiles.data ?? []).map((profile) => ({ id: profile.id, name: profile.name })),

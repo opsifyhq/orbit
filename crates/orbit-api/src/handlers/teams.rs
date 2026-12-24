@@ -15,7 +15,7 @@ use orbit_security::{AuthContext, Permission};
 use orbit_store::github_delivery::GithubDeliveryVerification;
 use orbit_store::{AgentTeam, TeamRun};
 
-use crate::dto::{TeamRunListQuery, TeamRunPage, TeamScopedRunListQuery};
+use crate::dto::{AgentTeamView, TeamRunListQuery, TeamRunPage, TeamScopedRunListQuery};
 use crate::error::ApiError;
 use crate::paging::{Page, PageQuery};
 use crate::state::AppState;
@@ -24,9 +24,7 @@ use crate::team_runs::{
     start_first_steps, team_connection_ids, validate_requested_repositories, TeamModelOverride,
     TeamRunDetail,
 };
-use crate::work_sources::{
-    validate_repositories, validate_work_source, RepositorySpec, WorkSourceDefinition,
-};
+use crate::work_sources::{RepositorySpec, WorkSourceDefinition};
 
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -131,7 +129,8 @@ pub struct CreateTeamRunRequest {
     /// Legacy alias of `harness`; `harness` wins when both are sent.
     #[serde(default)]
     pub harness_override: Option<String>,
-    /// Client-generated key for this run. The `Idempotency-Key` header takes precedence.
+    /// Client-generated key for this run, at most 200 bytes (a longer key is a 422). The
+    /// `Idempotency-Key` header takes precedence.
     #[serde(default)]
     pub idempotency_key: Option<String>,
 }
@@ -580,57 +579,7 @@ async fn validate_team_request(
     if !required.is_empty() {
         return Err(ApiError::validation(required));
     }
-    if body
-        .timeout_seconds
-        .is_some_and(|seconds| !(1..=86_400).contains(&seconds))
-    {
-        return Err(ApiError::validation(vec![ValidationIssue::new(
-            "timeoutSeconds",
-            "must be 1..=86400",
-        )]));
-    }
-    if let Some(repository) = body
-        .repository
-        .as_deref()
-        .map(str::trim)
-        .filter(|r| !r.is_empty())
-    {
-        if !repository.contains('/') || repository.chars().any(char::is_whitespace) {
-            return Err(ApiError::validation(vec![ValidationIssue::new(
-                "repository",
-                "repository must be owner/repo",
-            )]));
-        }
-    }
-    let mut issues = Vec::new();
-    if body.triggers.len() > 20 {
-        issues.push(ValidationIssue::new(
-            "triggers",
-            "at most 20 triggers per team",
-        ));
-    }
-    for (index, trigger) in body.triggers.iter().enumerate() {
-        match trigger {
-            TriggerSpec::Schedule { cron, timezone, .. } => {
-                issues.extend(orbit_domain::schedule_issues(
-                    cron,
-                    timezone.as_deref(),
-                    &format!("triggers[{index}]."),
-                ));
-            }
-            TriggerSpec::Manual => {}
-            _ => issues.push(ValidationIssue::new(
-                format!("triggers[{index}]"),
-                "team triggers support only schedule",
-            )),
-        }
-    }
-    if let Some(source) = &body.work_source {
-        issues.extend(validate_work_source(source));
-    }
-    if !body.repositories.is_empty() {
-        issues.extend(validate_repositories(&body.repositories));
-    }
+    let mut issues = super::import_portable::team_request_issues(body);
     let access = crate::access::AccessScope::load(state, auth).await?;
     let mut agent_ids = std::collections::BTreeSet::new();
     for (index, step) in body.steps.iter().enumerate() {
@@ -825,11 +774,6 @@ pub async fn create_team(
             Some(auth.user_id),
         )
         .await?;
-    state
-        .store
-        .assign_resource_owner(auth.org_id, "agent_teams", team.id, auth.user_id)
-        .await?;
-    let team = state.store.get_agent_team(auth.org_id, team.id).await?;
     state
         .store
         .sync_team_triggers(
@@ -1077,32 +1021,43 @@ fn changed_keys(before: &AgentTeam, after: &AgentTeam) -> Vec<String> {
     keys
 }
 
-#[utoipa::path(get, path = "/api/v1/agent-teams", tag = "agent-teams", params(PageQuery), responses((status = 200, body = Page<orbit_store::AgentTeam>)))]
+#[utoipa::path(get, path = "/api/v1/agent-teams", tag = "agent-teams", params(PageQuery), responses((status = 200, body = Page<AgentTeamView>)))]
 pub async fn list_teams(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Query(query): Query<PageQuery>,
-) -> Result<Json<Page<AgentTeam>>, ApiError> {
+) -> Result<Json<Page<AgentTeamView>>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let teams = state
         .store
         .list_agent_teams(auth.org_id, Some(&access.store_access()))
-        .await?;
+        .await?
+        .into_iter()
+        .map(|team| AgentTeamView::for_caller(team, &access))
+        .collect();
     Ok(Json(Page::from_vec(teams, &query, 100)?))
 }
 
-#[utoipa::path(get, path = "/api/v1/agent-teams/{team_id}", tag = "agent-teams", responses((status = 200, body = orbit_store::AgentTeam)))]
+#[utoipa::path(get, path = "/api/v1/agent-teams/{team_id}", tag = "agent-teams", responses((status = 200, body = AgentTeamView)))]
 pub async fn get_team(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(team_id): Path<Uuid>,
-) -> Result<Json<AgentTeam>, ApiError> {
+) -> Result<Json<AgentTeamView>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
-    Ok(Json(require_team_view(&state, &auth, team_id).await?))
+    let team = state.store.get_agent_team(auth.org_id, team_id).await?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    access.require_view(
+        "agent team",
+        team.owner_user_id,
+        team.owner_team_id,
+        &team.visibility,
+    )?;
+    Ok(Json(AgentTeamView::for_caller(team, &access)))
 }
 
-#[utoipa::path(delete, path = "/api/v1/agent-teams/{team_id}", tag = "agent-teams", responses((status = 204)))]
+#[utoipa::path(delete, path = "/api/v1/agent-teams/{team_id}", tag = "agent-teams", responses((status = 204), (status = 409, description = "A responsibility that is not retired acts through the team; `details` lists them (path `usedBy`). Nothing was stopped", body = crate::error::ErrorEnvelope)))]
 pub async fn delete_team(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -1110,6 +1065,11 @@ pub async fn delete_team(
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     require_team_manage(&state, &auth, team_id).await?;
+    // Before anything is stopped: a refused delete must leave the team's work running.
+    state
+        .store
+        .check_delete_agent_team(auth.org_id, team_id)
+        .await?;
     // Deleting the team detaches its executions (`team_run_id` is ON DELETE SET NULL),
     // so ask live ones to stop first; nothing would stop them afterwards (#299). The runs
     // are marked cancelled before the sweep, so a step starting meanwhile stops its own
@@ -1514,11 +1474,12 @@ pub async fn retry_run_issue_sync(
 }
 
 /// Start a fresh team run from a terminal run's input and definition snapshot.
-#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/rerun", tag = "agent-teams", responses((status = 201, body = TeamRunDetail), (status = 409, description = "the run is still active")))]
+#[utoipa::path(post, path = "/api/v1/team-runs/{run_id}/rerun", tag = "agent-teams", params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created (200).")), responses((status = 201, body = TeamRunDetail), (status = 200, body = TeamRunDetail, description = "A rerun with this idempotency key already exists and is returned"), (status = 409, description = "the run is still active")))]
 pub async fn rerun_run(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(run_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
 ) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     let original = state.store.get_team_run(auth.org_id, run_id).await?;
@@ -1529,6 +1490,19 @@ pub async fn rerun_run(
         "succeeded" | "failed" | "cancelled"
     ) {
         return Err(ApiError::conflict("only terminal team runs can be rerun"));
+    }
+    let key = super::idempotency_key(&headers, None)?;
+    let idempotency_key = super::rerun_key(original.id, key.as_deref());
+    // Before the recovery check: the run a repeated request asks for may have used up the
+    // one rerun a resolution allows.
+    if key.is_some() {
+        if let Some(existing) = state
+            .store
+            .get_team_run_by_idempotency_key(auth.org_id, &idempotency_key)
+            .await?
+        {
+            return replay_team_run(&state, existing, team.id).await;
+        }
     }
     // A run that wrote to its code host without completing is not repeated blindly
     // (#663, #702).
@@ -1553,7 +1527,15 @@ pub async fn rerun_run(
             true
         }
     };
-    let started = rerun_checked(&state, &auth, &team, original.clone(), recovered).await;
+    let started = rerun_checked(
+        &state,
+        &auth,
+        &team,
+        original.clone(),
+        recovered,
+        &idempotency_key,
+    )
+    .await;
     if started.is_err() && recovered {
         // The start did not happen: the resolution still allows one.
         if let Err(error) = state.store.restore_absence_resolution(original.id).await {
@@ -1569,6 +1551,7 @@ async fn rerun_checked(
     team: &AgentTeam,
     original: orbit_store::TeamRun,
     recovered: bool,
+    idempotency_key: &str,
 ) -> Result<(StatusCode, Json<TeamRunDetail>), ApiError> {
     let access = crate::access::AccessScope::load(state, auth).await?;
     if state.store.belongs_to_completed_item(&original).await? {
@@ -1632,8 +1615,7 @@ async fn rerun_checked(
                 })?;
         input["deliveryBinding"] = serde_json::json!(binding.for_attempt(run_id));
     }
-    let idempotency_key = format!("rerun:{}:{}", original.id, Uuid::now_v7());
-    let run = state
+    let run = match state
         .store
         .create_team_run_as(
             auth.org_id,
@@ -1641,9 +1623,22 @@ async fn rerun_checked(
             run_id,
             &input,
             Some(auth.user_id),
-            Some(&idempotency_key),
+            Some(idempotency_key),
         )
-        .await?;
+        .await
+    {
+        Ok(run) => run,
+        // Two requests with the same key raced past the lookup.
+        Err(error) if error.is_unique_violation() => {
+            let existing = state
+                .store
+                .get_team_run_by_idempotency_key(auth.org_id, idempotency_key)
+                .await?
+                .ok_or_else(|| ApiError::conflict("this idempotency key is being used"))?;
+            return replay_team_run(state, existing, team.id).await;
+        }
+        Err(error) => return Err(error.into()),
+    };
     let started = async {
         let first = start_first_steps(state, &run, &definition).await?;
         for step in &first.started {
@@ -1688,7 +1683,7 @@ async fn rerun_checked(
     path = "/api/v1/agent-teams/{team_id}/runs",
     tag = "agent-teams",
     request_body = CreateTeamRunRequest,
-    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this run. Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409.")),
+    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this run, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409.")),
     responses(
         (status = 201, body = TeamRunDetail, description = "The run was started"),
         (status = 200, body = TeamRunDetail, description = "A run with this idempotency key already exists and is returned")
@@ -1743,12 +1738,7 @@ pub async fn create_run(
     if !issues.is_empty() {
         return Err(ApiError::validation(issues));
     }
-    let idempotency_key = headers
-        .get("idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string)
-        .or(body.idempotency_key.clone())
-        .filter(|key| !key.trim().is_empty() && key.len() <= 200);
+    let idempotency_key = super::idempotency_key(&headers, body.idempotency_key.clone())?;
     // Keys of that form name the run of a piece of work (ADR 0026) and are the
     // platform's to give.
     if idempotency_key
@@ -1937,6 +1927,23 @@ async fn replay_team_run(
     ))
 }
 
+/// Most runs one request may name, so they fit on one page.
+const MAX_RUN_IDS: usize = 100;
+
+fn parse_run_ids(ids: &str) -> Result<Vec<Uuid>, ApiError> {
+    let refused =
+        |message: String| ApiError::validation(vec![ValidationIssue::new("ids", message)]);
+    let ids = ids
+        .split(',')
+        .map(|id| id.trim().parse())
+        .collect::<Result<Vec<Uuid>, _>>()
+        .map_err(|_| refused("must be run ids separated by commas".into()))?;
+    if ids.len() > MAX_RUN_IDS {
+        return Err(refused(format!("must name at most {MAX_RUN_IDS} runs")));
+    }
+    Ok(ids)
+}
+
 #[utoipa::path(get, path = "/api/v1/team-runs", tag = "agent-teams", params(TeamRunListQuery), responses((status = 200, body = TeamRunPage)))]
 pub async fn list_runs(
     State(state): State<AppState>,
@@ -1944,11 +1951,13 @@ pub async fn list_runs(
     Query(query): Query<TeamRunListQuery>,
 ) -> Result<Json<TeamRunPage>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
+    let ids = query.ids.as_deref().map(parse_run_ids).transpose()?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
-    let (items, next_cursor, total) = state
+    let (mut items, next_cursor, total) = state
         .store
-        .list_team_runs(
+        .list_team_runs_filtered(
             auth.org_id,
+            ids.as_deref(),
             query.archived,
             query.team_id,
             query.cursor.as_deref(),
@@ -1957,6 +1966,14 @@ pub async fn list_runs(
             Some(&access.store_access()),
         )
         .await?;
+    if query.details == Some(false) {
+        for run in &mut items {
+            run.output = None;
+            if let Some(input) = run.input.as_object_mut() {
+                input.remove("definition");
+            }
+        }
+    }
     Ok(Json(TeamRunPage {
         items,
         next_cursor,
@@ -1984,6 +2001,8 @@ pub async fn list_team_runs(
         Query(TeamRunListQuery {
             archived: query.archived,
             team_id: Some(team_id),
+            ids: None,
+            details: None,
             limit: query.limit,
             cursor: query.cursor,
             q: query.q,

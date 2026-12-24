@@ -65,6 +65,8 @@ const QUIESCE: Duration = Duration::from_secs(3);
 const ANSWER_EVERY: Duration = Duration::from_millis(300);
 /// Pause between two looks at a session tree that is not quiet yet.
 const SETTLE_STEP: Duration = Duration::from_millis(60);
+/// Sessions of one tree that ORBIT looks at.
+const MAX_TREE: usize = 500;
 /// How long a child session's report to its parent may stay missing once nothing runs
 /// any more. Past this the turn ends anyway, so a change in how OpenCode reports
 /// children cannot hang a turn until its timeout.
@@ -238,15 +240,32 @@ impl Api {
 
     /// The direct children of a session.
     async fn children(&self, session: &str) -> Result<Vec<Value>, ApiError> {
-        let body = self
-            .get(&format!("/api/session?parentID={session}&limit=200"))
-            .await?;
-        Ok(body
-            .get("data")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default())
+        const PAGE: usize = 200;
+        let first = format!("/api/session?parentID={session}&limit={PAGE}");
+        let mut path = first.clone();
+        let mut children = Vec::new();
+        loop {
+            let body = self.get(&path).await?;
+            let page = body.get("data").and_then(Value::as_array);
+            let page = page.map(Vec::as_slice).unwrap_or_default();
+            children.extend_from_slice(page);
+            match next_cursor(&body) {
+                Some(cursor) if page.len() == PAGE && children.len() < MAX_TREE => {
+                    path = format!("{first}&cursor={cursor}");
+                }
+                _ => return Ok(children),
+            }
+        }
     }
+}
+
+/// The cursor of the next page of a list, when it can be put into a request as it is.
+fn next_cursor(body: &Value) -> Option<&str> {
+    let cursor = body.get("cursor")?.get("next")?.as_str()?;
+    cursor
+        .chars()
+        .all(|c| c.is_ascii_graphic())
+        .then_some(cursor)
 }
 
 /// The `opencode serve` process, in a process group of its own.
@@ -691,7 +710,7 @@ impl Shared {
             .await?;
         let mut sessions = vec![root.get("data").cloned().unwrap_or(Value::Null)];
         let mut next = 0;
-        while next < sessions.len() && sessions.len() < 500 {
+        while next < sessions.len() && sessions.len() < MAX_TREE {
             let id = sessions[next]
                 .get("id")
                 .and_then(Value::as_str)
@@ -962,19 +981,13 @@ impl Shared {
                 }
                 newest_first.push(message);
             }
-            match body
-                .get("cursor")
-                .and_then(|cursor| cursor.get("next"))
-                .and_then(Value::as_str)
-            {
-                Some(cursor) if cursor.chars().all(|c| c.is_ascii_graphic()) => {
-                    path = format!(
-                        "/api/session/{}/message?limit=100&cursor={cursor}",
-                        self.session
-                    );
-                }
-                _ => break,
-            }
+            let Some(cursor) = next_cursor(&body) else {
+                break;
+            };
+            path = format!(
+                "/api/session/{}/message?limit=100&cursor={cursor}",
+                self.session
+            );
         }
         Err(ApiError::Transport(
             "the turn's prompt is not among the session's messages".into(),
@@ -1119,7 +1132,7 @@ async fn follow_events(
     else {
         return;
     };
-    let mut buffer = String::new();
+    let mut buffer = Vec::new();
     let mut tools: HashMap<String, (String, Value)> = HashMap::new();
     let mut draining = false;
     loop {
@@ -1135,10 +1148,11 @@ async fn follow_events(
             }
         };
         let Ok(Some(bytes)) = chunk else { return };
-        buffer.push_str(&String::from_utf8_lossy(&bytes));
-        while let Some(end) = buffer.find("\n\n") {
-            let block: String = buffer.drain(..end + 2).collect();
-            let data = block
+        buffer.extend_from_slice(&bytes);
+        while let Some(end) = buffer.windows(2).position(|pair| pair == b"\n\n") {
+            // Read as text only when it is complete: a chunk can end inside a letter.
+            let block = buffer.drain(..end + 2).collect::<Vec<u8>>();
+            let data = String::from_utf8_lossy(&block)
                 .lines()
                 .filter_map(|line| line.strip_prefix("data:"))
                 .map(str::trim_start)
@@ -2125,5 +2139,103 @@ mod tests {
         assert_eq!(done.data["input"]["path"], "a");
         assert_eq!(done.data["output"], "ok");
         assert!(tools.is_empty());
+    }
+
+    /// An instance whose server is a stand-in that answers each connection with `reply`
+    /// of its request line, in pieces.
+    async fn stand_in(
+        reply: impl Fn(&str) -> Vec<Vec<u8>> + Send + 'static,
+    ) -> (Arc<Shared>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let request = String::from_utf8(request).unwrap();
+                let head = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
+                socket.write_all(head.as_bytes()).await.unwrap();
+                for piece in reply(request.lines().next().unwrap()) {
+                    socket.write_all(&piece).await.unwrap();
+                    socket.flush().await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            }
+        });
+        // An ended process: dropping it signals nothing.
+        let (_, exited) = tokio::sync::watch::channel(Some("a stand-in".to_string()));
+        let shared = Shared {
+            api: Api {
+                client: reqwest::Client::builder().no_proxy().build().unwrap(),
+                base,
+                password: "test-only".into(),
+                directory: "/workspace".into(),
+            },
+            server: ServerProcess {
+                group: 0,
+                exited,
+                output: Default::default(),
+                tasks: Vec::new(),
+            },
+            session: "ses_root".into(),
+            workspace: "/workspace".into(),
+            policy_proof: None,
+            progress: Mutex::new(Progress {
+                state: InstanceState::Idle,
+                turns_completed: 0,
+                message: None,
+            }),
+            shutdown: CancellationToken::new(),
+            tokens_seen: Mutex::new((0, 0)),
+        };
+        (Arc::new(shared), server)
+    }
+
+    #[tokio::test]
+    async fn an_event_cut_inside_a_letter_stays_whole() {
+        let event = "data: {\"type\":\"session.text.ended\",\"data\":{\"sessionID\":\"ses_root\",\"text\":\"één\"}}\n\n";
+        let cut = event.find('é').unwrap() + 1;
+        let pieces = vec![
+            event.as_bytes()[..cut].to_vec(),
+            event.as_bytes()[cut..].to_vec(),
+        ];
+        let (shared, server) = stand_in(move |_| pieces.clone()).await;
+        let (sender, mut events) = tokio::sync::mpsc::channel(4);
+        follow_events(
+            shared,
+            "ses_root".into(),
+            Some(sender),
+            CancellationToken::new(),
+        )
+        .await;
+        assert_eq!(events.recv().await.unwrap().message, "één");
+        server.abort();
+    }
+
+    /// A page of sessions holds 200; the cursor leads to the rest.
+    #[tokio::test]
+    async fn every_child_session_belongs_to_the_tree() {
+        let (shared, server) = stand_in(|request| {
+            let child = |n: usize| json!({ "id": format!("ses_{n}"), "parentID": "ses_root" });
+            let body = if request.contains("/api/session/ses_root") {
+                json!({ "data": { "id": "ses_root" } })
+            } else if !request.contains("parentID=ses_root") {
+                json!({ "data": [], "cursor": {} })
+            } else if request.contains("cursor=second") {
+                json!({ "data": [child(200)], "cursor": { "previous": "first", "next": "third" } })
+            } else {
+                let page = (0..200).map(child).collect::<Vec<_>>();
+                json!({ "data": page, "cursor": { "next": "second" } })
+            };
+            vec![body.to_string().into_bytes()]
+        })
+        .await;
+        let children = shared.api.children("ses_root").await.unwrap();
+        assert_eq!(children.len(), 201);
+        assert_eq!(children[200]["id"], "ses_200");
+        server.abort();
     }
 }

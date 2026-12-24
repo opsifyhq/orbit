@@ -94,3 +94,13 @@ issues, so a coding agent could not complete a repository loop.
 - Retries exist for work-queue items (`maxAttempts`, retry and requeue actions), not for
   individual steps. Parallel steps and conditions are still not implemented.
 - The Kubernetes connector (read-only) was added after this decision.
+
+## Amendment (2026-12-24)
+
+- Conditions, loops and parallel branches came with the workflow mode
+  ([ADR 0015](0015-team-workflows.md)). A workflow step that waits for a decision can be
+  retried on its own (`POST /api/v1/team-runs/{run_id}/steps/{step_id}/retry`).
+- The Kubernetes connector is no longer read-only: it can restart a deployment and delete
+  a pod.
+- The subagents of a native team can bring their own connector bindings
+  ([ADR 0033](0033-native-subagent-connector-bindings.md)).

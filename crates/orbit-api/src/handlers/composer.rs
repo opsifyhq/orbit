@@ -484,8 +484,6 @@ pub async fn compose(
             }
             _ => warnings.push("A provider and model are required to generate with AI; used the deterministic template.".into()),
         }
-    } else if body.use_model == Some(true) {
-        warnings.push("A provider and model are required to generate with AI; used the deterministic template.".into());
     }
     let draft = sanitize_draft(draft, &body.answers);
     let (rendered, render_warnings) = match body.resource.as_str() {

@@ -19,7 +19,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -63,15 +63,16 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
   const queryClient = useQueryClient();
   const queue = useTeamQueue(team.id);
   // Everyone who can see the team reads its queue. Adding, running, retrying and
-  // cancelling items need a role that can start executions.
-  const canRun = useCan("executions:create");
-  const canCancel = useCan("executions:cancel").allowed;
+  // cancelling items need a role that can start executions, and a team this person may use.
+  const canRun = useCan("executions:create", team.canUse, "use");
+  const canCancel = useCan("executions:cancel", team.canUse, "use").allowed;
   const [text, setText] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
   const items = queue.data ?? [];
   const pending = items.filter((item) => item.status === "pending" && !claimUnconfirmed(item));
   const source = team.definition.workSource;
+  const cancellable = (item: TeamQueueItem) => canCancel && (item.status === "pending" || item.status === "running");
   const released = (item: TeamQueueItem) => claimReleaseLine(item, source?.claimLabel);
 
   const [recovering, setRecovering] = useState<TeamQueueItem | null>(null);
@@ -160,11 +161,16 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
             </Button>
           ) : null}
         </CardHeader>
+        {queue.isRefetchError ? (
+          <CardContent>
+            <StaleNotice what="The queue" query={queue} />
+          </CardContent>
+        ) : null}
         {queue.isLoading ? (
           <CardContent>
             <Skeleton className="h-14" />
           </CardContent>
-        ) : queue.isError ? (
+        ) : queue.isLoadingError ? (
           <CardContent>
             <LoadError title="The queue could not be loaded" query={queue} />
           </CardContent>
@@ -251,7 +257,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       <Play /> Run
                     </Button>
                   ) : null}
-                  {canRun.allowed && !needsDecision(item) && (item.status === "failed" || item.status === "cancelled" || item.status === "running" || claimUnconfirmed(item)) ? (
+                  {canRun.allowed && !needsDecision(item) && (item.status === "failed" || item.status === "cancelled" || claimUnconfirmed(item) || cancellable(item)) ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button size="icon-sm" variant="ghost" aria-label={`More actions for ${item.externalKey}`}>
@@ -294,11 +300,11 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                             </DropdownMenuItem>
                           </>
                         ) : null}
-                        {canCancel && (item.status === "running" || claimUnconfirmed(item)) ? (
+                        {cancellable(item) ? (
                           <DropdownMenuItem
                             destructive
                             disabled={Boolean(busy)}
-                            onSelect={() => void act(item.id, () => cancelTeamQueueItem(team.id, item.id), item.status === "running" ? "Item cancelled" : "Item cancelled. Labels at the source are unchanged.")}
+                            onSelect={() => void act(item.id, () => cancelTeamQueueItem(team.id, item.id), "Item cancelled")}
                           >
                             Cancel item
                           </DropdownMenuItem>

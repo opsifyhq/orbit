@@ -119,6 +119,7 @@ pub async fn seed_worker_profile(
     let profile = store
         .create_worker_profile(
             org_id,
+            None,
             "Platform worker (mock)",
             harness.as_str(),
             target,

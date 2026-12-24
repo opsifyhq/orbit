@@ -384,6 +384,7 @@ async fn dashboard_counts_only_triggers_of_agents_and_teams_the_caller_sees() {
     store
         .create_team_trigger(
             org,
+            None,
             team.id,
             "schedule",
             serde_json::json!({ "cron": "0 * * * *", "task": "t" }),
@@ -660,7 +661,7 @@ async fn team_loop_queries_use_partial_indexes() {
          WHERE q.status = 'running' \
            AND r.status IN ('succeeded', 'failed', 'cancelled') \
            AND (NULL::uuid IS NULL OR r.org_id = NULL::uuid) \
-         ORDER BY r.updated_at ASC LIMIT 50",
+         ORDER BY COALESCE(r.outcome_due_at, r.updated_at) ASC LIMIT 50",
     )
     .await;
     assert!(reads_only_running_items(&plan), "{plan}");
@@ -819,6 +820,7 @@ async fn secrets_are_encrypted_and_org_scoped_entities_work() {
     let provider = store
         .create_provider(
             org,
+            None,
             "Gateway",
             "openai_compatible",
             &serde_json::json!({ "baseUrl": "http://localhost:8000/v1", "model": "qwen" }),
@@ -840,6 +842,7 @@ async fn secrets_are_encrypted_and_org_scoped_entities_work() {
     let harness_provider = store
         .create_provider(
             org,
+            None,
             "Opencode Go",
             "harness_managed",
             &serde_json::json!({
@@ -880,6 +883,8 @@ async fn secrets_are_encrypted_and_org_scoped_entities_work() {
         )
         .await
         .unwrap();
+    // Written with the row: a connection without an owner is out of its maker's hands.
+    assert_eq!(connection.owner_user_id, Some(user));
     let rows = store.list_connections(org, None).await.unwrap();
     assert!(rows
         .iter()
@@ -1663,6 +1668,7 @@ async fn skills_profiles_and_agent_scoped_claims() {
     let profile = store
         .create_worker_profile(
             org,
+            None,
             "Scoped Pi",
             "pi",
             "docker",
@@ -1713,6 +1719,7 @@ async fn tool_policies_are_scoped_and_ordered() {
         .create_tool_policy(
             org,
             None,
+            None,
             "deny destructive shell",
             10,
             true,
@@ -1726,6 +1733,7 @@ async fn tool_policies_are_scoped_and_ordered() {
     let agent_rule = store
         .create_tool_policy(
             org,
+            None,
             Some(agent.id),
             "ask for writes",
             20,
@@ -2441,6 +2449,7 @@ async fn env_mappings_and_outputs_round_trip() {
     let mapping = store
         .create_env_mapping(
             org,
+            None,
             "Shared tokens",
             "reusable",
             &serde_json::json!([
@@ -2517,6 +2526,39 @@ async fn access_teams_and_ownership_defaults() {
 
     store.remove_team_member(team.id, user).await.unwrap();
     store.delete_access_team(org, team.id).await.unwrap();
+}
+
+/// A person gets their role and teams together with the account, or there is no account: a
+/// half made one would refuse the next attempt.
+#[tokio::test]
+async fn a_person_is_created_with_their_teams_or_not_at_all() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, owner) = seed_org(&store).await;
+    let team = store
+        .create_access_team(org, "Ops", "ops", Some(owner))
+        .await
+        .unwrap();
+    let create = |teams: Vec<(uuid::Uuid, &'static str)>| {
+        let store = store.clone();
+        async move {
+            store
+                .create_user_in_teams(org, "new@test.local", "New", "release-manager", &teams)
+                .await
+        }
+    };
+    let missing = uuid::Uuid::now_v7();
+    assert!(create(vec![(team.id, "lead"), (missing, "member")])
+        .await
+        .is_err());
+    let found = store.get_user_by_email(org, "new@test.local").await;
+    assert!(found.unwrap().is_none());
+
+    let user = create(vec![(team.id, "lead")]).await.unwrap();
+    assert_eq!(user.role, "release-manager");
+    let roles = store.list_user_team_roles(org, user.id).await.unwrap();
+    assert!(roles.contains(&(team.id, "lead".to_string())), "{roles:?}");
 }
 
 #[tokio::test]
@@ -2980,6 +3022,7 @@ async fn single_execution_launch_tokens_are_revoked_when_execution_is_terminal()
     let profile = store
         .create_worker_profile(
             org,
+            None,
             "Launch Token Profile",
             "mock",
             "docker",
@@ -3084,6 +3127,17 @@ async fn single_execution_launch_tokens_are_revoked_when_execution_is_terminal()
         )
         .await
         .unwrap();
+    // The worker may still repeat a report whose answer it did not get.
+    assert!(!store
+        .revoke_finished_single_execution_tokens()
+        .await
+        .unwrap()
+        .contains(&single_record.id));
+    sqlx::query("UPDATE executions SET finished_at = now() - interval '4 minutes' WHERE id = $1")
+        .bind(execution.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
     let revoked = store
         .revoke_finished_single_execution_tokens()
         .await
@@ -3106,6 +3160,7 @@ async fn launch_profile_fixture(store: &Store, org: uuid::Uuid, name: &str) -> W
     store
         .create_worker_profile(
             org,
+            None,
             name,
             "pi",
             "docker",
@@ -3267,6 +3322,76 @@ async fn aborted_unclaimed_launch_is_not_live_and_token_is_revoked() {
     assert!(store.revoke_worker_token(org, token.id).await.is_err());
 }
 
+/// Replicas of two releases run side by side during a rollout. Only one updates workers:
+/// the one that started last, or another once that one has gone quiet.
+#[tokio::test]
+async fn one_replica_at_a_time_updates_workers() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (old, new) = (uuid::Uuid::now_v7(), uuid::Uuid::now_v7());
+    assert!(store.lead_worker_updates(old, true).await.unwrap());
+    assert!(store.lead_worker_updates(old, false).await.unwrap());
+    assert!(store.lead_worker_updates(new, true).await.unwrap());
+    assert!(!store.lead_worker_updates(old, false).await.unwrap());
+    assert!(store.lead_worker_updates(new, false).await.unwrap());
+    sqlx::query(
+        "UPDATE platform_settings SET updated_at = now() - interval '6 minutes' \
+         WHERE key = 'worker_updates_holder'",
+    )
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert!(store.lead_worker_updates(old, false).await.unwrap());
+}
+
+#[tokio::test]
+async fn the_token_list_leaves_out_revoked_tokens_unless_asked() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _) = seed_org(&store).await;
+    let kept = worker_token(&store, org, "kept").await;
+    let revoked = worker_token(&store, org, "revoked").await;
+    store.revoke_worker_token(org, revoked.id).await.unwrap();
+    let ids = |include_revoked| {
+        let store = &store;
+        async move {
+            let tokens = store
+                .list_worker_tokens(org, include_revoked)
+                .await
+                .unwrap();
+            tokens.iter().map(|token| token.id).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(ids(false).await, [kept.id]);
+    assert_eq!(ids(true).await, [revoked.id, kept.id]);
+}
+
+/// A drain that nobody renews ends by itself, so a rollback leaves no idle worker.
+#[tokio::test]
+async fn a_drain_ends_when_it_is_not_renewed() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _) = seed_org(&store).await;
+    let token = worker_token(&store, org, "drain").await;
+    assert!(!token.is_draining());
+    assert!(!store.drain_worker_token(token.id).await.unwrap());
+    assert!(store.drain_worker_token(token.id).await.unwrap());
+    let read = || async { store.get_worker_token(org, token.id).await.unwrap() };
+    assert!(read().await.is_draining());
+    sqlx::query(
+        "UPDATE worker_tokens SET draining_at = now() - interval '6 minutes' WHERE id = $1",
+    )
+    .bind(token.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    assert!(!read().await.is_draining());
+    assert!(!store.drain_worker_token(token.id).await.unwrap());
+}
+
 #[tokio::test]
 async fn terminal_launch_cannot_regress_and_error_is_kept() {
     let Some(store) = test_store().await else {
@@ -3304,6 +3429,13 @@ async fn terminal_launch_cannot_regress_and_error_is_kept() {
         .unwrap();
     assert_eq!(running.status, "running");
     assert_eq!(running.error.as_deref(), Some("warn"));
+    // Every status check reports running again; the worker started only once.
+    let checked = store
+        .update_worker_launch(org, launch.id, "running", None, None, None, true, false)
+        .await
+        .unwrap();
+    assert!(running.started_at.is_some());
+    assert_eq!(checked.started_at, running.started_at);
     let stopped = store
         .update_worker_launch(org, launch.id, "stopped", None, None, None, false, true)
         .await
@@ -3782,6 +3914,7 @@ async fn claimed_schedule_trigger_always_has_next_run() {
     let trigger = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "schedule",
             None,
@@ -3845,6 +3978,7 @@ async fn stuck_schedule_triggers_are_repaired() {
     let trigger = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "schedule",
             None,
@@ -3879,6 +4013,7 @@ async fn enabling_a_schedule_trigger_recomputes_next_run() {
     let trigger = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "schedule",
             None,
@@ -3929,6 +4064,7 @@ async fn timezone_is_applied_when_scheduling() {
     let utc = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "schedule",
             None,
@@ -3940,6 +4076,7 @@ async fn timezone_is_applied_when_scheduling() {
     let ams = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "schedule",
             None,
@@ -3972,6 +4109,7 @@ async fn agent_version_sync_keeps_api_triggers_and_stable_ids() {
     let api_trigger = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "webhook",
             None,
@@ -5814,6 +5952,7 @@ async fn unparseable_tool_policies_are_enforced_as_deny() {
         .create_tool_policy(
             org,
             None,
+            None,
             "bad-matcher",
             0,
             true,
@@ -5881,6 +6020,82 @@ impl orbit_store::observe::ExecutionObserver for RecordingObserver {
         self.seen.lock().unwrap().push((
             execution.id,
             format!("finished:{}:{cause:?}", execution.status),
+        ));
+    }
+}
+
+/// #997: a cancelled team run leaves no open approval behind, and what it cancels while
+/// queued is reported like a single run's cancel.
+#[tokio::test]
+async fn cancelling_a_team_run_closes_its_approvals_and_reports_its_queued_steps() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let observer = Arc::new(RecordingObserver::default());
+    let store = store.with_execution_observer(observer.clone());
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Cancelled Team Agent"))
+        .await
+        .unwrap();
+    let team = store
+        .create_agent_team(org, "Cancelled", "", &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    // `ended`: the run ended before its step was settled, the path of a late start.
+    for ended in [false, true] {
+        let step_of = |key: String| {
+            let (store, agent) = (&store, &agent);
+            async move {
+                let run = store
+                    .create_team_run(org, team.id, &serde_json::json!({}), Some(user))
+                    .await
+                    .unwrap();
+                let (step, execution) =
+                    insert_step(store, org, user, agent, version.id, run.id, &key).await;
+                (run.id, step.id, execution.id)
+            }
+        };
+        let waiting = step_of(format!("waiting-{ended}")).await;
+        let queued = step_of(format!("queued-{ended}")).await;
+        store.mark_execution_running(waiting.2, None).await.unwrap();
+        let approval = store
+            .create_approval(org, waiting.2, serde_json::json!({}), None)
+            .await
+            .unwrap();
+        for (run, step, execution) in [waiting, queued] {
+            if ended {
+                store
+                    .finish_team_run(run, "cancelled", None, None)
+                    .await
+                    .unwrap();
+                store
+                    .settle_step_of_ended_run(org, run, step, execution)
+                    .await
+                    .unwrap()
+                    .expect("the run had ended");
+            } else {
+                store.request_team_run_cancel(org, run).await.unwrap();
+            }
+        }
+        let after = store.get_approval(org, approval.id).await.unwrap();
+        assert_eq!(after.status, "expired", "ended: {ended}");
+        assert_eq!(
+            observer.for_execution(queued.2),
+            ["created", "finished:cancelled:CancelledWhileQueued"],
+            "ended: {ended}"
+        );
+        // A request that slips in between the cancel and the end of the run.
+        sqlx::query("UPDATE approvals SET status = 'pending' WHERE id = $1")
+            .bind(approval.id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        assert!(matches!(
+            store
+                .decide_approval(org, approval.id, "approved", user, None)
+                .await,
+            Err(orbit_store::StoreError::Conflict(_))
         ));
     }
 }
@@ -6360,6 +6575,111 @@ async fn worker_boot_change_fails_executions_from_the_previous_boot() {
         store.get_approval(org, approval.id).await.unwrap().status,
         "expired"
     );
+}
+
+/// Whichever way the platform ends a run that was asked to cancel, it was cancelled: a
+/// failure would start assigned work again.
+#[tokio::test]
+async fn a_run_asked_to_cancel_ends_cancelled_however_its_worker_is_lost() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Cancelled Lost Agent"))
+        .await
+        .unwrap();
+    let token = worker_token(&store, org, "cancelled-lost").await;
+    let boot = uuid::Uuid::now_v7();
+    let beat = |worker: String, boot: uuid::Uuid| {
+        let store = &store;
+        async move {
+            store
+                .upsert_worker_heartbeat_with_boot(
+                    org,
+                    token.id,
+                    &worker,
+                    &["mock".into()],
+                    "local",
+                    None,
+                    Some(boot),
+                    None,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let running = |name: &'static str| {
+        let (store, agent, version) = (&store, &agent, &version);
+        async move {
+            let worker = format!("{name}-{}", uuid::Uuid::now_v7());
+            let run = queued_execution(store, org, user, agent, version).await;
+            store
+                .claim_execution_for_launch(run.id, &worker, token.id)
+                .await
+                .unwrap()
+                .unwrap();
+            store.mark_execution_running(run.id, None).await.unwrap();
+            store.request_execution_cancel(org, run.id).await.unwrap();
+            (run.id, worker)
+        }
+    };
+    let age = |id: uuid::Uuid| {
+        let store = &store;
+        async move {
+            sqlx::query(
+                "UPDATE executions SET started_at = now() - interval '2 days', \
+                 running_started_at = now() - interval '2 days' WHERE id = $1",
+            )
+            .bind(id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        }
+    };
+
+    let (lost, _) = running("lost").await;
+    age(lost).await;
+    store
+        .reap_orphaned_executions_for_org(org, 60)
+        .await
+        .unwrap();
+
+    let (late, _) = running("late").await;
+    age(late).await;
+    store
+        .reap_timed_out_executions(Some(org), 300)
+        .await
+        .unwrap();
+
+    let (unreported, worker) = running("unreported").await;
+    store
+        .touch_execution_leases(org, token.id, &worker, None, None, &[unreported], -60)
+        .await
+        .unwrap();
+    beat(worker, boot).await;
+    store.reap_expired_execution_leases(60).await.unwrap();
+
+    let (restarted, worker) = running("restarted").await;
+    store
+        .touch_execution_leases(org, token.id, &worker, Some(boot), None, &[restarted], 60)
+        .await
+        .unwrap();
+    beat(worker.clone(), boot).await;
+    let restart = beat(worker, uuid::Uuid::now_v7()).await;
+    assert_eq!(restart.failed_executions.len(), 1);
+
+    for (id, ending) in [
+        (lost, "worker lost"),
+        (late, "timed out"),
+        (unreported, "lease expired"),
+        (restarted, "worker restarted"),
+    ] {
+        let run = store.get_execution(org, id).await.unwrap();
+        assert_eq!(run.status, "cancelled", "{ending}");
+        assert_eq!(run.error, None, "{ending}");
+        assert!(run.finished_at.is_some(), "{ending}");
+    }
 }
 
 /// #395: during a rolling update the terminating pod keeps heartbeating under the same
@@ -6920,6 +7240,7 @@ async fn provider_rename_updates_current_agent_and_team_references() {
     let provider = store
         .create_provider(
             org,
+            None,
             "Rename Gateway",
             "openai_compatible",
             &serde_json::json!({ "baseUrl": "http://localhost:8000/v1", "model": "qwen" }),
@@ -7010,6 +7331,7 @@ async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
     let provider = store
         .create_provider(
             org,
+            None,
             "Aliased Gateway",
             "openai_compatible",
             &serde_json::json!({ "baseUrl": "http://localhost:8000/v1", "model": "qwen" }),
@@ -7021,6 +7343,7 @@ async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
     let mapping = store
         .create_env_mapping(
             org,
+            None,
             "Gateway key",
             "",
             &serde_json::json!([{ "envVar": "GATEWAY_KEY", "secretRef": reference }]),
@@ -7030,6 +7353,7 @@ async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
     let profile = store
         .create_worker_profile(
             org,
+            None,
             "Gateway worker",
             "mock",
             "local",
@@ -7742,6 +8066,7 @@ async fn provider_test_result_is_kept_until_the_tested_target_changes() {
     let provider = store
         .create_provider(
             org,
+            None,
             "Tested Gateway",
             "openai_compatible",
             &config,
@@ -8013,6 +8338,43 @@ async fn concurrent_instance_lease_requests_grant_one() {
         }
     }
     assert_eq!(granted, 1);
+}
+
+/// #997: a replica that looked at an earlier run may not claim the tick that belongs to a
+/// run started since: it would start a second one next to it.
+#[tokio::test]
+async fn a_runtime_tick_is_claimed_only_for_the_run_that_was_checked() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Ticking runtime"))
+        .await
+        .unwrap();
+    let runtime = store
+        .create_agent_runtime(org, agent.id, "watch", "mock", 60, Some(user))
+        .await
+        .unwrap();
+    let started = queued_execution(&store, org, user, &agent, &version)
+        .await
+        .id;
+    store
+        .record_agent_runtime_launch(runtime.id, started, true, chrono::Utc::now())
+        .await
+        .unwrap();
+    let lease = chrono::Utc::now() + chrono::Duration::seconds(5);
+    // Read before that run was started.
+    assert!(store
+        .claim_agent_runtime_tick(runtime.id, None, lease)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .claim_agent_runtime_tick(runtime.id, Some(started), lease)
+        .await
+        .unwrap()
+        .is_some());
 }
 
 /// #88: a restart keeps a running runtime, takes the instance lease from its holder
@@ -8898,6 +9260,56 @@ async fn team_scan_progress_keeps_the_next_page_with_the_poll_status() {
         .set_team_scan_progress(uuid::Uuid::now_v7(), team.id, None, 2, None)
         .await
         .is_err());
+}
+/// #997: a poll of the work source is not an edit, so a person who opened the team before
+/// it can still save.
+#[tokio::test]
+async fn a_poll_does_not_make_an_open_team_form_stale() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let opened = store
+        .create_agent_team(org, "polled", "", &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    store
+        .set_team_poll_status(org, opened.id, Some("nothing to do"))
+        .await
+        .unwrap();
+    store
+        .set_team_scan_progress(org, opened.id, None, 2, None)
+        .await
+        .unwrap();
+    let saved = store
+        .update_agent_team(
+            org,
+            opened.id,
+            "renamed",
+            "",
+            &serde_json::json!({}),
+            Some(opened.updated_at),
+        )
+        .await
+        .expect("the poll is not an edit");
+    assert_eq!(
+        (saved.name.as_str(), saved.work_source_page),
+        ("renamed", 2)
+    );
+    // A real edit still makes the older form stale.
+    assert!(store
+        .update_agent_team(
+            org,
+            opened.id,
+            "again",
+            "",
+            &serde_json::json!({}),
+            Some(opened.updated_at),
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("changed after you loaded it"));
 }
 /// #700: a cancelled item keeps its issue while its last attempt's write to the code
 /// host is not resolved. A closure does not end that; a verified absence and a
@@ -10594,7 +11006,7 @@ async fn a_closure_keeps_the_hold_and_bound_runs_are_held() {
         // Nothing to close without a hold.
         assert!(matches!(
             resolution(run, item, "closed", "looked").await,
-            Err(StoreError::Conflict(_))
+            Err(orbit_store::StoreError::Conflict(_))
         ));
         sqlx::query("DELETE FROM team_run_resolutions WHERE team_run_id = $1")
             .bind(run)
@@ -10666,7 +11078,7 @@ async fn a_closure_keeps_the_hold_and_bound_runs_are_held() {
         );
         assert!(matches!(
             resolution(run, item, "absence", "twice").await,
-            Err(StoreError::Conflict(_))
+            Err(orbit_store::StoreError::Conflict(_))
         ));
         assert!(starts(item).await, "{status}");
     }
@@ -12725,7 +13137,16 @@ async fn the_ledger_follows_a_team_queue_without_writing_it() {
     }
     assert_eq!(follow().await, 0);
     let work = store
-        .list_work(org, Some(user), None, None, 10)
+        .list_work(
+            org,
+            Some(
+                &orbit_store::access::ResourceAccess::new(user, false, vec![])
+                    .with_team_isolation(true),
+            ),
+            None,
+            None,
+            10,
+        )
         .await
         .unwrap();
     assert_eq!(work.len(), 2, "the team's owner answers for both");
@@ -12927,15 +13348,34 @@ async fn the_ledger_follows_a_team_queue_without_writing_it() {
     follow().await;
     stands(removed, "settled", Some("cancelled")).await;
 
-    // An item that ended before it was ever seen gets no record.
-    let unseen = enqueue("acme/app#5", "acme/app").await;
-    let fifth = started(unseen).await;
-    assert!(store
-        .close_team_queue_item_by_run(fifth, "succeeded", None)
-        .await
-        .unwrap());
-    follow().await;
-    assert!(record(unseen).await.is_none());
+    // An item that came and ended between two passes still gets its record (ADR 0026); one
+    // that ended more than an hour ago is history and gets none.
+    for (key, ended, recorded) in [
+        ("acme/app#5", "58 minutes", true),
+        ("acme/app#7", "61 minutes", false),
+    ] {
+        let unseen = enqueue(key, "acme/app").await;
+        let run = started(unseen).await;
+        assert!(store
+            .close_team_queue_item_by_run(run, "succeeded", None)
+            .await
+            .unwrap());
+        sqlx::query("UPDATE team_queue_items SET updated_at = now() - $2::interval WHERE id = $1")
+            .bind(unseen)
+            .bind(ended)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        follow().await;
+        if recorded {
+            assert_eq!(
+                stands(unseen, "settled", Some("completed")).await,
+                vec![(Some(run), some("succeeded"))]
+            );
+        } else {
+            assert!(record(unseen).await.is_none());
+        }
+    }
 
     // Two replicas that see a new item at once make one record.
     let raced = enqueue("acme/app#6", "acme/app").await;
@@ -13013,7 +13453,10 @@ async fn a_stale_outcome_lease_holder_cannot_release_the_new_one() {
     .unwrap();
     let second = store.claim_team_run_outcome(run.id).await.unwrap().unwrap();
     // The first holder now releases what it believes is its lease.
-    assert!(!store.release_team_run_outcome(run.id, first).await.unwrap());
+    assert!(!store
+        .release_team_run_outcome(run.id, first, true)
+        .await
+        .unwrap());
     assert!(
         store
             .claim_team_run_outcome(run.id)
@@ -13024,7 +13467,7 @@ async fn a_stale_outcome_lease_holder_cannot_release_the_new_one() {
     );
     // The holder of the lease releases it, and the run can be claimed again.
     assert!(store
-        .release_team_run_outcome(run.id, second)
+        .release_team_run_outcome(run.id, second, true)
         .await
         .unwrap());
     assert!(store
@@ -13032,6 +13475,116 @@ async fn a_stale_outcome_lease_holder_cannot_release_the_new_one() {
         .await
         .unwrap()
         .is_some());
+}
+
+/// #997: an outcome that was tried and not settled goes behind the ones that wait, so
+/// those that keep failing cannot hold back the rest. A run that ended is listed until
+/// its outcome is applied, with or without a queue item.
+#[tokio::test]
+async fn a_tried_outcome_goes_behind_the_ones_that_wait() {
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "outcomes", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let mut queued = Vec::new();
+    let mut direct = Vec::new();
+    for n in 0..4 {
+        let run = store
+            .create_team_run(org, team.id, &json!({}), Some(user))
+            .await
+            .unwrap();
+        if n < 2 {
+            let item = store
+                .try_enqueue_team_item(org, team.id, &format!("a#{n}"), None, &json!({}), 3)
+                .await
+                .unwrap()
+                .unwrap();
+            sqlx::query("UPDATE team_queue_items SET status='running', team_run_id=$2 WHERE id=$1")
+                .bind(item.id)
+                .bind(run.id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            queued.push(run.id);
+        } else {
+            direct.push(run.id);
+        }
+        store
+            .finish_team_run(run.id, "succeeded", None, None)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let ids = |runs: Vec<orbit_store::TeamRun>| runs.into_iter().map(|r| r.id).collect::<Vec<_>>();
+    let try_once = |run, settled| {
+        let store = &store;
+        async move {
+            let lease = store.claim_team_run_outcome(run).await.unwrap().unwrap();
+            assert!(store
+                .release_team_run_outcome(run, lease, settled)
+                .await
+                .unwrap());
+        }
+    };
+    try_once(queued[0], false).await;
+    let left = store.list_team_runs_pending_outcome(9, Some(org)).await;
+    assert_eq!(ids(left.unwrap()), [queued[1], queued[0]]);
+    try_once(direct[0], false).await;
+    let left = store.list_team_runs_pending_delivery(9, Some(org)).await;
+    assert_eq!(ids(left.unwrap()), [direct[1], direct[0]]);
+    // Settled leaves the list; a delivery that is still pending does not.
+    sqlx::query("UPDATE team_runs SET delivery='{\"result\":\"pending\"}' WHERE id=$1")
+        .bind(direct[0])
+        .execute(store.pool())
+        .await
+        .unwrap();
+    for run in &direct {
+        try_once(*run, true).await;
+    }
+    let left = store.list_team_runs_pending_delivery(9, Some(org)).await;
+    assert_eq!(ids(left.unwrap()), [direct[0]]);
+}
+
+/// #997: the search of team runs takes `%`, `_` and `\` as they are written.
+#[tokio::test]
+async fn team_run_search_matches_wildcards_literally() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "Search", "", &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    for task in ["100% done", "1000 items", r"a\b_c"] {
+        store
+            .create_team_run(
+                org,
+                team.id,
+                &serde_json::json!({ "task": task }),
+                Some(user),
+            )
+            .await
+            .unwrap();
+    }
+    for (query, expected) in [
+        ("100%", 1),
+        ("100", 2),
+        ("_", 1),
+        (r"a\b", 1),
+        ("SEARCH", 3),
+    ] {
+        let (runs, _, total) = store
+            .list_team_runs(org, None, None, None, Some(query), 10, None)
+            .await
+            .unwrap();
+        assert_eq!((runs.len(), total), (expected, expected as i64), "{query}");
+    }
 }
 
 /// Settled schedule occurrences are deleted once old, in bounded batches. A pending
@@ -13099,6 +13652,52 @@ async fn old_settled_schedule_occurrences_are_pruned() {
             (at("2000-03-01T00:00:00Z"), Some("skipped".into())),
         ]
     );
+
+    // #997: the newest start of a schedule is its "last run" and stays, for as long as the
+    // schedule itself does.
+    let agent = store
+        .create_agent(org, None, &definition("Rare Schedule"))
+        .await
+        .unwrap()
+        .0;
+    let trigger = store
+        .create_trigger(
+            org,
+            None,
+            agent.id,
+            "schedule",
+            None,
+            schedule_config("0 0 1 */3 *", None),
+            true,
+        )
+        .await
+        .unwrap();
+    for (of, day) in [
+        (trigger.id, "2000-01-04"),
+        (trigger.id, "2000-01-05"),
+        (uuid::Uuid::now_v7(), "2000-01-06"),
+    ] {
+        sqlx::query(
+            "INSERT INTO schedule_occurrences
+                 (org_id, trigger_id, scheduled_at, agent_id, outcome, run_id, finished_at)
+             VALUES ($1, $2, $3::timestamptz, $4, 'started', $5, $3::timestamptz)",
+        )
+        .bind(org)
+        .bind(of)
+        .bind(at(&format!("{day}T00:00:00Z")))
+        .bind(agent.id)
+        .bind(uuid::Uuid::now_v7())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let pruned = store.prune_schedule_occurrences_before(cutoff, 10).await;
+    assert_eq!(pruned.unwrap(), 2);
+    let listed = store
+        .list_triggers(org, Some(agent.id), None)
+        .await
+        .unwrap();
+    assert_eq!(listed[0].last_run_at, Some(at("2000-01-05T00:00:00Z")));
 }
 
 /// The database digests an artifact's content as the API does, also for text that is
@@ -13284,14 +13883,24 @@ async fn a_schedule_a_person_paused_survives_a_save() {
     let after = store.list_triggers(org, None, None).await.unwrap();
     assert!(after.iter().all(|trigger| !trigger.enabled), "{after:?}");
 
-    sqlx::query("UPDATE triggers SET paused_by_person = false WHERE org_id = $1")
-        .bind(org)
-        .execute(store.pool())
-        .await
-        .unwrap();
+    // Switched off by failures days ago: the save brings it back for its next time, not
+    // for the one it missed (#997).
+    sqlx::query(
+        "UPDATE triggers SET paused_by_person = false, next_run_at = now() - interval '1 hour' \
+         WHERE org_id = $1",
+    )
+    .bind(org)
+    .execute(store.pool())
+    .await
+    .unwrap();
     save("third").await;
     let after = store.list_triggers(org, None, None).await.unwrap();
     assert!(after.iter().all(|trigger| trigger.enabled), "{after:?}");
+    let now = chrono::Utc::now();
+    assert!(
+        after.iter().all(|trigger| trigger.next_run_at > Some(now)),
+        "{after:?}"
+    );
 }
 
 /// A row names the agent and run it is about, and the log narrows by person and period.

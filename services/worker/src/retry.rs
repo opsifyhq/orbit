@@ -102,7 +102,7 @@ impl RetryPolicy {
         .await
     }
 
-    async fn run_if<T, F, Fut>(
+    pub async fn run_if<T, F, Fut>(
         &self,
         what: &str,
         retry: impl Fn(&anyhow::Error) -> bool,

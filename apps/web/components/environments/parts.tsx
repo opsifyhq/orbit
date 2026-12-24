@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Cable, ChevronDown, KeyRound, TriangleAlert } from "lucide-react";
+import { Cable, ChevronDown, KeyRound } from "lucide-react";
 
 import { useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
@@ -13,9 +13,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { EnvMappingEntry } from "@/lib/env-mappings";
-import { brandName } from "@/lib/presentation";
+import { brandName, UNSEEN_CONNECTION } from "@/lib/presentation";
 
-/** Where a variable's value is read from, with a warning when that source is gone. */
+/** Where a variable's value is read from, with a warning when that source has no credential. */
 export function VariableSource({
   entry,
   connection,
@@ -28,8 +28,8 @@ export function VariableSource({
   if (entry.connectionId) {
     if (!connection) {
       return connectionsLoaded ? (
-        <span className="inline-flex items-center gap-1.5 text-[13px] text-warning">
-          <TriangleAlert className="h-3.5 w-3.5 shrink-0" /> Its connection no longer exists
+        <span className="inline-flex items-center gap-2 text-[13px] text-muted-foreground">
+          <Cable className="h-3.5 w-3.5 shrink-0" /> {UNSEEN_CONNECTION}
         </span>
       ) : (
         <span className="text-[13px] text-muted-foreground">From a connection</span>

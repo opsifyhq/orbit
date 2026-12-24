@@ -15,6 +15,7 @@ use orbit_domain::{
     ToolPolicyRule,
 };
 
+use crate::body::BodyError;
 use crate::client::WorkerClient;
 
 pub struct HydratedContext {
@@ -263,35 +264,7 @@ pub async fn hydrate(
                 )
             })?;
 
-        let status = response.status();
-        let body: Value = match crate::body::json(response).await {
-            Ok(body) => body,
-            Err(error @ crate::body::BodyError::TooLarge) => {
-                return Err(HarnessError::new(
-                    HarnessErrorKind::Unavailable,
-                    format!("X API returned {status}, but {error}"),
-                ))
-            }
-            Err(_) => json!({}),
-        };
-        if !status.is_success() {
-            let detail = body
-                .get("detail")
-                .or_else(|| body.get("title"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("X API error");
-            let hint = if status.as_u16() == 401 || status.as_u16() == 403 {
-                " Check that the bearer token is valid and that your X API plan allows recent search."
-            } else {
-                ""
-            };
-            return Err(HarnessError::new(
-                HarnessErrorKind::Unavailable,
-                format!("X API returned {status}: {detail}.{hint}"),
-            ));
-        }
-
-        let items = parse_x_posts(&body);
+        let items = parse_x_posts(&search_answer(response).await?);
         let mut data = decision_data("allow");
         data["results"] = json!(items.len());
         events.push(HydrationEvent {
@@ -319,6 +292,38 @@ pub async fn hydrate(
         payload["externalContext"] = Value::Array(context);
     }
     Ok(HydratedContext { payload, events })
+}
+
+/// The body of a successful search. One that cannot be read is an error, not an empty result.
+async fn search_answer(response: reqwest::Response) -> Result<Value, HarnessError> {
+    let status = response.status();
+    let body: Value = match crate::body::json(response).await {
+        Ok(body) => body,
+        Err(error) if status.is_success() || matches!(error, BodyError::TooLarge) => {
+            return Err(HarnessError::new(
+                HarnessErrorKind::Unavailable,
+                format!("X API returned {status}, but {error}"),
+            ))
+        }
+        Err(_) => json!({}),
+    };
+    if !status.is_success() {
+        let detail = body
+            .get("detail")
+            .or_else(|| body.get("title"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("X API error");
+        let hint = if status.as_u16() == 401 || status.as_u16() == 403 {
+            " Check that the bearer token is valid and that your X API plan allows recent search."
+        } else {
+            ""
+        };
+        return Err(HarnessError::new(
+            HarnessErrorKind::Unavailable,
+            format!("X API returned {status}: {detail}.{hint}"),
+        ));
+    }
+    Ok(body)
 }
 
 fn parse_x_posts(body: &Value) -> Vec<Value> {
@@ -447,5 +452,18 @@ mod tests {
         assert_eq!(posts[0]["authorId"], "42");
         assert_eq!(posts[0]["text"], "hello world");
         assert!(parse_x_posts(&json!({})).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_search_answer_that_cannot_be_read_is_an_error() {
+        let page = || async { "<html>log in</html>" };
+        let app = axum::Router::new().fallback(page);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let response = reqwest::get(url).await.unwrap();
+        let error = search_answer(response).await.unwrap_err();
+        assert_eq!(error.kind, HarnessErrorKind::Unavailable);
+        assert!(error.message.contains("200"), "{error}");
     }
 }

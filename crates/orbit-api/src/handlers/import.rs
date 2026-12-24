@@ -167,10 +167,6 @@ pub async fn import_markdown(
                 .create_agent(auth.org_id, Some(auth.user_id), &definition)
                 .await?;
             drop(_agent_limit);
-            state
-                .store
-                .assign_resource_owner(auth.org_id, "agents", agent.id, auth.user_id)
-                .await?;
             if body.activate {
                 state
                     .store
@@ -217,20 +213,25 @@ pub async fn import_markdown(
             };
             let description = field(&frontmatter, "description").unwrap_or("");
             refuse_nul(&[("name", &name), ("description", description)])?;
+            crate::handlers::skills::validate_skill(
+                &slug,
+                &name,
+                &instructions,
+                &serde_json::json!({}),
+                &[],
+            )?;
             let skill = state
                 .store
-                .create_skill(
+                .create_skill_by(
                     auth.org_id,
+                    Some(auth.user_id),
                     &slug,
                     &name,
                     description,
                     &instructions,
                     &serde_json::json!({}),
+                    &[],
                 )
-                .await?;
-            state
-                .store
-                .assign_resource_owner(auth.org_id, "skills", skill.id, auth.user_id)
                 .await?;
             audit::record(
                 &state,

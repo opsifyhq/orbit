@@ -18,7 +18,7 @@ import { MobileHeader, MobileTabBar } from "@/components/shell/mobile-nav";
 import { pageLabel } from "@/components/shell/nav";
 import { Sidebar } from "@/components/shell/sidebar";
 import { getAccessToken, setAccessToken } from "@/lib/api";
-import { useDashboard, useMe, useMeta, useWorkers } from "@/lib/queries";
+import { useDashboardCounters, useMe, useMeta, useWorkers } from "@/lib/queries";
 import { currentLocationPath, loginPathFor } from "@/lib/safe-redirect";
 
 function isPublicPath(pathname: string) {
@@ -193,15 +193,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 }
 
 function SignedInShell({ pathname, children }: { pathname: string; children: React.ReactNode }) {
-  const dashboard = useDashboard();
+  const counters = useDashboardCounters().data;
   // Workers are not a menu entry, so Settings says when none is online. A slow poll: the
   // pages that depend on the answer ask more often themselves.
   const workers = useWorkers({ refetchInterval: 60_000 });
   const signals = {
-    pendingApprovals: dashboard.data?.summary.pendingApprovals ?? 0,
-    pendingChanges: dashboard.data?.summary.pendingChanges ?? 0,
-    runningExecutions: dashboard.data?.summary.runningExecutions ?? 0,
-    queuedExecutions: dashboard.data?.summary.queuedExecutions ?? 0,
+    pendingApprovals: counters?.pendingApprovals ?? 0,
+    pendingChanges: counters?.pendingChanges ?? 0,
+    runningExecutions: counters?.runningExecutions ?? 0,
+    queuedExecutions: counters?.queuedExecutions ?? 0,
     noWorkerOnline: Boolean(workers.data && !workers.data.some((worker) => worker.live)),
   };
 

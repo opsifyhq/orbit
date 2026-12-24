@@ -62,8 +62,8 @@ helm upgrade --install orbit deploy/helm/orbit \
   -f deploy/helm/orbit/values-prod.example.yaml \
   --set imageRegistry=registry.example.com:5000 \
   --set api.tag=<version> --set worker.tag=<version> --set web.tag=<version> \
-  --set launcher.tag=<version> --set opencodeWorker.tag=<version> \
-  --set piWorker.tag=<version>
+  --set launcher.tag=<version> --set launcher.tools.tag=<version> \
+  --set opencodeWorker.tag=<version> --set piWorker.tag=<version>
 ```
 
 The launcher is enabled by default and the API mints a worker token per launch, so no
@@ -85,9 +85,10 @@ script never enables a fixed worker that the values file disables. `TAG` default
 chart's `appVersion` and is applied to every workload, including `piWorker` and the
 launcher's tools image. `INGRESS_SCHEME` (`http` or `https`, default `http`) is the scheme
 of the CORS origin and public base URL derived from `INGRESS_HOST`; use `https` behind a
-TLS ingress. Fixed-worker tokens already in the release Secret are reused through an
-owner-only temporary values file, never on the command line; `SECRET_NAME` overrides that
-Secret's name, which otherwise follows the chart. Its companion scripts require the same
+TLS ingress. Fixed-worker tokens in the Secret that the same Helm release made are
+reused through an owner-only temporary values file, never on the command line;
+`SECRET_NAME` overrides that Secret's name, which otherwise follows the chart. A Secret of
+your own (`secrets.existingSecret`) is left alone. Its companion scripts require the same
 `REGISTRY` and default `TAG` to `appVersion` too, so set them for all three:
 
 ```bash
@@ -159,7 +160,7 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `imagePullSecrets` | `[]` | Pull secrets for the chart's own workloads |
 | `postgresql.enabled` | `true` | Bundled single-replica PostgreSQL for test clusters; use a managed database in production |
 | `externalDatabase.*` | disabled | `enabled`, `url`, or `existingSecret` with `hostKey`, `portKey`, `databaseKey`, `userKey`, `passwordKey` (a CNPG application Secret works as is). `urlKey=uri` reads a ready-made URL. `sslMode` defaults to `require` |
-| `nats.enabled` / `externalNats.*` | bundled NATS | JetStream is required |
+| `nats.enabled` / `externalNats.*` | bundled NATS | JetStream is required. The API also starts without it and logs an error: check `checks.eventBus` in `/readyz` after you change the address or the credentials |
 | `auth.mode` | `dev` | `dev` or `oidc` |
 | `auth.acknowledgeInsecureDev` | `false` | Required to render dev auth with anonymous access behind the ingress |
 | `auth.oidc.*` | empty | `issuer`, `audience`, `clientId`, `redirectUri`, `jwksUrl` (required in oidc mode), `scopes`, `autoProvision`, `defaultRole`, `roleClaim`, `emailClaim`, `groupRoles`, `teamGroups`, `autoCreateTeams`, `requireMappedGroup`, `syncRoles`, `requireVerifiedEmail`. See [oidc.md](oidc.md). OIDC can also be configured under Settings |
@@ -174,7 +175,7 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `launcher.imagePullSecret` | empty | Pull secret added to every pod the launcher creates |
 | `launcher.admissionPolicy.enabled` | `true` | ValidatingAdmissionPolicies that limit what the launcher ServiceAccount may create (names, Secret types, mounted Secrets, host access). Kubernetes 1.30+; cluster-scoped, so disable it when the installer has only namespace rights. See [kubernetes-launcher.md](kubernetes-launcher.md) |
 | `networkPolicy.enabled` | `false` | NetworkPolicies: PostgreSQL, NATS and the launcher accept only the API; worker pods accept nothing and reach only DNS, the API and addresses outside `networkPolicy.worker.egressExcept`. Needs a CNI that enforces NetworkPolicy. On in `values-prod.example.yaml`. Requires `monitoring.port` or `monitoring.token` (or `monitoring.allowWorkersOnApiPort=true`), since workers reach the API port |
-| `networkPolicy.worker.egressCidrs`, `.egressExcept`, `.extraEgress` | `0.0.0.0/0`, `::/0` minus private, CGNAT and link-local ranges; none | Worker egress. Add private Git hosts or model servers as `extraEgress` rules |
+| `networkPolicy.worker.egressCidrs`, `.egressExcept`, `.extraEgress` | `0.0.0.0/0`, `::/0` minus private, CGNAT and link-local ranges; none | Worker egress. Every `egressExcept` range must lie inside each `egressCidrs` range of the same IP version, or Kubernetes refuses the policy: change both together. Add private Git hosts or model servers as `extraEgress` rules |
 | `networkPolicy.api.extraEgress` | `[]` | API egress beyond DNS and the bundled database, NATS and launcher. Add an on-premises Exchange server used by the connection test, or another service the control plane must reach itself |
 | `mcp.enabled`, `.mode`, `.ingress`, `.allowedOrigins` | `false`, `read-only`, `false`, empty | Optional control-plane MCP server (`orbit-mcp http` from the `orbit-api` image); `ingress` routes `/mcp` to it. It forwards each client's own bearer token. See [control-plane-mcp.md](../guide/control-plane-mcp.md) |
 | `api.autoMigrate` | `true` | Apply migrations on API start-up (`ORBIT_DB_AUTO_MIGRATE`); they take an advisory lock, so several replicas are safe |
@@ -189,12 +190,12 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `platform.seedDemo` | `true` | Seed demo data |
 | `platform.seedWorkerProfile` | `true` | Seed one launchable mock worker profile when a launcher is configured |
 | `platform.corsOrigins`, `platform.publicBaseUrl` | `http://orbit.example.com` | Use `https://` in production |
-| `platform.logFormat` | `json` | `json` or `text` |
+| `platform.logFormat` | `json` | `json` or `text`, for the API, the launcher and the workers |
 | `platform.bodyLimitBytes` | `2097152` | Maximum request body size. A worker's intake batch may be 16 MiB whatever this is |
 | `platform.archiveAfterDays` | `30` | See below; `0` disables |
 | `platform.auditRetentionDays` | `0` | See below |
 | `caCertificates.*` | disabled | Mount a private CA bundle into every workload and set `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` (git in the worker images does not read `SSL_CERT_FILE`) |
-| `extraEnv` | `[]` | Extra environment variables for the backend workloads (a list of env objects) |
+| `extraEnv`, `launcher.extraEnv` | `[]` | Extra environment variables (a list of env objects) for the API and the fixed workers, and for the launcher |
 | `ingress.*` | enabled, `nginx`, host `orbit.example.com` | Annotations keep SSE buffering disabled. `ingress.tls.enabled` with `ingress.tls.secretName` turns on TLS |
 | `vault.*` | disabled | Sets `VAULT_ADDR` only; no component reads it yet |
 
@@ -225,7 +226,7 @@ opencode auth export > /tmp/auth-export.json
 kubectl -n orbit create secret generic orbit-opencode-auth \
   --from-file=auth-export.json=/tmp/auth-export.json
 
-# 2. issue a token scoped to the harness (Owner/Admin; Workers → Tokens in the UI does the same)
+# 2. issue a token scoped to the harness; ORBIT_ADMIN_TOKEN is an API token of an Owner
 TOKEN=$(curl -sf -X POST https://orbit.example.com/api/v1/worker-tokens \
   -H "Authorization: Bearer $ORBIT_ADMIN_TOKEN" -H 'content-type: application/json' \
   -d '{"name":"fixed-opencode","harnesses":["opencode"]}' | jq -r .token)
@@ -236,6 +237,10 @@ helm upgrade orbit deploy/helm/orbit -n orbit --reuse-values \
   --set opencodeWorker.token="$TOKEN" \
   --set opencodeWorker.auth.existingSecret=orbit-opencode-auth
 ```
+
+Only an Owner can issue this token, because it can claim the runs of every team. The web
+app has no page for it: there you get a token only with the command that starts a worker by
+hand from a worker setup.
 
 With `secrets.existingSecret` (production), the chart does not create a Secret, so store
 the token there instead of passing `--set opencodeWorker.token`:
@@ -304,8 +309,8 @@ to 8 KiB of the content.
 
 Image tags default to the chart `appVersion`, so `--version <version>` pulls `orbit-*:<version>`
 — the same tags CI publishes for that release. Override per component with
-`--set api.tag=…`, `worker.tag`, `web.tag`, `launcher.tag`, `opencodeWorker.tag` or
-`piWorker.tag`.
+`--set api.tag=…`, `worker.tag`, `web.tag`, `launcher.tag`, `launcher.tools.tag`,
+`opencodeWorker.tag` or `piWorker.tag`.
 
 The chart creates a ServiceAccount with token automounting disabled for the API, web and
 workers, and a separate ServiceAccount with a Role for the launcher. These are namespaced.
@@ -321,8 +326,9 @@ later phase.
 
 The launcher (`launcher.enabled=true`) creates workloads in the release namespace:
 
-- **Long-lived worker profiles** start as a `Deployment` (one worker per launch), so
-  Kubernetes recreates the pod after eviction or node maintenance.
+- **Long-lived worker profiles** start as a `Deployment` with the profile's number of
+  replicas (1 by default), so Kubernetes recreates a pod after eviction or node
+  maintenance.
 - **Single-execution launches** start as a `Job` with `restartPolicy: Never`,
   `backoffLimit: 0` and `ttlSecondsAfterFinished: 300`, so the pod is isolated per
   execution and cleaned up automatically.
@@ -440,7 +446,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_HTTP_ADDR` | `0.0.0.0:8080` | Listen address |
 | `ORBIT_DATABASE_URL` | local development URL | PostgreSQL connection URL. Alternatively `ORBIT_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD` and `_SSLMODE` (default `require`) |
 | `ORBIT_DB_MAX_CONNECTIONS` | `10` | Pool size |
-| `ORBIT_DB_AUTO_MIGRATE` | `true` | Apply migrations at startup |
+| `ORBIT_DB_AUTO_MIGRATE` | `true` | Apply migrations at startup. Like the two `ORBIT_SEED_*` settings: `true`/`false` in any case, `1`/`0`, `yes`/`no` or `on`/`off`; any other value, also an empty one, stops the start |
 | `ORBIT_MASTER_KEY` | development key | Base64 32-byte key that encrypts stored credentials. Required in production |
 | `ORBIT_EVENTS_DRIVER` | `memory` | `nats` or `memory`. `memory` is refused in production |
 | `ORBIT_NATS_URL` | `nats://localhost:4222` | NATS server |
@@ -492,7 +498,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_WORKER_CONCURRENCY` | `4` | Concurrent executions |
 | `ORBIT_WORKER_HEARTBEAT_SECONDS` | `10` | Heartbeat interval (minimum 2) |
 | `ORBIT_WORKER_SHUTDOWN_GRACE_SECONDS` | `15` | Time to report running work after SIGTERM |
-| `ORBIT_WORKSPACE_ROOT` | `/tmp/orbit-workspaces` | Scratch directory |
+| `ORBIT_WORKSPACE_ROOT` | `/tmp/orbit-workspaces` | Scratch directory. A worker that is alone in it removes the workspaces an earlier worker left when it was killed |
 | `ORBIT_EXECUTION_DRIVER` | `process` | `process` or `docker` (a container per execution) |
 | `ORBIT_WORKER_INSTANCES` | `false` | `true` keeps one long-running harness instance per continuous runtime (`process` driver, long-lived workers; the mock harness and OpenCode). Several workers may enable it: a lease in the control plane lets one of them hold a runtime's instance at a time. See [the runtime contract](../architecture/runtime-contract.md#the-instance-lease) |
 | `ORBIT_INSTANCE_IDLE_SECONDS`, `ORBIT_INSTANCE_MAX_LIFETIME_SECONDS`, `ORBIT_INSTANCE_MAX` | `900`, `86400`, `4` | Stop an idle instance (minimum 10), replace an old one at its next turn (minimum 60), and the most instances per worker; further runtimes run on demand |

@@ -199,9 +199,12 @@ impl Store {
 
     /// Atomically claim the next tick for a runtime. Only one API replica can create the
     /// next execution; the short lease is released when the execution row is written.
+    /// `last_execution_id` is the run the caller found finished: when another replica has
+    /// started one since, that run is not finished and there is no tick to claim.
     pub async fn claim_agent_runtime_tick(
         &self,
         runtime_id: Uuid,
+        last_execution_id: Option<Uuid>,
         lease_until: DateTime<Utc>,
     ) -> StoreResult<Option<AgentRuntime>> {
         Ok(sqlx::query_as::<_, AgentRuntime>(
@@ -209,11 +212,13 @@ impl Store {
             UPDATE agent_runtimes
             SET updated_at = now(), next_run_at = $2
             WHERE id = $1 AND status = 'running' AND next_run_at <= now()
+              AND last_execution_id IS NOT DISTINCT FROM $3
             RETURNING *
             "#,
         )
         .bind(runtime_id)
         .bind(lease_until)
+        .bind(last_execution_id)
         .fetch_optional(&self.pool)
         .await?)
     }

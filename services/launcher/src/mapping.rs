@@ -76,14 +76,21 @@ fn memory_limit(pod: &Value) -> &str {
 }
 
 fn container_statuses(pod: &Value) -> Vec<&Value> {
-    ["/status/containerStatuses", "/status/initContainerStatuses"]
-        .into_iter()
-        .flat_map(|pointer| {
-            pod.pointer(pointer)
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-        })
+    let list = |pointer| {
+        pod.pointer(pointer)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+    };
+    // An init container that succeeded is over by design; its end is not the worker's.
+    let unfinished_init = list("/status/initContainerStatuses").filter(|status| {
+        status
+            .pointer("/state/terminated/exitCode")
+            .and_then(Value::as_i64)
+            != Some(0)
+    });
+    list("/status/containerStatuses")
+        .chain(unfinished_init)
         .collect()
 }
 
@@ -1039,6 +1046,31 @@ mod tests {
             pod(json!({ "ready": true, "state": { "running": {} } })),
         ];
         assert_eq!(map_kubernetes(&items).status, "running");
+    }
+
+    /// The init container that delivers the tools has always ended by the time the worker
+    /// runs, so its end says nothing about the worker.
+    #[test]
+    fn a_finished_init_container_does_not_end_a_running_worker() {
+        let mut running = pod(json!({ "ready": true, "state": { "running": {} } }));
+        running["status"]["initContainerStatuses"] = json!([{
+            "state": { "terminated": { "reason": "Completed", "exitCode": 0 } }
+        }]);
+        for (workload, name) in [
+            (job(json!({ "active": 1 })), "Job"),
+            (deployment(), "Deployment"),
+        ] {
+            assert_eq!(
+                map_kubernetes(&[workload, running.clone()]).status,
+                "running",
+                "{name}"
+            );
+        }
+        // An init container that failed still fails the launch.
+        running["status"]["initContainerStatuses"][0]["state"]["terminated"] =
+            json!({ "reason": "Error", "exitCode": 1 });
+        let failed = map_kubernetes(&[job(json!({ "active": 1 })), running]);
+        assert_eq!(failed.status, "failed");
     }
 
     #[test]

@@ -35,7 +35,6 @@ function DocImage({ src, alt }: { src?: string; alt?: string }) {
 
   if (!src) return null;
   if (kind !== "asset") {
-    // eslint-disable-next-line @next/next/no-img-element
     return <img src={src} alt={alt ?? ""} className="my-3 h-auto max-w-full rounded-md border" referrerPolicy="no-referrer" />;
   }
   if (failed) {
@@ -44,7 +43,6 @@ function DocImage({ src, alt }: { src?: string; alt?: string }) {
   if (!url) {
     return <span aria-hidden className="my-3 block h-40 animate-pulse rounded-md bg-muted" />;
   }
-  // eslint-disable-next-line @next/next/no-img-element
   return <img src={url} alt={alt ?? ""} className="my-3 h-auto max-w-full rounded-md border bg-card" />;
 }
 

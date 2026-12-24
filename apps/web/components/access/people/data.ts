@@ -51,11 +51,6 @@ export function useAccessTeams(enabled = true) {
   return useQuery({ queryKey: PEOPLE_KEYS.teams, queryFn: listAccessTeams, enabled });
 }
 
-/** The Default access team every person joins; it cannot be picked or left by hand. */
-export function isDefaultTeam(team: Pick<AccessTeam, "slug">): boolean {
-  return team.slug === "default";
-}
-
 /** Whether the install signs people in with OIDC, so "Not signed in yet" means something. */
 export function useSignInMode(): string | undefined {
   const meta = useMeta();

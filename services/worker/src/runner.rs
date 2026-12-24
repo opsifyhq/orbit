@@ -128,6 +128,8 @@ pub async fn claim_and_dispatch(
                 connectors: orbit_contracts::BROKER_CONNECTORS,
                 tools: &tools,
                 guarantees: &crate::isolation::remembered().declaration,
+                boot_id: state.boot_id,
+                boot_started_at: state.boot_started_at,
             })
             .await
         {
@@ -211,6 +213,11 @@ where
         }
         Err(join) => format!("execution runner task was aborted: {join}"),
     };
+    // A run that panicked did not get to its own clean-up.
+    let workspace = state.workspace_root.join(execution_id.to_string());
+    if let Err(error) = cleanup_execution_workspace(&workspace).await {
+        tracing::error!(%error, %execution_id, "could not clean execution workspace");
+    }
     // A no-op when the runner already reported a terminal state before failing.
     if let Err(error) =
         report_unfinished(state, execution_id, "worker_runner_failed", &failure).await
@@ -438,12 +445,86 @@ async fn finish_execution_workspace(
     result
 }
 
-async fn cleanup_execution_workspace(path: &std::path::Path) -> std::io::Result<()> {
-    match tokio::fs::remove_dir_all(path).await {
-        Ok(()) => Ok(()),
+/// Say that this worker uses the directory, for as long as the returned file is open. With
+/// `clean`, a worker that is alone there first removes the workspaces a killed one left.
+/// Workers on one host can share the directory, so the lock on the file decides, never
+/// the age of a workspace.
+pub async fn hold_workspace_root(
+    root: &std::path::Path,
+    clean: bool,
+) -> std::io::Result<std::fs::File> {
+    let root = root.to_path_buf();
+    let held = tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&root)?;
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join(".orbit-worker.lock"))?;
+        if clean && lock.try_lock().is_ok() {
+            for entry in std::fs::read_dir(&root)?.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name != "instances" && Uuid::parse_str(&name).is_err() {
+                    continue;
+                }
+                match remove_workspace(&entry.path()) {
+                    Ok(()) => tracing::info!(%name, "removed a workspace of an earlier worker"),
+                    Err(error) => {
+                        tracing::warn!(%error, %name, "could not remove a workspace of an earlier worker")
+                    }
+                }
+            }
+            lock.unlock()?;
+        }
+        lock.lock_shared()?;
+        Ok(lock)
+    });
+    held.await.map_err(std::io::Error::other)?
+}
+
+pub(crate) async fn cleanup_execution_workspace(path: &std::path::Path) -> std::io::Result<()> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || remove_workspace(&path))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+fn remove_workspace(path: &std::path::Path) -> std::io::Result<()> {
+    let removed = match std::fs::remove_dir_all(path) {
+        // Go's module cache, for one, has directories without write permission.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            make_writable(path);
+            std::fs::remove_dir_all(path)
+        }
+        result => result,
+    };
+    match removed {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+        result => result,
     }
+}
+
+/// Give the owner full access to a directory and every directory in it. Links are not
+/// followed.
+fn make_writable(dir: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = std::fs::symlink_metadata(dir) else {
+            return;
+        };
+        if !meta.is_dir() {
+            return;
+        }
+        let mode = std::fs::Permissions::from_mode(meta.permissions().mode() | 0o700);
+        let _ = std::fs::set_permissions(dir, mode);
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            make_writable(&entry.path());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 async fn run_execution_inner(
@@ -674,53 +755,51 @@ async fn run_execution_inner(
                         payload.insert("memory".into(), serde_json::json!(memory_text));
                     }
                 }
-                let _ = state
-                    .client
-                    .event(
-                        execution_id,
-                        &crate::client::EventRequest {
-                            kind: "log",
-                            level: "info",
-                            message: &format!(
-                                "memory retrieved: {} {} ({} bytes)",
-                                entries.len(),
-                                if entries.len() == 1 {
-                                    "entry"
-                                } else {
-                                    "entries"
-                                },
-                                bytes
-                            ),
-                            data: serde_json::json!({
-                                "source": "memory",
-                                "event": "retrieved",
-                                "count": entries.len(),
-                                "bytes": bytes,
-                                "maxEntries": spec.memory.max_entries_or_default(),
-                                "maxContextBytes": spec.memory.max_context_bytes_or_default(),
-                                "entries": entries_meta,
-                            }),
-                        },
-                    )
-                    .await;
+                let _ = post_event(
+                    &state,
+                    execution_id,
+                    &crate::client::EventRequest {
+                        kind: "log",
+                        level: "info",
+                        message: &format!(
+                            "memory retrieved: {} {} ({} bytes)",
+                            entries.len(),
+                            if entries.len() == 1 {
+                                "entry"
+                            } else {
+                                "entries"
+                            },
+                            bytes
+                        ),
+                        data: serde_json::json!({
+                            "source": "memory",
+                            "event": "retrieved",
+                            "count": entries.len(),
+                            "bytes": bytes,
+                            "maxEntries": spec.memory.max_entries_or_default(),
+                            "maxContextBytes": spec.memory.max_context_bytes_or_default(),
+                            "entries": entries_meta,
+                        }),
+                    },
+                )
+                .await;
             }
             Err(error) => {
-                let _ = state
-                    .client
-                    .event(
-                        execution_id,
-                        &crate::client::EventRequest {
-                            kind: "log",
-                            level: "warn",
-                            message: "memory retrieval failed; continuing without memory",
-                            data: serde_json::json!({
-                                "source": "memory",
-                                "event": "retrieval_failed",
-                                "error": truncate_utf8(&error.to_string(), 300),
-                            }),
-                        },
-                    )
-                    .await;
+                let _ = post_event(
+                    &state,
+                    execution_id,
+                    &crate::client::EventRequest {
+                        kind: "log",
+                        level: "warn",
+                        message: "memory retrieval failed; continuing without memory",
+                        data: serde_json::json!({
+                            "source": "memory",
+                            "event": "retrieval_failed",
+                            "error": truncate_utf8(&error.to_string(), 300),
+                        }),
+                    },
+                )
+                .await;
             }
         }
     }
@@ -792,8 +871,12 @@ async fn run_execution_inner(
 
     // Before ORBIT writes its own harness files: a checkout must not add plugins, tools or
     // agent definitions that the harness would load as code (#428).
-    let removed =
-        crate::harness_files::remove_repository_harness_files(&workspace, &execution.input).await;
+    let removed = if instance.is_some() {
+        crate::harness_files::remove_instance_harness_files(&workspace, true).await;
+        Vec::new()
+    } else {
+        crate::harness_files::remove_repository_harness_files(&workspace, &execution.input).await
+    };
     if !removed.is_empty() {
         append_event(
             &state,
@@ -1247,6 +1330,11 @@ async fn run_execution_inner(
             adapter_run.await
         }
     };
+    // A connector call can outlive the harness that asked for it. What it did belongs in
+    // this run's record, before the checks look at the result and the run ends.
+    if let Some(broker) = &broker {
+        broker.settle(CALL_SETTLE_TIMEOUT).await;
+    }
     checks
         .run(
             orbit_contracts::checks::Phase::Final,
@@ -1374,49 +1462,47 @@ async fn run_execution_inner(
                     .await
                 {
                     Ok(()) => {
-                        let _ = state
-                            .client
-                            .event(
-                                execution_id,
-                                &crate::client::EventRequest {
-                                    kind: "log",
-                                    level: "info",
-                                    message: &format!(
-                                        "memory stored: {} ({} bytes)",
-                                        if kind == "summary" { "run summary" } else { "recent episode" },
-                                        summary.len()
-                                    ),
-                                    data: serde_json::json!({
-                                        "source": "memory",
-                                        "event": "stored",
-                                        "kind": kind,
-                                        "bytes": summary.len(),
-                                        "strategy": if kind == "summary" { "summary" } else { "short_term" },
-                                        "preview": truncate_utf8(&summary, 180),
-                                    }),
-                                },
-                            )
-                            .await;
+                        let _ = post_event(
+                            &state,
+                            execution_id,
+                            &crate::client::EventRequest {
+                                kind: "log",
+                                level: "info",
+                                message: &format!(
+                                    "memory stored: {} ({} bytes)",
+                                    if kind == "summary" { "run summary" } else { "recent episode" },
+                                    summary.len()
+                                ),
+                                data: serde_json::json!({
+                                    "source": "memory",
+                                    "event": "stored",
+                                    "kind": kind,
+                                    "bytes": summary.len(),
+                                    "strategy": if kind == "summary" { "summary" } else { "short_term" },
+                                    "preview": truncate_utf8(&summary, 180),
+                                }),
+                            },
+                        )
+                        .await;
                     }
                     Err(error) => {
                         tracing::warn!(%error, %execution_id, "could not store execution memory");
-                        let _ = state
-                            .client
-                            .event(
-                                execution_id,
-                                &crate::client::EventRequest {
-                                    kind: "log",
-                                    level: "warn",
-                                    message: "memory storage failed",
-                                    data: serde_json::json!({
-                                        "source": "memory",
-                                        "event": "storage_failed",
-                                        "kind": kind,
-                                        "error": truncate_utf8(&error.to_string(), 300),
-                                    }),
-                                },
-                            )
-                            .await;
+                        let _ = post_event(
+                            &state,
+                            execution_id,
+                            &crate::client::EventRequest {
+                                kind: "log",
+                                level: "warn",
+                                message: "memory storage failed",
+                                data: serde_json::json!({
+                                    "source": "memory",
+                                    "event": "storage_failed",
+                                    "kind": kind,
+                                    "error": truncate_utf8(&error.to_string(), 300),
+                                }),
+                            },
+                        )
+                        .await;
                     }
                 }
             }
@@ -1440,6 +1526,8 @@ async fn run_execution_inner(
 const CANCEL_BACKSTOP: Duration = Duration::from_secs(10);
 /// Upper bound for flushing queued harness events before the final status is sent.
 const EVENT_FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
+/// Upper bound for the connector calls that are still under way when the harness ended.
+const CALL_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Polls the control plane for a user cancel request and cancels the execution token.
@@ -1568,15 +1656,7 @@ async fn post_event(
     execution_id: Uuid,
     request: &crate::client::EventRequest<'_>,
 ) -> anyhow::Result<()> {
-    // One id for every attempt: a retry after a lost response is recognised, not stored again.
-    let event_id = Uuid::now_v7();
-    state
-        .retry
-        .for_events()
-        .run("post event", || {
-            state.client.event_once(execution_id, request, event_id)
-        })
-        .await
+    state.client.event(state.retry, execution_id, request).await
 }
 
 fn outcome_from_error(error: HarnessError) -> ExecutionOutcome {
@@ -2013,8 +2093,12 @@ mod tests {
     #[tokio::test]
     async fn runner_panic_reports_failed_and_cleans_up_active() {
         let api = FakeApi::default();
-        let state = serve(api.clone()).await;
+        let mut state = serve(api.clone()).await;
+        let root = tempfile::tempdir().unwrap();
+        state.workspace_root = root.path().to_path_buf();
         let id = Uuid::now_v7();
+        let workspace = root.path().join(id.to_string());
+        std::fs::create_dir(&workspace).unwrap();
         let (guard, _cancel) = track(&state, id);
         assert_eq!(active_ids(&state), vec![id]);
 
@@ -2027,6 +2111,7 @@ mod tests {
         .await;
 
         assert!(result.is_err());
+        assert!(!workspace.exists(), "the workspace is removed");
         assert!(
             active_ids(&state).is_empty(),
             "active entry must be removed"
@@ -2375,7 +2460,7 @@ mod tests {
 
 #[cfg(test)]
 mod cleanup_tests {
-    use super::{finish_execution_workspace, run_execution, WorkerState};
+    use super::{finish_execution_workspace, hold_workspace_root, run_execution, WorkerState};
     use crate::client::{WorkerClient, WorkerExecutionContext};
     use axum::{http::Uri, routing::any, Json, Router};
     use orbit_harness::HarnessRegistry;
@@ -2479,6 +2564,84 @@ mod cleanup_tests {
             assert_eq!(final_result.is_err(), failed);
             assert!(!workspace.exists());
         }
+    }
+
+    /// Tools such as Go's module cache leave directories without write permission. What a
+    /// link points at is not touched.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_workspace_with_read_only_directories_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let read_only = std::fs::Permissions::from_mode(0o555);
+        let root = tempfile::tempdir().unwrap();
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::set_permissions(&outside, read_only.clone()).unwrap();
+        let workspace = root.path().join("execution");
+        let module = workspace.join("mod/example");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("go.mod"), "module example").unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.join("link")).unwrap();
+        std::fs::set_permissions(&module, read_only.clone()).unwrap();
+        std::fs::set_permissions(workspace.join("mod"), read_only).unwrap();
+
+        finish_execution_workspace(&workspace, Uuid::now_v7(), Ok(()))
+            .await
+            .unwrap();
+        assert!(!workspace.exists());
+        let mode = std::fs::metadata(&outside).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o555);
+    }
+
+    /// A killed worker leaves its workspaces behind. The next one removes them, but never
+    /// while another worker uses the same directory.
+    #[tokio::test]
+    async fn a_worker_that_is_alone_removes_what_a_killed_one_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspaces");
+        let left_behind = |what: &str| {
+            let run = root.join(Uuid::now_v7().to_string());
+            let instance = root.join("instances").join(Uuid::now_v7().to_string());
+            for path in [&run, &instance] {
+                std::fs::create_dir_all(path).unwrap();
+                std::fs::write(path.join("file"), what).unwrap();
+            }
+            [run, instance]
+        };
+        let first = left_behind("a run of a killed worker");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+
+        // A worker for one execution takes nothing away.
+        let single = hold_workspace_root(&root, false).await.unwrap();
+        assert!(first.iter().all(|path| path.exists()));
+        // Nor does another worker beside it.
+        let beside = hold_workspace_root(&root, true).await.unwrap();
+        assert!(first.iter().all(|path| path.exists()));
+        drop((single, beside));
+
+        let alone = cleaned(&root, &first).await;
+        assert!(root.join("notes").exists(), "not a workspace");
+
+        // It keeps the others out for as long as it runs.
+        let running = left_behind("a run of this worker");
+        let second = hold_workspace_root(&root, true).await.unwrap();
+        assert!(running.iter().all(|path| path.exists()));
+        drop((alone, second));
+        cleaned(&root, &running).await;
+    }
+
+    /// Start a worker that removes these. A process that another test starts holds the
+    /// lock for a moment after it was released here, so this tries again.
+    async fn cleaned(root: &std::path::Path, left: &[std::path::PathBuf]) -> std::fs::File {
+        for _ in 0..200 {
+            let held = hold_workspace_root(root, true).await.unwrap();
+            if left.iter().all(|path| !path.exists()) {
+                return held;
+            }
+            drop(held);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("what a killed worker left is still there");
     }
 
     #[tokio::test]
@@ -3168,6 +3331,22 @@ mod lifecycle_tests {
         let (instance_id, status) = supervisor.inspect(runtime_id).await.unwrap();
         assert_eq!(status.turns_completed, 1);
 
+        // What ORBIT wrote when it started the instance stays for the next turn: the running
+        // harness still uses it. Agent definitions are written anew for every run.
+        let instance_dir = state
+            .workspace_root
+            .join("instances")
+            .join(runtime_id.to_string());
+        let own = [
+            (".opencode/plugins/orbit-policy.ts", "// policy"),
+            ("opencode.json", r#"{"mcp":{"orbit":{}}}"#),
+        ];
+        for (rel, body) in own.into_iter().chain([(".opencode/agents/old.md", "old")]) {
+            let path = instance_dir.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+
         // The control plane hands the session back on the next iteration; the same
         // instance takes it.
         run_execution(
@@ -3197,12 +3376,17 @@ mod lifecycle_tests {
             })
             .count();
         assert_eq!(turns, 2);
+        for (rel, body) in own {
+            let kept = std::fs::read_to_string(instance_dir.join(rel));
+            assert_eq!(kept.ok().as_deref(), Some(body), "{rel}");
+        }
+        assert!(!instance_dir.join(".opencode/agents/old.md").exists());
+        assert!(
+            !format!("{:?}", api.events()).contains("harness file(s)"),
+            "no repository shipped these files"
+        );
 
         // The instance workspace outlives a turn; an on-demand run still gets its own.
-        let instance_dir = state
-            .workspace_root
-            .join("instances")
-            .join(runtime_id.to_string());
         assert!(instance_dir.is_dir());
         run_execution(
             state.clone(),

@@ -233,7 +233,7 @@ pub(crate) async fn code_host_decisions(
         "allowedRepositories"
     };
     let catalog = connector_catalog(&state.store, org, slug).await?;
-    let grants = resolve_grants(&state.store, org, spec).await;
+    let grants = resolve_grants(&state.store, org, spec).await?;
     let rules = state.store.effective_tool_policy_rules(org, id).await?;
     for binding in spec.connectors.iter().filter(|b| b.connector == slug) {
         let Some(cid) = binding.connection_id else {

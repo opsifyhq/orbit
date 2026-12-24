@@ -6,17 +6,19 @@ import { useSearchParams } from "next/navigation";
 import { GitPullRequestArrow } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
-import { ListCard, ListRow, ListSkeleton, ROW_LINK } from "@/components/ui/resource-list";
+import { ListCard, ListCount, ListRow, ListSkeleton, ROW_LINK } from "@/components/ui/resource-list";
 import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
-import { REVIEW_MODE_LABEL, STATUS_LABEL, STATUS_VARIANT, useChangeProposals, useChangeReview } from "@/lib/changes";
+import { REVIEW_MODE_LABEL, STATUS_LABEL, STATUS_VARIANT, useChangeProposalPages, useChangeReview } from "@/lib/changes";
 import { useMe } from "@/lib/queries";
 import type { ChangeProposal } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
+import { errorMessage } from "@orbit/api-client";
 
 type Filter = "pending" | "approved" | "rejected" | "all";
 
@@ -34,10 +36,11 @@ function ChangesList() {
   const resourceId = params.get("resourceId") ?? undefined;
   const [filter, setFilter] = useState<Filter>("pending");
   const review = useChangeReview();
-  const proposals = useChangeProposals({
+  const proposals = useChangeProposalPages({
     status: filter === "all" ? undefined : filter,
     resourceId,
   });
+  const items = proposals.data?.pages.flatMap((page) => page.items) ?? [];
   const mode = review.data?.mode ?? "off";
   const myId = useMe().data?.user.id;
 
@@ -71,7 +74,7 @@ function ChangesList() {
       ) : null}
       {resourceId ? (
         <p className="text-[13px] text-muted-foreground">
-          Showing changes to one {proposals.data?.items[0]?.resourceType ?? "resource"}.{" "}
+          Showing changes to one {items[0]?.resourceType ?? "resource"}.{" "}
           <Link href="/changes" className="font-medium text-foreground underline underline-offset-2">
             Show all
           </Link>
@@ -88,16 +91,43 @@ function ChangesList() {
           { value: "all", label: "All" },
         ]}
       />
+      <StaleNotice what="This list" query={proposals} />
       {proposals.isLoading ? (
         <ListSkeleton />
-      ) : proposals.error ? (
+      ) : proposals.isLoadingError ? (
         <LoadError title="Changes could not be loaded" query={proposals} />
-      ) : proposals.data?.items.length ? (
-        <ListCard columns={["Change", "Status", "Author", "Proposed"]} selectable={false}>
-          {proposals.data.items.map((proposal) => (
-            <ProposalRow key={proposal.id} proposal={proposal} mine={Boolean(myId) && proposal.authorUserId === myId} />
-          ))}
-        </ListCard>
+      ) : items.length ? (
+        <>
+          <ListCard columns={["Change", "Status", "Author", "Proposed"]} selectable={false}>
+            {items.map((proposal) => (
+              <ProposalRow key={proposal.id} proposal={proposal} mine={Boolean(myId) && proposal.authorUserId === myId} />
+            ))}
+          </ListCard>
+          <ListCount
+            shown={items.length}
+            total={proposals.data?.pages.at(-1)?.total ?? items.length}
+            singular="change"
+            plural="changes"
+            verb="shown"
+          />
+          {proposals.hasNextPage ? (
+            <div className="flex justify-center">
+              <Button
+                variant="outline"
+                className="w-full sm:w-auto"
+                loading={proposals.isFetchingNextPage}
+                onClick={() => void proposals.fetchNextPage()}
+              >
+                Load older changes
+              </Button>
+            </div>
+          ) : null}
+          {proposals.isFetchNextPageError ? (
+            <Callout tone="danger" title="Older changes could not be loaded">
+              {errorMessage(proposals.error)}
+            </Callout>
+          ) : null}
+        </>
       ) : (
         <EmptyState
           icon={<GitPullRequestArrow />}

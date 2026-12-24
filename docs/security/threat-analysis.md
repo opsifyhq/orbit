@@ -172,14 +172,17 @@ user-supplied config is listed here with how it is checked:
 | Webhook delivery (`crates/orbit-api/src/handlers/outputs.rs` on save, `crates/orbit-api/src/output_delivery.rs` on delivery) | write-only webhook URL | Yes, on save and on each delivery |
 | `send_telegram` (`crates/orbit-api/src/output_delivery.rs`) | `api.telegram.org`, or `ORBIT_TELEGRAM_API_BASE_URL` set by an operator | Yes, on each send; the token is confined to the URL path |
 | Work-source dispatcher (`crates/orbit-api/src/dispatcher.rs`, `crates/orbit-api/src/work_sources.rs`) | connection `baseUrl` | Yes, before each dispatch and before the claim of a cancelled item is released |
+| Work-source overlap check (`crates/orbit-api/src/handlers/teams/source_overlap.rs`) | connection `baseUrl` | Yes, before each read |
 | Team outcome delivery (`crates/orbit-api/src/team_outcomes.rs`) | connection `baseUrl` | Yes, on each delivery |
 | Delivery verification (`crates/orbit-api/src/github_delivery.rs`, `crates/orbit-api/src/gitlab_delivery.rs`) | connection `baseUrl`; for GitLab it must still be the instance the run was bound to | Yes, before each read and on every request of the guarded client. Reads only (`POST` to GitHub's GraphQL endpoint for a query, `GET` to GitLab); the credential goes in a header and is never stored with the result |
 | Kubernetes client (`crates/orbit-kubernetes/src/lib.rs`) | API server / kubeconfig `server` | Yes, before each request; only Kubernetes `Status` messages are forwarded, never other response bodies |
+| Issue guide of Start work (`services/worker/src/issue_lookup.rs`) | connection `baseUrl` | Yes: the guarded client checks DNS on every request |
 | X context hydration (`services/worker/src/connectors.rs`) | connection `baseUrl` | Yes, on each hydration |
 | GitHub, GitLab and X broker clients (`services/worker/src/{github,gitlab,x}.rs`, using the client from `services/worker/src/broker.rs`) | connection `baseUrl` | Yes: the guarded client checks DNS on every request; the base URL is also checked when the connection is saved |
 | Exchange and S3 connection test (`probe_connection`, `crates/orbit-api/src/handlers/catalog.rs`; clients in `crates/orbit-exchange` and `crates/orbit-s3`) | connection `ewsUrl` or S3 `endpoint` | Yes, before each request, and the guarded client checks DNS on every request |
 | Exchange and S3 broker clients (`services/worker/src/broker.rs`, `services/worker/src/s3.rs`) | connection `ewsUrl` or S3 `endpoint` | Yes, before each request, under the worker's outbound policy from its environment, and the guarded client checks DNS on every request |
 | One-shot model calls (`call_model`, `crates/orbit-api/src/model_client.rs`), used by the composer and the self-learning optimizer | provider `baseUrl` | Yes, before each call, and the guarded client checks DNS on the request |
+| Provider check before a run (`crates/orbit-api/src/handlers/worker_api.rs`) | provider `baseUrl` | In allowlist mode, before each run; the harness makes the model calls itself |
 | Tool-call decision model (`crates/orbit-api/src/decision.rs`) | the decision provider's `baseUrl` | Yes, before each call, and the guarded client checks DNS on the request |
 | S3 output delivery (`crates/orbit-api/src/output_delivery.rs`, client in `crates/orbit-s3`) | output `endpoint` | Yes, before each request, and the guarded client checks DNS on every request |
 | SMTP output delivery (`crates/orbit-api/src/output_delivery.rs`, `crates/orbit-api/src/smtp_output.rs`) | output `host` and `port` | The host is checked before each send, then the mail library resolves it again to connect: the connection is not pinned to the address that was checked, so a DNS answer that changes in between is not caught |
@@ -198,9 +201,9 @@ config, and are deliberately outside the outbound policy:
   calls `ORBIT_BROKER_URL`, which the worker sets to its loopback tool broker.
 
 A stored credential never follows an edited endpoint: changing a provider's base URL or
-one of the connection URL fields (`baseUrl`, `cloneBaseUrl`, `url`, `apiServer`) requires
-the credential in the same request. Loopback, link-local, cloud-metadata, unspecified,
-multicast and reserved addresses are blocked; metadata addresses can never be allowlisted.
+one of the connection URL fields (`baseUrl`, `cloneBaseUrl`, `url`, `apiServer`, `ewsUrl`,
+`endpoint`) requires the credential in the same request. Loopback, link-local,
+cloud-metadata, unspecified, multicast and reserved addresses are blocked; metadata addresses can never be allowlisted.
 
 Private ranges (RFC 1918, CGNAT, IPv6 ULA) are allowed by default so self-hosted model
   servers work. `ORBIT_OUTBOUND_ALLOW_PRIVATE=false` blocks them, and
@@ -230,7 +233,10 @@ Private ranges (RFC 1918, CGNAT, IPv6 ULA) are allowed by default so self-hosted
 - Multi-stage image builds keep build tools out of the runtime images.
 - Release images are published to `ghcr.io/opsifyhq/orbit`.
 
-Container images are **not** scanned for vulnerabilities in CI; see "Residual risks".
+Release images are scanned with Trivy before a release is published: a fixable CRITICAL
+finding blocks it, fixable HIGH findings are reported in the job log, and each image gets an
+SBOM. Images are scanned only when they are published (release tags and manual runs with
+`push_images`), not on every pull request.
 
 ### 8. Unauthorized access to the control plane
 
@@ -281,7 +287,7 @@ Container images are **not** scanned for vulnerabilities in CI; see "Residual ri
 
 - Worker tokens are scoped to harness kinds and optionally to a worker profile, and can
   be revoked. Tokens issued by the launcher are revoked when the launch stops or fails,
-  and a single-execution token is revoked when its execution ends.
+  and a single-execution token is revoked three minutes after its execution ended.
 - Worker heartbeats are monitored and stale heartbeat rows are pruned.
 - Execution-scoped worker endpoints are bound to the token that claimed the execution
   (`executions.worker_token_id`); other tokens get `404`. Worker heartbeat records are
@@ -311,7 +317,7 @@ team, execution or approval.
 - Integration tests create two operator users with API tokens and assert list, get and
   delete isolation.
 
-The full matrix is in [idor-matrix.md](idor-matrix.md).
+The matrix for the main resources is in [idor-matrix.md](idor-matrix.md).
 
 ## Operational credential boundaries
 

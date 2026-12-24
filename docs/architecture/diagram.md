@@ -307,8 +307,8 @@ flowchart TB
   end
 
   subgraph K8s["Kubernetes (Helm)"]
-    Ing["Ingress<br/>orbit.example.com"] --> SvcWeb["Service: web"]
-    Ing -->|"/api, /docs, /healthz"| SvcApi["Service: api"]
+    Ing["Ingress<br/>orbit.example.com"] -->|"/, /api"| SvcWeb["Service: web"]
+    Ing -->|"/a2a, /docs, /healthz, /readyz"| SvcApi["Service: api"]
     WebD["Deployment: web"] --> SvcWeb
     ApiD["Deployment: api"] --> SvcApi
     WorkerD["Deployment: worker<br/>ORBIT_WORKER_HARNESSES=mock"]

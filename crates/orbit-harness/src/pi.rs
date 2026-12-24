@@ -239,7 +239,9 @@ fn write_policy_extension(workspace: &Path) -> std::io::Result<PathBuf> {
     crate::paths::write_workspace_file(
         workspace,
         rel,
-        r#"import { createHash } from "node:crypto";
+        [
+            crate::process::BROKER_POST_TS,
+            r#"import { createHash } from "node:crypto";
 
 // Stable hash of tool name + canonical JSON (sorted keys); must match the broker's
 // `arguments_hash`. The broker rejects a call whose hash differs from its arguments.
@@ -277,18 +279,13 @@ export default function (pi: any) {
     const argumentsHash = createHash("sha256")
       .update(event.toolName + "\u001f" + canon(input)).digest("hex");
     try {
-      const response = await fetch(`${base.replace(/\/$/, "")}/policy`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          tool: event.toolName,
-          arguments: input,
-          argumentsHash,
-          origin: originOf(pi, event.toolName),
-        }),
+      const { ok, body } = await brokerPost(`${base.replace(/\/$/, "")}/policy`, token, {
+        tool: event.toolName,
+        arguments: input,
+        argumentsHash,
+        origin: originOf(pi, event.toolName),
       });
-      const body = await response.json().catch(() => ({}));
-      if (response.ok) return;
+      if (ok) return;
       return { block: true, reason: body.reason ?? body.error ?? `ORBIT policy denied ${event.toolName}` };
     } catch (error) {
       return { block: true, reason: `ORBIT policy check failed: ${error}` };
@@ -296,6 +293,8 @@ export default function (pi: any) {
   });
 }
 "#,
+        ]
+        .concat(),
     )?;
     Ok(workspace.join(rel))
 }
@@ -443,13 +442,13 @@ fn default_session_dir(workspace: &Path, agent_id: uuid::Uuid) -> Result<PathBuf
     Ok(dir)
 }
 
-fn validate_prompt_arg(prompt: &str) -> Result<(), HarnessError> {
-    if prompt.len() > MAX_PROMPT_ARG_BYTES {
+fn validate_prompt_arg(what: &str, text: &str) -> Result<(), HarnessError> {
+    if text.len() > MAX_PROMPT_ARG_BYTES {
         return Err(HarnessError::new(
             HarnessErrorKind::InvalidConfig,
             format!(
-                "Pi prompt is {} bytes; prompts larger than {} bytes cannot be passed safely as a CLI argument",
-                prompt.len(),
+                "Pi {what} is {} bytes; more than {} bytes cannot be passed safely as a CLI argument",
+                text.len(),
                 MAX_PROMPT_ARG_BYTES
             ),
         ));
@@ -573,10 +572,13 @@ fn map_event(value: &Value, usage: &mut Usage, text: String) -> (Option<HarnessE
                 return (None, text);
             }
             if let Some(usage_block) = message.get("usage") {
-                if let Some(input) = usage_block.get("input").and_then(Value::as_i64) {
-                    usage.input_tokens = Some(usage.input_tokens.unwrap_or(0) + input);
+                let count = |name: &str| usage_block.get(name).and_then(Value::as_i64);
+                if let Some(input) = count("input") {
+                    // All that is not output is input, cached or not.
+                    let all = count("totalTokens").unwrap_or(0) - count("output").unwrap_or(0);
+                    usage.input_tokens = Some(usage.input_tokens.unwrap_or(0) + input.max(all));
                 }
-                if let Some(output) = usage_block.get("output").and_then(Value::as_i64) {
+                if let Some(output) = count("output") {
                     usage.output_tokens = Some(usage.output_tokens.unwrap_or(0) + output);
                 }
             }
@@ -709,8 +711,9 @@ impl PiHarnessAdapter {
             Some(orbit_contracts::ModelSelection::Platform { .. })
         );
         let system_append = build_system_append(&request);
+        validate_prompt_arg("system instructions text", &system_append)?;
         let prompt = build_run_prompt(&request);
-        validate_prompt_arg(&prompt.text)?;
+        validate_prompt_arg("prompt", &prompt.text)?;
         if let Some((kept, original)) = prompt.payload_shortened {
             emit(
                 &request.events,
@@ -1078,6 +1081,92 @@ mod tests {
         assert!(source.contains("pi.getAllTools?.()"));
         assert!(source.contains(r#"info?.sourceInfo?.path !== "builtin:mcp""#));
         assert!(source.contains("origin: originOf(pi, event.toolName)"));
+        // `fetch` gives up after five minutes, an approval may take hours.
+        assert!(!source.contains("await fetch("), "{source}");
+        assert!(source.contains("await brokerPost("), "{source}");
+    }
+
+    /// The generated extension in a real JavaScript runtime, against a loopback server
+    /// that takes its time: the answer decides the call, and no answer refuses it. Skipped
+    /// without a `node` that runs TypeScript.
+    #[tokio::test]
+    async fn policy_extension_waits_for_the_answer_of_the_broker() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let node = |code: String, base: String| async move {
+            let output = Command::new("node")
+                .args(["--input-type=module", "-e", &code])
+                .env("ORBIT_BROKER_URL", base)
+                .env("ORBIT_BROKER_TOKEN", "test-token")
+                .output()
+                .await
+                .ok()?;
+            Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        };
+        let typescript = node(
+            "console.log(process.features.typescript)".into(),
+            String::new(),
+        );
+        if typescript.await.as_deref() != Some("strip") {
+            eprintln!("no node that runs TypeScript, skipping");
+            return;
+        }
+        let workspace = tempfile::tempdir().unwrap();
+        let path = write_policy_extension(workspace.path()).unwrap();
+        let code = format!(
+            r#"import extension from "file://{}";
+let check;
+extension({{ on: (_event, handler) => {{ check = handler }}, getAllTools: () => [] }});
+console.log(JSON.stringify(await check({{ toolName: "bash", input: {{ command: "é" }} }}) ?? "allowed"));"#,
+            path.display()
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for (status, body) in [
+                ("200 OK", r#"{"argumentsHash":"x"}"#),
+                ("403 Forbidden", r#"{"reason":"the person said no"}"#),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = String::new();
+                while !request.contains("\"arguments\"") || !request.ends_with('}') {
+                    let mut chunk = [0u8; 4096];
+                    let read = stream.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "{request}");
+                    request.push_str(&String::from_utf8_lossy(&chunk[..read]));
+                }
+                requests.push(request);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+            requests
+        });
+        assert_eq!(
+            node(code.clone(), base.clone()).await.unwrap(),
+            r#""allowed""#
+        );
+        assert_eq!(
+            node(code.clone(), base.clone()).await.unwrap(),
+            r#"{"block":true,"reason":"the person said no"}"#
+        );
+        for request in server.await.unwrap() {
+            assert!(request.starts_with("POST /policy HTTP/1.1"), "{request}");
+            assert!(request.contains("Bearer test-token"), "{request}");
+            assert!(
+                request.contains(r#""arguments":{"command":"é"}"#),
+                "{request}"
+            );
+        }
+        // Nothing listens there any more.
+        let refused = node(code, base).await.unwrap();
+        assert!(
+            refused.contains("ORBIT policy check failed"),
+            "a call without an answer is refused: {refused}"
+        );
     }
 
     #[test]
@@ -1243,6 +1332,35 @@ mod tests {
         assert_eq!(usage.output_tokens, Some(4));
     }
 
+    /// Pi names the total next to the parts, so cached input is counted once, whether
+    /// `input` has it or not.
+    #[test]
+    fn cached_input_counts_as_input() {
+        for (reported, expected) in [
+            (
+                json!({"input": 10, "output": 4, "cacheRead": 900, "cacheWrite": 86, "totalTokens": 1000}),
+                996,
+            ),
+            (
+                json!({"input": 996, "output": 4, "cacheRead": 900, "cacheWrite": 86, "totalTokens": 1000}),
+                996,
+            ),
+            // Without a usable total the reported input stands.
+            (
+                json!({"input": 10, "output": 4, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0}),
+                10,
+            ),
+            (json!({"input": 10, "output": 4, "cacheRead": 900}), 10),
+        ] {
+            let value =
+                json!({"type": "message_end", "message": {"role": "assistant", "usage": reported}});
+            let mut usage = Usage::default();
+            map_event(&value, &mut usage, String::new());
+            assert_eq!(usage.input_tokens, Some(expected), "{reported}");
+            assert_eq!(usage.output_tokens, Some(4));
+        }
+    }
+
     #[test]
     fn missing_api_key_is_rewritten_into_an_actionable_message() {
         let raw = "pi exited with 1: No API key found for anthropic.\n\nUse /login or set an \
@@ -1296,7 +1414,8 @@ mod tests {
 
     #[test]
     fn rejects_prompt_that_would_be_too_large_for_argv() {
-        let error = validate_prompt_arg(&"x".repeat(MAX_PROMPT_ARG_BYTES + 1)).unwrap_err();
+        let error =
+            validate_prompt_arg("prompt", &"x".repeat(MAX_PROMPT_ARG_BYTES + 1)).unwrap_err();
         assert!(error
             .to_string()
             .contains("cannot be passed safely as a CLI argument"));
@@ -1334,7 +1453,7 @@ mod tests {
         };
         let prompt = build_run_prompt(&request);
         assert!(prompt.payload_shortened.is_some());
-        validate_prompt_arg(&prompt.text).expect("prompt fits the argument limit");
+        validate_prompt_arg("prompt", &prompt.text).expect("prompt fits the argument limit");
         assert!(prompt.text.contains("OUTCOME: pass"));
     }
 

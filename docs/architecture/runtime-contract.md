@@ -6,13 +6,16 @@ Adapters: `crates/orbit-harness/src/{mock,opencode,pi,claude_code,planned}.rs`, 
 
 ## Boundaries
 
-- `orbit-api` never instantiates adapters. It persists intent and publishes events.
+- `orbit-api` never runs an adapter. It reads the descriptors and lets an adapter validate
+  its settings (`validate_config`), persists intent and publishes events.
 - `orbit-worker` resolves an adapter from the registry and executes it.
 - Adapters may spawn subprocesses or containers, but receive no database handle.
 - Adapters communicate progress only through the supplied event channel; they never
   write to `execution_events` directly.
 
 ### Operational report evidence
+
+Planned: these are contract types with tests. No part of ORBIT makes such a report yet.
 
 A report plan freezes the required source identities, audience, freshness,
 template and half-open UTC period. Daily boundaries use local midnights.
@@ -82,10 +85,10 @@ Advertised per adapter and surfaced to the UI (`GET /api/v1/harnesses`):
 | `supports_tool_events` | tool/connector invocations are reported |
 | `supports_usage_reporting` | token/CPU usage is reported after consumption. No adapter enforces a total output token budget across model calls. Agent definitions with `resources.maxOutputTokens` must fail validation and preflight until the field is removed. |
 | `execution_modes` | `[on_demand]`, `[long_running]` or both. Long-running is offered only together with `supports_instances`; check with `HarnessCapabilities::supports_mode` / `require_mode`, never by reading one field. These read the descriptor: a planned harness can describe a mode it cannot run yet, so selection also checks `implementation_status` |
-| `max_timeout_seconds` | upper bound on requested timeouts |
+| `max_timeout_seconds` | the longest timeout the harness is meant for. Shown on the **Harnesses** page, not enforced |
 | `harness_managed_providers` | harness owns provider inventory/auth |
 | `supports_platform_providers` | harness can use a provider configured in ORBIT |
-| `max_memory_mb` | upper bound on requested memory |
+| `max_memory_mb` | the most memory the harness is meant for. Shown on the **Harnesses** page, not enforced |
 
 ## Long-running instances
 
@@ -492,9 +495,9 @@ and must not start the harness.
 ### Execution liveness
 
 A worker process has a per-process `bootId` (UUID v7) and `startedAt` timestamp in addition
-to its routing `workerId`. Every worker heartbeat includes both and the ids of all active
-executions. For each listed execution the API refreshes `last_execution_heartbeat_at` and
-extends `execution_lease_until` by 90 seconds (`EXECUTION_LEASE_SECONDS` in
+to its routing `workerId`. Every claim includes both, and every worker heartbeat includes
+them and the ids of all active executions. For each listed execution the API refreshes
+`last_execution_heartbeat_at` and extends `execution_lease_until` by 90 seconds (`EXECUTION_LEASE_SECONDS` in
 `crates/orbit-api/src/background.rs`; not configurable), which is several heartbeat
 intervals. A missing field is treated as an older worker: its runs stay
 on worker-level heartbeat liveness only, so mixed-version rolling upgrades are safe.
@@ -747,8 +750,9 @@ currently `scaffolded`.
     unfinished hook input). For what the hook process cannot answer itself, its entry
     sets `onFailure: "block"`. Claude Code honours that from 2.1.295. The adapter
     refuses a CLI older than 2.1.337 (`unavailable`): the command line it passes was
-    checked on that version only. The hook waits up to 30 minutes for an
-    approval; its `timeout` (seconds) is one minute longer, so the hook's own deny comes
+    checked on that version only. The hook waits for an approval as long
+    as the broker does; its `timeout` (seconds) is the approval budget
+    (`ORBIT_MAX_APPROVAL_WAIT_SECONDS`) plus five minutes, so the broker's answer comes
     first;
   - the worker profile's `allowWebSearch` / `allowWebFetch` apply: a web tool that is
     off is passed as `--disallowedTools` and does not exist for the run or its
@@ -792,7 +796,8 @@ currently `scaffolded`.
       These need credentials and spend model usage, so they are not part of CI;
   - reported input tokens include cached input (`cache_creation_input_tokens` and
     `cache_read_input_tokens`): Claude Code caches almost all of its input, and without
-    them a run reports a handful of tokens;
+    them a run reports a handful of tokens. Pi names a total next to the parts, and what
+    is not output counts as input there too; OpenCode's numbers are taken as reported;
   - credentials: Claude Code uses its own. In a worker that is an
     [environment mapping](../guide/worker-profiles.md) in the worker profile that sets
     `ANTHROPIC_API_KEY` (an Anthropic API key) or `CLAUDE_CODE_OAUTH_TOKEN` (from
@@ -806,7 +811,7 @@ currently `scaffolded`.
 
 ## Process supervision, workspace and environment
 
-The OpenCode and Pi adapters share the same supervisor, so their behaviour cannot drift.
+The OpenCode, Pi and Claude Code adapters share the same supervisor, so their behaviour cannot drift.
 
 - **Process supervision** (`process.rs`). OpenCode, Pi and Claude Code all start in their own process group.
   On cancel or timeout the supervisor sends SIGTERM to the whole group, waits 3 seconds
@@ -832,7 +837,9 @@ The OpenCode and Pi adapters share the same supervisor, so their behaviour canno
   are kept (`plugin`, `agent`, `formatter`, `lsp`, `provider`, `mcp` and others are
   dropped). Skills, commands and prompts stay. The removals are reported as one execution
   event and are never staged by `repo.commit`, so they do not reach the repository; an
-  agent therefore cannot commit changes to those paths either.
+  agent therefore cannot commit changes to those paths either. A long-running instance
+  never has a checkout: each turn replaces only the agent definitions, and the other files
+  are removed before its harness starts.
 - **Environment scrubbing** (`process_env.rs`). The harness does not inherit the worker's
   environment. Only an allowlist is passed through (`PATH`, `HOME`, `USER`, `LANG`,
   `TMPDIR`, TLS certificate variables, and names starting with `XDG_` or `LC_`), plus the
@@ -1088,6 +1095,10 @@ or changed identity discards the result. These checks detect observed changes
 across a read. Kubernetes does not offer an atomic pod and log snapshot.
 Name-only signals cannot establish workload identity.
 
+**Not connected yet:** the reads of Prometheus, Loki and log files described below are
+library code in the worker (`services/worker/src/telemetry.rs`). No setting or capability
+uses them.
+
 For revision-bound Prometheus and Loki reads, configure exact labels for
 namespace, pod UID and revision. Responses missing any requested match are
 refused. Do not silently downgrade to a broader selector.
@@ -1118,6 +1129,9 @@ quiet evidence after entering observation. No phase change starts a run,
 authorizes recovery or writes to the observed system.
 
 ### Registry evidence
+
+**Not connected yet:** this section describes library code in the worker
+(`services/worker/src/registry.rs`). No setting or capability uses it.
 
 Only an explicitly configured HTTPS origin and repository may supply manifest
 metadata. Resolve tags without redirects, discovery, blob reads or writes. Verify

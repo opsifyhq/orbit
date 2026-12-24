@@ -84,3 +84,9 @@ test("a typed timeout is used only when it is a time the API accepts", () => {
   assert.equal(settleTimeoutMinutes("abc", 900), 900);
   assert.equal(settleTimeoutMinutes("10", 900), 600);
 });
+
+test("a time of another year names the year, one of this year does not", () => {
+  const year = new Date().getFullYear();
+  assert.match(formatDateTime(`${year - 1}-06-15T12:00:00Z`), new RegExp(`${year - 1}`));
+  assert.doesNotMatch(formatDateTime(`${year}-06-15T12:00:00Z`), new RegExp(`${year}`));
+});

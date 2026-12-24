@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 
 import { useAgentTeams, useAllAgents } from "@/lib/queries";
+import { partialAgents } from "./agent-list.ts";
 import { plural } from "./plural.ts";
 
 export interface SkillUser {
@@ -41,8 +42,10 @@ export function useSkillUsage() {
     usage,
     usersOf,
     isLoading: agents.isLoading || teams.isLoading,
-    /** False while loading or after a failed load: "no users" cannot be claimed then. */
-    isKnown: agents.isSuccess && teams.isSuccess,
+    /** False while loading, after a failed load or without every agent: "no users" cannot be claimed then. */
+    isKnown: agents.isSuccess && teams.isSuccess && !partialAgents(agents.data),
+    /** Set when not every agent was loaded. */
+    partial: partialAgents(agents.data),
     isError: agents.isError || teams.isError,
     isRefetching: agents.isFetching || teams.isFetching,
     refetch: () => {

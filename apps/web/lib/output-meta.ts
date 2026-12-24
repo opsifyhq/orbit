@@ -104,15 +104,49 @@ export function deliveryReason(delivery: Pick<OutputDelivery, "responseStatus" |
   return delivery.error?.trim() || null;
 }
 
-/** What is missing before an output can send, or null. */
-export function outputProblem(output: Pick<OutputView, "kind" | "hasWebhook" | "events">): string | null {
-  if (!output.hasWebhook) {
-    if (output.kind === "telegram") return "No bot token";
-    if (output.kind === "smtp") return "No SMTP credential";
-    return "No webhook URL";
-  }
-  if (output.events.length === 0) return "No events chosen";
+const CREDENTIAL_NAMES: Partial<Record<OutputKind, string>> = {
+  telegram: "bot token",
+  smtp: "SMTP credential",
+  s3: "S3 credential",
+};
+
+/** What the stored secret of this kind is called: "webhook URL", "bot token". */
+export function credentialName(kind: OutputKind): string {
+  return CREDENTIAL_NAMES[kind] ?? "webhook URL";
+}
+
+/** What is missing before an output can send and the section of its form that fixes it, or null. */
+export function outputProblem(
+  output: Pick<OutputView, "kind" | "hasWebhook" | "events">,
+): { section: "destination" | "trigger"; text: string } | null {
+  if (!output.hasWebhook) return { section: "destination", text: `No ${credentialName(output.kind)}` };
+  if (output.events.length === 0) return { section: "trigger", text: "No events chosen" };
   return null;
+}
+
+type OutputScope = Pick<OutputView, "agentId" | "agentIds" | "teamId">;
+
+/** The agents a notification names. With no agent and no team it sends for every agent. */
+export function outputAgentIds(output: OutputScope): string[] {
+  return output.agentIds?.length ? output.agentIds : output.agentId ? [output.agentId] : [];
+}
+
+/** Whether a finished run of this agent or agent team sends the notification. */
+export function sendsFor(output: OutputScope, scope: "agent" | "team", id: string): boolean {
+  if (scope === "team") return output.teamId === id;
+  const agents = outputAgentIds(output);
+  return !output.teamId && (agents.length === 0 || agents.includes(id));
+}
+
+/**
+ * What a notification stops sending for when it is linked to an agent or team: it names agents
+ * or one team, never both. Null when the new target joins the ones it has.
+ */
+export function linkReplaces(output: OutputScope, scope: "agent" | "team"): string | null {
+  if (output.teamId) return scope === "team" ? "another agent team" : "an agent team";
+  if (scope === "agent") return null;
+  const agents = outputAgentIds(output).length;
+  return agents ? `${agents} ${agents === 1 ? "agent" : "agents"}` : "every agent";
 }
 
 /** The body of an update that changes nothing but what is given. The webhook URL is left out, which keeps it. */
@@ -143,6 +177,16 @@ export function credentialPairMissing(first: string, second: string, stored: boo
   const typed = [first, second, extra].some((part) => part.trim() !== "");
   const complete = first.trim() !== "" && second.trim() !== "";
   return (!stored || typed) && !complete;
+}
+
+/** What is wrong with an S3 endpoint, by the rule of the API (`S3Config::endpoint_issue`). */
+export function s3EndpointIssue(endpoint: string): string | null {
+  const value = endpoint.trim();
+  if (!value) return null;
+  if (!/^https?:\/\/\S+$/i.test(value)) return "The S3 endpoint must start with https:// or http://.";
+  return /^https?:\/\/[^/\\?#]+\/*$/i.test(value)
+    ? null
+    : "The S3 endpoint must be only the scheme, host and port, without a path.";
 }
 
 /**

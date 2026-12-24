@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { type CommitAccess } from "@/components/resource-access-fields";
 import { resourceSaveOutcome } from "@/lib/resource-save";
 import { ConnectionForm } from "@/components/connections/connection-form";
+import { LoadError } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { LoadFailure } from "@/components/load-failure";
@@ -87,15 +88,19 @@ function EditConnectionEditor({ connectionId }: { connectionId: string }) {
         description="Changes apply to every agent and team that uses this connection from their next run."
       />
       <RoleGate permission="connections:write" canManage={connection.data?.canManage} action="edit this connection">
-        <ConnectionForm
-          connection={connection.data}
-          connectors={connectors.data ?? []}
-          submitLabel="Save changes"
-          submitting={submitting}
-          onSubmit={handleSubmit}
-          cancelHref={`/connections/${connectionId}`}
-          serverIssues={serverIssues}
-        />
+        {connectors.data ? (
+          <ConnectionForm
+            connection={connection.data}
+            connectors={connectors.data}
+            submitLabel="Save changes"
+            submitting={submitting}
+            onSubmit={handleSubmit}
+            cancelHref={`/connections/${connectionId}`}
+            serverIssues={serverIssues}
+          />
+        ) : (
+          <LoadError title="The connector catalogue could not be loaded" query={connectors} />
+        )}
       </RoleGate>
     </div>
   );

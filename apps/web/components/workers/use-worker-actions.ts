@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -28,6 +28,7 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
   const [logsError, setLogsError] = useState<string | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const logsCall = useRef(0);
 
   // A refused launch stays on the page until it is dismissed or a launch works: a toast
   // is gone before anyone has read what to do next.
@@ -161,13 +162,16 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
   });
 
   async function loadLogs(launchId: string) {
+    // The dialog shows one launch: a slower answer for the one before it is dropped.
+    const call = ++logsCall.current;
     setLogs("");
     setLogsError(null);
     setLogsLoading(true);
     try {
       const result = await workerLaunchLogs(launchId);
-      setLogs(result.logs);
+      if (call === logsCall.current) setLogs(result.logs);
     } catch (error) {
+      if (call !== logsCall.current) return;
       const message = errorMessage(error);
       setLogsError(
         isLauncherUnreachable(message)
@@ -175,7 +179,7 @@ export function useWorkerActions(launchList: WorkerLaunch[]) {
           : message,
       );
     } finally {
-      setLogsLoading(false);
+      if (call === logsCall.current) setLogsLoading(false);
     }
   }
 

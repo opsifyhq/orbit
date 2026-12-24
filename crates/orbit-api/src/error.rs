@@ -4,7 +4,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use utoipa::{ToResponse, ToSchema};
 
-use orbit_domain::{DomainError, ValidationIssue};
+use orbit_domain::ValidationIssue;
 use orbit_security::SecurityError;
 use orbit_store::StoreError;
 
@@ -40,6 +40,8 @@ pub struct ApiError {
     /// Caused by a storage failure a retry can clear (#436). Not serialized; lets callers
     /// keep work queued instead of failing it for good.
     transient: bool,
+    /// See [`ApiError::delay`]. Not serialized.
+    delay: Option<&'static str>,
 }
 
 /// The code of [`ApiError::upstream_unavailable`].
@@ -53,6 +55,7 @@ impl ApiError {
             message: message.into(),
             details: Vec::new(),
             transient: false,
+            delay: None,
         }
     }
 
@@ -71,6 +74,7 @@ impl ApiError {
             message,
             details: issues,
             transient: false,
+            delay: None,
         }
     }
 
@@ -126,6 +130,24 @@ impl ApiError {
     /// timeout or a dropped connection, not from the request or the stored data.
     pub fn is_transient(&self) -> bool {
         self.transient
+    }
+
+    /// Why a background start should wait instead of counting as failed: a harness nobody
+    /// can use now, or a limit that clears by itself. One of the bounded reasons a skipped
+    /// schedule reports.
+    pub(crate) fn delay(&self) -> Option<&'static str> {
+        self.delay.or(match self.code {
+            "license_limit" => Some("license_limit"),
+            "rate_limited" => Some("hourly_quota"),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn with_delay(self, reason: &'static str) -> Self {
+        Self {
+            delay: Some(reason),
+            ..self
+        }
     }
 }
 
@@ -189,25 +211,6 @@ impl From<StoreError> for ApiError {
             other => {
                 tracing::error!(error = %other, "store error");
                 ApiError::internal("a storage error occurred")
-            }
-        }
-    }
-}
-
-impl From<DomainError> for ApiError {
-    fn from(err: DomainError) -> Self {
-        match err {
-            DomainError::Validation(report) => ApiError::validation(report.issues),
-            DomainError::NotFound(what) => ApiError::not_found(what),
-            DomainError::Conflict(message) => ApiError::conflict(message),
-            DomainError::Forbidden(message) => ApiError::forbidden(message),
-            DomainError::InvalidTransition { from, to } => {
-                ApiError::conflict(format!("invalid transition {from} -> {to}"))
-            }
-            DomainError::Invalid(message) => ApiError::bad_request(message),
-            DomainError::Internal(message) => {
-                tracing::error!(error = %message, "domain error");
-                ApiError::internal("an internal error occurred")
             }
         }
     }

@@ -134,3 +134,22 @@ export function sortAgents<T extends SortableAgent>(agents: readonly T[], sort: 
   }
   return sorted;
 }
+
+/**
+ * Said beside a list of agents that stops before the last one; null for a complete list. An
+ * agent that such a list does not have may well exist, so nothing may be concluded from it.
+ */
+export function partialAgents(
+  page: { items: readonly unknown[]; total: number; nextCursor?: string | null } | undefined,
+): string | null {
+  return page?.nextCursor ? `Only the first ${page.items.length} of ${page.total} agents are listed here.` : null;
+}
+
+/** Chosen ids the list does not have, so deleted or not visible; unknown while the list is partial. */
+export function missingChoices(
+  chosen: readonly string[],
+  listed: readonly { slug: string }[],
+  partial = false,
+): string[] {
+  return partial ? [] : chosen.filter((slug) => !listed.some((item) => item.slug === slug));
+}

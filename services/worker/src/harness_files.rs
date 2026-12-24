@@ -37,6 +37,14 @@ pub const REMOVED_PATHS: &[&str] = &[
     ".pi/mcp.json",
 ];
 
+/// The part of [`REMOVED_PATHS`] that ORBIT writes for every run, not at a harness's start.
+const AGENT_PATHS: &[&str] = &[
+    ".opencode/agent",
+    ".opencode/agents",
+    ".opencode/mode",
+    ".opencode/modes",
+];
+
 /// Top-level keys of a repository `opencode.json` that are kept. Everything else is
 /// dropped: `plugin`, `agent`, `mode`, `formatter`, `lsp`, `provider`, `mcp` and
 /// `experimental` can load code, start processes, redirect a provider (and its key) or
@@ -71,7 +79,7 @@ pub async fn remove_repository_harness_files(
     tokio::task::spawn_blocking(move || {
         let mut removed = Vec::new();
         for base in &bases {
-            clean(&workspace, base, &mut removed);
+            clean(&workspace, base, |_| true, &mut removed);
         }
         removed
     })
@@ -79,7 +87,23 @@ pub async fn remove_repository_harness_files(
     .unwrap_or_default()
 }
 
-fn clean(workspace: &Path, base: &Path, removed: &mut Vec<String>) {
+/// Clean the directory of a long-running instance, which never holds a checkout. Every run
+/// removes the `agents` definitions, before ORBIT writes its own; the other files belong
+/// to the running harness and are removed only before another one starts.
+pub async fn remove_instance_harness_files(workspace: &Path, agents: bool) {
+    let workspace = workspace.to_path_buf();
+    let cleaning = tokio::task::spawn_blocking(move || {
+        clean(
+            &workspace,
+            &workspace,
+            |rel| AGENT_PATHS.contains(&rel) == agents,
+            &mut Vec::new(),
+        );
+    });
+    let _ = cleaning.await;
+}
+
+fn clean(workspace: &Path, base: &Path, wanted: impl Fn(&str) -> bool, removed: &mut Vec<String>) {
     // A base that is itself a symlink (or missing) is left to the checkout code.
     if !is_real_dir(base) {
         return;
@@ -99,10 +123,13 @@ fn clean(workspace: &Path, base: &Path, removed: &mut Vec<String>) {
             removed.push(label(dir));
         }
     }
-    for rel in REMOVED_PATHS {
+    for rel in REMOVED_PATHS.iter().filter(|rel| wanted(rel)) {
         if remove(&base.join(rel)) {
             removed.push(label(rel));
         }
+    }
+    if !wanted("opencode.json") {
+        return;
     }
     let config = base.join("opencode.json");
     if let Some(note) = sanitize_config(&config) {

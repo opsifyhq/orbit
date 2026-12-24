@@ -732,8 +732,8 @@ export interface WorkflowAgent {
   archived?: boolean;
 }
 
-/** Whether the list of agents has arrived. */
-export type AgentListState = "loading" | "error" | "ready";
+/** Whether the list of agents has arrived, and whether it has all of them. */
+export type AgentListState = "loading" | "error" | "partial" | "ready";
 
 /** How a step names its agent: archived ones say so, and a list still loading is not "unavailable". */
 export function agentLabel(id: string, agents: WorkflowAgent[], state: AgentListState = "ready"): string {
@@ -741,6 +741,7 @@ export function agentLabel(id: string, agents: WorkflowAgent[], state: AgentList
   if (agent) return agent.archived ? `Archived agent: ${agent.name}` : agent.name;
   if (state === "loading") return "Loading agents…";
   if (state === "error") return "Agents could not be loaded";
+  if (state === "partial") return "Another agent";
   return "Unavailable agent";
 }
 

@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Select } from "@/components/ui/select";
-import { harnessLogin, setupFor, workerSetupName, type WorkerTarget } from "@/lib/add-worker";
+import { FALLBACK_HARNESSES, harnessLogin, setupFor, workerSetupName, type WorkerTarget } from "@/lib/add-worker";
 import { saveDefaultHarness } from "@/lib/default-harness";
 import { launchWorkerProfile } from "@/lib/launcher";
 import { brandName } from "@/lib/presentation";
@@ -33,9 +33,6 @@ import { LaunchError } from "./launch-error";
 import { targetLabel } from "./shared";
 
 const TARGETS: WorkerTarget[] = ["docker", "kubernetes", "local"];
-
-/** Used until the harness list answers, and if it cannot be read. */
-const FALLBACK_HARNESSES = ["opencode", "pi", "mock"];
 
 /**
  * Add a worker in one step: choose a harness, everything else is defaulted. With a
@@ -99,7 +96,6 @@ export function AddWorkerDialog({
     setMissing(false);
     setError(null);
     setNotStarted(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const offered = harnesses.data

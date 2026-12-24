@@ -71,7 +71,7 @@ import {
 } from "@/lib/utils";
 import { isOrbitManagedProvider } from "@/lib/provider-meta";
 import { connectorIssues, formatValidationPath } from "@/lib/connector-validation";
-import { brandName, cronDescription, effectLabel } from "@/lib/presentation";
+import { brandName, cronDescription, effectLabel, UNSEEN_CONNECTION } from "@/lib/presentation";
 import { browserTimeZone } from "@/lib/schedule";
 import { ScheduleEditor } from "@/components/schedule-editor";
 import { APPROVAL_MODE_CHOICES } from "@/components/agents/approval-mode";
@@ -247,8 +247,6 @@ function FormSection({
   children,
 }: {
   id: SectionId;
-  /** Kept for call sites; the section nav shows the numbers now. */
-  step?: number;
   title: string;
   description: string;
   /** Hide instead of unmounting, for a section whose own state Save still reads. */
@@ -281,6 +279,7 @@ export function AgentForm({
   resourceId,
   serverIssues,
   onPropose,
+  proposalOnly = false,
 }: {
   initial?: AgentDefinition;
   submitLabel: string;
@@ -293,6 +292,8 @@ export function AgentForm({
   serverIssues?: Array<{ path: string; message: string }>;
   /** Offers "Propose for review" next to Save: the change waits for a reviewer instead. */
   onPropose?: ResourceSubmit<AgentDefinition>;
+  /** For someone who may only propose: without the parts a proposal cannot change (name, description, access). */
+  proposalOnly?: boolean;
 }) {
   const providers = useProviders();
   const connectors = useConnectors();
@@ -507,11 +508,15 @@ export function AgentForm({
   // Team and private access are licensed. Without the license the section would hold one
   // sentence, so it is not a step; one line by the save button says who can see the agent.
   const access = useAccessControlAvailable();
-  const accessNote = !access.loading && !access.available;
-  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available);
+  const accessNote = !proposalOnly && !access.loading && !access.available;
+  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available && !proposalOnly).filter(
+    (id) => !(proposalOnly && id === "identity"),
+  );
+  const first = order[0];
+  const absent = (accessNote || proposalOnly) && !order.includes(active);
   useEffect(() => {
-    if (accessNote && active === "access-control") setActive(SECTION_ORDER[0]);
-  }, [accessNote, active]);
+    if (absent) setActive(first);
+  }, [absent, first]);
   useEffect(() => {
     const sync = () => {
       const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
@@ -737,52 +742,52 @@ export function AgentForm({
             </div>
           ) : null}
 
-          <FormSection
-            id="identity"
-            step={1}
-            title="Identity"
-            description="How people will find and recognize this agent."
-          >
-            <Field
-              label="Name"
-              htmlFor="agent-name"
-              error={issueFor("metadata.name")}
-              hint="Shown in lists, executions and approvals. For example: Release notes helper"
+          {proposalOnly ? null : (
+            <FormSection
+              id="identity"
+              title="Identity"
+              description="How people will find and recognize this agent."
             >
-              <Input
-                id="agent-name"
-                aria-invalid={issueFor("metadata.name") ? true : undefined}
-                value={definition.metadata.name}
-                onChange={(event) =>
-                  setDefinition((current) => ({
-                    ...current,
-                    metadata: { ...current.metadata, name: event.target.value },
-                  }))
-                }
-              />
-            </Field>
-            <Field
-              label="Description"
-              htmlFor="agent-description"
-              optional
-              hint="A sentence on what this agent is for. For example: Writes the release notes from the merged changes."
-            >
-              <Textarea
-                id="agent-description"
-                value={definition.metadata.description}
-                onChange={(event) =>
-                  setDefinition((current) => ({
-                    ...current,
-                    metadata: { ...current.metadata, description: event.target.value },
-                  }))
-                }
-              />
-            </Field>
-          </FormSection>
+              <Field
+                label="Name"
+                htmlFor="agent-name"
+                error={issueFor("metadata.name")}
+                hint="Shown in lists, executions and approvals. For example: Release notes helper"
+              >
+                <Input
+                  id="agent-name"
+                  aria-invalid={issueFor("metadata.name") ? true : undefined}
+                  value={definition.metadata.name}
+                  onChange={(event) =>
+                    setDefinition((current) => ({
+                      ...current,
+                      metadata: { ...current.metadata, name: event.target.value },
+                    }))
+                  }
+                />
+              </Field>
+              <Field
+                label="Description"
+                htmlFor="agent-description"
+                optional
+                hint="A sentence on what this agent is for. For example: Writes the release notes from the merged changes."
+              >
+                <Textarea
+                  id="agent-description"
+                  value={definition.metadata.description}
+                  onChange={(event) =>
+                    setDefinition((current) => ({
+                      ...current,
+                      metadata: { ...current.metadata, description: event.target.value },
+                    }))
+                  }
+                />
+              </Field>
+            </FormSection>
+          )}
 
           <FormSection
             id="instructions"
-            step={2}
             title="Instructions"
             description="What the agent should do, and the rules it must keep."
           >
@@ -836,6 +841,7 @@ export function AgentForm({
               htmlFor="agent-default-task"
               optional
               hint="Pre-fills the task when someone runs this agent by hand. It never replaces the instructions and can be changed for each run. For example: Summarize anything that needs attention today."
+              error={issueFor("spec.runDefaults.task")}
             >
               <Textarea
                 id="agent-default-task"
@@ -910,7 +916,6 @@ export function AgentForm({
 
           <FormSection
             id="model"
-            step={3}
             title="Model"
             description="Which model the agent thinks with."
           >
@@ -1215,7 +1220,6 @@ export function AgentForm({
 
           <FormSection
             id="connectors"
-            step={4}
             title="Connectors and skills"
             description="What the agent can reach. ORBIT enforces this list, together with the autonomy level and approvals; without one, only read capabilities are granted."
           >
@@ -1292,6 +1296,8 @@ export function AgentForm({
                           const intended = (connections.data ?? []).find(
                             (item) => item.id === binding.connectionId,
                           );
+                          // Without its own option the select shows "No connection" while the id is still sent.
+                          const unseen = Boolean(binding.connectionId) && connections.isSuccess && !intended;
                           const beyond = refusedCapabilities(binding.capabilities ?? [], intended?.scopes ?? []);
                           return (
                             <div
@@ -1319,7 +1325,7 @@ export function AgentForm({
                                 label="Connection"
                                 htmlFor={`conn-${connector.slug}-${bindingIndex}`}
                                 error={connectionError}
-                                hint="The saved credentials this agent uses for live reads."
+                                hint="The saved credentials this agent uses for its tool calls."
                               >
                                 <Select
                                   id={`conn-${connector.slug}-${bindingIndex}`}
@@ -1332,15 +1338,18 @@ export function AgentForm({
                                   }
                                 >
                                   <option value="">No connection</option>
+                                  {unseen ? (
+                                    <option value={binding.connectionId!}>{UNSEEN_CONNECTION}</option>
+                                  ) : null}
                                   {matching.map((connection) => (
                                     <option key={connection.id} value={connection.id}>
                                       {connection.name} ({connection.status})
                                     </option>
                                   ))}
                                 </Select>
-                                {matching.length === 0 ? (
+                                {matching.length === 0 && !unseen ? (
                                   <p className="mt-1.5 text-[13px] text-warning">
-                                    No {connector.name} connection yet. Add one under Connectors.
+                                    No {connector.name} connection yet. Add one under Connections.
                                   </p>
                                 ) : null}
                               </Field>
@@ -1510,7 +1519,6 @@ export function AgentForm({
 
           <FormSection
             id="triggers"
-            step={5}
             title="Triggers"
             description="When the agent runs by itself. You can always run it by hand."
           >
@@ -1618,7 +1626,6 @@ export function AgentForm({
 
           <FormSection
             id="autonomy"
-            step={6}
             title="Autonomy and limits"
             description="How much the agent may do without a person, enforced by ORBIT rather than by the prompt."
           >
@@ -1888,7 +1895,7 @@ export function AgentForm({
           </FormSection>
 
           {/* Kept mounted while hidden: Save reads the pending access edits from it. */}
-          {access.available ? (
+          {access.available && !proposalOnly ? (
             <FormSection
               id="access-control"
               keepMounted
@@ -1929,7 +1936,7 @@ export function AgentForm({
 /**
  * Schedules saved here carry no harness of their own: they run on the agent's legacy
  * harness or the installation default. Without either a scheduled run is skipped, so say
- * so where the schedule is made. Start work stores a harness on the schedule instead.
+ * so where the schedule is made.
  */
 function ScheduleHarnessNote({ legacyHarness }: { legacyHarness: string | null }) {
   const { defaultHarness, known } = useDefaultHarness();
@@ -1941,15 +1948,13 @@ function ScheduleHarnessNote({ legacyHarness }: { legacyHarness: string | null }
     return (
       <p className="text-[13px] text-muted-foreground">
         Schedules run on {HARNESS_NAMES[harness] ?? harness}
-        {legacyHarness ? " (this agent's legacy default)" : ", the installation default harness"}. To pick
-        another harness for a schedule, add it from Start work.
+        {legacyHarness ? " (this agent's legacy default)" : ", the installation default harness"}.
       </p>
     );
   return (
     <Callout tone="warning" title="These schedules will not run yet">
       No installation default harness is set, so a schedule saved here has no harness to run on.{" "}
-      {canChangeSettings.allowed || canChangeSettings.loading ? "Set one in Settings," : "Ask an Owner to set one in Settings,"}{" "}
-      or add the schedule from Start work, where you choose its harness.
+      {canChangeSettings.allowed || canChangeSettings.loading ? "Set one in Settings." : "Ask an Owner to set one in Settings."}
     </Callout>
   );
 }

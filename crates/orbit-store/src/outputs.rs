@@ -3,7 +3,7 @@
 use chrono::{Duration, Utc};
 use uuid::Uuid;
 
-use crate::models::{ExecutionRecord, Output, OutputDelivery, OutputDeliveryJob, TeamRun};
+use crate::models::{Output, OutputDelivery, OutputDeliveryJob, TeamRun};
 use crate::{Store, StoreError, StoreResult};
 
 /// Delivery attempts (including interrupted ones) before a retryable delivery is `dead`.
@@ -74,17 +74,7 @@ impl Store {
         .bind(config)
         .fetch_one(&self.pool)
         .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .map(|db| db.is_unique_violation())
-                .unwrap_or(false)
-            {
-                StoreError::Conflict(format!("output '{name}' already exists"))
-            } else {
-                error.into()
-            }
-        })
+        .map_err(|error| StoreError::of_named(error, "output", name))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -135,7 +125,8 @@ impl Store {
         .bind(enabled)
         .bind(config)
         .fetch_optional(&self.pool)
-        .await?
+        .await
+        .map_err(|error| StoreError::of_named(error, "output", name))?
         .ok_or_else(|| StoreError::NotFound("output".into()))
     }
 
@@ -296,6 +287,7 @@ impl Store {
     /// Atomically claim up to `limit` due deliveries (pending and due, or `sending` with an
     /// expired lease). Claimed rows are `sending` with a fresh lease and claim token and
     /// `attempts` already incremented, so a crash mid-send still counts as an attempt.
+    /// An output that is being sent to is passed over until that send has ended.
     /// Rows whose lease expired after the final attempt are marked `dead`.
     /// Their `response_status` is cleared: it was an earlier attempt's answer, and the
     /// final send got none, so whether it arrived is not known (ADR 0028).
@@ -323,9 +315,14 @@ impl Store {
                 lease_until = now() + make_interval(secs => $2),
                 claim_token = gen_random_uuid(), updated_at = now()
             WHERE id IN (
-                SELECT id FROM output_deliveries
-                WHERE (status = 'pending' AND next_attempt_at <= now())
-                   OR (status = 'sending' AND lease_until < now())
+                SELECT id FROM output_deliveries due
+                WHERE ((status = 'pending' AND next_attempt_at <= now())
+                    OR (status = 'sending' AND lease_until < now()))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM output_deliveries busy
+                      WHERE busy.output_id = due.output_id
+                        AND busy.status = 'sending' AND busy.lease_until >= now()
+                  )
                 ORDER BY next_attempt_at ASC
                 LIMIT $1
                 FOR UPDATE SKIP LOCKED
@@ -499,14 +496,6 @@ impl Store {
             .fetch_optional(&self.pool)
             .await?
             .ok_or_else(|| StoreError::NotFound("team run".into()))
-    }
-
-    pub async fn get_execution_by_id_any_org(&self, id: Uuid) -> StoreResult<ExecutionRecord> {
-        sqlx::query_as::<_, ExecutionRecord>("SELECT * FROM executions WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or_else(|| StoreError::NotFound("execution".into()))
     }
 
     /// Record the result of a claimed delivery. Conditional on the caller still holding the

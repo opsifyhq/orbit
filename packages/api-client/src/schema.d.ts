@@ -357,7 +357,7 @@ export interface paths {
          * @description `reconciled` needs the attempt's change request to be there with the authorized
          *     commit, its issue link and its checks; the item then closes as succeeded and the
          *     issue gets the done label and the comment. Not available where ORBIT cannot verify
-         *     a delivery yet (GitLab). `absence` needs no open or merged change request and no
+         *     a delivery (GitLab without the qualified project profile). `absence` needs no open or merged change request and no
          *     branch (closed ones are recorded); the hold lifts and new work is allowed.
          *     `closed` records that an operator dealt with the attempt outside ORBIT: what could
          *     be read is stored as it was, nothing is verified, nothing is written to the code
@@ -1200,6 +1200,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["list_connectors"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/dashboard/counters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["dashboard_counters"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3570,6 +3586,11 @@ export interface components {
              *     (`agents:write`) is checked apart from this.
              */
             canManage: boolean;
+            /**
+             * @description Whether the caller may run this agent and propose a change to it. A viewer of the team
+             *     that owns it may only look. The role's permission is checked apart from this.
+             */
+            canUse: boolean;
             /** Format: date-time */
             createdAt: string;
             /** Format: int32 */
@@ -3584,7 +3605,7 @@ export interface components {
             slug: string;
             spec: components["schemas"]["AgentSpec"];
             status: string;
-            triggers: components["schemas"]["Trigger"][];
+            triggers: components["schemas"]["TriggerView"][];
             /** Format: date-time */
             updatedAt: string;
             /** Format: date-time */
@@ -3711,6 +3732,11 @@ export interface components {
             activity?: components["schemas"]["AgentActivityView"] | null;
             /** Format: int32 */
             autonomyLevel?: number | null;
+            /**
+             * @description Whether the caller may run this agent. A viewer of the team that owns it may only
+             *     look. The role's permission (`executions:create`) is checked apart from this.
+             */
+            canUse: boolean;
             connectorCount: number;
             /** Format: date-time */
             createdAt: string;
@@ -3770,6 +3796,15 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             visibility: string;
+        };
+        /** @description An agent team, with what the caller may do with it. */
+        AgentTeamView: components["schemas"]["AgentTeam"] & {
+            /**
+             * @description Whether the caller may run this team, and steer its runs and its queue. A viewer of
+             *     the access team that owns it may only look. The role's permission is checked apart
+             *     from this.
+             */
+            canUse: boolean;
         };
         AgentVersion: {
             /** Format: uuid */
@@ -3888,7 +3923,7 @@ export interface components {
              *     when it got no usable answer and may have been applied.
              */
             callOutcome?: string | null;
-            /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
+            /** @description For a Git change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
             createdAt: string;
@@ -3910,12 +3945,12 @@ export interface components {
             /** Format: uuid */
             orgId: string;
             requestedAction: unknown;
-            /** @description The reviewer's own words on a GitHub change approval (#659). */
+            /** @description The reviewer's own words on a Git change approval (#659). */
             reviewNote?: string | null;
             status: string;
         };
         ApprovalDecisionRequest: {
-            /** @description For a GitHub change approval: the confirmation `reviewed <object ID>`. */
+            /** @description For a Git change approval (GitHub or GitLab): the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** @description The reviewer's own words, kept with the decision. At most 2000 characters. */
             note?: string | null;
@@ -3984,13 +4019,24 @@ export interface components {
             supersededBy?: string | null;
             tree: string;
         };
+        /** @description A request in the list, with whether the caller may decide it. */
+        ApprovalView: components["schemas"]["ApprovalWithExecution"] & {
+            /**
+             * @description Whether the caller may approve or reject it while it is pending. It takes the same
+             *     access as running the agent; somebody who may only look at the agent sees the request
+             *     and cannot decide it.
+             */
+            canDecide: boolean;
+            /** @description The caller started the run, and the organization asks somebody else to decide. */
+            needsOtherApprover: boolean;
+        };
         ApprovalWithExecution: {
             /**
              * @description Set when the approved action failed: `not_applied` when nothing changed, `unknown`
              *     when it got no usable answer and may have been applied.
              */
             callOutcome?: string | null;
-            /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
+            /** @description For a Git change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
             createdAt: string;
@@ -4012,7 +4058,7 @@ export interface components {
             /** Format: uuid */
             orgId: string;
             requestedAction: unknown;
-            /** @description The reviewer's own words on a GitHub change approval (#659). */
+            /** @description The reviewer's own words on a Git change approval (#659). */
             reviewNote?: string | null;
             status: string;
         } & {
@@ -4539,6 +4585,11 @@ export interface components {
              *     (`connections:write`) is checked apart from this.
              */
             canManage: boolean;
+            /**
+             * @description Whether the caller may test this connection and give it to an agent. A viewer of the
+             *     team that owns it may only look. The role's permission is checked apart from this.
+             */
+            canUse: boolean;
             config: unknown;
             connectorName: string;
             connectorSlug: string;
@@ -4575,7 +4626,7 @@ export interface components {
             alias?: string | null;
             /**
              * @description Explicit capability allowlist (`issues.list`, `messages.send`, …).
-             *     Empty means "manifest default read capabilities only" (never write).
+             *     Empty grants nothing: the agent gets no tool of this connection.
              */
             capabilities?: string[];
             /**
@@ -4809,7 +4860,10 @@ export interface components {
             harness?: string | null;
             /** @description Legacy alias of `harness`; `harness` wins when both are sent. */
             harnessOverride?: string | null;
-            /** @description Client-generated key for this run. The `Idempotency-Key` header takes precedence. */
+            /**
+             * @description Client-generated key for this run, at most 200 bytes (a longer key is a 422). The
+             *     `Idempotency-Key` header takes precedence.
+             */
             idempotencyKey?: string | null;
             payload?: unknown;
             /** @description Optional run-specific task. Falls back to the team instruction. */
@@ -4913,6 +4967,19 @@ export interface components {
             permissions: string[];
             /** Format: date-time */
             updatedAt: string;
+        };
+        /** @description The numbers of [`DashboardSummary`] that every page shows, without the rest. */
+        DashboardCounters: {
+            /** Format: int64 */
+            pendingApprovals: number;
+            /** Format: int64 */
+            pendingChanges: number;
+            /** Format: int64 */
+            queuedExecutions: number;
+            /** Format: int64 */
+            runningExecutions: number;
+            /** Format: int64 */
+            waitingExecutions: number;
         };
         DashboardResponse: {
             summary: components["schemas"]["DashboardSummary"];
@@ -5290,6 +5357,16 @@ export interface components {
          * @enum {string}
          */
         ExecutionStatus: "queued" | "dispatched" | "running" | "awaiting_approval" | "succeeded" | "failed" | "timed_out" | "cancelled" | "rejected";
+        /** @description One execution, with what the caller may do with it. */
+        ExecutionView: components["schemas"]["ExecutionRecord"] & {
+            /**
+             * @description Whether the caller may use the agent that ran, which cancelling this execution,
+             *     following up on it and running it again all need. A viewer of the team that owns the
+             *     agent may only look. The role's permission and whether the agent can run now are
+             *     checked apart from this.
+             */
+            canUse: boolean;
+        };
         /** @enum {string} */
         FileChange: "added" | "modified" | "deleted";
         /**
@@ -5626,7 +5703,7 @@ export interface components {
             expiresAt?: string | null;
             /**
              * @description Raw signed flags. Reserved flags remain here because the verifier accepts them and
-             *     existing gates still read them; use [`LicenseStatus::available_features`] for display.
+             *     existing gates still read them; use `available_features` for display.
              */
             features?: string[];
             /** @description True while inside the post-expiry grace window. */
@@ -6028,32 +6105,16 @@ export interface components {
          * @description The shared list envelope. `total` counts the items available to this request after
          *     access filtering; sources that cap their query report the size of that window.
          */
-        Page_AgentTeam: {
+        Page_AgentTeamView: {
             /** @description Items on this page, in the endpoint's documented order. */
-            items: {
-                a2aEnabled: boolean;
-                /** Format: date-time */
-                createdAt: string;
-                /** Format: uuid */
-                createdBy?: string | null;
-                definition: unknown;
-                description: string;
-                /** Format: uuid */
-                id: string;
-                /** Format: date-time */
-                lastPollAt?: string | null;
-                lastPollError?: string | null;
-                name: string;
-                /** Format: uuid */
-                orgId: string;
-                /** Format: uuid */
-                ownerTeamId?: string | null;
-                /** Format: uuid */
-                ownerUserId?: string | null;
-                /** Format: date-time */
-                updatedAt: string;
-                visibility: string;
-            }[];
+            items: (components["schemas"]["AgentTeam"] & {
+                /**
+                 * @description Whether the caller may run this team, and steer its runs and its queue. A viewer of
+                 *     the access team that owns it may only look. The role's permission is checked apart
+                 *     from this.
+                 */
+                canUse: boolean;
+            })[];
             /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
             nextCursor?: string | null;
             /**
@@ -6119,60 +6180,17 @@ export interface components {
          * @description The shared list envelope. `total` counts the items available to this request after
          *     access filtering; sources that cap their query report the size of that window.
          */
-        Page_ApprovalWithExecution: {
+        Page_ApprovalView: {
             /** @description Items on this page, in the endpoint's documented order. */
-            items: ({
+            items: (components["schemas"]["ApprovalWithExecution"] & {
                 /**
-                 * @description Set when the approved action failed: `not_applied` when nothing changed, `unknown`
-                 *     when it got no usable answer and may have been applied.
+                 * @description Whether the caller may approve or reject it while it is pending. It takes the same
+                 *     access as running the agent; somebody who may only look at the agent sees the request
+                 *     and cannot decide it.
                  */
-                callOutcome?: string | null;
-                /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
-                comment?: string | null;
-                /** Format: date-time */
-                createdAt: string;
-                /** Format: date-time */
-                decidedAt?: string | null;
-                /** Format: uuid */
-                decidedBy?: string | null;
-                /**
-                 * @description The decider's email (joined from `users`); `null` while pending or if the user
-                 *     was removed.
-                 */
-                decidedByEmail?: string | null;
-                /** Format: uuid */
-                executionId: string;
-                /** Format: date-time */
-                expiresAt?: string | null;
-                /** Format: uuid */
-                id: string;
-                /** Format: uuid */
-                orgId: string;
-                requestedAction: unknown;
-                /** @description The reviewer's own words on a GitHub change approval (#659). */
-                reviewNote?: string | null;
-                status: string;
-            } & {
-                /** Format: uuid */
-                agentId: string;
-                agentName: string;
-                /**
-                 * Format: int32
-                 * @description The agent version the run uses.
-                 */
-                agentVersion?: number | null;
-                executionStatus: string;
-                /** @description Who started the run, when a person or their API token did. */
-                requestedByEmail?: string | null;
-                /** @description What the run was asked to do, so requests of one agent can be told apart. */
-                task?: string | null;
-                /**
-                 * Format: uuid
-                 * @description The agent team run the run is a step of.
-                 */
-                teamRunId?: string | null;
-                /** @description How the run started: `manual`, `schedule`, `api` and so on. */
-                triggerSource?: string | null;
+                canDecide: boolean;
+                /** @description The caller started the run, and the organization asks somebody else to decide. */
+                needsOtherApprover: boolean;
             })[];
             /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
             nextCursor?: string | null;
@@ -6195,6 +6213,11 @@ export interface components {
                  *     (`connections:write`) is checked apart from this.
                  */
                 canManage: boolean;
+                /**
+                 * @description Whether the caller may test this connection and give it to an agent. A viewer of the
+                 *     team that owns it may only look. The role's permission is checked apart from this.
+                 */
+                canUse: boolean;
                 config: unknown;
                 connectorName: string;
                 connectorSlug: string;
@@ -6689,49 +6712,20 @@ export interface components {
          * @description The shared list envelope. `total` counts the items available to this request after
          *     access filtering; sources that cap their query report the size of that window.
          */
-        Page_Trigger: {
+        Page_TriggerView: {
             /** @description Items on this page, in the endpoint's documented order. */
-            items: {
-                /** Format: uuid */
-                agentId?: string | null;
-                /** Format: uuid */
-                agentTeamId?: string | null;
-                config: unknown;
-                /** Format: date-time */
-                createdAt: string;
-                enabled: boolean;
-                harnessKind?: string | null;
-                /** Format: uuid */
-                id: string;
-                kind: string;
-                /** Format: date-time */
-                lastFiredAt?: string | null;
+            items: (components["schemas"]["Trigger"] & {
                 /**
-                 * Format: date-time
-                 * @description The occurrence that started it. `last_fired_at` also moves when one is skipped.
+                 * @description Whether the caller may pause or delete it: whoever manages the trigger, or the
+                 *     agent or team it runs.
                  */
-                lastRunAt?: string | null;
+                canPause: boolean;
                 /**
-                 * Format: uuid
-                 * @description The latest run it started: an execution, or a team run for a team's schedule. Filled
-                 *     by the trigger lists.
+                 * @description Whether the caller may turn it on. A trigger that a person owns fires as that
+                 *     person, so managing only the agent or team it runs is not enough.
                  */
-                lastRunId?: string | null;
-                lastRunStatus?: string | null;
-                /** @description That run waits for a person to decide an action. */
-                lastRunWaitingForApproval?: boolean;
-                /** Format: date-time */
-                nextRunAt?: string | null;
-                /** Format: uuid */
-                orgId: string;
-                /** Format: uuid */
-                ownerTeamId?: string | null;
-                /** Format: uuid */
-                ownerUserId?: string | null;
-                /** Format: date-time */
-                updatedAt: string;
-                visibility: string;
-            }[];
+                canResume: boolean;
+            })[];
             /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
             nextCursor?: string | null;
             /**
@@ -7776,6 +7770,12 @@ export interface components {
              *     checked apart from this.
              */
             canManage: boolean;
+            /**
+             * @description Whether the caller may give this skill to an agent and propose a change to it. A
+             *     viewer of the team that owns it may only look. The role's permission is checked
+             *     apart from this.
+             */
+            canUse: boolean;
         };
         /** @description The issue a team run works on. */
         SourceIssue: {
@@ -7947,7 +7947,7 @@ export interface components {
             orgVisibleCount: number;
             /** @description Visible resources relevant to this team, grouped by resource type. */
             resources: components["schemas"]["TeamResourceCounts"];
-            /** @description Member counts by team role. Decimal role names avoid colliding with reserved words. */
+            /** @description Member counts by team role. */
             roles: components["schemas"]["TeamRoleCounts"];
         };
         /**
@@ -8443,6 +8443,22 @@ export interface components {
             /** @enum {string} */
             type: "manual";
         };
+        /**
+         * @description A trigger, with what the caller may do with it. The role's permission
+         *     (`triggers:write`) is checked apart from both answers.
+         */
+        TriggerView: components["schemas"]["Trigger"] & {
+            /**
+             * @description Whether the caller may pause or delete it: whoever manages the trigger, or the
+             *     agent or team it runs.
+             */
+            canPause: boolean;
+            /**
+             * @description Whether the caller may turn it on. A trigger that a person owns fires as that
+             *     person, so managing only the agent or team it runs is not enough.
+             */
+            canResume: boolean;
+        };
         UnresolvedReference: {
             /** @description Referenced kind, for example `skill`, `agent`, `connection`, `connector`. */
             kind: string;
@@ -8840,7 +8856,7 @@ export interface components {
              *     `none`, `older` (replace the worker), `current` or `newer` (upgrade the API).
              */
             declaration: string;
-            /** @description Live, and nothing below is missing. */
+            /** @description Live, served by the queue, and nothing below is missing. */
             eligible: boolean;
             /** @description Where the worker found a code-host credential within its harness's reach. */
             isolation: components["schemas"]["IsolationFinding"][];
@@ -8849,6 +8865,11 @@ export interface components {
             missingGuarantees: string[];
             /** @description Check runtimes the worker did not report. */
             missingTools: string[];
+            /**
+             * @description Why the queue gives the worker none of this work, whatever it declares: another
+             *     harness, its setup, or a worker started for one run. Follows the worker's name.
+             */
+            notServed?: string | null;
             profile?: string | null;
             /** @description The worker's profile hands the harness a token for this code host. */
             profileHandsOutToken: boolean;
@@ -9398,7 +9419,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_AgentTeam"];
+                    "application/json": components["schemas"]["Page_AgentTeamView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -9456,7 +9477,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AgentTeam"];
+                    "application/json": components["schemas"]["AgentTeamView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -9489,7 +9510,15 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
+            /** @description A responsibility that is not retired acts through the team; `details` lists them (path `usedBy`). Nothing was stopped */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };
@@ -10065,7 +10094,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Client-generated key for this run. Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409. */
+                /** @description Client-generated key for this run, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409. */
                 "Idempotency-Key"?: string | null;
             };
             path: {
@@ -11197,7 +11226,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_ApprovalWithExecution"];
+                    "application/json": components["schemas"]["Page_ApprovalView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -11301,7 +11330,7 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
-            /** @description The approval has no GitHub change proposal */
+            /** @description The approval has no Git change proposal */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -11965,6 +11994,32 @@ export interface operations {
             429: components["responses"]["ErrorResponse"];
         };
     };
+    dashboard_counters: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardCounters"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
     dashboard_summary: {
         parameters: {
             query?: never;
@@ -12265,7 +12320,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ExecutionRecord"];
+                    "application/json": components["schemas"]["ExecutionView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -12434,7 +12489,10 @@ export interface operations {
     rerun_execution: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created. */
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 execution_id: string;
             };
@@ -15273,6 +15331,13 @@ export interface operations {
                 archived?: boolean;
                 /** @description Only runs of this agent team. */
                 teamId?: string;
+                /**
+                 * @description Only these runs: up to 100 ids, separated by commas. A run that does not exist or
+                 *     that the caller may not see is left out.
+                 */
+                ids?: string;
+                /** @description `false` leaves out what makes a run large: `input.definition` and `output`. */
+                details?: boolean;
                 /** @description Newest first; 1 to 200, default 100. */
                 limit?: number;
                 /** @description Opaque cursor from the previous page. */
@@ -15554,7 +15619,10 @@ export interface operations {
     rerun_run: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Client-generated key for this rerun, at most 200 bytes (a longer key is a 422). A repeated key returns the run the first request created (200). */
+                "Idempotency-Key"?: string | null;
+            };
             path: {
                 run_id: string;
             };
@@ -15562,6 +15630,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description A rerun with this idempotency key already exists and is returned */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TeamRunDetail"];
+                };
+            };
             201: {
                 headers: {
                     [name: string]: unknown;
@@ -16083,7 +16160,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_Trigger"];
+                    "application/json": components["schemas"]["Page_TriggerView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -16113,7 +16190,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Trigger"];
+                    "application/json": components["schemas"]["TriggerView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -16171,7 +16248,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Trigger"];
+                    "application/json": components["schemas"]["TriggerView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

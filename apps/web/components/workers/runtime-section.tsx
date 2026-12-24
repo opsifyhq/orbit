@@ -7,14 +7,11 @@ import { Disclosure } from "@/components/ui/disclosure";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
-import { workerSetupName } from "@/lib/add-worker";
+import { FALLBACK_HARNESSES, workerSetupName } from "@/lib/add-worker";
 import { brandName } from "@/lib/presentation";
 import type { HarnessView } from "@/lib/types";
 
 import type { WorkerFormApi } from "./worker-form";
-
-/** Used until the registry answers, and if it cannot be read. */
-const FALLBACK_HARNESSES = ["opencode", "pi", "mock"];
 
 /**
  * The harnesses a worker can run: available or scaffolded, enabled adapters. A profile

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { KeyRound } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { LoadError } from "@/components/ui/load-error";
 import { Skeleton } from "@/components/ui/skeleton";
 import { getAccessToken, setAccessToken } from "@/lib/api";
 import { isNoAccessError, isSessionError } from "@/lib/http";
@@ -66,6 +67,11 @@ export default function LoginPage() {
         <div className="mt-5 space-y-3" aria-busy="true">
           <Skeleton className="h-4 w-3/4 bg-ink-border" />
           <Skeleton className="h-9 w-full bg-ink-border" />
+        </div>
+      ) : !meta.data ? (
+        // This card is dark in both themes; the message brings its own background.
+        <div className="mt-5 rounded-lg bg-card">
+          <LoadError title="The sign-in options could not be loaded" query={meta} />
         </div>
       ) : oidc ? (
         <div className="mt-2 space-y-5">

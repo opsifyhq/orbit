@@ -175,6 +175,15 @@ impl Store {
         user_id: Uuid,
         role: &str,
     ) -> StoreResult<TeamMember> {
+        Self::join_team(&self.pool, team_id, user_id, role).await
+    }
+
+    pub(crate) async fn join_team(
+        db: impl sqlx::PgExecutor<'_>,
+        team_id: Uuid,
+        user_id: Uuid,
+        role: &str,
+    ) -> StoreResult<TeamMember> {
         if !matches!(role, "lead" | "member" | "viewer") {
             return Err(StoreError::Invalid(
                 "team role must be lead, member or viewer".into(),
@@ -196,7 +205,7 @@ impl Store {
         .bind(team_id)
         .bind(user_id)
         .bind(role)
-        .fetch_optional(&self.pool)
+        .fetch_optional(db)
         .await?
         .ok_or_else(|| StoreError::NotFound("user".into()))
     }

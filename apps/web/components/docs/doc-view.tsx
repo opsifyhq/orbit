@@ -5,12 +5,12 @@ import { BookOpen } from "lucide-react";
 import { DocNav } from "@/components/docs/doc-nav";
 import { DocReader } from "@/components/docs/doc-reader";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
-import { Callout } from "@/components/ui/callout";
 import { EmptyState } from "@/components/ui/empty-state";
+import { LoadError } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useDocPage, useDocsIndex } from "@/lib/docs";
-import { errorMessage } from "@orbit/api-client";
+import { errorStatus } from "@/lib/http";
 
 /** Documentation page: index on the left (a disclosure on phones), reader on the right. */
 export function DocView({ slug }: { slug: string }) {
@@ -34,26 +34,29 @@ export function DocView({ slug }: { slug: string }) {
           />
         </aside>
         <article className="min-w-0 max-w-4xl">
-          {index.isError ? (
-            <Callout tone="danger" title="Documentation could not be loaded">
-              {errorMessage(index.error)}
-            </Callout>
-          ) : page.isLoading ? (
+          {index.isLoadingError ? (
+            <div className="mb-6">
+              <LoadError title="The list of pages could not be loaded" query={index} />
+            </div>
+          ) : null}
+          {page.isLoading ? (
             <div className="space-y-3">
               <Skeleton className="h-8 w-2/3" />
               <Skeleton className="h-4 w-full" />
               <Skeleton className="h-4 w-5/6" />
               <Skeleton className="h-40 w-full" />
             </div>
-          ) : page.isError ? (
+          ) : page.data ? (
+            <DocReader slug={slug} markdown={page.data.markdown} />
+          ) : errorStatus(page.error) === 404 ? (
             <EmptyState
               icon={<BookOpen />}
               title="Page not found"
               description={`There is no documentation page "${slug}". Pick one from the index.`}
             />
-          ) : page.data ? (
-            <DocReader slug={slug} markdown={page.data.markdown} />
-          ) : null}
+          ) : (
+            <LoadError title="This page could not be loaded" query={page} />
+          )}
         </article>
       </div>
     </div>

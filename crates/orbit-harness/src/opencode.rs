@@ -124,11 +124,21 @@ impl OpenCodeSettings {
         self.web_fetch.unwrap_or(false)
     }
 
-    /// Model selector in `provider/model` form. Harness config wins over agent config.
+    /// Model selector in `provider/model` form.
     pub fn model_selector(
         &self,
         request: Option<&orbit_contracts::ResolvedModel>,
     ) -> Option<String> {
+        // A platform provider fixes the model: the agent's harness settings must not name
+        // another one, which OpenCode could resolve to one of its own providers.
+        if let Some(orbit_contracts::ModelSelection::Platform {
+            provider_name,
+            model,
+            ..
+        }) = request.map(|resolved| &resolved.selection)
+        {
+            return Some(format!("{provider_name}/{model}"));
+        }
         if let Some(model) = &self.model {
             if !model.trim().is_empty() {
                 return Some(match &self.provider {
@@ -436,7 +446,9 @@ fn write_open_code_policy_plugin(workspace: &Path) -> std::io::Result<()> {
     crate::paths::write_workspace_file(
         workspace,
         POLICY_PLUGIN_FILE,
-        r#"import { Plugin } from "@opencode/plugin"
+        [
+            crate::process::BROKER_POST_TS,
+            r#"import { Plugin } from "@opencode/plugin"
 import { createHash } from "node:crypto"
 import { writeFileSync } from "node:fs"
 
@@ -468,21 +480,13 @@ async function checkPolicy(tool: string, input: unknown): Promise<string | undef
   const token = process.env.ORBIT_BROKER_TOKEN
   if (!base || !token) throw new Error("ORBIT policy broker is unavailable")
 
-  const response = await fetch(`${base.replace(/\/$/, "")}/policy`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      tool,
-      arguments: input ?? {},
-      argumentsHash: callHash(tool, input),
-      origin: originOf(tool),
-    }),
+  const { ok, body } = await brokerPost(`${base.replace(/\/$/, "")}/policy`, token, {
+    tool,
+    arguments: input ?? {},
+    argumentsHash: callHash(tool, input),
+    origin: originOf(tool),
   })
-  const body = await response.json().catch(() => ({}))
-  if (response.ok) return body.argumentsHash as string | undefined
+  if (ok) return body.argumentsHash as string | undefined
   throw new Error(body.reason ?? body.error ?? `ORBIT policy denied ${tool}`)
 }
 
@@ -606,6 +610,8 @@ export default Plugin.define({
   },
 })
 "#,
+        ]
+        .concat(),
     )
 }
 
@@ -1865,6 +1871,9 @@ mod tests {
         assert!(source.contains("for (const tool of tools)"));
         assert!(source.contains("checkPolicy(tool.id, input)"));
         assert!(source.contains("origin: originOf(tool)"));
+        // `fetch` gives up after five minutes, an approval may take hours.
+        assert!(!source.contains("await fetch("), "{source}");
+        assert!(source.contains("await brokerPost("), "{source}");
         // Code mode's `fetch` is not a tool call: it is checked where OpenCode asks its
         // own permission.
         assert!(source.contains(r#"ctx.permission.hook("evaluate", checkCodeFetch)"#));
@@ -1954,6 +1963,40 @@ mod tests {
         assert!(map_open_code_event(&usage_event, &mut usage, &mut text).is_none());
         assert_eq!(usage.input_tokens, Some(10));
         assert_eq!(usage.output_tokens, Some(4));
+    }
+
+    #[test]
+    fn a_platform_provider_fixes_the_model() {
+        let settings = OpenCodeSettings {
+            provider: Some("anthropic".into()),
+            model: Some("claude".into()),
+            ..Default::default()
+        };
+        let resolved = |selection| orbit_contracts::ResolvedModel {
+            selection,
+            endpoint: None,
+            credential: None,
+        };
+        let platform = resolved(orbit_contracts::ModelSelection::Platform {
+            provider_id: uuid::Uuid::now_v7(),
+            provider_name: "internal".into(),
+            model: "site-model".into(),
+        });
+        assert_eq!(
+            settings.model_selector(Some(&platform)).as_deref(),
+            Some("internal/site-model")
+        );
+        // The harness's own providers: its settings may name another model.
+        let harness = resolved(orbit_contracts::ModelSelection::Harness {
+            provider: Some("openai".into()),
+            model: Some("gpt".into()),
+        });
+        for model in [Some(&harness), None] {
+            assert_eq!(
+                settings.model_selector(model).as_deref(),
+                Some("anthropic/claude")
+            );
+        }
     }
 
     #[test]

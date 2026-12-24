@@ -746,6 +746,7 @@ fn labelled(name: &str) -> bool {
             | "orbit_provider_probes_total"
             | "orbit_background_tick_errors_total"
             | "orbit_events_published_total"
+            | "orbit_scheduler_triggers_skipped_total"
     )
 }
 
@@ -848,6 +849,7 @@ mod tests {
     #[test]
     fn every_family_has_help_and_type_once() {
         let text = Metrics::new().render(&[]);
+        assert!(!text.contains("\norbit_scheduler_triggers_skipped_total "));
         for family in FAMILIES {
             let help = format!("# HELP {} ", family.name);
             let kind = format!("# TYPE {} ", family.name);

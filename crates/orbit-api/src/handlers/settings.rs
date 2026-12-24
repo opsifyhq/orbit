@@ -754,7 +754,7 @@ pub async fn get_approvals(
 pub async fn update_approvals(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(body): Json<ApprovalsSettings>,
+    ApiJson(body): ApiJson<ApprovalsSettings>,
 ) -> Result<Json<ApprovalsSettings>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     require_full_authority(&auth, "approval settings")?;
@@ -995,8 +995,6 @@ mod verified_email_tests {
             dev: DevAuthConfig {
                 email: String::new(),
                 display_name: String::new(),
-                org_slug: String::new(),
-                org_name: String::new(),
                 role: orbit_domain::UserRole::Viewer,
                 allow_anonymous: false,
                 dev_token: String::new(),

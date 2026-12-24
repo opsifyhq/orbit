@@ -89,6 +89,44 @@ macro_rules! partial_body {
 }
 pub(crate) use partial_body;
 
+/// The longest idempotency key a client may send.
+pub(crate) const MAX_IDEMPOTENCY_KEY_BYTES: usize = 200;
+
+/// The key a client gave its request: the `Idempotency-Key` header, else the body's field.
+/// A key that is too long is refused. Dropped silently, it would let a retry start a
+/// second run.
+pub(crate) fn idempotency_key(
+    headers: &axum::http::HeaderMap,
+    body: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .or(body)
+        .filter(|key| !key.trim().is_empty());
+    if key
+        .as_ref()
+        .is_some_and(|key| key.len() > MAX_IDEMPOTENCY_KEY_BYTES)
+    {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new(
+                "idempotencyKey",
+                format!("an idempotency key is at most {MAX_IDEMPOTENCY_KEY_BYTES} bytes"),
+            ),
+        ]));
+    }
+    Ok(key)
+}
+
+/// The stored key of a rerun of `original`: the client's, or one of its own.
+pub(crate) fn rerun_key(original: Uuid, key: Option<&str>) -> String {
+    match key {
+        Some(key) => format!("rerun:{original}:{key}"),
+        None => format!("rerun:{original}:{}", Uuid::now_v7()),
+    }
+}
+
 pub(crate) fn parse_spec(version: &AgentVersion) -> Result<AgentSpec, ApiError> {
     serde_json::from_value(version.spec.clone()).map_err(|err| {
         tracing::error!(error = %err, agent_version = %version.id, "stored agent spec is invalid");
@@ -96,8 +134,6 @@ pub(crate) fn parse_spec(version: &AgentVersion) -> Result<AgentSpec, ApiError> 
     })
 }
 
-/// Existing keyed-list endpoints use the same limit range as `PageQuery`: an
-/// out-of-range `limit` is a bad request, never silently clamped (#443).
 /// Read a stored credential that a request is about to send. A reference whose secret
 /// is gone is an error, not a reason to send the request without its credential.
 pub(crate) async fn stored_credential(
@@ -129,6 +165,8 @@ pub(crate) fn read_failed(error: anyhow::Error, what: &str) -> ApiError {
     }
 }
 
+/// Keyed-list endpoints use the same limit range as `PageQuery`: an out-of-range `limit` is
+/// a bad request, never silently clamped (#443).
 pub(crate) fn limit(value: Option<u32>) -> Result<i64, ApiError> {
     let limit = value.unwrap_or(25);
     if !(1..=crate::paging::MAX_PAGE_LIMIT as u32).contains(&limit) {
@@ -225,12 +263,14 @@ pub(crate) async fn load_agent_detail(
         &agent.visibility,
     )?;
     let can_manage = access.can_manage(agent.owner_user_id, agent.owner_team_id);
+    let can_use = access.can_use(agent.owner_user_id, agent.owner_team_id, &agent.visibility);
     let version = state.store.get_current_version(auth.org_id, &agent).await?;
     let spec = parse_spec(&version)?;
     let triggers = state
         .store
         .list_triggers(auth.org_id, Some(agent.id), None)
         .await?;
+    let triggers = triggers::trigger_views(state, auth.org_id, &access, triggers).await?;
     let (executions, _, _) = state
         .store
         .list_executions(auth.org_id, 5, None, None, Some(agent.id), None, None)
@@ -252,6 +292,7 @@ pub(crate) async fn load_agent_detail(
         a2a_enabled: agent.a2a_enabled,
         recent_executions: executions,
         can_manage,
+        can_use,
         created_at: agent.created_at,
         updated_at: agent.updated_at,
     })

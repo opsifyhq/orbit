@@ -37,9 +37,11 @@ import {
   SCRIPT_EXTENSIONS,
   composeSkill,
   filePathError,
+  mergeFiles,
   parseSkill,
   slugError,
   slugify,
+  type BundledFile,
 } from "@/lib/skill-md";
 import type { Skill } from "@/lib/types";
 import { cn, plural } from "@/lib/utils";
@@ -73,11 +75,6 @@ export interface SkillInput {
   files: Record<string, string>;
   /** Command-line tools a worker must have to use the skill (ADR 0018). */
   requiredTools: string[];
-}
-
-interface BundledFile {
-  path: string;
-  content: string;
 }
 
 interface Draft {
@@ -190,6 +187,7 @@ export function SkillForm({
   cancelHref,
   serverIssues = [],
   onPropose,
+  proposalOnly = false,
 }: {
   skill?: Skill;
   /** Prefill from the guided composer without saving; still reviewed and saved normally. */
@@ -202,12 +200,14 @@ export function SkillForm({
   serverIssues?: Array<{ path: string; message: string }>;
   /** Offers "Propose for review" next to Save: the change waits for a reviewer instead. */
   onPropose?: ResourceSubmit<SkillInput>;
+  /** For someone who may only propose: without access, which a proposal cannot change. */
+  proposalOnly?: boolean;
 }) {
   const editing = Boolean(skill);
   const [draft, setDraft] = useState<Draft>(() =>
     draftFrom(skill, skill || !initial ? undefined : {
       name: initial.name,
-      slug: initial.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60),
+      slug: slugify(initial.name),
       description: initial.description,
       body: initial.content,
       extra: "",
@@ -222,6 +222,9 @@ export function SkillForm({
   const [bodyView, setBodyView] = useState<"write" | "preview">("write");
   const accessRef = useRef<ResourceAccessHandle>(null);
   const uploadRef = useRef<HTMLInputElement>(null);
+  // Reading an upload takes a while, and the form can be edited in that time.
+  const latestFiles = useRef(draft.files);
+  latestFiles.current = draft.files;
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }));
 
   // What the stored SKILL.md said, to explain a save that brings it back in line.
@@ -242,26 +245,18 @@ export function SkillForm({
   }
   async function upload(list: FileList | null) {
     if (!list?.length) return;
-    const files = [...draft.files];
+    const read: BundledFile[] = [];
     const refused: string[] = [];
-    let last = selectedFile;
     for (const file of Array.from(list)) {
       const text = await readText(file);
-      if (text === null) {
-        refused.push(file.name);
-        continue;
-      }
-      const existing = files.findIndex((item) => item.path === file.name);
-      if (existing >= 0) {
-        files[existing] = { path: file.name, content: text };
-        last = existing;
-      } else {
-        files.push({ path: file.name, content: text });
-        last = files.length - 1;
-      }
+      if (text === null) refused.push(file.name);
+      else read.push({ path: file.name, content: text });
     }
-    setDraft((current) => ({ ...current, files }));
-    setSelectedFile(last);
+    if (read.length) {
+      const files = mergeFiles(latestFiles.current, read);
+      set("files", files);
+      setSelectedFile(files.findIndex((file) => file.path === read[read.length - 1].path));
+    }
     if (refused.length) {
       toast.error(`${refused.join(", ")} ${refused.length === 1 ? "is not a text file" : "are not text files"}. Only text files can be bundled.`);
     }
@@ -316,11 +311,11 @@ export function SkillForm({
   // Team and private access are licensed. Without the license the section would hold one
   // sentence, so it is not a step; one line by the save button says who can see the skill.
   const access = useAccessControlAvailable();
-  const accessNote = !access.loading && !access.available;
-  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available);
+  const accessNote = !proposalOnly && !access.loading && !access.available;
+  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available && !proposalOnly);
   useEffect(() => {
-    if (accessNote && active === "access-control") setActive(SECTION_ORDER[0]);
-  }, [accessNote, active]);
+    if ((accessNote || proposalOnly) && active === "access-control") setActive(SECTION_ORDER[0]);
+  }, [accessNote, proposalOnly, active]);
   useEffect(() => {
     const sync = () => {
       const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
@@ -692,7 +687,7 @@ export function SkillForm({
           </FormSection>
 
           {/* Kept mounted while hidden so its pending edits are still saved with the skill. */}
-          {access.available ? (
+          {access.available && !proposalOnly ? (
             <FormSection
               id="access-control"
               active={active}

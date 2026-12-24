@@ -885,7 +885,7 @@ fn stored(error: orbit_store::StoreError) -> ApiError {
 /// `reconciled` needs the attempt's change request to be there with the authorized
 /// commit, its issue link and its checks; the item then closes as succeeded and the
 /// issue gets the done label and the comment. Not available where ORBIT cannot verify
-/// a delivery yet (GitLab). `absence` needs no open or merged change request and no
+/// a delivery (GitLab without the qualified project profile). `absence` needs no open or merged change request and no
 /// branch (closed ones are recorded); the hold lifts and new work is allowed.
 /// `closed` records that an operator dealt with the attempt outside ORBIT: what could
 /// be read is stored as it was, nothing is verified, nothing is written to the code
@@ -897,7 +897,7 @@ pub async fn resolve_recovery(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path((team_id, item_id)): Path<(Uuid, Uuid)>,
-    Json(request): Json<ResolveRequest>,
+    crate::extract::ApiJson(request): crate::extract::ApiJson<ResolveRequest>,
 ) -> Result<Json<RecoveryView>, ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     crate::handlers::teams::require_team_use(&state, &auth, team_id).await?;
@@ -974,7 +974,7 @@ pub async fn resolve_run(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(run_id): Path<Uuid>,
-    Json(request): Json<ResolveRequest>,
+    crate::extract::ApiJson(request): crate::extract::ApiJson<ResolveRequest>,
 ) -> Result<Json<TeamRunResolution>, ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     let run = state.store.get_team_run(auth.org_id, run_id).await?;

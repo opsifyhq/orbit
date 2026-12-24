@@ -92,7 +92,7 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `spec.harnessConfig` | Harness-specific options, keyed by harness kind (`opencode`, `pi`) |
 | `spec.model` | Harness-managed provider/model or a platform `openai_compatible` provider. A harness-managed provider can be named by its ORBIT name or the harness's own provider id ([providers](providers.md#harness-managed-providers-in-an-agent)) |
 | `spec.instructions` | Trusted system prompt, kept separate from untrusted input |
-| `spec.runDefaults.task` | Optional task pre-filled for manual runs; never used as system instructions |
+| `spec.runDefaults.task` | Optional task pre-filled for manual runs, at most 96 KiB (the limit for the task of a run); never used as system instructions |
 | `spec.connectors` | Connector bindings (`connector`, `connectionId`, optional unique `alias`, `capabilities`). A connector type can be bound more than once when every binding has an alias; tool names then use `connector_alias_capability` (`kubernetes_prod_pods_list`) |
 | `spec.skills` | Skill slugs copied into the workspace before each run (see [Skills](skills.md)) |
 | `spec.requiredTools` | Command-line tools (`kubectl`, `helm`, `jq`, …) a worker must have to run the agent, at most 16; see [Required tools](worker-profiles.md#required-tools) |
@@ -100,7 +100,6 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `spec.autonomy` | `level` 1–4 (default 2, Recommend), `approvalMode` and `maxExecutionsPerHour` (1–10000) |
 | `spec.resources` | Execution timeout (`timeoutSeconds`, default 300 = 5 minutes; Agent Studio edits it in minutes) and concurrency. Worker CPU/memory live on the worker setup. `network` (egress mode and allowed hosts) accepts only deployment defaults (see below) |
 | `spec.memory` | `enabled`, `strategy` (`none`, `short_term` or `summary`; required when memory is enabled), `retentionDays` (1–3650), `maxEntries` (1–50, default 8) and `maxContextBytes` (512–65,536, default 16,000). See [Memory](#memory) |
-| `spec.skills` | SKILL.md bundles materialized into the workspace |
 
 ### Upgrading agents with an output token cap
 
@@ -163,9 +162,10 @@ An agent runs when someone starts it, or on a schedule. Only these two start run
   **Active**. Expressions have the standard five fields (minute to weekday) or are a
   nickname such as `@daily`; a seconds or year field is refused. A schedule saved with
   one before this rule keeps running, but at most once a minute, and saving the agent is
-  refused until it has five fields. A schedule on a Draft, Paused or Archived agent is skipped. A schedule also
-  skips a tick when the agent is at its concurrent-run limit. After five consecutive
-  failures to start a run the trigger is disabled.
+  refused until it has five fields. A schedule on a Draft, Paused or Archived agent is
+  skipped. A schedule also skips a tick when no run can start then, for example because the
+  agent is at its concurrent-run limit. After five consecutive failures to start a run the
+  trigger is disabled.
 
 If a schedule does not run, see
 [A schedule never fires](troubleshooting.md#a-schedule-never-fires).
@@ -177,6 +177,7 @@ Agent Studio says so next to each one. It does not offer "+ Webhook" while
 **Keep running (24/7)**, under ⋯ on an agent's page, keeps a harness running for the agent
 on a worker so it answers faster and keeps its session. It asks before it starts, because
 it uses a worker's capacity until you choose **Stop 24/7**. An ordinary run does not need it.
+Both show only to people who may change the agent.
 
 ### Memory
 
@@ -297,9 +298,9 @@ editing". Reload, then make your change again.
 The harness is the execution environment, not the agent's identity. For a run, ORBIT picks
 the harness in this order: the `harness` sent with the request (`harnessOverride` is an
 older name for the same field), then the harness stored on an older agent version, then the
-installation default harness (one setting for the whole installation). The default is set at **Settings → General → Default
-harness** ([settings](settings.md#general)). If none of these exists, the run is refused with a
-validation error on `harness`.
+installation default harness (one setting for the whole installation). The default is set at
+**Settings → General → Installation default harness** ([settings](settings.md#general)). If
+none of these exists, the run is refused with a validation error on `harness`.
 
 Placement (`auto`, `local`, `docker`, `kubernetes`) says which kind of worker may take the
 run. `POST /api/v1/agents/{id}/executions` accepts `placement` for that run only;

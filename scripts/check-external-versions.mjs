@@ -2,8 +2,9 @@
 // this covers the Rust toolchain, Node/Postgres images and the harness/release binaries.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = resolve(new URL("..", import.meta.url).pathname);
+const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (path) => readFileSync(resolve(root, path), "utf8");
 const versions = JSON.parse(read("versions.json"));
 const failures = [];
@@ -24,6 +25,14 @@ for (const file of ["deploy/docker/worker-opencode.Dockerfile", "deploy/docker/w
   expect(`${file} GLAB_VERSION`, arg(text, "GLAB_VERSION"), versions.glab.version);
   expect(`${file} GLAB_SHA256`, arg(text, "GLAB_SHA256"), versions.glab.sha256);
   expect(`${file} GLAB_SHA256_ARM64`, arg(text, "GLAB_SHA256_ARM64"), versions.glab.sha256Arm64);
+}
+const launcher = read("deploy/docker/launcher.Dockerfile");
+expect("launcher DOCKER_VERSION", arg(launcher, "DOCKER_VERSION"), versions.launcher.docker.version);
+expect("launcher KUBECTL_VERSION", arg(launcher, "KUBECTL_VERSION"), `v${versions.launcher.kubectl.version}`);
+for (const [slug, pin] of Object.entries(versions.launcher)) {
+  const name = slug.toUpperCase();
+  expect(`launcher ${name}_SHA256`, arg(launcher, `${name}_SHA256`), pin.sha256);
+  expect(`launcher ${name}_SHA256_ARM64`, arg(launcher, `${name}_SHA256_ARM64`), pin.sha256Arm64);
 }
 const tools = read("deploy/docker/worker-tools.Dockerfile");
 for (const [slug, pin] of Object.entries(versions.workerTools)) {

@@ -1,8 +1,8 @@
 //! Event transport for ORBIT.
 //!
 //! PostgreSQL remains the durable source of truth for executions and events. The bus is
-//! the low-latency notification channel; losing a bus message never loses work because
-//! workers also poll the durable queue. Nothing re-publishes a lost message: an execution
+//! a notification channel that nothing in ORBIT reads yet; losing a bus message never loses
+//! work because workers poll the durable queue. Nothing re-publishes a lost message: an execution
 //! whose worker stops heartbeating is ended as failed by the API's reaper instead.
 
 use std::pin::Pin;

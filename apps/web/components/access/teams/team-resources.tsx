@@ -33,8 +33,10 @@ import {
   TEAM_RESOURCE_TYPES,
   VISIBILITY_RULES,
   accessLevelLabel,
+  teamResourceHref,
   teamResourceTypeLabel,
   visibilityLabel,
+  type TriggerTarget,
 } from "@/lib/access";
 import {
   listTeamResources,
@@ -42,10 +44,11 @@ import {
   type TeamAccessSummary,
   type TeamResourceItem,
 } from "@/lib/access-teams";
+import { partialAgents } from "@/lib/agent-list";
 import { request } from "@/lib/http";
 import { humanizeIdentifier } from "@/lib/presentation";
 import { fetchAllAgents, useAllAgents } from "@/lib/queries";
-import { queryKeys, sharingInvalidationKeys } from "@/lib/query-keys";
+import { bulkSharingInvalidationKeys, queryKeys } from "@/lib/query-keys";
 import { listAgentTeams } from "@/lib/teams";
 import { cn, formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
@@ -61,34 +64,7 @@ function accessSummary(levels: string[]): string {
   return "No access";
 }
 
-type TriggerTarget = { agentId?: string | null; agentTeamId?: string | null; kind: string };
-
-function resourceHref(item: TeamResourceItem, trigger?: TriggerTarget): string {
-  switch (item.resourceType) {
-    case "agents":
-      return `/agents/${item.id}`;
-    case "skills":
-      return `/skills/${item.id}`;
-    case "connections":
-      return `/connections/${item.id}`;
-    case "agent_teams":
-      return `/agent-teams/${item.id}`;
-    case "worker_profiles":
-      return `/workers?edit=${item.id}`;
-    case "providers":
-      return "/models";
-    case "env_mappings":
-      return `/environments/${item.id}`;
-    case "triggers":
-      if (trigger?.agentId) return `/agents/${trigger.agentId}`;
-      if (trigger?.agentTeamId) return `/agent-teams/${trigger.agentTeamId}`;
-      return "/agents";
-    case "tool_policies":
-      return "/workers";
-    default:
-      return ACCESS_ROUTES.teams;
-  }
-}
+type TriggerInfo = TriggerTarget & { kind: string };
 
 /**
  * Triggers have no name of their own (the API sends "schedule trigger"); name them after
@@ -98,7 +74,7 @@ function useTriggerTargets(enabled: boolean) {
   const triggers = useQuery({
     queryKey: ["triggers", "all"],
     queryFn: () =>
-      request<{ items: Array<TriggerTarget & { id: string }> }>("/api/v1/triggers?limit=500").then(
+      request<{ items: Array<TriggerInfo & { id: string }> }>("/api/v1/triggers?limit=500").then(
         (page) => page.items,
       ),
     enabled,
@@ -261,7 +237,7 @@ export function TeamResources({
                       // the Default access team, which is organization-wide by design.
                       wide={!isDefault && item.isOwnerTeam && item.visibility === "org"}
                       name={item.resourceType === "triggers" ? triggers.label(item) : item.name}
-                      href={resourceHref(item, triggers.target(item.id))}
+                      href={teamResourceHref(item.resourceType, item.id, triggers.target(item.id)) ?? "/agents"}
                       onEdit={
                         canEditAccess && item.effectiveAccess.includes("manage")
                           ? () => setEditing(item)
@@ -468,12 +444,14 @@ const ADDABLE_TYPES = [
 
 type Shareable = { id: string; name: string; ownerTeamId?: string | null; visibility: string };
 
-/** The agent list API pages at 100; the others accept 500. */
-async function listShareable(path: string): Promise<Shareable[]> {
+/** What can be picked; `note` says when it is not everything. */
+async function listShareable(path: string): Promise<{ items: Shareable[]; note: string | null }> {
   if (path !== "agents") {
-    return request<{ items: Shareable[] }>(`/api/v1/${path}?limit=500`).then((page) => page.items);
+    const page = await request<{ items: Shareable[] }>(`/api/v1/${path}?limit=500`);
+    return { items: page.items, note: null };
   }
-  return (await fetchAllAgents()).items;
+  const page = await fetchAllAgents();
+  return { items: page.items, note: partialAgents(page) };
 }
 
 type BulkResult = { updated: string[]; failed: Array<{ id: string; message: string }> };
@@ -505,7 +483,7 @@ function AddResourcesDialog({
     queryFn: () => listShareable(path),
   });
 
-  const candidates = (list.data ?? []).filter((item) => item.ownerTeamId !== teamId);
+  const candidates = (list.data?.items ?? []).filter((item) => item.ownerTeamId !== teamId);
   const needle = query.trim().toLowerCase();
   const visible = needle ? candidates.filter((item) => item.name.toLowerCase().includes(needle)) : candidates;
   const chosen = visible.filter((item) => selected.has(item.id));
@@ -531,8 +509,8 @@ function AddResourcesDialog({
           `${teamName} now owns ${result.updated.length} ${result.updated.length === 1 ? "resource" : "resources"}`,
         );
       }
-      for (const id of result.updated) {
-        for (const key of sharingInvalidationKeys(type, id)) void queryClient.invalidateQueries({ queryKey: key });
+      for (const queryKey of bulkSharingInvalidationKeys(type, result.updated)) {
+        void queryClient.invalidateQueries({ queryKey });
       }
       void queryClient.invalidateQueries({ queryKey: ["team-add-resources"] });
       onDone();
@@ -556,7 +534,7 @@ function AddResourcesDialog({
         <DialogHeader>
           <DialogTitle>Add resources to {teamName}</DialogTitle>
           <DialogDescription>
-            {teamName} becomes the owner: its managers can change their access, and with Team
+            {teamName} becomes the owner: its managers can change them, and with Team
             visibility only its members see them. Resources you cannot manage are left unchanged.
           </DialogDescription>
         </DialogHeader>
@@ -614,12 +592,13 @@ function AddResourcesDialog({
               {visible.length === 0 ? (
                 <li className="px-3 py-3 text-[13px] text-muted-foreground">
                   {candidates.length === 0
-                    ? `Every ${ADDABLE_TYPES.find((entry) => entry.value === type)?.label.toLowerCase() ?? "resource"} you can see is already owned by ${teamName}.`
+                    ? `All ${ADDABLE_TYPES.find((entry) => entry.value === type)?.label.toLowerCase() ?? "resources"} ${list.data?.note ? "listed here" : "you can see"} are already owned by ${teamName}.`
                     : `Nothing matches “${query}”.`}
                 </li>
               ) : null}
             </ul>
           )}
+          {list.data?.note ? <p className="text-[13px] text-muted-foreground">{list.data.note}</p> : null}
           <Field
             label="Visibility"
             htmlFor="add-resources-visibility"

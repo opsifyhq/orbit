@@ -22,8 +22,6 @@ pub async fn serve(
             dev: orbit_security::DevAuthConfig {
                 email: user.email.clone(),
                 display_name: user.display_name.clone(),
-                org_slug: org.slug.clone(),
-                org_name: org.name.clone(),
                 role: UserRole::Owner,
                 allow_anonymous: false,
                 dev_token: "failover-dev-token".into(),

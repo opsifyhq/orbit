@@ -24,6 +24,7 @@ import {
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
+import { deleteFailureMessage, deleteQuestion, stillUsedMessage } from "@/lib/delete-impact";
 import { ENV_STATUS, brokenVariables, envState } from "@/lib/env-mapping-meta";
 import { deleteEnvMapping, useEnvMapping, useEnvMappingUsage } from "@/lib/env-mappings";
 import { useConnections } from "@/lib/queries";
@@ -57,7 +58,7 @@ export default function EnvironmentPage() {
       void queryClient.invalidateQueries({ queryKey: ["worker-profile-env-mappings"] });
       router.push("/environments");
     },
-    onError: (error) => toast.error(errorMessage(error)),
+    onError: (error) => toast.error(deleteFailureMessage("variable set", error, errorMessage(error))),
   });
 
   if (mapping.isLoading) {
@@ -88,12 +89,14 @@ export default function EnvironmentPage() {
   const fromConnections = data.mappings.filter((entry) => entry.connectionId).length;
 
   async function confirmDelete() {
-    const names = users.map((user) => user.name);
+    // The API refuses this delete; say so now instead of after a confirmation.
+    if (users.length) {
+      toast.error(stillUsedMessage("variable set", users.map((user) => `worker setup ${user.name}`)));
+      return;
+    }
     const ok = await confirm({
       title: `Delete ${data.name}?`,
-      description: names.length
-        ? `${names.join(", ")} ${names.length === 1 ? "uses" : "use"} it and will stop receiving these variables on the next start. This cannot be undone.`
-        : "No worker setup uses it. This cannot be undone.",
+      description: deleteQuestion("variable set", usage.known),
       confirmLabel: "Delete variable set",
       destructive: true,
     });
@@ -155,10 +158,9 @@ export default function EnvironmentPage() {
             ) : undefined
           }
         >
-          {broken
-            .map((item) => `${item.envVar}: ${item.reason === "missing" ? "its connection was removed" : "its connection has no credential"}`)
-            .join("; ")}
-          .
+          {broken.length === 1
+            ? `The connection of ${broken[0]} has no credential.`
+            : `The connections of ${broken.join(", ")} have no credential.`}
         </Callout>
       ) : null}
 

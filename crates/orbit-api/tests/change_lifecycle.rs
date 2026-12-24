@@ -68,8 +68,6 @@ async fn env() -> Option<Env> {
         dev: DevAuthConfig {
             email: user.email.clone(),
             display_name: user.display_name.clone(),
-            org_slug: org.slug.clone(),
-            org_name: org.name.clone(),
             role: UserRole::Owner,
             allow_anonymous: false,
             dev_token: HUMAN.into(),

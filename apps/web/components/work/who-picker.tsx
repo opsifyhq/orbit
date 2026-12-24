@@ -14,6 +14,7 @@ export function WhoPicker({
   options,
   value,
   onChange,
+  note,
 }: {
   /** "Agent" or "Agent team". */
   label: string;
@@ -21,6 +22,8 @@ export function WhoPicker({
   options: (WhoOption & { trailing?: ReactNode })[];
   value: string;
   onChange: (id: string) => void;
+  /** Said below the choices: that they are not all of them. */
+  note?: string | null;
 }) {
   const [search, setSearch] = useState("");
   const [all, setAll] = useState(false);
@@ -52,6 +55,7 @@ export function WhoPicker({
                 )
               }
               trailing={option.trailing}
+              disabled={option.locked}
             />
           ))}
         </div>
@@ -71,6 +75,7 @@ export function WhoPicker({
           Show fewer
         </Button>
       ) : null}
+      {note ? <p className="text-[13px] text-muted-foreground">{note}</p> : null}
     </div>
   );
 }

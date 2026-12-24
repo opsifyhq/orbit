@@ -569,6 +569,10 @@ pub fn build_router(state: AppState) -> Router {
             post(handlers::approvals::reject),
         )
         .route(
+            "/api/v1/dashboard/counters",
+            get(handlers::dashboard::dashboard_counters),
+        )
+        .route(
             "/api/v1/dashboard/summary",
             get(handlers::dashboard::dashboard_summary),
         )

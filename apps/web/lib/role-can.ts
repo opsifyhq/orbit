@@ -30,15 +30,27 @@ export function whoCan(permission: string): string {
   return `${article(roles[0])}${roles.length > 2 ? ", " : " or "}${roles.slice(1, -1).join(", ")}${roles.length > 2 ? " or " : ""}${roles[roles.length - 1]}`;
 }
 
+/** What an action on one item takes: to change the item, or only to use it. */
+export type ItemNeed = "manage" | "use";
+
 /**
  * For a role that may do the action in general, but not to this item: the platform lets
  * only the item's owner, a lead of the team that owns it, an Owner or an Admin change it.
+ * The members of that team may use it as well, its viewers may not.
  */
-export function ownerOnlySentence(action: string): string {
-  return `Only the owner of this item, a lead of its team, an Owner or an Admin can ${action}.`;
+export function ownerOnlySentence(action: string, need: ItemNeed = "manage"): string {
+  return `Only the owner of this item, a lead${need === "use" ? " or member" : ""} of its team, an Owner or an Admin can ${action}.`;
 }
 
 /** "Viewers cannot create agents. Ask an Owner, Admin or Operator." */
 export function cannotSentence(role: string | undefined, permission: string, action: string): string {
   return `${rolePlural(role)} cannot ${action}. Ask ${whoCan(permission)}.`;
+}
+
+/** Who can decide a request that this person sees but may not decide; null when they may. */
+export function whoDecides(request: { canDecide: boolean; needsOtherApprover: boolean }): string | null {
+  if (request.canDecide) return null;
+  return request.needsOtherApprover
+    ? "You started this run, so somebody else has to decide."
+    : "Only the owner of this agent, a lead or member of its team, an Owner or an Admin can decide this, if their role decides approvals.";
 }

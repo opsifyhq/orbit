@@ -5,7 +5,7 @@ import { ArrowRight, Play, Plus, Timer } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
-import { LoadError } from "@/components/ui/load-error";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -70,9 +70,10 @@ export default function OverviewPage() {
         }
       />
 
-      {dashboard.isError ? (
+      {dashboard.isLoadingError ? (
         <LoadError title="The overview could not be loaded" query={dashboard} />
       ) : null}
+      <StaleNotice what="This overview" query={dashboard} />
 
       {summary && summary.pendingApprovals > 0 ? (
         <Callout
@@ -120,7 +121,8 @@ export default function OverviewPage() {
         simulatedRunDone={summary?.simulatedRunDone}
       />
 
-      {summary && !summary.totalAgents && !summary.recentExecutions.length ? null : dashboard.isLoading || !summary ? (
+      {dashboard.isLoadingError ||
+      (summary && !summary.totalAgents && !summary.recentExecutions.length) ? null : !summary ? (
         <Skeleton className="h-[330px] rounded-xl sm:h-[220px] xl:h-[116px]" />
       ) : (
         <StatStrip
@@ -207,6 +209,9 @@ export default function OverviewPage() {
               summary.recentExecutions.map((execution) => (
                 <ExecutionRow key={execution.id} execution={execution} />
               ))
+            ) : !summary ? (
+              // The error with its retry is at the top of the page.
+              <p className="p-4 text-sm text-muted-foreground">The recent executions could not be loaded.</p>
             ) : (
               <EmptyState
                 icon={<Timer />}
@@ -234,9 +239,11 @@ export default function OverviewPage() {
         </Section>
 
         <div className="space-y-7">
-          <Card className="p-4 sm:p-5">
-            <UsageChart days={usage} />
-          </Card>
+          {dashboard.isLoadingError ? null : (
+            <Card className="p-4 sm:p-5">
+              <UsageChart days={usage} />
+            </Card>
+          )}
 
           {attention.length ? (
             <Section title="Needs attention">
@@ -292,6 +299,8 @@ export default function OverviewPage() {
                     </span>
                   </Link>
                 ))
+              ) : agents.isLoadingError ? (
+                <LoadError title="Agents could not be loaded" query={agents} />
               ) : (
                 <p className="p-4 text-sm text-muted-foreground">No agents yet.</p>
               )}

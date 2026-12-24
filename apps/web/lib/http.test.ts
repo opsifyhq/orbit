@@ -9,7 +9,9 @@ import {
   isNoAccessError,
   isPermanentClientError,
   isSessionError,
+  rerunProblem,
   unwrap,
+  wasRefused,
 } from "./http.ts";
 
 test("401 is a session error, 403 is a no-access error", () => {
@@ -31,6 +33,16 @@ test("permanent client errors exclude retryable statuses and auth failures", () 
   assert.equal(isPermanentClientError(new ApiError(429, "slow down")), false);
   assert.equal(isPermanentClientError(new ApiError(500, "boom")), false);
   assert.equal(isPermanentClientError(new Error("boom")), false);
+});
+
+test("only the API's own refusal says that nothing happened", () => {
+  assert.equal(wasRefused(new ApiError(409, "conflict")), true);
+  assert.equal(wasRefused(new ApiError(429, "limit")), true);
+  assert.equal(wasRefused(new ApiError(408, "timeout")), false);
+  assert.equal(wasRefused(new ApiError(502, "bad gateway")), false);
+  assert.equal(wasRefused(new ApiError(0, "Could not reach the ORBIT API.")), false);
+  assert.equal(rerunProblem(new ApiError(409, "still active")).title, "The run was not started again");
+  assert.equal(rerunProblem(new ApiError(0, "No connection.")).title, "The run may have started again");
 });
 
 test("403 envelope messages survive as the no-access reason", () => {

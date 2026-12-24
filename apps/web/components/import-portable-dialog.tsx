@@ -40,6 +40,11 @@ const MODE_HINT: Record<ImportMode, string> = {
   update: "Only resources that already exist are changed; nothing is created.",
 };
 
+/** The API names its own parameter ("mode=upsert"); here that is a choice with a name. */
+function modeWords(message: string): string {
+  return MODES.reduce((text, { value, label }) => text.replaceAll(`mode=${value}`, `“${label}”`), message);
+}
+
 const KIND_LABEL: Record<string, string> = {
   Agent: "Agent",
   Skill: "Skill",
@@ -88,7 +93,7 @@ function ItemRow({ item }: { item: ImportItemReport }) {
           {item.issues.map((issue, index) => (
             <li key={`${issue.path}:${index}`} className={item.status === "conflict" ? "text-warning" : "text-destructive"}>
               {issue.path ? <span className="font-mono break-all">{issue.path}: </span> : null}
-              {issue.message}
+              {modeWords(issue.message)}
             </li>
           ))}
         </ul>
@@ -135,26 +140,36 @@ export function ImportPortableButton({
   const [failure, setFailure] = useState<PortableError | Error | null>(null);
   const [busy, setBusy] = useState<"check" | "import" | null>(null);
 
-  function reset() {
-    setContent("");
-    setFilename("");
-    setMode("create");
+  // The number of the latest question. An answer to an older one is about a text or a mode
+  // that is no longer in the dialog.
+  const asked = useRef(0);
+
+  function forgetCheck() {
+    asked.current += 1;
     setReport(null);
     setFailure(null);
     setBusy(null);
   }
 
+  function reset() {
+    setContent("");
+    setFilename("");
+    setMode("create");
+    forgetCheck();
+  }
+
   async function check(nextContent = content, nextFilename = filename, nextMode = mode) {
+    forgetCheck();
     if (!nextContent.trim()) return;
+    const question = asked.current;
     setBusy("check");
-    setFailure(null);
     try {
-      setReport(await runImport(nextContent, nextFilename, nextMode, true));
+      const answer = await runImport(nextContent, nextFilename, nextMode, true);
+      if (question === asked.current) setReport(answer);
     } catch (error) {
-      setReport(null);
-      setFailure(error instanceof Error ? error : new Error(errorMessage(error)));
+      if (question === asked.current) setFailure(error instanceof Error ? error : new Error(errorMessage(error)));
     } finally {
-      setBusy(null);
+      if (question === asked.current) setBusy(null);
     }
   }
 
@@ -191,6 +206,8 @@ export function ImportPortableButton({
       // "ready to import" report from the dry run.
       setReport(null);
       setFailure(error instanceof Error ? error : new Error(errorMessage(error)));
+      // The documents before the one that failed exist now.
+      void queryClient.invalidateQueries();
     } finally {
       setBusy(null);
     }
@@ -252,7 +269,7 @@ export function ImportPortableButton({
             }}
           />
 
-          <div className="min-w-0 space-y-4">
+          <fieldset disabled={busy === "import"} className="min-w-0 space-y-4">
             <div className="flex flex-wrap items-center gap-3">
               <Button type="button" variant="outline" onClick={() => fileInput.current?.click()}>
                 <FileUp /> Choose file
@@ -271,8 +288,7 @@ export function ImportPortableButton({
                 value={content}
                 onChange={(event) => {
                   setContent(event.target.value);
-                  setReport(null);
-                  setFailure(null);
+                  forgetCheck();
                 }}
               />
             </Field>
@@ -284,13 +300,13 @@ export function ImportPortableButton({
                 options={MODES}
                 onChange={(next) => {
                   setMode(next);
-                  if (content.trim()) void check(content, filename, next);
+                  void check(content, filename, next);
                 }}
               />
             </Field>
 
             {failure ? (
-              <Callout tone="danger" title={failure.message}>
+              <Callout tone="danger" title={modeWords(failure.message)}>
                 {failure instanceof PortableError && failure.details.length ? (
                   <ul className="mt-1 max-h-40 space-y-0.5 overflow-y-auto">
                     {failure.details.map((detail, index) => (
@@ -325,7 +341,7 @@ export function ImportPortableButton({
                 </ul>
               </div>
             ) : null}
-          </div>
+          </fieldset>
 
           <DialogFooter>
             <Button type="button" variant="outline" disabled={busy === "import"} onClick={() => setOpen(false)}>

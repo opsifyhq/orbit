@@ -8,11 +8,6 @@ const config: Config = {
     "./lib/**/*.{ts,tsx}",
   ],
   theme: {
-    container: {
-      center: true,
-      padding: "1rem",
-      screens: { "2xl": "1400px" },
-    },
     extend: {
       colors: {
         border: "hsl(var(--border))",
@@ -105,8 +100,9 @@ const config: Config = {
           to: { opacity: "1" },
         },
         "dialog-in": {
-          from: { opacity: "0", transform: "translate(-50%, calc(-50% + 6px)) scale(0.985)" },
-          to: { opacity: "1", transform: "translate(-50%, -50%) scale(1)" },
+          // The dialog is centred with `translate`, so `transform` holds the movement only.
+          from: { opacity: "0", transform: "translateY(6px) scale(0.985)" },
+          to: { opacity: "1", transform: "translateY(0) scale(1)" },
         },
         "sheet-in": {
           from: { transform: "translateY(100%)" },
@@ -116,19 +112,12 @@ const config: Config = {
           from: { opacity: "0", transform: "translateY(-3px)" },
           to: { opacity: "1", transform: "translateY(0)" },
         },
-        "pulse-soft": {
-          "0%, 100%": { opacity: "1" },
-          "50%": { opacity: "0.45" },
-        },
       },
       animation: {
         "overlay-in": "overlay-in 140ms ease-out",
         "dialog-in": "dialog-in 160ms cubic-bezier(0.2, 0.8, 0.2, 1)",
         "sheet-in": "sheet-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1)",
         "menu-in": "menu-in 120ms ease-out",
-        "pulse-soft": "pulse-soft 1.6s ease-in-out infinite",
-        // Kept as a no-op alias so legacy `animate-fade-in` classes do not flash.
-        "fade-in": "none",
       },
     },
   },

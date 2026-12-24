@@ -5,21 +5,10 @@ while it ran, and what it returned. Use the list to find a run and the execution
 follow it live, read its output, cancel it or run it again. Agent team runs have their own
 tab, **Team runs**, and so do [schedules](#schedules). The starter is shown by name to people
 who may see people (`members:read`). You need `executions:read` to see runs, `executions:create` to run again and
-`executions:cancel` to cancel.
+`executions:cancel` to cancel. Both also take more than read access to the agent: if you may
+only look at it, the page says who can in place of the buttons.
 
 ## Find an execution
-
-A finished standalone run also has **Follow up** next to **Run again**: ask a new question
-with the previous output passed as `payload.previousOutput` and the harness session resumed
-when the agent supports resume. The dialog opens on the task field and keeps the harness
-of the run it continues; it asks for a harness only when no worker for that harness is
-online, or when you choose **Change harness**. The new run's page says "This run
-continues an earlier one" with a link back, and the earlier run says "A later run continued
-this one" with a link forward. ORBIT stores no parent run for a follow-up. The
-pages find each other through the harness session the two runs share, among the agent's
-50 newest runs. When the harness starts a new session for the follow-up, only the page you
-reach from the dialog has the link. Team-step executions keep their **Open team run** action instead, because a
-step's context belongs to its team run.
 
 To find a run, open **Executions** in the sidebar. The **Execution status** switch groups
 every status, and each run is in exactly one group:
@@ -72,8 +61,9 @@ for more.
 **Executions → Schedules** (`/schedules`) lists every schedule of the agents and agent teams
 you can see, the next one first: what it runs, how often and the next run. **Last run** opens
 the latest run it started and shows that run's status. You need
-`agents:read`. With `triggers:write` you can **Pause** a schedule and **Resume** it here.
-Pausing asks first. It stops new runs only: a run the schedule already started goes on, and
+`agents:read`. With `triggers:write` you can **Pause** a schedule here when it is yours or when
+you manage the agent or team it runs. A schedule that a person made runs as that person, so only
+its owner, a lead of its team, an Owner or an Admin can **Resume** it. Pausing asks first. It stops new runs only: a run the schedule already started goes on, and
 you cancel that on its own page.
 Saving the agent or team does not resume a schedule that a person paused.
 
@@ -172,6 +162,18 @@ or may have (**Not confirmed**), ORBIT asks first and names that action and its 
 because the new run can do it a second time. Only finished runs can be run again. A step of an
 agent team run cannot be run again on its own (409); its page keeps **Open team run**, and you start a new team run from the team.
 
+A finished standalone run also has **Follow up** next to **Run again**: ask a new question
+with the previous output passed as `payload.previousOutput` and the harness session resumed
+when the agent supports resume. The dialog opens on the task field and keeps the harness
+of the run it continues; it asks for a harness only when no worker for that harness is
+online, or when you choose **Change harness**. The new run's page says "This run
+continues an earlier one" with a link back, and the earlier run says "A later run continued
+this one" with a link forward. ORBIT keeps the earlier run's ID with the follow-up
+(`input.continues`), so the new run always links back. The earlier run finds the later one
+among the agent's 50 newest runs. Runs from before ORBIT kept this ID are matched by the
+harness session they share. Team-step executions keep their **Open team run** action
+instead, because a step's context belongs to its team run.
+
 ## Statuses and retention
 
 A run moves from `queued` (waiting for a worker) to `dispatched` (a worker took it), then
@@ -250,7 +252,10 @@ was stopped".
 ## API
 
 - `GET /api/v1/executions`: query `status` (one or comma-separated, for example
-  `failed,timed_out`), `agentId`, `archived`, `limit`, `cursor`.
+  `failed,timed_out`), `agentId`, `archived`, `q` (text in the agent's name, the run's name,
+  the task or the target of an action; or a run's ID, from its first 8 characters), `since`
+  and `until` (when the run was created), `waiting` (`true`: only runs that wait for a
+  person), `limit`, `cursor`.
 - `GET /api/v1/executions/{id}`, `.../events` (query `afterSeq`, `kind`, `tool`, `q`,
   `limit`) and `.../events/stream` (server-sent events).
 - `POST /api/v1/executions/{id}/cancel`, `POST /api/v1/executions/{id}/rerun`.

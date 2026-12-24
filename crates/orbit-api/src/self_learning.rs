@@ -438,7 +438,8 @@ async fn advice_for(
     Ok(new_advice(lines, target.text(), &decided))
 }
 
-/// Store one proposal and, with `auto_apply`, apply it. Returns whether it was applied.
+/// Store one proposal and, with `auto_apply`, apply it. `None` when another run's proposal
+/// for the same resource came first.
 async fn propose(
     state: &AppState,
     execution: &orbit_store::ExecutionRecord,
@@ -447,41 +448,36 @@ async fn propose(
     mut lines: Vec<&str>,
     model: Option<&ModelGuidance>,
     auto_apply: bool,
-) -> Result<bool, String> {
+) -> Result<Option<&'static str>, String> {
     let org_id = execution.org_id;
     let (resource_type, resource_id, base_version) = target.resource();
     lines.extend(model.map(|model| model.text.as_str()));
     let before = target.text().to_string();
     let after = with_guidance(&before, &lines);
     let proposed = target.with_text(&after)?;
-    let change = state
+    let change = NewChangeProposal {
+        org_id,
+        resource_type,
+        resource_id,
+        base_version,
+        proposed: &proposed,
+        reason: "Self-learning optimization from execution trace",
+        kind: "edit",
+        restore_from: None,
+        author_type: "api_token",
+        author_user_id: None,
+        author_email: Some(SELF_LEARNING_AUTHOR),
+        author_token_id: None,
+        client: Some("orbit-worker"),
+    };
+    let stored = state
         .store
-        .create_change_proposal(&NewChangeProposal {
-            org_id,
-            resource_type,
-            resource_id,
-            base_version,
-            proposed: &proposed,
-            reason: "Self-learning optimization from execution trace",
-            kind: "edit",
-            restore_from: None,
-            author_type: "api_token",
-            author_user_id: None,
-            author_email: Some(SELF_LEARNING_AUTHOR),
-            author_token_id: None,
-            client: Some("orbit-worker"),
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    let proposal = state
-        .store
-        .create_self_learning_proposal(&NewSelfLearningProposal {
+        .propose_self_learning_change(&change, &NewSelfLearningProposal {
             org_id,
             resource_type,
             resource_id,
             source_execution_id: Some(execution.id),
             base_version,
-            change_proposal_id: Some(change.id),
             before_text: &before,
             after_text: &after,
             evidence: &json!(signals),
@@ -494,15 +490,19 @@ async fn propose(
             provider_id: model.map(|model| model.provider_id),
             model: model.map(|model| model.model.as_str()),
         })
-        .await
-        .map_err(|e| e.to_string())?;
+        .await;
+    let (change, proposal) = match stored {
+        Ok(stored) => stored,
+        Err(orbit_store::StoreError::Conflict(_)) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
     audit_system(state, org_id, "self_learning.proposal_created", Some(proposal.id), json!({
         "resourceType": resource_type, "resourceId": resource_id, "sourceExecutionId": execution.id,
         "baseVersion": base_version, "estimatedToolCallsSaved": signals.estimated_tool_calls_saved(),
         "estimatedTokensSaved": signals.estimated_tokens_saved(), "confidence": "medium", "risk": "low"
     })).await;
     if !auto_apply {
-        return Ok(false);
+        return Ok(Some("proposed"));
     }
     // No person decided this, so none is recorded as the approver.
     let note = Some("Self-learning auto-apply (instructions only)");
@@ -545,7 +545,7 @@ async fn propose(
         json!({"resourceType": resource_type, "resourceId": resource_id, "version": version, "mode": AUTO_APPLY_MODE}),
     )
     .await;
-    Ok(true)
+    Ok(Some("applied"))
 }
 
 async fn audit_system(
@@ -575,7 +575,7 @@ async fn audit_system(
     }
 }
 
-pub async fn analyze_one(
+async fn analyze_one(
     state: &AppState,
     execution: &orbit_store::ExecutionRecord,
 ) -> Result<&'static str, String> {
@@ -688,23 +688,34 @@ pub async fn analyze_one(
             .mode
             == "off";
     let model = model_guidance_for_org(state, org_id, &settings, &signals).await;
-    let mut applied = false;
+    let mut stored = Vec::new();
     for (target, advice) in drafts {
-        applied |= propose(
-            state,
-            execution,
-            &signals,
-            target,
-            advice,
-            model.as_ref(),
-            auto_apply,
-        )
-        .await?;
+        stored.extend(
+            propose(
+                state,
+                execution,
+                &signals,
+                target,
+                advice,
+                model.as_ref(),
+                auto_apply,
+            )
+            .await?,
+        );
     }
-    Ok(if applied { "applied" } else { "proposed" })
+    Ok(if stored.contains(&"applied") {
+        "applied"
+    } else {
+        stored.first().copied().unwrap_or("no_signals")
+    })
 }
 
 pub async fn analyze_pending(state: &AppState) -> anyhow::Result<usize> {
+    analyze_pending_in(state, None).await
+}
+
+/// The pass for one organization, or for all of them. Returns how many runs it analyzed.
+pub async fn analyze_pending_in(state: &AppState, org_id: Option<Uuid>) -> anyhow::Result<usize> {
     let mut settings = load_settings(&state.store).await?;
     if !settings.enabled {
         return Ok(0);
@@ -723,17 +734,24 @@ pub async fn analyze_pending(state: &AppState) -> anyhow::Result<usize> {
     let enabled_at = settings.enabled_at.unwrap_or_else(Utc::now);
     let pending = state
         .store
-        .list_executions_pending_self_learning(200)
+        .list_executions_pending_self_learning(org_id, 200)
         .await?;
     let mut processed = 0usize;
     for execution in pending {
+        if !state
+            .store
+            .claim_self_learning_analysis(execution.id, execution.org_id, false)
+            .await?
+        {
+            continue;
+        }
         if execution
             .finished_at
             .is_some_and(|finished| finished < enabled_at)
         {
             state
                 .store
-                .record_self_learning_analysis(execution.id, execution.org_id, "skipped", None)
+                .finish_self_learning_analysis(execution.id, "skipped", None)
                 .await?;
             continue;
         }
@@ -745,74 +763,59 @@ pub async fn analyze_pending(state: &AppState) -> anyhow::Result<usize> {
             json!({"executionId": execution.id}),
         )
         .await;
-        let result = analyze_one(state, &execution).await;
-        match result {
-            Ok(status) => {
-                state
-                    .store
-                    .record_self_learning_analysis(execution.id, execution.org_id, status, None)
-                    .await?;
-                audit_system(
-                    state,
-                    execution.org_id,
-                    "self_learning.analysis_completed",
-                    Some(execution.id),
-                    json!({"executionId": execution.id, "status": status}),
-                )
-                .await;
-            }
+        let (action, outcome) = match analyze_claimed(state, &execution).await? {
+            Ok(status) => (
+                "self_learning.analysis_completed",
+                json!({"executionId": execution.id, "status": status}),
+            ),
             Err(error) => {
                 tracing::warn!(execution_id = %execution.id, %error, "self-learning analysis failed");
-                state
-                    .store
-                    .record_self_learning_analysis(
-                        execution.id,
-                        execution.org_id,
-                        "failed",
-                        Some(&error),
-                    )
-                    .await?;
-                audit_system(
-                    state,
-                    execution.org_id,
+                (
                     "self_learning.analysis_failed",
-                    Some(execution.id),
                     json!({"executionId": execution.id, "error": error}),
                 )
-                .await;
             }
-        }
+        };
+        audit_system(state, execution.org_id, action, Some(execution.id), outcome).await;
         processed += 1;
     }
     Ok(processed)
 }
 
-/// Public helper for integration tests and manual checks.
+/// Analyze a run this replica has claimed and record how it ended.
+async fn analyze_claimed(
+    state: &AppState,
+    execution: &orbit_store::ExecutionRecord,
+) -> Result<Result<&'static str, String>, orbit_store::StoreError> {
+    let result = analyze_one(state, execution).await;
+    let (status, error) = match &result {
+        Ok(status) => (*status, None),
+        Err(error) => ("failed", Some(error.as_str())),
+    };
+    state
+        .store
+        .finish_self_learning_analysis(execution.id, status, error)
+        .await?;
+    Ok(result)
+}
+
+/// Analyze a run because a person asked, also when that was done before. `running` when it
+/// is being analyzed at the moment.
 pub async fn analyze_execution_now(
     state: &AppState,
     execution: &orbit_store::ExecutionRecord,
 ) -> Result<&'static str, String> {
-    let result = analyze_one(state, execution).await;
-    match &result {
-        Ok(status) => {
-            let _ = state
-                .store
-                .record_self_learning_analysis(execution.id, execution.org_id, status, None)
-                .await;
-        }
-        Err(error) => {
-            let _ = state
-                .store
-                .record_self_learning_analysis(
-                    execution.id,
-                    execution.org_id,
-                    "failed",
-                    Some(error),
-                )
-                .await;
-        }
+    let claimed = state
+        .store
+        .claim_self_learning_analysis(execution.id, execution.org_id, true)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !claimed {
+        return Ok("running");
     }
-    result
+    analyze_claimed(state, execution)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]

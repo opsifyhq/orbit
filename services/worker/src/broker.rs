@@ -30,6 +30,7 @@ use orbit_store::{Approval, Connection, ExecutionRecord};
 
 use crate::client::WorkerClient;
 use crate::github::{self, GitHubClientConfig};
+use crate::retry::RetryPolicy;
 #[path = "github_proposal.rs"]
 mod github_proposal;
 #[path = "github_receipt.rs"]
@@ -64,10 +65,19 @@ struct Binding {
 
 /// Execution-plane collaborators, grouped so the injectable test entry point stays small.
 struct BrokerRuntime {
-    http: reqwest::Client,
+    http: orbit_security::GuardedHttp,
     pause: orbit_contracts::PauseClock,
     cancel: tokio_util::sync::CancellationToken,
     attempt: Option<orbit_contracts::binding::AttemptRef>,
+}
+
+/// For tests against a server on this machine.
+#[cfg(test)]
+pub(crate) fn local_http() -> orbit_security::GuardedHttp {
+    orbit_security::GuardedHttp::new(
+        Duration::from_secs(5),
+        orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+    )
 }
 
 struct BrokerState {
@@ -81,7 +91,7 @@ struct BrokerState {
     tools: Vec<ToolSpec>,
     tool_policies: Vec<ToolPolicyRule>,
     token: String,
-    http: reqwest::Client,
+    http: orbit_security::GuardedHttp,
     repo_specs: Vec<crate::git::RepoSpec>,
     /// Credentials leased for this run's bindings, to keep them out of review diffs.
     secrets: Vec<String>,
@@ -95,6 +105,8 @@ struct BrokerState {
     /// Actions a person rejected in this run (capability + arguments). The same
     /// action is refused without asking again.
     rejected: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Read by every connector call that is being carried out.
+    in_flight: Arc<tokio::sync::RwLock<()>>,
     /// The outcome labels of the workflow step this execution is (#610). Not empty:
     /// the broker serves `report_outcome`.
     step_outcomes: Vec<String>,
@@ -321,6 +333,20 @@ impl BrokerHandle {
         }
     }
 
+    /// Wait until the connector calls under way are recorded, at most `limit`. A call that
+    /// takes longer goes on and is recorded after the run ended.
+    pub async fn settle(&self, limit: Duration) {
+        if tokio::time::timeout(limit, self.state.in_flight.write())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                ?limit,
+                "a tool call is still under way at the end of the run"
+            );
+        }
+    }
+
     pub fn mcp_command(&self) -> Vec<String> {
         let bin = std::env::var("ORBIT_MCP_BROKER_BIN")
             .unwrap_or_else(|_| "/usr/local/bin/orbit-worker".to_string());
@@ -338,6 +364,10 @@ impl Drop for BrokerHandle {
     }
 }
 
+/// Added to the description of every list of a code host.
+const LIST_PAGES: &str =
+    " 20 per page; `more` in the answer means that there can be another `page`.";
+
 fn github_tool_specs(
     capabilities: &[String],
     effects: &std::collections::BTreeMap<String, CapabilityEffect>,
@@ -350,7 +380,7 @@ fn github_tool_specs(
                 .get(capability)
                 .copied()
                 .unwrap_or(CapabilityEffect::Read);
-            let input_schema = match capability.as_str() {
+            let mut input_schema = match capability.as_str() {
                 "issues.list" => json!({
                     "type": "object",
                     "properties": {
@@ -454,8 +484,10 @@ fn github_tool_specs(
                 }),
                 _ => json!({ "type": "object", "properties": {} }),
             };
-            let description = match capability.as_str() {
-                "issues.list" => "List open issues in a GitHub repository (read-only).",
+            let mut description = match capability.as_str() {
+                "issues.list" => {
+                    "List issues in a GitHub repository, the open ones unless `state` is given (read-only)."
+                }
                 "issues.get" => "Read one GitHub issue (read-only).",
                 "issues.comment" => {
                     "Post a comment on a GitHub issue. Write action, may require human approval."
@@ -475,11 +507,16 @@ fn github_tool_specs(
                 "repo.commit" => "Commit all workspace changes. Write action.",
                 "repo.push" => "Push the current workspace HEAD to a branch. External side effect.",
                 _ => "GitHub capability.",
-            };
+            }
+            .to_string();
+            if capability.ends_with(".list") {
+                input_schema["properties"]["page"] = json!({ "type": "integer", "minimum": 1 });
+                description.push_str(LIST_PAGES);
+            }
             ToolSpec {
                 capability: capability.clone(),
                 name: tool,
-                description: description.to_string(),
+                description,
                 effect,
                 input_schema,
                 binding: 0,
@@ -816,7 +853,7 @@ fn gitlab_tool_specs(
                 .get(capability)
                 .copied()
                 .unwrap_or(CapabilityEffect::Read);
-            let input_schema = match capability.as_str() {
+            let mut input_schema = match capability.as_str() {
                 "projects.list" => json!({ "type": "object", "properties": {} }),
                 "group_issues.list" => json!({
                     "type": "object",
@@ -960,7 +997,7 @@ fn gitlab_tool_specs(
                 }),
                 _ => json!({ "type": "object", "properties": {} }),
             };
-            let description = match capability.as_str() {
+            let mut description = match capability.as_str() {
                 "projects.list" => "List accessible GitLab projects.",
                 "group_issues.list" => "List issues across a GitLab group or group board.",
                 "boards.list" => "List issue boards for a GitLab group.",
@@ -979,11 +1016,16 @@ fn gitlab_tool_specs(
                 "repo.commit" => "Commit workspace changes.",
                 "repo.push" => "Push the workspace branch to GitLab.",
                 _ => "GitLab capability.",
-            };
+            }
+            .to_string();
+            if capability.ends_with(".list") {
+                input_schema["properties"]["page"] = json!({ "type": "integer", "minimum": 1 });
+                description.push_str(LIST_PAGES);
+            }
             ToolSpec {
                 capability: capability.clone(),
                 name: tool,
-                description: description.to_string(),
+                description,
                 effect,
                 input_schema,
                 binding: 0,
@@ -1017,7 +1059,10 @@ pub async fn start(
         workspace,
         tool_policies,
         BrokerRuntime {
-            http: orbit_security::guarded_client(Duration::from_secs(30)),
+            http: orbit_security::GuardedHttp::new(
+                Duration::from_secs(30),
+                orbit_security::OutboundPolicy::from_env(),
+            ),
             pause,
             cancel,
             attempt,
@@ -1195,6 +1240,7 @@ async fn start_with_http(
         cancel: runtime.cancel,
         attempt: runtime.attempt,
         rejected: Default::default(),
+        in_flight: Default::default(),
         step_schema: orbit_contracts::step_result::step_output_schema(&execution.input)
             .filter(|_| !step_outcomes.is_empty()),
         step_outcomes,
@@ -1472,40 +1518,17 @@ async fn call_tool(
         }
     }
 
-    let guarded = state.binding(tool).slug == "github"
-        && matches!(tool.capability.as_str(), "repo.push" | "pulls.create");
+    // The runner waits for this before it ends the run, see `BrokerHandle::settle`.
+    let in_flight = state.in_flight.clone().read_owned().await;
+    let guarded = guarded_write(&state, tool);
     let write_id = Uuid::now_v7();
-    let broker = &state;
-    let reviewed = reviewed.as_ref();
-    let checkpoint = |message: &'static str, pull_url: Option<String>| async move {
-        let mut data =
-            json!({"writeId":write_id,"capability":tool.capability,"approvalId":approval_id});
-        if let Some(proposal) = &reviewed {
-            data["proposalDigest"] = json!(proposal.digest());
-        }
-        if let Some(url) = pull_url {
-            data["pullUrl"] = json!(url);
-        }
-        broker
-            .client
-            .event(
-                broker.execution.id,
-                &crate::client::EventRequest {
-                    kind: "tool_call",
-                    level: "info",
-                    message,
-                    data,
-                },
-            )
-            .await
-    };
     // The receipt is stored before any network I/O. A refusal stops the write.
     let receipt = if guarded {
         match github_receipt::intent(
             &state,
             tool,
             &call.arguments,
-            reviewed.and_then(|p| match p {
+            reviewed.as_ref().and_then(|p| match p {
                 orbit_contracts::proposal::Proposal::V1(p) => Some(p),
                 orbit_contracts::proposal::Proposal::V2(_) => None,
             }),
@@ -1542,9 +1565,16 @@ async fn call_tool(
     };
     if guarded
         && (!reserved
-            || checkpoint(orbit_contracts::GITHUB_WRITE_START, None)
-                .await
-                .is_err())
+            || write_marker(
+                &state,
+                tool,
+                (write_id, approval_id),
+                reviewed.as_ref(),
+                orbit_contracts::GITHUB_WRITE_START,
+                None,
+            )
+            .await
+            .is_err())
     {
         return tool_error(
             &state,
@@ -1567,7 +1597,7 @@ async fn call_tool(
             &state,
             tool,
             &call.arguments,
-            reviewed.and_then(|p| match p {
+            reviewed.as_ref().and_then(|p| match p {
                 orbit_contracts::proposal::Proposal::V2(p) => Some(p),
                 orbit_contracts::proposal::Proposal::V1(_) => None,
             }),
@@ -1607,17 +1637,99 @@ async fn call_tool(
         None
     };
 
+    // From here on the call ends with its record, not with its caller: the harness can go
+    // away while the connector works, and what was done must still be written down.
+    let call = Arc::new(ReadyCall {
+        tool: tool.clone(),
+        arguments: call.arguments,
+        decision,
+        approval_id,
+        reviewed,
+        receipt,
+        bound,
+        write_id,
+    });
+    let running = tokio::spawn({
+        let (state, call) = (state.clone(), call.clone());
+        async move {
+            let _in_flight = in_flight;
+            carry_out(&state, &call).await
+        }
+    });
+    match running.await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(%error, tool = %call.tool.name, "tool call ended without a result");
+            let error = CallError::unknown("The tool call ended without a result.");
+            tool_error(&state, &call.tool, &call.arguments, approval_id, error).await
+        }
+    }
+}
+
+/// Whether the control plane keeps a receipt of this write to GitHub.
+fn guarded_write(state: &BrokerState, tool: &ToolSpec) -> bool {
+    state.binding(tool).slug == "github"
+        && matches!(tool.capability.as_str(), "repo.push" | "pulls.create")
+}
+
+/// Record the start or the confirmed end of a guarded write.
+async fn write_marker(
+    state: &BrokerState,
+    tool: &ToolSpec,
+    (write_id, approval_id): (Uuid, Option<Uuid>),
+    reviewed: Option<&orbit_contracts::proposal::Proposal>,
+    message: &'static str,
+    pull_url: Option<String>,
+) -> anyhow::Result<()> {
+    let mut data =
+        json!({"writeId":write_id,"capability":tool.capability,"approvalId":approval_id});
+    if let Some(proposal) = reviewed {
+        data["proposalDigest"] = json!(proposal.digest());
+    }
+    if let Some(url) = pull_url {
+        data["pullUrl"] = json!(url);
+    }
+    post_event(state, "tool_call", LogLevel::Info, message, data).await
+}
+
+/// A connector call that may be made: policy, a person's approval and the reservation of a
+/// guarded write are behind it.
+struct ReadyCall {
+    tool: ToolSpec,
+    arguments: Value,
+    decision: PolicyDecision,
+    approval_id: Option<Uuid>,
+    reviewed: Option<orbit_contracts::proposal::Proposal>,
+    receipt: Option<orbit_contracts::delivery::GithubWriteIntent>,
+    bound: Option<gitlab_receipt::Target>,
+    write_id: Uuid,
+}
+
+/// Make the call, confirm a guarded write and record what came of it.
+async fn carry_out(state: &BrokerState, call: &ReadyCall) -> axum::response::Response {
+    let ReadyCall {
+        tool,
+        decision,
+        approval_id,
+        receipt,
+        bound,
+        ..
+    } = call;
+    let (decision, approval_id) = (*decision, *approval_id);
+    let reviewed = call.reviewed.as_ref();
+    let connection = &state.binding(tool).connection;
+
     let result = if matches!(tool.capability.as_str(), "repo.commit" | "repo.push") {
         let repository = call.arguments.get("repository").and_then(Value::as_str);
         let (workspace, connection_id, target_repository) =
             match state.repo_target(repository, connection.id) {
                 Ok(target) => target,
                 Err(error) => {
-                    return tool_error(&state, tool, &call.arguments, approval_id, error).await;
+                    return tool_error(state, tool, &call.arguments, approval_id, error).await;
                 }
             };
         if tool.capability == "repo.push" && connection_id != connection.id {
-            return tool_error(&state, tool, &call.arguments, approval_id, FOREIGN_CHECKOUT).await;
+            return tool_error(state, tool, &call.arguments, approval_id, FOREIGN_CHECKOUT).await;
         }
         let outcome = if tool.capability == "repo.commit" {
             let message = call
@@ -1673,8 +1785,8 @@ async fn call_tool(
             Err(error) => error.to_string().into(),
         });
         // A GitLab push is confirmed on the recorded project, read by id.
-        match (outcome, &bound) {
-            (Ok(value), Some(target)) => gitlab_receipt::confirm_push(&state, tool, &target.intent)
+        match (outcome, bound) {
+            (Ok(value), Some(target)) => gitlab_receipt::confirm_push(state, tool, &target.intent)
                 .await
                 .map(|()| value)
                 .map_err(|error| CallError::unknown(error.to_string())),
@@ -1692,7 +1804,7 @@ async fn call_tool(
                     github::invoke(&state.http, config, &tool.capability, &args).await
                 }
             }
-            ConnectorClient::Gitlab(config) => match (&bound, reviewed) {
+            ConnectorClient::Gitlab(config) => match (bound, reviewed) {
                 // Reviewed or not, a merge request is opened by project id for exactly
                 // the two commits that were recorded, and read back. Every GitLab merge
                 // request has a recorded target: without one it stopped above.
@@ -1715,7 +1827,7 @@ async fn call_tool(
                 ) =>
             {
                 workload_inventory(
-                    &state,
+                    state,
                     config,
                     connection.id,
                     &call.arguments,
@@ -1759,7 +1871,7 @@ async fn call_tool(
         _ => None,
     };
     // A result that does not match the recorded intent stays unconfirmed.
-    let confirmed = match (&receipt, &result) {
+    let confirmed = match (receipt, &result) {
         (Some(intent), Ok(value)) => match github_receipt::confirmation(intent, value) {
             Some(confirmation) => state
                 .client
@@ -1773,12 +1885,19 @@ async fn call_tool(
         },
         _ => true,
     };
-    if guarded
+    if guarded_write(state, tool)
         && (result.is_err()
             || !confirmed
-            || checkpoint(orbit_contracts::GITHUB_WRITE_OK, pull_url)
-                .await
-                .is_err())
+            || write_marker(
+                state,
+                tool,
+                (call.write_id, approval_id),
+                reviewed,
+                orbit_contracts::GITHUB_WRITE_OK,
+                pull_url,
+            )
+            .await
+            .is_err())
     {
         // What a proven refusal says is worth reading; everything else stays unconfirmed.
         let error = match result {
@@ -1793,12 +1912,12 @@ async fn call_tool(
                 "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.",
             ),
         };
-        return tool_error(&state, tool, &call.arguments, approval_id, error).await;
+        return tool_error(state, tool, &call.arguments, approval_id, error).await;
     }
     // The confirmation is stored once, from what the instance answered by project id.
     // A write that failed, or whose result is not the recorded one, stays unconfirmed:
     // nobody knows what the instance holds until it is read.
-    if let Some(target) = &bound {
+    if let Some(target) = bound {
         let confirmed = match &result {
             Ok(value) => match gitlab_receipt::confirmation(&target.intent, value) {
                 Some(confirmation) => state
@@ -1831,13 +1950,13 @@ async fn call_tool(
                 ),
                 outcome,
             };
-            return tool_error(&state, tool, &call.arguments, approval_id, error).await;
+            return tool_error(state, tool, &call.arguments, approval_id, error).await;
         }
     }
     match result {
         Ok(result) => {
             record_event(
-                &state,
+                state,
                 "tool_call",
                 LogLevel::Info,
                 &format!(
@@ -1862,7 +1981,7 @@ async fn call_tool(
             )
             .await;
             record_audit(
-                &state,
+                state,
                 "tool.call.executed",
                 Some(connection.id),
                 json!({
@@ -1874,7 +1993,7 @@ async fn call_tool(
             .await;
             mcp_text(result, false)
         }
-        Err(error) => tool_error(&state, tool, &call.arguments, approval_id, error).await,
+        Err(error) => tool_error(state, tool, &call.arguments, approval_id, error).await,
     }
 }
 
@@ -3078,7 +3197,7 @@ async fn request_approval_action(
         let give_up = tokio::time::Instant::now() + Duration::from_secs(wait_seconds + 60);
         loop {
             // Only reconnect the GET. Never retry a write or create a new approval.
-            let read = crate::retry::RetryPolicy::lifecycle()
+            let read = RetryPolicy::lifecycle()
                 .run("approval wait", || {
                     state.client.await_approval(
                         state.execution.id,
@@ -3204,18 +3323,28 @@ async fn record_event(
     message: &str,
     data: Value,
 ) {
-    let _ = state
+    if let Err(error) = post_event(state, kind, level, message, data).await {
+        tracing::warn!(%error, message, "failed to record a tool call");
+    }
+}
+
+async fn post_event(
+    state: &BrokerState,
+    kind: &str,
+    level: LogLevel,
+    message: &str,
+    data: Value,
+) -> anyhow::Result<()> {
+    let event = crate::client::EventRequest {
+        kind,
+        level: level.as_str(),
+        message,
+        data,
+    };
+    state
         .client
-        .event(
-            state.execution.id,
-            &crate::client::EventRequest {
-                kind,
-                level: level.as_str(),
-                message,
-                data,
-            },
-        )
-        .await;
+        .event(RetryPolicy::lifecycle(), state.execution.id, &event)
+        .await
 }
 
 /// `connection` is the connection of the binding whose tool the row is about; `None`
@@ -4049,7 +4178,7 @@ mod tests {
                 &root,
                 &rules,
                 BrokerRuntime {
-                    http: reqwest::Client::new(),
+                    http: local_http(),
                     pause: pause.clone(),
                     cancel: tokio_util::sync::CancellationToken::new(),
                     attempt: None,
@@ -4189,7 +4318,7 @@ mod tests {
                 &root,
                 &[],
                 BrokerRuntime {
-                    http: reqwest::Client::new(),
+                    http: local_http(),
                     pause: pause.clone(),
                     cancel: tokio_util::sync::CancellationToken::new(),
                     attempt: None,
@@ -4332,6 +4461,8 @@ mod tests {
         /// The connection ids the broker leased, in order.
         leased: std::sync::Mutex<Vec<Uuid>>,
         events: std::sync::Mutex<Vec<Value>>,
+        /// How many event posts are answered 503 before one is stored.
+        failing_events: std::sync::Mutex<u32>,
         audits: std::sync::Mutex<Vec<Value>>,
         /// Bodies of the approvals the broker asked for.
         approvals: std::sync::Mutex<Vec<Value>>,
@@ -4470,9 +4601,14 @@ mod tests {
     async fn control_plane_event(
         State(api): State<Arc<MockControlPlane>>,
         Json(body): Json<Value>,
-    ) -> Json<Value> {
+    ) -> axum::response::Response {
+        let mut failing = api.failing_events.lock().unwrap();
+        if *failing > 0 {
+            *failing -= 1;
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         api.events.lock().unwrap().push(body);
-        Json(json!({}))
+        Json(json!({})).into_response()
     }
 
     async fn control_plane_github_write(
@@ -4602,6 +4738,8 @@ mod tests {
     #[derive(Default)]
     struct MockXApi {
         status: Option<StatusCode>,
+        /// How long an answer takes.
+        delay: std::sync::Mutex<Duration>,
         requests: std::sync::Mutex<Vec<RecordedXRequest>>,
     }
 
@@ -4620,6 +4758,8 @@ mod tests {
                 .to_string(),
             body,
         });
+        let delay = *api.delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
         match api.status {
             Some(status) => (
                 status,
@@ -4719,10 +4859,7 @@ mod tests {
         }))
         .unwrap();
         let workspace = tempfile::tempdir().unwrap();
-        let http = orbit_security::guarded_client_with_policy(
-            Duration::from_secs(5),
-            orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
-        );
+        let http = local_http();
         let handle = start_with_http(
             client,
             &spec,
@@ -4816,7 +4953,7 @@ mod tests {
         .unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let runtime = || BrokerRuntime {
-            http: reqwest::Client::new(),
+            http: local_http(),
             pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
             cancel: tokio_util::sync::CancellationToken::new(),
             attempt: None,
@@ -4878,7 +5015,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -4935,7 +5072,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -5029,7 +5166,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -5125,7 +5262,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -5210,10 +5347,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: orbit_security::guarded_client_with_policy(
-                    Duration::from_secs(5),
-                    orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
-                ),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -5305,7 +5439,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -5328,7 +5462,7 @@ mod tests {
         );
         let (client, _control_plane) = spawn_control_plane(connection).await;
         let runtime = || BrokerRuntime {
-            http: reqwest::Client::new(),
+            http: local_http(),
             pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
             cancel: tokio_util::sync::CancellationToken::new(),
             attempt: None,
@@ -5499,7 +5633,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_write_says_whether_it_may_have_been_applied() {
         use CallOutcome::{NotApplied, Unknown};
-        let http = reqwest::Client::new();
+        let http = local_http();
         let refused = json!({ "message": "no" }).to_string().leak() as &'static str;
         let closed = "http://127.0.0.1:1".to_string();
         for (answer, outcome) in [
@@ -5536,6 +5670,186 @@ mod tests {
         let x = XClientConfig::from_connection(&json!({ "baseUrl": url }), Some("t".into()));
         let error = x::invoke(&http, &x, "posts.create", &json!({ "text": "x" })).await;
         assert_eq!(error.unwrap_err().outcome, Unknown);
+    }
+
+    /// An address that moved: following it would turn a comment into a read of the
+    /// comments, whose answer looks like a comment that was placed. Reads still follow.
+    #[tokio::test]
+    async fn a_write_is_not_redirected_into_a_read() {
+        use axum::{http::StatusCode, response::IntoResponse};
+        let writes = Arc::new(std::sync::Mutex::new(0));
+        let seen = writes.clone();
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method, uri: axum::http::Uri| async move {
+                let path = uri.path().to_string();
+                match path.strip_prefix("/old") {
+                    Some(rest) => (
+                        StatusCode::MOVED_PERMANENTLY,
+                        [("location", format!("/new{rest}"))],
+                    )
+                        .into_response(),
+                    None => {
+                        if method != axum::http::Method::GET {
+                            *seen.lock().unwrap() += 1;
+                        }
+                        axum::Json(json!({ "id": 7, "number": 1, "iid": 1, "data": { "id": "7" } }))
+                            .into_response()
+                    }
+                }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let http = local_http();
+        let args = json!({ "owner": "a", "repo": "b", "project": "a/b", "number": 1, "iid": 1, "body": "x" });
+        let config = json!({ "baseUrl": format!("{origin}/old") });
+        let github = GitHubClientConfig::from_connection(&config, Some("t".into()));
+        let gitlab = GitLabClientConfig::from_connection(&config, Some("t".into()));
+        let x = XClientConfig::from_connection(&config, Some("t".into()));
+        for write in [
+            github::invoke(&http, &github, "issues.comment", &args).await,
+            gitlab::invoke(&http, &gitlab, "issues.comment", &args).await,
+            x::invoke(&http, &x, "posts.create", &json!({ "text": "x" })).await,
+        ] {
+            let error = write.expect_err("a write that went nowhere");
+            assert!(error.message.contains("301"), "{error}");
+        }
+        assert_eq!(*writes.lock().unwrap(), 0);
+        for read in [
+            github::invoke(&http, &github, "issues.get", &args).await,
+            gitlab::invoke(&http, &gitlab, "issues.get", &args).await,
+        ] {
+            assert!(read.is_ok(), "{read:?}");
+        }
+    }
+
+    /// A login page of a proxy, or an answer of another shape, is not an empty list.
+    #[tokio::test]
+    async fn a_success_that_cannot_be_read_is_an_error() {
+        let http = local_http();
+        let args = json!({ "owner": "a", "repo": "b", "project": "a/b", "group": "a",
+            "ref": "main", "title": "x" });
+        for body in ["<html>log in</html>", r#"{"login":"needed"}"#] {
+            let (url, _) = answering(Some((200, body))).await;
+            let config = json!({ "baseUrl": url, "groupId": "a" });
+            let github = GitHubClientConfig::from_connection(&config, Some("t".into()));
+            let gitlab = GitLabClientConfig::from_connection(&config, Some("t".into()));
+            let mut answers = Vec::new();
+            for list in ["issues.list", "pulls.list", "checks.list"] {
+                answers.push((list, github::invoke(&http, &github, list, &args).await));
+            }
+            for list in [
+                "projects.list",
+                "issues.list",
+                "group_issues.list",
+                "merge_requests.list",
+                "boards.list",
+            ] {
+                answers.push((list, gitlab::invoke(&http, &gitlab, list, &args).await));
+            }
+            if body.starts_with('<') {
+                let create = "issues.create";
+                answers.push((create, github::invoke(&http, &github, create, &args).await));
+                answers.push((create, gitlab::invoke(&http, &gitlab, create, &args).await));
+            }
+            for (capability, answer) in answers {
+                let error = answer.expect_err(capability);
+                assert_eq!(error.outcome, CallOutcome::Unknown, "{capability}: {error}");
+                assert!(error.message.contains("200"), "{capability}: {error}");
+            }
+        }
+    }
+
+    /// Lists come a page of 20 at a time: the agent learns that there is more, and can ask
+    /// for it. GitHub's list of issues has the pull requests in it.
+    #[tokio::test]
+    async fn a_list_says_when_there_is_more() {
+        let http = local_http();
+        let page = |items: Vec<Value>| Value::Array(items).to_string().leak() as &'static str;
+        let issue = |number: usize| json!({ "number": number });
+        let pull = json!({ "number": 90, "pull_request": {} });
+        let args = json!({ "owner": "a", "repo": "b", "project": "a/b", "group": "a",
+            "ref": "main", "page": 3 });
+        for (body, issues, more) in [
+            (page(vec![issue(1), pull.clone()]), 1, Value::Null),
+            (page((0..20).map(issue).collect()), 20, json!(true)),
+            // The page was full before the pull requests were left out.
+            (
+                page((0..19).map(issue).chain([pull.clone()]).collect()),
+                19,
+                json!(true),
+            ),
+        ] {
+            let (url, seen) = answering(Some((200, body))).await;
+            let config = json!({ "baseUrl": url, "groupId": "a" });
+            let github = GitHubClientConfig::from_connection(&config, Some("t".into()));
+            let gitlab = GitLabClientConfig::from_connection(&config, Some("t".into()));
+            let list = github::invoke(&http, &github, "issues.list", &args).await;
+            let list = list.unwrap();
+            assert_eq!((&list["count"], &list["more"]), (&json!(issues), &more));
+            let pulls = github::invoke(&http, &github, "pulls.list", &args).await;
+            assert_eq!(pulls.unwrap()["more"], more);
+            for list in [
+                "projects.list",
+                "issues.list",
+                "group_issues.list",
+                "merge_requests.list",
+                "boards.list",
+            ] {
+                let answer = gitlab::invoke(&http, &gitlab, list, &args).await;
+                assert_eq!(answer.unwrap()["more"], more, "{list}");
+            }
+            for request in seen.lock().unwrap().iter() {
+                assert!(request.contains("per_page=20"), "{request}");
+                assert!(request.contains("&page=3 "), "{request}");
+            }
+        }
+        // Check runs come with their total.
+        for (total, asked, more) in [(60, 3, Value::Null), (61, 3, json!(true))] {
+            let runs = vec![json!({ "conclusion": "success" }); 20];
+            let body = json!({ "total_count": total, "check_runs": runs }).to_string();
+            let (url, _) = answering(Some((200, body.leak()))).await;
+            let github = GitHubClientConfig::from_connection(&json!({ "baseUrl": url }), None);
+            let args = json!({ "owner": "a", "repo": "b", "ref": "main", "page": asked });
+            let checks = github::invoke(&http, &github, "checks.list", &args).await;
+            assert_eq!(checks.unwrap()["more"], more, "{total}");
+        }
+        let github = GitHubClientConfig::from_connection(&json!({}), None);
+        for wrong in [json!(0), json!(-1), json!("2&state=all"), json!(1.5)] {
+            let args = json!({ "owner": "a", "repo": "b", "page": wrong });
+            let error = github::invoke(&http, &github, "issues.list", &args).await;
+            assert!(error.unwrap_err().message.contains("page"), "{wrong}");
+        }
+
+        // The tools offer the argument and say what a list holds.
+        let lists = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        let effects = Default::default();
+        let mut tools = github_tool_specs(
+            &lists(&["issues.list", "pulls.list", "checks.list"]),
+            &effects,
+        );
+        tools.extend(gitlab_tool_specs(
+            &lists(&[
+                "projects.list",
+                "issues.list",
+                "group_issues.list",
+                "merge_requests.list",
+                "boards.list",
+            ]),
+            &effects,
+        ));
+        for tool in tools {
+            let page = &tool.input_schema["properties"]["page"];
+            assert_eq!(page["type"], "integer", "{}", tool.name);
+            assert!(tool.description.contains("`more`"), "{}", tool.description);
+        }
     }
 
     #[test]
@@ -5595,7 +5909,7 @@ mod tests {
                 workspace.path(),
                 &[],
                 BrokerRuntime {
-                    http: reqwest::Client::new(),
+                    http: local_http(),
                     pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
                     cancel: tokio_util::sync::CancellationToken::new(),
                     attempt: None,
@@ -5771,6 +6085,145 @@ mod tests {
         assert_no_credential(&control_plane, &workspace);
     }
 
+    /// A tool call whose caller hangs up after `patience`.
+    async fn abandoned_call(
+        handle: &BrokerHandle,
+        name: &str,
+        arguments: Value,
+        patience: Duration,
+    ) {
+        let answer = reqwest::Client::new()
+            .post(format!("{}/tools/call", handle.url))
+            .bearer_auth(&handle.token)
+            .timeout(patience)
+            .json(&json!({ "name": name, "arguments": arguments }))
+            .send()
+            .await;
+        assert!(answer.is_err(), "the call was answered before the hang-up");
+    }
+
+    fn event_messages(control_plane: &MockControlPlane) -> Vec<String> {
+        let events = control_plane.events.lock().unwrap();
+        let messages = events.iter().filter_map(|event| event["message"].as_str());
+        messages.map(str::to_string).collect()
+    }
+
+    /// What a connector is already carrying out is recorded, also when the harness goes
+    /// away before the answer.
+    #[tokio::test]
+    async fn a_call_under_way_is_recorded_when_the_harness_goes_away() {
+        let (handle, control_plane, x_api, _workspace) = start_x_broker(None).await;
+        *x_api.delay.lock().unwrap() = Duration::from_millis(500);
+        abandoned_call(
+            &handle,
+            "x_posts_create",
+            json!({ "text": "hello" }),
+            Duration::from_millis(250),
+        )
+        .await;
+        assert_eq!(x_api.requests.lock().unwrap().len(), 1);
+        handle.settle(Duration::from_secs(5)).await;
+
+        let messages = event_messages(&control_plane);
+        assert!(
+            messages.iter().any(|m| m == "posts.create executed"),
+            "{messages:?}"
+        );
+        let audits = control_plane.audits.lock().unwrap();
+        assert!(
+            audits
+                .iter()
+                .any(|row| row["action"] == "tool.call.executed"),
+            "{audits:?}"
+        );
+    }
+
+    /// Before that point the call ends with its caller: an approval given afterwards does
+    /// not start it.
+    #[tokio::test]
+    async fn an_approval_after_the_harness_went_away_starts_nothing() {
+        let (handle, control_plane, _workspace) =
+            start_mock_broker(3, &["notes.list", "notes.create"]).await;
+        control_plane
+            .quick
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        abandoned_call(
+            &handle,
+            "mock_notes_create",
+            json!({ "title": "Late" }),
+            Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(control_plane.approvals.lock().unwrap().len(), 1);
+        tokio::time::sleep(Duration::from_millis(3200)).await;
+        let listed = broker_call(&handle, "mock_notes_list", json!({})).await;
+        assert_eq!(note_count(&listed), 3);
+        assert!(!event_messages(&control_plane)
+            .iter()
+            .any(|m| m.contains("notes.create executed")));
+    }
+
+    /// The record of a tool call survives a control plane that is away for a moment, and is
+    /// sent under one id, so a lost answer does not store it twice.
+    #[tokio::test]
+    async fn the_record_of_a_call_is_sent_again_after_a_failure() {
+        let (handle, control_plane, _workspace) = start_mock_broker(3, &["notes.list"]).await;
+        *control_plane.failing_events.lock().unwrap() = 1;
+        broker_call(&handle, "mock_notes_list", json!({})).await;
+        {
+            let events = control_plane.events.lock().unwrap();
+            assert_eq!(events.len(), 1, "{events:?}");
+            assert_eq!(events[0]["message"], "notes.list executed");
+            assert!(events[0]["eventId"].is_string(), "{events:?}");
+        }
+
+        // The markers around a GitHub write as well: the write is not refused.
+        let workspace = tempfile::tempdir().unwrap();
+        let (handle, api, github, _) = start_github_broker(workspace.path()).await;
+        *api.failing_events.lock().unwrap() = 1;
+        let created = broker_call(
+            &handle,
+            "github_pulls_create",
+            json!({"title": "Fix", "head": "orbit/issue-12", "base": "main"}),
+        )
+        .await;
+        assert_eq!(created["isError"], false, "{created}");
+        assert_eq!(github.pulls.lock().unwrap().len(), 1);
+        let messages = event_messages(&api);
+        for marker in [
+            orbit_contracts::GITHUB_WRITE_START,
+            orbit_contracts::GITHUB_WRITE_OK,
+        ] {
+            assert!(messages.iter().any(|m| m == marker), "{messages:?}");
+        }
+    }
+
+    /// An audit row has no id that would show a repeat, so it is sent again only when it
+    /// cannot have arrived.
+    #[tokio::test]
+    async fn an_audit_row_is_sent_again_only_when_it_was_never_sent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let client = WorkerClient::new(format!("http://{address}"), "worker-token").unwrap();
+        let row = tokio::spawn(async move {
+            client
+                .audit(Uuid::nil(), "tool.call.executed", None, json!({}))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // The API is back, and closes the first connection after taking the request.
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("sent again after a refused connection")
+            .unwrap();
+        use tokio::io::AsyncReadExt;
+        let _ = stream.read(&mut [0u8; 4096]).await.unwrap();
+        drop(stream);
+        assert!(row.await.unwrap().is_err(), "a lost answer is not retried");
+    }
+
     #[tokio::test]
     async fn x_403_is_an_actionable_error_without_leaking_the_credential() {
         let (handle, control_plane, x_api, workspace) =
@@ -5905,10 +6358,7 @@ mod tests {
             workspace,
             &[],
             BrokerRuntime {
-                http: orbit_security::guarded_client_with_policy(
-                    Duration::from_secs(5),
-                    orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
-                ),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -6732,10 +7182,7 @@ mod tests {
             &workspace,
             &[],
             BrokerRuntime {
-                http: orbit_security::guarded_client_with_policy(
-                    Duration::from_secs(5),
-                    orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
-                ),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(120)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt,
@@ -7443,7 +7890,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -8012,7 +8459,7 @@ mod tests {
             &root,
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: pause.clone(),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -8157,7 +8604,7 @@ mod tests {
             &root,
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: pause.clone(),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,

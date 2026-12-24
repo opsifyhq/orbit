@@ -37,6 +37,9 @@ pub struct WorkerHeartbeat {
     pub token_name: Option<String>,
     pub token_expires_at: Option<DateTime<Utc>>,
     pub token_revoked_at: Option<DateTime<Utc>>,
+    /// Started for one run, so it never asks for work. Filled when workers are listed.
+    #[sqlx(default)]
+    pub single_run: bool,
 }
 
 /// Result of a heartbeat that also reports a worker boot identity.
@@ -203,8 +206,8 @@ impl Store {
             let rows = sqlx::query_as::<_, ExecutionRecord>(
                 r#"
                 UPDATE executions e
-                SET status = 'failed',
-                    error = $4::jsonb,
+                SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'failed' END,
+                    error = CASE WHEN e.cancel_requested THEN e.error ELSE $4::jsonb END,
                     finished_at = now(),
                     updated_at = now(),
                     execution_lease_until = NULL
@@ -239,6 +242,26 @@ impl Store {
             boot_changed,
             failed_executions,
         })
+    }
+
+    /// Note which process of the worker took a run. Without it a worker that restarts before
+    /// its next heartbeat, which lists its runs, is not seen to have lost this one.
+    pub async fn record_claim_boot(
+        &self,
+        execution_id: Uuid,
+        boot_id: Uuid,
+        boot_started_at: Option<DateTime<Utc>>,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            "UPDATE executions SET worker_boot_id = $2, worker_boot_started_at = $3 \
+             WHERE id = $1 AND status = 'dispatched' AND worker_boot_id IS NULL",
+        )
+        .bind(execution_id)
+        .bind(boot_id)
+        .bind(boot_started_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Renew the per-execution leases the worker is actively running.
@@ -306,8 +329,9 @@ impl Store {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Mark executions whose worker heartbeat expired as failed and expire their pending
-    /// approvals. Returns the affected executions so the caller can emit events.
+    /// End executions whose worker heartbeat expired and expire their pending approvals: as
+    /// `cancelled` when a cancel was requested, else as `failed`, like every other way in
+    /// which the platform ends a run. Returns them so the caller can emit events.
     ///
     /// This is deliberately conservative: orphaned work is failed, not re-run, to avoid
     /// duplicate side effects. Retries become a separate, idempotency-aware feature.
@@ -342,8 +366,8 @@ impl Store {
         let rows = sqlx::query_as::<_, ExecutionRecord>(
             r#"
             UPDATE executions e
-            SET status = 'failed',
-                error = $3,
+            SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'failed' END,
+                error = CASE WHEN e.cancel_requested THEN e.error ELSE $3::jsonb END,
                 finished_at = now(),
                 updated_at = now()
             WHERE e.status IN ('dispatched', 'running', 'awaiting_approval')
@@ -471,12 +495,15 @@ impl Store {
         let rows = sqlx::query_as::<_, ExecutionRecord>(
             r#"
             UPDATE executions e
-            SET status = 'timed_out',
-                error = jsonb_build_object(
-                    'code', 'execution_timeout',
-                    'message', 'execution exceeded its timeout and was not reported finished by its worker',
-                    'retryable', true
-                ),
+            SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'timed_out' END,
+                error = CASE
+                    WHEN e.cancel_requested THEN e.error
+                    ELSE jsonb_build_object(
+                        'code', 'execution_timeout',
+                        'message', 'execution exceeded its timeout and was not reported finished by its worker',
+                        'retryable', true
+                    )
+                END,
                 finished_at = now(),
                 updated_at = now()
             WHERE e.status = 'running'
@@ -529,8 +556,8 @@ impl Store {
         let rows = sqlx::query_as::<_, ExecutionRecord>(
             r#"
             UPDATE executions e
-            SET status = 'failed',
-                error = $2::jsonb,
+            SET status = CASE WHEN e.cancel_requested THEN 'cancelled' ELSE 'failed' END,
+                error = CASE WHEN e.cancel_requested THEN e.error ELSE $2::jsonb END,
                 finished_at = now(),
                 updated_at = now(),
                 execution_lease_until = NULL
@@ -606,7 +633,10 @@ impl Store {
                    t.expires_at AS token_expires_at, t.revoked_at AS token_revoked_at,
                    (SELECT count(*) FROM executions e
                      WHERE e.worker_id = h.worker_id AND e.org_id = h.org_id
-                       AND e.status IN ('dispatched', 'running', 'awaiting_approval')) AS held
+                       AND e.status IN ('dispatched', 'running', 'awaiting_approval')) AS held,
+                   EXISTS (SELECT 1 FROM worker_launches l
+                     WHERE l.worker_token_id = h.token_id
+                       AND l.single_execution_id IS NOT NULL) AS single_run
             FROM worker_heartbeats h
             LEFT JOIN worker_tokens t ON t.id = h.token_id
             WHERE h.org_id = $1

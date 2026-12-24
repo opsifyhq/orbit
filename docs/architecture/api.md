@@ -32,10 +32,13 @@ an overview.
   `ORBIT_TRUSTED_PROXIES`, the right-most `X-Forwarded-For` hop that is not a trusted
   proxy. IPv6 clients are counted per /64.
 - Idempotent execution creation: send an `Idempotency-Key` header or an `idempotencyKey`
-  body field. Keys are scoped to the organization; a repeated key returns the execution
-  that was already created, but only for the same agent (otherwise 409). Keys starting
-  with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved for executions ORBIT
-  creates itself and are rejected (422).
+  body field, at most 200 bytes (a longer key is a 422). Keys are scoped to the
+  organization; a repeated key returns the execution that was already created, but only for
+  the same agent (otherwise 409). Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:`
+  or `work:` are reserved for executions ORBIT creates itself and are rejected (422).
+- Starting a team run takes a key of at most 200 bytes too, in the same header or field. Both
+  rerun routes take the `Idempotency-Key` header: the same key for the same original returns
+  the run the first request created.
 - Every growing collection uses the same envelope: `?limit=100&cursor=<opaque>` returns
   `{ "items": [...], "nextCursor": null, "total": 42 }`. `limit` must be 1–500; an
   out-of-range value or malformed cursor is 400. `nextCursor` is passed back as `cursor`
@@ -115,6 +118,12 @@ query string (path `path` or `query`) is a 422.
 
 ## Resources
 
+Some answers say what the caller may do with the item, so that a client can leave out a button
+that would be refused. `canManage` (one agent, skill or connection): change or share it.
+`canUse` (agents, agent teams and connections, one skill, one execution): run it, propose a
+change to it, test it; for an execution: cancel it, run it again or follow it up. `GET /api/v1/me`
+lists the permissions the action needs as well. These fields are hints: every route checks again.
+
 | Method & path | Purpose |
 |---|---|
 | **System** | |
@@ -132,6 +141,7 @@ query string (path `path` or `query`) is a 422.
 | `POST /api/v1/users/{id}/deactivate`, `POST /api/v1/users/{id}/reactivate` | stop or restore a person's access; nothing is deleted, reactivation takes a seat (`members:write`; `user.deactivated`, `user.reactivated`) |
 | `GET/POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}` | list / create / revoke user API tokens |
 | `GET /api/v1/dashboard/summary` | dashboard counters and recent activity |
+| `GET /api/v1/dashboard/counters` | only what is at work or waits now (runs, approvals, changes); cheap enough to poll |
 | `GET /api/v1/audit-logs` | audit trail; access-team changes are `access_team.created/updated/deleted/member_changed` (older entries keep `team.*`, which Agent Teams also use) |
 | **Agents** | |
 | `GET/POST /api/v1/agents` | list (filter, search) / create agent and version 1 |
@@ -159,7 +169,7 @@ query string (path `path` or `query`) is a 422.
 | `GET /api/v1/executions/{id}/events/stream` | SSE stream (replay, then tail) |
 | `POST /api/v1/executions/{id}/cancel` | request cancellation |
 | `POST /api/v1/executions/{id}/rerun` | run again with the same input; refused with 409 for a step of a team run |
-| `GET /api/v1/approvals` | approval requests (`status`, `executionId`) |
+| `GET /api/v1/approvals` | approval requests (`status`, `executionId`) for agents the caller sees; `canDecide` says which ones they may decide |
 | `POST /api/v1/approvals/{id}/{approve,reject}` | decide an approval |
 | **Agent teams** | |
 | `GET/POST /api/v1/agent-teams` | list / create an agent team |
@@ -168,7 +178,7 @@ query string (path `path` or `query`) is a 422.
 | `GET/POST /api/v1/agent-teams/{id}/runs` | runs of one team / start a team run (`harness`, alias `harnessOverride`) |
 | `GET/POST /api/v1/agent-teams/{id}/queue` | list / enqueue work items |
 | `POST /api/v1/agent-teams/{id}/queue/{item_id}/{run,retry,requeue,cancel}` | queue item actions |
-| `GET /api/v1/team-runs` | paged team runs (`archived`, `teamId`, `q`, `limit`, `cursor`) |
+| `GET /api/v1/team-runs` | paged team runs (`archived`, `teamId`, `q`, `limit`, `cursor`; `ids` for up to 100 named runs, `details=false` without `input.definition` and `output`) |
 | `GET /api/v1/team-runs/{id}` | one team run with its steps; `waitingForApproval` on the run and on a step says that a person has to decide |
 | `POST /api/v1/team-runs/{id}/cancel` | cancel a running team run and request cancellation of its executions |
 | `POST /api/v1/team-runs/{id}/rerun` | start a new run from a terminal run's input and definition snapshot (201); 409 while the run is active |
@@ -178,13 +188,13 @@ query string (path `path` or `query`) is a 422.
 | `POST /api/v1/skills/{id}/versions/{version}/restore`, `POST /api/v1/skills/{id}/proposals` | restore an earlier version / propose a change |
 | `POST /api/v1/skills/bulk/delete` | bulk permanent delete (1–500 deduped ids, `dryRun`, per-id failures); skills have no archive state (ADR 0013) |
 | `GET/POST /api/v1/tool-policies`, `PATCH/DELETE /api/v1/tool-policies/{id}` | tool policies |
-| `GET/POST /api/v1/triggers`, `PATCH/DELETE /api/v1/triggers/{id}` | triggers (only `manual` and `schedule` fire today). `lastRunId`, `lastRunAt`, `lastRunStatus` and `lastRunWaitingForApproval` in the list are the latest run it started: an execution, or a team run for a team's schedule |
+| `GET/POST /api/v1/triggers`, `PATCH/DELETE /api/v1/triggers/{id}` | triggers (only `manual` and `schedule` fire today). `lastRunId`, `lastRunAt`, `lastRunStatus` and `lastRunWaitingForApproval` in the list are the latest run it started: an execution, or a team run for a team's schedule. `canPause` and `canResume` say whether the caller may turn it off and on |
 | `POST /api/v1/import`, `POST /api/v1/import/opencode` | import portable resources / an OpenCode configuration |
 | `GET /api/v1/export/{resource}/{id}` | portable export of one resource |
 | **Connect** | |
 | `GET /api/v1/harnesses` | harness registry, capabilities and health |
 | `GET/POST /api/v1/providers`, `GET/PATCH/DELETE /api/v1/providers/{id}` | model providers (secrets are never returned; `lastTest` is the stored result of the last connection test) |
-| `GET /api/v1/providers/{id}/usage` | agents, agent teams and worker profiles that name the provider |
+| `GET /api/v1/providers/{id}/usage` | agents and agent teams that name the provider |
 | `POST /api/v1/providers/{id}/test`, `POST /api/v1/providers/probe` | connectivity check of a saved provider (records the result; `?saveModels=false` leaves the model list alone) / of a configuration before saving |
 | `GET /api/v1/connectors` | connector registry and manifests |
 | `GET/POST /api/v1/connections`, `PATCH/DELETE /api/v1/connections/{id}` | connections |
@@ -229,8 +239,11 @@ SSE stream. Unknown kinds and terms longer than 200 characters return 400.
 ### Worker API (token-authenticated, `/api/v1/worker/*`)
 
 Used only by workers and the launcher-managed execution plane:
-`session`, `heartbeat`, `claim`, `executions/{id}/{context,running,events,complete,cancel}`,
-`approvals` + `approvals/{id}/wait`, `connections/{id}`, `audit`, `env`,
+`session`, `heartbeat`, `heartbeat/{worker_id}`, `claim`,
+`executions/{id}/{context,running,events,complete,cancel,decision,step-outcome}`,
+`executions/{id}/{checks,bound-checks,github-writes,bound-writes,review-evidence}`,
+`executions/{id}/artifacts` + `executions/{id}/artifacts/{artifact_id}`,
+`approvals` + `approvals/{id}/{wait,consume}`, `connections/{id}`, `audit`, `env`,
 `memory/{list,store}`, `runtimes/{id}/instance/{lease,renew,release}` (the
 [instance lease](runtime-contract.md#the-instance-lease) of a continuous runtime), and
 `intake/batches` with `intake/sources/{id}/{lease,renew,release,checkpoint}` (what a

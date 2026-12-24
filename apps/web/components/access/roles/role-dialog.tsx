@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage } from "@orbit/api-client";
 
+import { PEOPLE_KEYS } from "@/components/access/people/data";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -31,7 +32,7 @@ function expand(permissions: readonly string[]): string[] {
 }
 
 /**
- * Create or edit a custom role. Permissions are grouped so sixteen checkboxes read as
+ * Create or edit a custom role. Permissions are grouped so the checkboxes read as
  * three choices, and the ones the signed-in person does not hold are disabled: the API
  * refuses to let anyone grant what they do not have.
  */
@@ -84,6 +85,8 @@ export function RoleDialog({
     onSuccess: (saved) => {
       toast.success(role ? `Role ${saved.name} saved` : `Role ${saved.name} created`);
       void queryClient.invalidateQueries({ queryKey: customRolesQueryKey });
+      // A new name is stored with the people who have the role.
+      void queryClient.invalidateQueries({ queryKey: PEOPLE_KEYS.users });
       onOpenChange(false);
     },
     onError: (error) => {

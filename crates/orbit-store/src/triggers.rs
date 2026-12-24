@@ -21,6 +21,34 @@ pub fn schedule_next_run(
         .flatten()
 }
 
+/// The kind, config and next run a spec trigger is stored with. A manual run is no trigger.
+/// Nothing fires webhook or event triggers yet: only the scheduler starts runs.
+fn stored_trigger(
+    spec: &TriggerSpec,
+    now: DateTime<Utc>,
+) -> Option<(&'static str, serde_json::Value, Option<DateTime<Utc>>)> {
+    Some(match spec {
+        TriggerSpec::Schedule {
+            cron,
+            timezone,
+            task,
+        } => {
+            let mut config = json!({ "cron": cron, "timezone": timezone });
+            // The task travels in the trigger config, where the scheduler reads it.
+            if let Some(task) = task.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                config["task"] = json!(task);
+            }
+            let next_run_at = schedule_next_run(&config, now);
+            ("schedule", config, next_run_at)
+        }
+        TriggerSpec::Webhook { secret_ref } => {
+            ("webhook", json!({ "secretRef": secret_ref }), None)
+        }
+        TriggerSpec::Event { subject } => ("event", json!({ "subject": subject }), None),
+        TriggerSpec::Manual => return None,
+    })
+}
+
 /// Reconcile the spec-managed triggers for an agent with the ones declared in its spec.
 ///
 /// Called inside the agent creation/version transaction. Only rows with `managed = true`
@@ -47,31 +75,8 @@ pub(crate) async fn sync_agent_triggers(
 
     let now = Utc::now();
     for spec in triggers {
-        let (kind, config) = match spec {
-            TriggerSpec::Schedule {
-                cron,
-                timezone,
-                task,
-            } => (
-                "schedule",
-                // The task travels in the trigger config, where the scheduler reads it.
-                match task
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|task| !task.is_empty())
-                {
-                    Some(task) => json!({ "cron": cron, "timezone": timezone, "task": task }),
-                    None => json!({ "cron": cron, "timezone": timezone }),
-                },
-            ),
-            TriggerSpec::Webhook { secret_ref } => ("webhook", json!({ "secretRef": secret_ref })),
-            TriggerSpec::Event { subject } => ("event", json!({ "subject": subject })),
-            TriggerSpec::Manual => continue,
-        };
-        let next_run_at = if kind == "schedule" {
-            schedule_next_run(&config, now)
-        } else {
-            None
+        let Some((kind, config, next_run_at)) = stored_trigger(spec, now) else {
+            continue;
         };
 
         if let Some(pos) = existing
@@ -83,7 +88,7 @@ pub(crate) async fn sync_agent_triggers(
                 r#"
                 UPDATE triggers
                 SET enabled = NOT paused_by_person, consecutive_failures = 0,
-                    next_run_at = CASE WHEN kind = 'schedule' AND next_run_at IS NULL
+                    next_run_at = CASE WHEN kind = 'schedule' AND (next_run_at IS NULL OR NOT enabled)
                                        THEN $2 ELSE next_run_at END,
                     updated_at = now()
                 WHERE id = $1
@@ -146,32 +151,8 @@ pub(crate) async fn sync_team_triggers_tx(
 
     let now = Utc::now();
     for spec in triggers {
-        let (kind, config) = match spec {
-            TriggerSpec::Schedule {
-                cron,
-                timezone,
-                task,
-            } => (
-                "schedule",
-                match task
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|task| !task.is_empty())
-                {
-                    Some(task) => json!({ "cron": cron, "timezone": timezone, "task": task }),
-                    None => json!({ "cron": cron, "timezone": timezone }),
-                },
-            ),
-            // Stored as for an agent. Nothing fires webhook or event triggers yet, for a
-            // team or an agent: only the scheduler starts runs.
-            TriggerSpec::Webhook { secret_ref } => ("webhook", json!({ "secretRef": secret_ref })),
-            TriggerSpec::Event { subject } => ("event", json!({ "subject": subject })),
-            TriggerSpec::Manual => continue,
-        };
-        let next_run_at = if kind == "schedule" {
-            schedule_next_run(&config, now)
-        } else {
-            None
+        let Some((kind, config, next_run_at)) = stored_trigger(spec, now) else {
+            continue;
         };
 
         if let Some(pos) = existing
@@ -184,7 +165,7 @@ pub(crate) async fn sync_team_triggers_tx(
                 UPDATE triggers
                 SET enabled = NOT paused_by_person, consecutive_failures = 0,
                     owner_user_id = $2, owner_team_id = $3, visibility = $4,
-                    next_run_at = CASE WHEN kind = 'schedule' AND next_run_at IS NULL
+                    next_run_at = CASE WHEN kind = 'schedule' AND (next_run_at IS NULL OR NOT enabled)
                                        THEN $5 ELSE next_run_at END,
                     updated_at = now()
                 WHERE id = $1
@@ -355,6 +336,7 @@ impl Store {
     pub async fn create_team_trigger(
         &self,
         org_id: Uuid,
+        owner: Option<Uuid>,
         team_id: Uuid,
         kind: &str,
         config: serde_json::Value,
@@ -373,8 +355,8 @@ impl Store {
         };
         Ok(sqlx::query_as::<_, Trigger>(
             r#"
-            INSERT INTO triggers (id, org_id, agent_team_id, kind, enabled, config, next_run_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            INSERT INTO triggers (id, org_id, agent_team_id, kind, enabled, config, next_run_at, owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING *
             "#,
         )
@@ -385,6 +367,7 @@ impl Store {
         .bind(enabled)
         .bind(config)
         .bind(next_run_at)
+        .bind(owner)
         .fetch_one(&self.pool)
         .await?)
     }
@@ -399,9 +382,11 @@ impl Store {
     }
 
     /// Add a trigger outside of an agent version (e.g. an operator-managed webhook).
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_trigger(
         &self,
         org_id: Uuid,
+        owner: Option<Uuid>,
         agent_id: Uuid,
         kind: &str,
         harness_kind: Option<&str>,
@@ -420,8 +405,8 @@ impl Store {
         };
         Ok(sqlx::query_as::<_, Trigger>(
             r#"
-            INSERT INTO triggers (id, org_id, agent_id, kind, harness_kind, enabled, config, next_run_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            INSERT INTO triggers (id, org_id, agent_id, kind, harness_kind, enabled, config, next_run_at, owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             RETURNING *
             "#,
         )
@@ -433,6 +418,7 @@ impl Store {
         .bind(enabled)
         .bind(config)
         .bind(next_run_at)
+        .bind(owner)
         .fetch_one(&self.pool)
         .await?)
     }
@@ -581,9 +567,10 @@ impl Store {
     }
 }
 
-/// How long a settled schedule occurrence is kept. Nothing reads one once it is
-/// settled. Its key only prevents the same trigger and instant from being claimed
-/// twice, and a claim always moves the trigger's `next_run_at` past the present.
+/// How long a settled schedule occurrence is kept. Its key prevents the same trigger and
+/// instant from being claimed twice, which cannot happen this late: a claim always moves
+/// the trigger's `next_run_at` past the present. Only the newest start of a trigger is
+/// still read, as its last run (`list_triggers`), and is kept.
 pub const SCHEDULE_OCCURRENCE_RETENTION_DAYS: i64 = 30;
 /// Rows per delete, and deletes per retention pass.
 const SCHEDULE_OCCURRENCE_PRUNE_BATCH: i64 = 5_000;
@@ -648,6 +635,7 @@ impl Store {
 
     /// Delete up to `limit` settled schedule occurrences that finished before `cutoff`.
     /// A pending occurrence is never deleted, whatever its age: it is work not done yet.
+    /// Neither is the last run of a trigger that still exists.
     pub async fn prune_schedule_occurrences_before(
         &self,
         cutoff: DateTime<Utc>,
@@ -655,8 +643,14 @@ impl Store {
     ) -> StoreResult<u64> {
         let result = sqlx::query(
             "WITH doomed AS (
-                SELECT trigger_id, scheduled_at FROM schedule_occurrences
+                SELECT trigger_id, scheduled_at FROM schedule_occurrences s
                 WHERE outcome IS NOT NULL AND finished_at < $1
+                  AND NOT (outcome = 'started'
+                           AND EXISTS (SELECT 1 FROM triggers t WHERE t.id = s.trigger_id)
+                           AND NOT EXISTS (SELECT 1 FROM schedule_occurrences n
+                                           WHERE n.trigger_id = s.trigger_id
+                                             AND n.outcome = 'started'
+                                             AND n.scheduled_at > s.scheduled_at))
                 LIMIT $2
                 FOR UPDATE SKIP LOCKED
             )

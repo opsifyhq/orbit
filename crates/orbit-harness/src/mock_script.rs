@@ -20,10 +20,6 @@ pub(crate) const NOTES_SCRIPT: &str = "notes";
 const LIST_TOOL: &str = "mock_notes_list";
 const CREATE_TOOL: &str = "mock_notes_create";
 
-/// A write can wait for a person. The broker ends that wait itself (15 minutes for one
-/// request); this only keeps a lost connection from holding the run for ever.
-const CALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
-
 /// The script a harness config asks for, if any.
 pub(crate) fn requested(config: &Value) -> Option<&str> {
     config.get(SCRIPT_SETTING).and_then(Value::as_str)
@@ -174,7 +170,8 @@ pub(crate) async fn run_notes(request: &ExecutionRequest) -> Result<ScriptResult
     let http = reqwest::Client::builder()
         // The broker listens on loopback. A proxy must never see its token.
         .no_proxy()
-        .timeout(CALL_TIMEOUT)
+        // No total timeout: a write can wait for a person, and the broker ends that wait.
+        .connect_timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| failure(HarnessErrorKind::Internal, "could not build an HTTP client"))?;
     let broker = Broker { http, bridge };

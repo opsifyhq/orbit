@@ -114,26 +114,6 @@ async fn require_profile_manage(
     Ok(profile)
 }
 
-/// Variables the worker launcher sets for every worker it starts (or for some launches).
-/// A profile may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a profile would
-/// send the worker, with its token, to another host or identity. The launcher refuses the
-/// same names (`RESERVED_WORKER_ENV` in `services/launcher`); keep the two lists equal.
-const RESERVED_WORKER_ENV: [&str; 13] = [
-    "ORBIT_API_URL",
-    "ORBIT_WORKER_TOKEN",
-    "ORBIT_WORKER_ID",
-    "ORBIT_WORKER_PROFILE_ID",
-    "ORBIT_WORKER_HARNESSES",
-    "ORBIT_WORKER_TARGET",
-    "ORBIT_EXECUTION_DRIVER",
-    "ORBIT_SINGLE_EXECUTION_ID",
-    orbit_contracts::MAX_APPROVAL_WAIT_ENV,
-    orbit_contracts::APPROVAL_WAIT_ENV,
-    "ORBIT_WORKSPACE_ROOT",
-    "ORBIT_TOOLS_VOLUME",
-    "HOME",
-];
-
 /// Merge the requested `env` onto what is stored. Strings replace, `null` keeps the stored
 /// value, names that are not sent are dropped. A value for a name the launcher sets is
 /// refused; one stored before that rule is kept by `null`, so the profile stays editable
@@ -167,7 +147,9 @@ pub(crate) fn merge_profile_env(
             continue;
         }
         match value {
-            serde_json::Value::String(_) if RESERVED_WORKER_ENV.contains(&name.as_str()) => {
+            serde_json::Value::String(_)
+                if orbit_contracts::RESERVED_WORKER_ENV.contains(&name.as_str()) =>
+            {
                 issues.push(ValidationIssue::new(
                     field,
                     "is set by the worker launcher and cannot be set by a worker setup",
@@ -636,14 +618,13 @@ pub async fn list_tokens(
         .collect();
     let tokens = state
         .store
-        .list_worker_tokens(auth.org_id)
+        .list_worker_tokens(auth.org_id, query.include_revoked.unwrap_or(false))
         .await?
         .into_iter()
         .filter(|record| match record.profile_id {
             Some(id) => visible_profiles.contains(&id),
             None => access.is_privileged(),
         })
-        .filter(|record| query.include_revoked.unwrap_or(false) || record.revoked_at.is_none())
         .map(|record| WorkerTokenView {
             id: record.id,
             name: record.name,
@@ -750,7 +731,7 @@ pub async fn auth_secrets(
 /// letter or `_`, then letters, digits or `_`), refused when a value is saved for one.
 /// A name stored before this rule and kept with `null` stays, so the profile remains
 /// editable. Empty names are left to [`merge_profile_env`].
-fn validate_env_names(requested: &serde_json::Value) -> Result<(), ApiError> {
+pub(super) fn validate_env_names(requested: &serde_json::Value) -> Result<(), ApiError> {
     let Some(requested) = requested.as_object() else {
         return Ok(());
     };
@@ -896,6 +877,7 @@ pub async fn create_profile(
         .store
         .create_worker_profile(
             auth.org_id,
+            Some(auth.user_id),
             body.name.trim(),
             harness.as_str(),
             &body.target,
@@ -928,10 +910,6 @@ pub async fn create_profile(
     state
         .store
         .set_worker_profile_env_mappings(auth.org_id, profile.id, &body.env_mapping_ids)
-        .await?;
-    state
-        .store
-        .assign_resource_owner(auth.org_id, "worker_profiles", profile.id, auth.user_id)
         .await?;
     audit::record(
         &state,

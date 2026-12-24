@@ -12,7 +12,8 @@ shown in two later steps, not here: the live qualification of the GitLab adapter
 
 ## Run it
 
-From the repository root, with Docker running and loopback ports 13304 and 18304 free:
+From the repository root, with Docker running and these loopback ports free: 13266, 13295 to
+13307, 18266 and 18295 to 18307.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -22,7 +23,8 @@ cargo build --locked --bin orbit-api --bin orbit-worker
 ```
 
 `scripts/review/test.sh` installs Playwright's Chromium and runs every review
-journey, the conformance suite last. To run only the suite, with a Chromium and
+journey; `./scripts/review/test.sh conformance` runs only the group that holds the
+conformance suite. To run only the suite (ports 13304 and 18304), with a Chromium and
 `playwright-core` of your own:
 
 ```sh
@@ -180,7 +182,7 @@ Each case names where it is tracked, or says that it is not.
 
 | Case | State | Tracked |
 | --- | --- | --- |
-| A GitLab result that is `completed` | Not produced. GitLab's adapter declares nothing until a run against a live instance shows what the stand-ins assume | #762 |
+| A GitLab result that is `completed` | Not produced by the suite. GitLab's adapter declares nothing by default; only the opt-in profile can, see [the live qualification](#live-project-qualification-762-701) | #762 |
 | The completion note on GitLab (`note-lost`) | Skipped in the suite: no completion note is written while the result is capped. That ORBIT's own note is recognised and not posted twice is in `gitlab_issue_sync_is_reconciled_per_operation` | #762 |
 | Rerunning GitLab work | Both rows exercise held attempts. Exercise completed deliveries once qualified. | #762 |
 | A renamed or transferred repository | In the suite for a rename during a run (`renamed`): the stand-in reports another name under the same id and keeps answering at the address ORBIT was given, as a code host's redirects do. GitHub's delivery binding is version 1 and names its repository by path, so the pull request reported under the new name is not confirmed and the item is held for a person. On GitLab the approved push is not made and nothing is written; the error identifies the changed project (#792). That a claim's ownership key names the repository's id and no path is in `one_owner_across_connections` and the domain table. A transfer to another owner, a rename between two runs, and what a real code host redirects are not covered | #762 for project identity on a live instance, #679 for a release |

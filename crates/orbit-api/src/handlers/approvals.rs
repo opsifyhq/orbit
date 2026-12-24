@@ -36,12 +36,26 @@ impl ApprovalListQuery {
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApprovalDecisionRequest {
-    /// For a GitHub change approval: the confirmation `reviewed <object ID>`.
+    /// For a Git change approval (GitHub or GitLab): the confirmation `reviewed <object ID>`.
     #[serde(default)]
     pub comment: Option<String>,
     /// The reviewer's own words, kept with the decision. At most 2000 characters.
     #[serde(default)]
     pub note: Option<String>,
+}
+
+/// A request in the list, with whether the caller may decide it.
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalView {
+    #[serde(flatten)]
+    pub approval: orbit_store::ApprovalWithExecution,
+    /// Whether the caller may approve or reject it while it is pending. It takes the same
+    /// access as running the agent; somebody who may only look at the agent sees the request
+    /// and cannot decide it.
+    pub can_decide: bool,
+    /// The caller started the run, and the organization asks somebody else to decide.
+    pub needs_other_approver: bool,
 }
 
 /// The issue a team run works on.
@@ -133,12 +147,12 @@ pub struct ApprovalReview {
     pub checks: ReviewChecks,
 }
 
-#[utoipa::path(get, path = "/api/v1/approvals", tag = "approvals", params(ApprovalListQuery), responses((status = 200, body = Page<orbit_store::ApprovalWithExecution>)))]
+#[utoipa::path(get, path = "/api/v1/approvals", tag = "approvals", params(ApprovalListQuery), responses((status = 200, body = Page<ApprovalView>)))]
 pub async fn list_approvals(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Query(query): Query<ApprovalListQuery>,
-) -> Result<Json<Page<orbit_store::ApprovalWithExecution>>, ApiError> {
+) -> Result<Json<Page<ApprovalView>>, ApiError> {
     auth.require(Permission::ApprovalsDecide)?;
     let status = query.status.as_deref().filter(|s| !s.is_empty());
     if let Some(status) = status {
@@ -169,7 +183,56 @@ pub async fn list_approvals(
             approval.requested_by_email = None;
         }
     }
-    Ok(Json(Page::from_window(approvals, &query.page(), 100)?))
+    let page = Page::from_window(approvals, &query.page(), 100)?;
+    let agents: Vec<Uuid> = page.items.iter().map(|a| a.agent_id).collect();
+    let owners = state
+        .store
+        .resource_ownerships(auth.org_id, "agents", &agents)
+        .await?;
+    let settings = super::settings::load_approvals_settings(&state.store).await?;
+    let items = page
+        .items
+        .into_iter()
+        .map(|approval| {
+            let needs_other_approver =
+                needs_other_approver(&auth, approval.requested_by, &settings);
+            let may_use = owners
+                .get(&approval.agent_id)
+                .is_some_and(|(user, team, visibility)| {
+                    check_decider(&access, *user, *team, visibility).is_ok()
+                });
+            ApprovalView {
+                can_decide: may_use && !needs_other_approver,
+                needs_other_approver,
+                approval,
+            }
+        })
+        .collect();
+    Ok(Json(Page {
+        items,
+        next_cursor: page.next_cursor,
+        total: page.total,
+    }))
+}
+
+/// Deciding lets the agent run a gated action, so it needs the same access as running
+/// the agent (use/manage), not just visibility. Invisible agents stay 404.
+fn check_decider(
+    access: &crate::access::AccessScope,
+    owner_user: Option<Uuid>,
+    owner_team: Option<Uuid>,
+    visibility: &str,
+) -> Result<(), ApiError> {
+    access.require_use("approval", owner_user, owner_team, visibility)
+}
+
+/// Optional four-eyes policy: whoever requested the execution cannot decide it.
+fn needs_other_approver(
+    auth: &AuthContext,
+    requested_by: Option<Uuid>,
+    settings: &super::settings::ApprovalsSettings,
+) -> bool {
+    requested_by == Some(auth.user_id) && settings.approvals_require_different_approver
 }
 
 #[derive(Debug, Clone, Deserialize, utoipa::IntoParams)]
@@ -208,10 +271,8 @@ async fn require_decider(
         .get_agent(auth.org_id, execution.agent_id)
         .await?;
     let access = crate::access::AccessScope::load(state, auth).await?;
-    // Deciding lets the agent run a gated action, so it needs the same access as running
-    // the agent (use/manage), not just visibility. Invisible agents stay 404.
-    access.require_use(
-        "approval",
+    check_decider(
+        &access,
         agent.owner_user_id,
         agent.owner_team_id,
         &agent.visibility,
@@ -219,7 +280,7 @@ async fn require_decider(
     Ok(execution)
 }
 
-#[utoipa::path(get, path = "/api/v1/approvals/{approval_id}/review", tag = "approvals", params(ReviewQuery), responses((status = 200, body = ApprovalReview), (status = 404, description = "The approval has no GitHub change proposal")))]
+#[utoipa::path(get, path = "/api/v1/approvals/{approval_id}/review", tag = "approvals", params(ReviewQuery), responses((status = 200, body = ApprovalReview), (status = 404, description = "The approval has no Git change proposal")))]
 pub async fn review(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
@@ -520,12 +581,8 @@ async fn decide(
             .await;
         return Err(ApiError::conflict("approval expired"));
     }
-    // Optional four-eyes policy: whoever requested the execution cannot decide it.
-    if execution.requested_by == Some(auth.user_id)
-        && crate::handlers::settings::load_approvals_settings(&state.store)
-            .await?
-            .approvals_require_different_approver
-    {
+    let settings = super::settings::load_approvals_settings(&state.store).await?;
+    if needs_other_approver(&auth, execution.requested_by, &settings) {
         return Err(ApiError::forbidden(
             "approvals require a different approver than the user who requested the execution",
         ));

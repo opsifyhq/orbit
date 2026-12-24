@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, Suspense, useEffect, useMemo, useState } from "react";
+import { Fragment, Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,6 +10,7 @@ import { useCan } from "@/components/role-gate";
 import { BulkActionsBar } from "@/components/bulk-actions-bar";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
 import { ImportPortableButton } from "@/components/import-portable-dialog";
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -52,8 +53,8 @@ import {
 } from "@/lib/skill-list";
 import { usageSummary, useSkillUsage, type SkillUser } from "@/lib/skill-usage";
 import type { Skill } from "@/lib/types";
+import { useUrlText } from "@/lib/use-url-text";
 import { cn, relativeTime } from "@/lib/utils";
-import { errorMessage } from "@orbit/api-client";
 
 const HEALTH: Record<SkillHealth, StatusMeta> = {
   needs_description: { label: "Needs description", tone: "warning", shape: "alert" },
@@ -94,7 +95,7 @@ function Skills() {
 
   // The search box answers each keystroke; the URL follows shortly after, so typing
   // never waits on navigation and Back returns to the same search.
-  const [query, setQuery] = useState(params.q);
+  const [query, setQuery, settleQuery] = useUrlText(params.q, (q) => navigate({ ...params, q }));
   const [filtersOpen, setFiltersOpen] = useState(() => secondaryFilterCount(params) > 0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -104,25 +105,18 @@ function Skills() {
     router.replace(search ? `${pathname}?${search}` : pathname, { scroll: false });
   }
   function update(change: Partial<SkillListParams>) {
-    navigate({ ...params, q: query, ...change });
+    navigate({ ...params, q: settleQuery(), ...change });
   }
   function resetFilters() {
-    setQuery("");
+    settleQuery("");
     navigate({ ...DEFAULT_PARAMS, sort: params.sort });
   }
-
-  useEffect(() => {
-    if (query === params.q) return;
-    const timer = window.setTimeout(() => navigate({ ...params, q: query }), 250);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the typed text schedules a write
-  }, [query]);
 
   const live = { ...params, q: query };
   const all = useMemo(() => skills.data ?? [], [skills.data]);
   const { visible, counts } = useMemo(
     () => listSkills(all, live, usersOf, isKnown),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `live` is rebuilt from these each render
+    // `live` is rebuilt from these each render
     [all, query, params.usage, params.team, params.access, params.sort, usersOf, isKnown],
   );
   // Filtering by usage before usage is known would list skills under the wrong heading.
@@ -276,6 +270,10 @@ function Skills() {
           Which agents and teams use each skill is unknown until it loads, so In use and Not
           used cannot be shown.
         </Callout>
+      ) : usage.partial ? (
+        <Callout tone="info" title="Not every agent was checked">
+          {usage.partial} Others may use a skill too, so In use and Not used cannot be shown.
+        </Callout>
       ) : null}
 
       {selectedIds.length && canSelect ? (
@@ -308,26 +306,14 @@ function Skills() {
         onOpenChange={setBulkOpen}
         resource="skills"
         ids={selectedIds}
-        onDone={() => {
-          setSelected(new Set());
-          void queryClient.invalidateQueries({ queryKey: queryKeys.skills });
-        }}
+        onDone={() => setSelected(new Set())}
       />
 
-      {skills.isLoading || (usageFilterPending && !usage.isError) ? (
+      <StaleNotice what="This list" query={skills} />
+      {skills.isLoading || (usageFilterPending && usage.isLoading) ? (
         <ListSkeleton />
-      ) : skills.isError ? (
-        <Callout
-          tone="danger"
-          title="Skills could not be loaded"
-          action={
-            <Button size="sm" variant="outline" onClick={() => void skills.refetch()} loading={skills.isFetching}>
-              Try again
-            </Button>
-          }
-        >
-          {errorMessage(skills.error)}
-        </Callout>
+      ) : skills.isLoadingError ? (
+        <LoadError title="Skills could not be loaded" query={skills} />
       ) : usageFilterPending ? null : visible.length ? (
         <>
           <ListCard columns={["Skill", "Status", "Used by", "Updated"]} accessColumn="Team & access" selectable={canSelect}>
@@ -427,7 +413,7 @@ function Skills() {
         <EmptyState
           icon={<BookOpen />}
           title={query.trim() ? `No skills match “${query.trim()}”` : "No skills in this view"}
-          description={`${describeFilters(live, teamName)} Reset the filters to see all ${all.length} skills.`}
+          description={`${describeFilters(live, teamName)} Reset the filters to see ${all.length === 1 ? "the one skill" : `all ${all.length} skills`}.`}
           action={
             <Button variant="outline" onClick={resetFilters}>
               <RotateCcw /> Reset filters

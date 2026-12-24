@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, UserMinus, Users } from "lucide-react";
 import { toast } from "sonner";
 
+import { LoadError, StaleNotice } from "@/components/ui/load-error";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card } from "@/components/ui/card";
@@ -129,14 +130,13 @@ export function TeamMembers({
       ) : null}
 
       <Section title="Members" count={members.data?.length}>
+        <StaleNotice what="This list" query={members} />
         {members.isLoading ? (
           <Card className="p-5">
             <Skeleton className="h-24" />
           </Card>
-        ) : members.isError ? (
-          <Callout tone="danger" title="Could not load members">
-            {errorMessage(members.error)}
-          </Callout>
+        ) : members.isLoadingError ? (
+          <LoadError title="Members could not be loaded" query={members} />
         ) : members.data?.length ? (
           <Card className="overflow-hidden">
             <ul className="divide-y">
@@ -221,7 +221,7 @@ export function TeamMembers({
           teamId={teamId}
           teamName={teamName}
           candidates={addable}
-          loading={users.isLoading}
+          people={users}
           onAdded={invalidate}
         />
       ) : null}
@@ -260,13 +260,14 @@ function AddMembers({
   teamId,
   teamName,
   candidates,
-  loading,
+  people,
   onAdded,
 }: {
   teamId: string;
   teamName: string;
   candidates: Candidate[];
-  loading: boolean;
+  /** The request the candidates come from. */
+  people: ReturnType<typeof useUsers>;
   onAdded: () => void;
 }) {
   const [query, setQuery] = useState("");
@@ -319,8 +320,10 @@ function AddMembers({
   return (
     <Section title="Add people">
       <Card className="space-y-3 p-4">
-        {loading ? (
+        {people.isLoading ? (
           <Skeleton className="h-24" />
+        ) : people.isLoadingError ? (
+          <LoadError title="People could not be loaded" query={people} />
         ) : candidates.length === 0 ? (
           <p className="text-[13px] text-muted-foreground">
             Everyone in the organization is already in this access team. People appear here after

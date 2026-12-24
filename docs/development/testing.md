@@ -31,7 +31,7 @@ publish hostnames, file paths, raw logs or identifiers from private deployments.
 | Layer | Command | What it covers |
 |---|---|---|
 | Rust unit tests | `cargo test --workspace` | Domain rules, autonomy and tool-policy matrices, state transitions, security helpers, launcher status mapping, worker git and skill handling, OIDC and licence logic |
-| Harness contracts | `cargo test -p orbit-harness` | Every registered adapter passes the shared contract suite (`crates/orbit-harness/tests/contracts.rs`). `process_supervision.rs` runs OpenCode and Pi against shell-script stubs: exit codes, process-group cleanup, symlink-safe workspace writes (Unix only) |
+| Harness contracts | `cargo test -p orbit-harness` | Every registered adapter that is not planned passes the shared contract suite (`crates/orbit-harness/tests/contracts.rs`): descriptor, default settings and health check; it runs and cancels the mock only. `process_supervision.rs` runs every other adapter against shell-script stubs: a failed program, cancel, timeout and process-group cleanup, and for OpenCode and Pi more outcomes and symlink-safe workspace writes (Unix only) |
 | Store | `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-store` | CRUD, organization scoping, optimistic version conflicts, execution claim compare-and-set, OIDC identity linking (`crates/orbit-store/tests/`) |
 | API | `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api` | Router with `tower::ServiceExt::oneshot`: authentication, error envelope, pagination, agent lifecycle, executions, SSE replay, access isolation, portable export and import (`crates/orbit-api/tests/`) |
 | OpenAPI drift | part of `cargo test -p orbit-api` | See "OpenAPI drift gates" below |
@@ -65,20 +65,28 @@ service.
 in modules under `crates/orbit-api/tests/api_integration/`, so one area runs alone
 and a new test has an obvious home (#665):
 
-| Area | File | Tests | Command |
-|---|---|---:|---|
-| Team queues, work sources and claims, completion policies, delivery results, issue synchronisation, recovery holds | `api_integration/queue_delivery.rs` | 64 | `cargo test -p orbit-api --test api_integration queue_delivery::` |
-| Worker API, profiles and launches, runtimes, approvals with their proposals and reviews | `api_integration/worker_approvals.rs` | 58 | `cargo test -p orbit-api --test api_integration worker_approvals::` |
-| Providers, connections, skills, visibility, roles, tokens, settings, environment mappings | `api_integration/catalog_permissions.rs` | 73 | `cargo test -p orbit-api --test api_integration catalog_permissions::` |
-| Teams: validation, runs and their steps, schedules, A2A team tasks, workflows | `api_integration/teams_workflows.rs` | 29 | `cargo test -p orbit-api --test api_integration teams_workflows::` |
-| Agents and executions: CRUD and versions, starting and rerunning, idempotency, concurrency, placement, harness selection, schedule occurrences | `api_integration/agents_executions.rs` | 23 | `cargo test -p orbit-api --test api_integration agents_executions::` |
-| The HTTP surface: public routes, authentication, docs, error envelope, paging, request ids, audit log | `api_integration/http_surface.rs` | 20 | `cargo test -p orbit-api --test api_integration http_surface::` |
-| Licence phases, premium features and the limits on agents, workers and executions | `api_integration/licence_limits.rs` | 18 | `cargo test -p orbit-api --test api_integration licence_limits::` |
-| Output delivery | `api_integration/output_delivery.rs` | 15 | `cargo test -p orbit-api --test api_integration output_delivery::` |
-| The metrics endpoint | `api_integration/metrics.rs` | 5 | `cargo test -p orbit-api --test api_integration metrics::` |
-| Owned responsibilities: versions, what the owner may do for each occurrence, the work an occurrence is admitted as, pause and retire | `api_integration/responsibilities.rs` | 2 | `cargo test -p orbit-api --test api_integration responsibilities::` |
+| Area | File | Command |
+|---|---|---|
+| Team queues, work sources and claims, completion policies, delivery results, issue synchronisation, recovery holds | `api_integration/queue_delivery.rs` | `cargo test -p orbit-api --test api_integration queue_delivery::` |
+| Worker API, profiles and launches, runtimes, approvals with their proposals and reviews | `api_integration/worker_approvals.rs` | `cargo test -p orbit-api --test api_integration worker_approvals::` |
+| Providers, connections, skills, visibility, roles, tokens, settings, environment mappings | `api_integration/catalog_permissions.rs` | `cargo test -p orbit-api --test api_integration catalog_permissions::` |
+| Teams: validation, runs and their steps, schedules, A2A team tasks, workflows | `api_integration/teams_workflows.rs` | `cargo test -p orbit-api --test api_integration teams_workflows::` |
+| Agents and executions: CRUD and versions, starting and rerunning, idempotency, concurrency, placement, harness selection, schedule occurrences | `api_integration/agents_executions.rs` | `cargo test -p orbit-api --test api_integration agents_executions::` |
+| The HTTP surface: public routes, authentication, docs, error envelope, paging, request ids, audit log | `api_integration/http_surface.rs` | `cargo test -p orbit-api --test api_integration http_surface::` |
+| Licence phases, premium features and the limits on agents, workers and executions | `api_integration/licence_limits.rs` | `cargo test -p orbit-api --test api_integration licence_limits::` |
+| Output delivery | `api_integration/output_delivery.rs` | `cargo test -p orbit-api --test api_integration output_delivery::` |
+| The metrics endpoint | `api_integration/metrics.rs` | `cargo test -p orbit-api --test api_integration metrics::` |
+| Owned responsibilities: versions, what the owner may do for each occurrence, the work an occurrence is admitted as, pause and retire | `api_integration/responsibilities.rs` | `cargo test -p orbit-api --test api_integration responsibilities::` |
+| Work runs: work that is admitted, started, tried again, cancelled and completed, for an agent and for a team | `api_integration/work_runs.rs` | `cargo test -p orbit-api --test api_integration work_runs::` |
+| What a response says the caller may do, next to what the routes answer | `api_integration/caller_answers.rs` | `cargo test -p orbit-api --test api_integration caller_answers::` |
+| Typed artifacts: storing, handing on, expiry and the acceptance of a report | `api_integration/artifacts.rs` | `cargo test -p orbit-api --test api_integration artifacts::` |
+| Agent memory | `api_integration/memory.rs` | `cargo test -p orbit-api --test api_integration memory::` |
+| The guided composer and self-learning | `api_integration/composer_self_learning.rs` | `cargo test -p orbit-api --test api_integration composer_self_learning::` |
+| Auto mode: its settings, the worker's decision call and its status page | `api_integration/auto_mode.rs` | `cargo test -p orbit-api --test api_integration auto_mode::` |
+| Demo data: what is seeded and what its removal takes away | `api_integration/demo_data.rs` | `cargo test -p orbit-api --test api_integration demo_data::` |
+| Intake over the worker API, and the review of incidents | `api_integration/worker_intake.rs` | `cargo test -p orbit-api --test api_integration worker_intake::` |
 
-All 307 run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
+All run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
 api_integration`, and with the workspace command above. None is ignored, and
 `api_integration.rs` itself holds no test: it declares the modules and the imports
 they share. A test keeps its name; the module is a prefix, so a filter by name (`…
@@ -98,6 +106,7 @@ test binary of its own.
   | `postgres.rs` | Rows read or written directly (`raw_pool`, `new_execution`, `seed_execution`, sharing and roles) |
   | `github.rs` | A controlled GitHub (`github_outcome_fixture`, `private_github_connection`) |
   | `gitlab.rs` | A controlled GitLab (`GitlabIntentFixture`) |
+  | `oidc.rs` | A local identity provider for OIDC logins (`use_oidc`, `oidc_token`) |
   | `work.rs` | Agents, providers, teams, queue items and workers created through the API (`make_team`, `start_queue_run`, `worker_token`, `worker_request`) |
 
   A fixture only one area uses is in that area's file: `ClaimFixture`, `IssueHost`
@@ -179,6 +188,10 @@ Never add `-- --include-ignored` to a general `cargo test` run.
 | Claude Code with a real model (`crates/orbit-harness/tests/claude_code_e2e.rs`) | Claude Code CLI (the version pinned in `versions.json`) and credentials (`ANTHROPIC_API_KEY` or the CLI's login). Set `ORBIT_CLAUDE_E2E=1`; the policy test also needs `ORBIT_HOOK_BIN` pointing at a built `orbit-worker`. `ORBIT_CLAUDE_TEST_MODEL` overrides the model | `cargo build -p orbit-worker && ORBIT_CLAUDE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker cargo test -p orbit-harness --test claude_code_e2e -- --ignored --nocapture` |
 | Live Kubernetes (`crates/orbit-kubernetes/tests/live.rs`) | A reachable cluster. `ORBIT_TEST_KUBECONFIG` holds the kubeconfig contents; the second test also needs `ORBIT_TEST_KUBECTL_CONTEXT` | `ORBIT_TEST_KUBECONFIG="$(kubectl --context "${CONTEXT:?}" config view --raw --flatten --minify)" cargo test -p orbit-kubernetes --test live client_certificate_kubeconfig_lists_namespaces -- --ignored --exact` |
 | Live X post (`services/worker/src/x.rs`) | A user-context X token with `tweet.write` and `ORBIT_X_LIVE=1`. Publishes a real tweet | `ORBIT_X_LIVE=1 ORBIT_X_USER_TOKEN=… cargo test -p orbit-worker --bin orbit-worker live_post_requires_user_context_token -- --ignored --nocapture` |
+| Stored decisions after a database restart (`crates/orbit-store/tests/decision_replay.rs`) | Docker. The script starts its own PostgreSQL container. CI runs it on `main` and on release tags, not on a pull request: run it by hand when you change decisions | `./scripts/test-decision-restart.sh` |
+| Registry reads (`services/worker/src/registry.rs`) | A TLS registry with test images and read-only credentials: `ORBIT_TEST_REGISTRY`, `ORBIT_TEST_REPOSITORY`, `ORBIT_TEST_USER`, `ORBIT_TEST_PASSWORD`. `live_inventory_manifest` also needs an inventory row in `ORBIT_TEST_INVENTORY_ROW` | `cargo test -p orbit-worker --bin orbit-worker live_registry -- --ignored` |
+| Metric and log reads (`services/worker/src/telemetry.rs`) | A disposable Prometheus and Loki on this machine for `live_readers`, a cluster with a scoped reader for `live_revision_signals`. The `ORBIT_TEST_*` variables are read at the top of each test | `cargo test -p orbit-worker --bin orbit-worker live_readers -- --ignored` |
+| Image inventory of a namespace (`crates/orbit-kubernetes/src/inventory.rs`) | A PodList on standard input and the number of its pods in `ORBIT_EXPECT_PODS` | `ORBIT_EXPECT_PODS=<n> cargo test -p orbit-kubernetes live_projection_counts -- --ignored < pods.json` |
 
 Set `CONTEXT` to an authorized context for the read-only example. The separate
 [namespace exercise](../guide/kubernetes-connector.md) creates a namespace and a
@@ -252,17 +265,17 @@ tags:
 
 | Job | Checks |
 |---|---|
-| Rust | `./scripts/check-versions.sh`, the tag matches the chart `appVersion` (tags only), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo audit`, `cargo test --workspace` with PostgreSQL, and the NATS integration tests against a JetStream server |
+| Rust | `./scripts/check-versions.sh`, `python3 scripts/test-github-release.py`, the tag matches the chart `appVersion` (tags only), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo audit`, `cargo test --workspace` with PostgreSQL, and the NATS integration tests against a JetStream server |
 | Rust MSRV | `cargo check --workspace --all-targets --locked` on the `rust-version` declared in `Cargo.toml` (1.94) |
-| Web | `pnpm -r typecheck` (web app, API client and contracts), `pnpm docs:check`, `pnpm --filter @orbit/web test`, the API client check, `pnpm --filter @orbit/web build`, `pnpm audit --audit-level=high` |
-| Secret scan | TruffleHog, failing on verified secrets only |
+| Web | `pnpm -r typecheck` (web app, API client and contracts), `pnpm docs:check`, the tests of `scripts/check-docs.mjs` and `scripts/cleanup-packages.sh`, `pnpm --filter @orbit/web test`, the API client check, `pnpm --filter @orbit/web build`, `pnpm audit --audit-level=high` |
+| Secret scan | TruffleHog, failing on verified secrets only. On a `v*` tag it scans the whole history of the tag |
 | Helm | `helm lint`, and `helm template` for the default values, `values-prod.example.yaml`, a variant with the network policy and a fixed worker, and one with the ServiceMonitor; every render is validated with `kubeconform -strict` against Kubernetes 1.30 (and the default values without the launcher admission policies against 1.27, the chart's floor). ServiceMonitor, a CRD, is skipped |
 | Migrations | Pull requests and pushes to `main`: a migration that already exists may not be edited, renamed or deleted |
 | Image build check | Pull requests only: the api, worker, web and launcher Dockerfiles build, the OpenCode, Pi and Claude Code worker images build on that worker image through a local registry, and the worker tools image builds too (nothing is published) |
 | Image vulnerability scan | Pushes with `push_images` and release tags: Trivy blocks the release on fixable CRITICAL OS/library findings, reports HIGH findings without blocking, and uploads a CycloneDX SBOM per image. Exceptions in `.trivyignore` must name the upstream blocker and be removed after the upgrade |
 
 Container images, the Helm chart and the worker binary are published only from `v*`
-tags after the Rust, MSRV and web jobs pass, and the chart and the GitHub release only after every image was pushed and passed the
+tags after the Rust, MSRV, web, Helm and secret scan jobs pass, and the chart and the GitHub release only after every image was pushed and passed the
 Trivy scan; see [releasing.md](releasing.md).
 
 ## What to run for a change

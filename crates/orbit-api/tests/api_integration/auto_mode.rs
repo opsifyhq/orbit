@@ -26,6 +26,7 @@ async fn auto_mode_settings_and_worker_decision_endpoint() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("auto-mode-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": format!("http://{addr}/v1") }),
@@ -317,6 +318,7 @@ async fn weakening_approval_controls_needs_every_permission() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("reviewer-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": "http://127.0.0.1:9/v1" }),
@@ -428,6 +430,7 @@ async fn auto_mode_settings_need_use_of_the_provider_they_name() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("private-reviewer-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": "http://127.0.0.1:9/v1" }),

@@ -8,9 +8,12 @@ import {
   deliveryReason,
   deliveryStatus,
   eventsLabel,
+  linkReplaces,
   outputInput,
   outputProblem,
   outputState,
+  s3EndpointIssue,
+  sendsFor,
 } from "./output-meta.ts";
 import type { OutputView } from "./outputs.ts";
 
@@ -46,8 +49,17 @@ test("outputState says whether an output will send", () => {
   assert.equal(outputState({ ...base, enabled: false }), "off");
   assert.equal(outputState({ ...base, hasWebhook: false }), "incomplete");
   assert.equal(outputState({ ...base, enabled: false, events: [] }), "incomplete");
-  assert.equal(outputProblem({ ...base, hasWebhook: false }), "No webhook URL");
+  assert.deepEqual(outputProblem({ ...base, hasWebhook: false }), { section: "destination", text: "No webhook URL" });
+  assert.deepEqual(outputProblem({ ...base, events: [] }), { section: "trigger", text: "No events chosen" });
   assert.equal(outputProblem(base), null);
+  // Each kind names its own credential, and all of them are fixed under the destination.
+  for (const [kind, text] of [
+    ["telegram", "No bot token"],
+    ["smtp", "No SMTP credential"],
+    ["s3", "No S3 credential"],
+  ] as const) {
+    assert.deepEqual(outputProblem({ ...base, kind, hasWebhook: false }), { section: "destination", text });
+  }
 });
 
 test("a failed or abandoned last delivery marks an output that is on as failing", () => {
@@ -92,10 +104,51 @@ test("a two-part credential is complete or left alone", () => {
   assert.equal(credentialPairMissing("key", "secret", true, "session-token"), false);
 });
 
+test("an S3 endpoint is only a host, as the API asks", () => {
+  // The same addresses as in the test of `S3Config::endpoint_issue`.
+  for (const endpoint of [
+    "https://storage.example/s3",
+    "https://storage.example/s3/",
+    "https://storage.example?x=1",
+    "https://storage.example/#/buckets",
+  ]) {
+    assert.match(s3EndpointIssue(endpoint) ?? "", /without a path/, endpoint);
+  }
+  assert.match(s3EndpointIssue("storage.example") ?? "", /must start with https/);
+  for (const endpoint of ["https://storage.example", "http://127.0.0.1:9000/", " https://storage.example ", ""]) {
+    assert.equal(s3EndpointIssue(endpoint), null, endpoint);
+  }
+});
+
 test("only an owner or admin may send for every agent", () => {
   assert.equal(canSendToEveryAgent("owner"), true);
   assert.equal(canSendToEveryAgent("admin"), true);
   assert.equal(canSendToEveryAgent("operator"), false);
   assert.equal(canSendToEveryAgent("custom-release-manager"), false);
   assert.equal(canSendToEveryAgent(undefined), false);
+});
+
+test("a notification for every agent is linked to each agent, and to no team", () => {
+  const everyAgent = { ...base, teamId: null, agentIds: [] };
+  assert.ok(sendsFor(everyAgent, "agent", "a1"));
+  assert.ok(!sendsFor(everyAgent, "team", "t1"));
+  assert.ok(sendsFor(base, "team", "t1"));
+  assert.ok(!sendsFor(base, "agent", "a1"));
+  const chosen = { ...base, teamId: null, agentIds: ["a1", "a2"] };
+  assert.ok(sendsFor(chosen, "agent", "a2"));
+  assert.ok(!sendsFor(chosen, "agent", "a3"));
+  // The single target of an older record.
+  assert.ok(sendsFor({ ...base, teamId: null, agentId: "a1" }, "agent", "a1"));
+});
+
+test("linking says what the notification stops sending for", () => {
+  const everyAgent = { ...base, teamId: null, agentIds: [] };
+  const chosen = { ...base, teamId: null, agentIds: ["a1", "a2"] };
+  assert.equal(linkReplaces(everyAgent, "team"), "every agent");
+  assert.equal(linkReplaces(chosen, "team"), "2 agents");
+  assert.equal(linkReplaces({ ...chosen, agentIds: ["a1"] }, "team"), "1 agent");
+  assert.equal(linkReplaces(base, "team"), "another agent team");
+  assert.equal(linkReplaces(base, "agent"), "an agent team");
+  // One more agent beside the others takes nothing away.
+  assert.equal(linkReplaces(chosen, "agent"), null);
 });

@@ -14,9 +14,10 @@
 #
 # INGRESS_SCHEME (http or https, default http) is the scheme of the platform.corsOrigins and
 # platform.publicBaseUrl derived from INGRESS_HOST; use https behind a TLS ingress.
-# Fixed-worker tokens already in the release Secret are reused through a temporary values
-# file, never on the command line. SECRET_NAME overrides that Secret's name (default: the
-# chart's, <release>-secrets or <release>-orbit-secrets).
+# Fixed-worker tokens already in the Secret that this Helm release made are reused through a
+# temporary values file, never on the command line. SECRET_NAME overrides that Secret's name
+# (default: the chart's, <release>-secrets or <release>-orbit-secrets). A Secret of your own
+# (secrets.existingSecret) is left alone: the workers read their token from it themselves.
 set -euo pipefail
 
 KUBE_CONTEXT="${KUBE_CONTEXT:?set KUBE_CONTEXT to the kube context of a cluster you are authorized to deploy to}"
@@ -87,7 +88,11 @@ read_token() {
 WORKER_TOKEN=""
 OP_TOKEN=""
 PI_TOKEN=""
-if kubectl --context "${KUBE_CONTEXT}" -n "${NAMESPACE}" get secret "${SECRET_NAME}" >/dev/null 2>&1; then
+# The label alone is no proof: a copy of a Secret that Helm made keeps it.
+owner=$(kubectl --context "${KUBE_CONTEXT}" -n "${NAMESPACE}" get secret "${SECRET_NAME}" \
+  -o 'jsonpath={.metadata.labels.app\.kubernetes\.io/managed-by}/{.metadata.annotations.meta\.helm\.sh/release-name}/{.metadata.annotations.meta\.helm\.sh/release-namespace}' \
+  2>/dev/null || true)
+if [[ "${owner}" == "Helm/${RELEASE}/${NAMESPACE}" ]]; then
   WORKER_TOKEN=$(read_token worker-token)
   OP_TOKEN=$(read_token opencode-worker-token)
   PI_TOKEN=$(read_token pi-worker-token)

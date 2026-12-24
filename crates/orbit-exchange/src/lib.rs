@@ -351,6 +351,7 @@ impl ExchangeClient {
             .unwrap_or(false)
         {
             // The original's To recipients join the sender; its Cc recipients stay on Cc.
+            // The agent's own mailbox is left out: it would read its own reply as new mail.
             for (field, list) in [("to", &mut to), ("cc", &mut cc)] {
                 for address in original[field].as_array().into_iter().flatten() {
                     let Some(address) = address.as_str() else {
@@ -359,7 +360,10 @@ impl ExchangeClient {
                     let known = |items: &[String]| {
                         items.iter().any(|item| item.eq_ignore_ascii_case(address))
                     };
-                    if !address.eq_ignore_ascii_case(sender) && !known(list) {
+                    if !address.eq_ignore_ascii_case(sender)
+                        && !address.eq_ignore_ascii_case(&self.config.mailbox)
+                        && !known(list)
+                    {
                         list.push(address.to_string());
                     }
                 }
@@ -1685,7 +1689,20 @@ pub fn capability_input_schema(capability: &str) -> Value {
                 "cc": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
                 "bcc": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
                 "subject": { "type": "string", "minLength": 1 },
-                "body": { "type": "string", "minLength": 1 }
+                "body": { "type": "string", "minLength": 1 },
+                "attachments": {
+                    "type": "array",
+                    "description": "Files to attach, at most 25 MiB together",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": { "type": "string", "minLength": 1 },
+                            "contentType": { "type": "string" },
+                            "contentBase64": { "type": "string", "minLength": 1 }
+                        },
+                        "required": ["name", "contentBase64"]
+                    }
+                }
             },
             "required": ["to", "subject", "body"]
         }),
@@ -2358,6 +2375,35 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             "{create}"
         );
 
+        // The agent's own mailbox is left out, also when it is written in another case.
+        for own in ["TO@example.test", "CC@example.test"] {
+            let (port, _) = fake_ews().await;
+            let mut client = fake_client(port, json!({ "allowedRecipients": ["*"] }));
+            client.config.mailbox = own.into();
+            let sent = client
+                .invoke(
+                    "mail.reply",
+                    &json!({ "itemId": "ITEM-CC", "body": "Agreed", "replyAll": true }),
+                )
+                .await
+                .unwrap();
+            let all = format!("{}{}", sent["to"], sent["cc"]);
+            assert!(all.contains("s@example.test"), "{all}");
+            assert!(!all.contains(&own.to_lowercase()), "{all}");
+        }
+        // A reply to its own message still has a recipient.
+        let (port, _) = fake_ews().await;
+        let mut client = fake_client(port, json!({ "allowedRecipients": ["*"] }));
+        client.config.mailbox = "s@example.test".into();
+        let sent = client
+            .invoke(
+                "mail.reply",
+                &json!({ "itemId": "ITEM-CC", "body": "Agreed", "replyAll": true }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sent["to"], json!(["s@example.test", "to@example.test"]));
+
         // A Cc recipient goes through the send allowlist as a To recipient does.
         let (port, seen) = fake_ews().await;
         let limited = fake_client(
@@ -2373,6 +2419,15 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             .unwrap_err();
         assert!(error.message.contains("cc@example.test"), "{error}");
         assert!(!seen.ops().iter().any(|op| op == "CreateItem"));
+    }
+
+    /// The tool schema names the attachments `mail.send` takes.
+    #[test]
+    fn the_send_schema_offers_attachments() {
+        let schema = capability_input_schema("mail.send");
+        let item = &schema["properties"]["attachments"]["items"];
+        assert_eq!(item["required"], json!(["name", "contentBase64"]));
+        assert!(item["properties"]["contentType"].is_object());
     }
 
     /// An attachment over `maxAttachmentBytes` is refused by its declared size before
