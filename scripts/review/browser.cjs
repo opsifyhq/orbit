@@ -407,6 +407,8 @@ async function main() {
           sql("select status " + row) ===
           (mode === "restart" ? "succeeded" : "failed"),
         "reconciliation",
+        // After a restart the API gives workers 90 seconds to report before it calls one lost.
+        mode === "lost-worker" ? 800 : undefined,
       );
       const issue = "/repos/sample/docs/issues/1";
       const success = mode === "restart";
