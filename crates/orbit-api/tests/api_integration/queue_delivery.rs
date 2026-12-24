@@ -14670,6 +14670,70 @@ async fn update_issue(app: &TestApp, run: Uuid) -> (StatusCode, Value, Value) {
     (status, of("comment"), of("labels"))
 }
 
+/// #997: the database not answering says nothing about the run or its team. The issue is
+/// tried again, instead of being settled with "The run no longer exists."
+#[tokio::test]
+async fn an_issue_sync_survives_a_failed_read_of_its_run_or_team() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let pool = raw_pool().await;
+    let host = IssueHost::start(false).await;
+    let (team, _) = host.team(&app, "token-a").await;
+    for (issue, table) in [(1, "team_runs"), (2, "agent_teams")] {
+        let planned = plan_sync(&app, &host, team, issue, false, None).await;
+        sqlx::query("UPDATE team_runs SET input = input - 'definition' WHERE id = $1")
+            .bind(planned.run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE team_issue_sync SET next_attempt_at = now() WHERE team_run_id = $1")
+            .bind(planned.run)
+            .execute(&pool)
+            .await
+            .unwrap();
+        // This store finds a view that cannot be read in place of the table.
+        let schema = format!("broken_{}", Uuid::now_v7().simple());
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA {schema};
+             CREATE VIEW {schema}.{table} AS
+                 SELECT * FROM public.{table} WHERE 1 / (length(id::text) - 36) > 0"
+        )))
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut broken = app.state.clone();
+        broken.store = orbit_store::Store::new(
+            sqlx::PgPool::connect_with(
+                orbit_store::test_database_url()
+                    .unwrap()
+                    .parse::<sqlx::postgres::PgConnectOptions>()
+                    .unwrap()
+                    .options([("search_path", format!("{schema},public"))]),
+            )
+            .await
+            .unwrap(),
+            None,
+        );
+        orbit_api::issue_sync::run_due_in(&broken, Some(app.org_id))
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, listed) = send(
+            &app.router,
+            get(&format!("/api/v1/team-runs/{}/issue-sync", planned.run)),
+        )
+        .await;
+        assert_eq!(listed[0]["state"], "pending", "{table}: {listed}");
+        assert_eq!(listed[0]["attempts"], 1, "{table}: {listed}");
+        let (_, _, labels) = update_issue(&app, planned.run).await;
+        assert_eq!(labels["state"], "synchronized", "{table}: {labels}");
+    }
+}
+
 /// #701: the completion comment and the labels are separate durable operations on
 /// both code hosts, a marked comment counts only from an account ORBIT wrote as, and
 /// no retry posts a second comment or sends a label it does not own.

@@ -18,3 +18,5 @@
 - Cancelling a team run closes the approvals its steps wait for, and its queued steps count
   in `orbit_executions_completed_total`. An approval of a run that is being cancelled can no
   longer be decided (#997).
+- A short database failure no longer ends the update of an issue with "The run no longer
+  exists.". ORBIT tries it again (#997).

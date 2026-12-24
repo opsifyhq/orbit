@@ -471,13 +471,22 @@ impl Remote<'_> {
 }
 
 async fn attempt(state: &AppState, row: &IssueSyncRow) -> Ended {
+    // A failed read says nothing about the run or its team: only a missing row ends this.
+    let unreadable = || Ended::Retry {
+        reason: "The run could not be read.".into(),
+        settled: false,
+    };
     let run = match state.store.get_team_run(row.org_id, row.team_run_id).await {
         Ok(run) => run,
-        Err(_) => return Ended::Stop("The run no longer exists."),
+        Err(orbit_store::StoreError::NotFound(_)) => {
+            return Ended::Stop("The run no longer exists.")
+        }
+        Err(_) => return unreadable(),
     };
-    let source = crate::team_outcomes::definition_for_run(state, &run)
-        .await
-        .and_then(|definition| definition.work_source);
+    let source = match crate::team_outcomes::definition_for_run(state, &run).await {
+        Ok(definition) => definition.and_then(|definition| definition.work_source),
+        Err(_) => return unreadable(),
+    };
     let Some(source) = source else {
         return Ended::Stop("The team has no work source.");
     };

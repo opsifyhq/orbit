@@ -231,7 +231,7 @@ async fn apply_outcome_once(
         .finished_at
         .map(|at| (chrono::Utc::now() - at).num_seconds() > OUTCOME_RETRY_WINDOW_SECS)
         .unwrap_or(false);
-    let definition = definition_for_run(state, run).await;
+    let definition = definition_for_run(state, run).await?;
     let source = definition
         .as_ref()
         .and_then(|definition| definition.work_source.clone());
@@ -437,7 +437,7 @@ pub(crate) async fn sync_reconciled(
     pull: Option<u64>,
 ) -> anyhow::Result<()> {
     let source = definition_for_run(state, run)
-        .await
+        .await?
         .and_then(|definition| definition.work_source)
         .filter(|source| {
             source.provider == "github" && source.enabled && source.connection_id.is_some()
@@ -525,18 +525,21 @@ async fn close_decided(
     Ok(())
 }
 
-pub(crate) async fn definition_for_run(state: &AppState, run: &TeamRun) -> Option<TeamDefinition> {
+/// `None`: the run stored no definition and its team is gone or has none that can be used.
+pub(crate) async fn definition_for_run(
+    state: &AppState,
+    run: &TeamRun,
+) -> orbit_store::StoreResult<Option<TeamDefinition>> {
     if let Some(value) = run.input.get("definition") {
         if let Ok(definition) = serde_json::from_value::<TeamDefinition>(value.clone()) {
-            return Some(definition);
+            return Ok(Some(definition));
         }
     }
-    let team = state
-        .store
-        .get_agent_team(run.org_id, run.team_id)
-        .await
-        .ok()?;
-    parse_definition(&team).ok()
+    match state.store.get_agent_team(run.org_id, run.team_id).await {
+        Ok(team) => Ok(parse_definition(&team).ok()),
+        Err(orbit_store::StoreError::NotFound(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
 pub(crate) async fn connector_for_work_source(
