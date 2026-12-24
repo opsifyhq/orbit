@@ -1,0 +1,1 @@
+- When an operator stops a running polling launch, the API waits for the launcher to confirm termination before revoking its credential. Upgrade the launcher before the API (#994).

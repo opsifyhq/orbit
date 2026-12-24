@@ -79,7 +79,11 @@ pub(crate) async fn call_launcher<T: for<'de> Deserialize<'de>>(
 ) -> Result<T, ApiError> {
     let (url, token) = launcher(state)?;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(if path.contains("/drain?") {
+            45
+        } else {
+            20
+        }))
         .build()
         .map_err(|error| ApiError::internal(error.to_string()))?;
     let mut request = client
@@ -641,13 +645,30 @@ pub(crate) async fn stop_launch_internal(
     auth: &AuthContext,
     launch: WorkerLaunch,
 ) -> Result<WorkerLaunch, ApiError> {
-    let _: serde_json::Value = call_launcher(
+    // A single-execution stop is an explicit interruption. Polling workers
+    // must finish their drain before we revoke the launch credential.
+    let action = if launch.single_execution_id.is_none()
+        && matches!(launch.status.as_str(), "starting" | "running")
+        && launch.runtime_id.is_some()
+    {
+        "drain"
+    } else {
+        "stop"
+    };
+    let response: serde_json::Value = call_launcher(
         state,
         reqwest::Method::POST,
-        &format!("/launches/{}/stop?target={}", launch.id, launch.target),
+        &format!("/launches/{}/{action}?target={}", launch.id, launch.target),
         Some(serde_json::json!({})),
     )
     .await?;
+    if action == "drain" && response["status"] != "stopped" {
+        return Err(ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "launcher_error",
+            "worker termination was not confirmed",
+        ));
+    }
     if let Some(token_id) = launch.worker_token_id {
         let _ = state.store.revoke_worker_token(auth.org_id, token_id).await;
     }

@@ -242,6 +242,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/launches", post(launch))
         .route("/launches/{launch_id}", get(status))
         .route("/launches/{launch_id}/stop", post(stop))
+        .route("/launches/{launch_id}/drain", post(drain))
         .route("/launches/{launch_id}/logs", get(logs))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
@@ -1704,6 +1705,94 @@ async fn stop(
     }))
 }
 
+async fn drain(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(launch_id): Path<Uuid>,
+    Query(query): Query<DriverQuery>,
+) -> Result<Json<LaunchStatus>, (StatusCode, Json<Value>)> {
+    if !authorized(&headers, &state.token) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "error": "unauthorized" })),
+        ));
+    }
+    let kubernetes = query.target.as_deref() == Some("kubernetes");
+    let name = if kubernetes {
+        kubernetes_workload_name(&state, launch_id).await
+    } else {
+        docker_workload_name(&state, launch_id).await
+    };
+    // Retain the credential until the workload has actually stopped. Failure
+    // must reach the API so it can leave authority intact and retry the stop.
+    let failed = || {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error":"worker termination unconfirmed"})),
+        )
+    };
+    if kubernetes {
+        let mut owned = None;
+        for kind in ["deployment", "pod"] {
+            if kubernetes_launch_label(&state, kind, &name)
+                .await
+                .is_some_and(|label| label_matches_launch(&label, launch_id))
+            {
+                owned = Some(kind);
+                break;
+            }
+        }
+        let kind = owned.ok_or_else(failed)?;
+        let (_slot, mut command) = state.kubectl_command().await;
+        let output = command
+            .args([
+                "-n",
+                &state.namespace,
+                "delete",
+                kind,
+                &name,
+                "--cascade=foreground",
+                "--wait=true",
+                "--timeout=35s",
+            ])
+            .output()
+            .await
+            .map_err(|_| failed())?;
+        if !output.status.success() {
+            return Err(failed());
+        }
+    } else {
+        if !docker_launch_label(&state, &name)
+            .await
+            .is_some_and(|label| label_matches_launch(&label, launch_id))
+        {
+            return Err(failed());
+        }
+        for args in [vec!["stop", "--timeout", "30", &name], vec!["rm", &name]] {
+            let output = Command::new(&state.docker)
+                .args(args)
+                .kill_on_drop(true)
+                .output()
+                .await
+                .map_err(|_| failed())?;
+            if !output.status.success() {
+                let message = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+                if message.contains("no such container") || message.contains("no such object") {
+                    break;
+                }
+                return Err(failed());
+            }
+        }
+    }
+    Ok(Json(LaunchStatus {
+        status: "stopped".into(),
+        runtime_id: Some(name),
+        worker_id: None,
+        error: None,
+        termination: None,
+    }))
+}
+
 async fn logs(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -2345,6 +2434,63 @@ mod credential_tests {
             ),
         );
         (script, log)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_waits_for_the_runtime_before_reporting_success() {
+        let (script, _) = stub_kubectl();
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.kubectl = script.display().to_string();
+        state.docker = script.display().to_string();
+        let id = Uuid::now_v7();
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer t".parse().unwrap(),
+        );
+        let request = |target: &str| {
+            drain(
+                State(state.clone()),
+                headers.clone(),
+                Path(id),
+                Query(DriverQuery {
+                    target: Some(target.to_owned()),
+                }),
+            )
+        };
+        assert!(request("kubernetes").await.is_err(), "foreign label");
+        write_executable(
+            &script,
+            &format!(
+                r#"#!/bin/sh
+if [ "$3" = delete ]; then echo "$*" >> "$0.deletes"; else echo '{id}'; fi
+"#
+            ),
+        );
+        assert!(request("kubernetes").await.is_ok());
+        let calls = std::fs::read_to_string(script.with_extension("deletes")).unwrap();
+        assert!(calls.contains("delete deployment"));
+        assert!(calls
+            .lines()
+            .all(|line| line.contains("--cascade=foreground --wait=true --timeout=35s")));
+        write_executable(
+            &script,
+            &format!(
+                r#"#!/bin/sh
+echo "$*" >> "$0.calls"
+echo '{id}'
+"#
+            ),
+        );
+        assert!(request("docker").await.is_ok());
+        let calls = std::fs::read_to_string(script.with_extension("calls")).unwrap();
+        let name = pod_name(id);
+        assert!(calls.ends_with(&format!("stop --timeout 30 {name}\nrm {name}\n")));
+        write_executable(&script, "#!/bin/sh\nexit 1\n");
+        assert!(request("docker").await.is_err());
+        assert!(request("kubernetes").await.is_err());
+        std::fs::remove_dir_all(script.parent().unwrap()).unwrap();
     }
 
     #[cfg(unix)]
