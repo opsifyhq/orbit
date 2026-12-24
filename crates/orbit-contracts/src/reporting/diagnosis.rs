@@ -38,8 +38,52 @@ pub struct Diagnosis {
     pub report: Report,
     pub evidence: BTreeSet<Uuid>,
 }
-/// Only admit a new burst of at least two distinct warnings on one exact
-/// workload revision. No raw messages or model-supplied instructions.
+/// A readiness incident already admitted by the observer. The caller must
+/// establish the ownership chain to the affected pod before supplying facts.
+pub struct ReadinessIncident {
+    pub subject: Subject,
+    pub deployment_uid: Uuid,
+    pub generation: u64,
+    pub artifact: Uuid,
+    pub observed_at: DateTime<Utc>,
+    pub desired: u32,
+    pub available: u32,
+}
+
+impl ReadinessIncident {
+    pub fn report(
+        &self,
+        period: &Period,
+        facts: &[Fact],
+        already_handled: &BTreeSet<Uuid>,
+        can_read: impl Fn(Uuid) -> bool,
+    ) -> Result<Option<Diagnosis>, &'static str> {
+        if self.deployment_uid.is_nil()
+            || self.generation == 0
+            || self.artifact.is_nil()
+            || self.available >= self.desired
+            || self.observed_at < period.start
+            || self.observed_at >= period.end
+            || facts.iter().any(|f| f.artifact == self.artifact)
+            || !can_read(self.artifact)
+        {
+            return Err("unconfirmed Deployment evidence");
+        }
+        if already_handled.contains(&self.artifact) {
+            return Ok(None);
+        }
+        correlate(
+            &self.subject,
+            period,
+            facts,
+            already_handled,
+            can_read,
+            Some(self),
+        )
+    }
+}
+
+/// A warning-only diagnosis requires two distinct warnings on one revision.
 pub fn diagnose(
     subject: &Subject,
     period: &Period,
@@ -47,10 +91,28 @@ pub fn diagnose(
     already_handled: &BTreeSet<Uuid>,
     can_read: impl Fn(Uuid) -> bool,
 ) -> Result<Option<Diagnosis>, &'static str> {
+    correlate(subject, period, facts, already_handled, can_read, None)
+}
+
+fn correlate(
+    subject: &Subject,
+    period: &Period,
+    facts: &[Fact],
+    already_handled: &BTreeSet<Uuid>,
+    can_read: impl Fn(Uuid) -> bool,
+    incident: Option<&ReadinessIncident>,
+) -> Result<Option<Diagnosis>, &'static str> {
+    let identifier = |value: &str| {
+        !value.is_empty()
+            && value.len() <= 253
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    };
     if subject.connection.is_nil()
-        || subject.pod_uid.is_empty()
-        || subject.namespace.is_empty()
-        || subject.revision.is_empty()
+        || !identifier(&subject.pod_uid)
+        || !identifier(&subject.namespace)
+        || !identifier(&subject.revision)
         || facts.len() > 1000
         || period.start >= period.end
     {
@@ -81,7 +143,7 @@ pub fn diagnose(
         }
         signals.entry(f.source).or_default().insert(f.finding);
     }
-    if warnings.len() < 2 {
+    if incident.is_none() && warnings.len() < 2 {
         return Ok(None);
     }
     let mut unknown = false;
@@ -119,8 +181,22 @@ pub fn diagnose(
     } else {
         "No corroborating anomaly. Continue observation without intervention."
     };
-    let report = Report {
-        title: "Recurring workload warnings".into(),
+    let mut evidence: BTreeSet<_> = seen.into_keys().collect();
+    let title = if let Some(i) = incident {
+        details.insert(
+            0,
+            format!(
+                "Deployment UID {}, generation {}, had {} of {} replicas available at {}.",
+                i.deployment_uid, i.generation, i.available, i.desired, i.observed_at
+            ),
+        );
+        evidence.insert(i.artifact);
+        "Deployment readiness failure"
+    } else {
+        "Recurring workload warnings"
+    };
+    let mut report = Report {
+        title: title.into(),
         sections: vec![
             ReportSection {
                 heading: "Affected scope".into(),
@@ -144,12 +220,27 @@ pub fn diagnose(
             },
         ],
     };
+    if incident.is_some() {
+        report.sections.push(ReportSection {
+            heading:"Hypothesis".into(),
+            body:"A readiness check may be failing. The observations do not establish a cause or confirm recovery.".into(),
+        });
+        // The digest covers the sorted evidence IDs. Never embed raw messages.
+        for group in evidence
+            .iter()
+            .map(Uuid::to_string)
+            .collect::<Vec<_>>()
+            .chunks(250)
+        {
+            report.sections.push(ReportSection {
+                heading: "Evidence references".into(),
+                body: group.join("\n"),
+            });
+        }
+    }
     crate::artifact::admit("report", 1, &serde_json::json!(&report))
         .map_err(|_| "report outside limits")?;
-    Ok(Some(Diagnosis {
-        report,
-        evidence: seen.into_keys().collect(),
-    }))
+    Ok(Some(Diagnosis { report, evidence }))
 }
 
 #[test]
@@ -189,4 +280,50 @@ fn suppress_replay_replacement_and_unrelated_namespaces() {
     assert!(result.report.sections[2].body.contains("Low confidence"));
     assert!(run(&facts, &result.evidence).is_none());
     assert!(diagnose(&subject, &period, &facts, &BTreeSet::new(), |_| false).is_err());
+}
+
+#[test]
+fn readiness_reports_cover_partial_evidence_without_inventing_warnings() {
+    let period = Period::daily(NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(), "UTC").unwrap();
+    let mut incident = ReadinessIncident {
+        subject: Subject {
+            connection: Uuid::now_v7(),
+            namespace: "demo".into(),
+            pod_uid: "pod-a".into(),
+            revision: "abc".into(),
+        },
+        deployment_uid: Uuid::now_v7(),
+        generation: 2,
+        artifact: Uuid::now_v7(),
+        observed_at: period.start,
+        desired: 2,
+        available: 1,
+    };
+    let facts = [Source::CurrentLog, Source::PreviousLog, Source::Image].map(|source| Fact {
+        subject: incident.subject.clone(),
+        time: period.start,
+        artifact: Uuid::now_v7(),
+        source,
+        finding: Finding::Abnormal,
+    });
+    let render = |i: &ReadinessIncident| i.report(&period, &facts, &BTreeSet::new(), |_| true);
+    let diagnosis = render(&incident).unwrap().unwrap();
+    assert_eq!(diagnosis.evidence.len(), 4);
+    let text = serde_json::to_string(&diagnosis.report).unwrap();
+    for part in [
+        "Previous logs",
+        "Current logs",
+        "Image change",
+        "Service metrics — unavailable",
+        "Low confidence",
+        "1 of 2",
+        "0 distinct new warnings",
+    ] {
+        assert!(text.contains(part), "{part}");
+    }
+    incident.observed_at = period.end;
+    assert!(render(&incident).is_err());
+    incident.observed_at = period.start;
+    incident.available = 2;
+    assert!(render(&incident).is_err());
 }
