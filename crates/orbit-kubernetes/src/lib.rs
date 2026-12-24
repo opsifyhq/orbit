@@ -1825,7 +1825,7 @@ users:
         );
         assert!(NamespaceReader::new(client, id, "demo", Resource::Pods, "").is_err());
         assert!(server.requests().is_empty());
-        let error = reader.read(None, 1).await.err().expect("denial");
+        let error = reader.read(None, 1).await.expect_err("denial");
         assert_eq!(error.0, "source access denied");
         assert!(matches!(
             reader.read_identity(uuid::Uuid::now_v7(), "api").await,
