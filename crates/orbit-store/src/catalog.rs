@@ -743,8 +743,8 @@ impl Store {
     }
 }
 
-/// Rename the provider name inside current agent specs, team model overrides and worker
-/// profiles. Historical agent versions are deliberately left untouched.
+/// Rename the provider name inside current agent specs and team model overrides. Historical
+/// agent versions are deliberately left untouched.
 async fn rename_provider_references(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org_id: Uuid,
@@ -837,12 +837,6 @@ async fn rename_provider_references(
         }
     }
 
-    sqlx::query("UPDATE worker_profiles SET provider = $3 WHERE org_id = $1 AND provider = $2")
-        .bind(org_id)
-        .bind(old_name)
-        .bind(new_name)
-        .execute(&mut **tx)
-        .await?;
     Ok(())
 }
 

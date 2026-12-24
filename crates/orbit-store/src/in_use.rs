@@ -46,10 +46,6 @@ pub(crate) async fn provider_used_by(
                    OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(tm.definition -> 'steps') = 'array' THEN tm.definition -> 'steps' ELSE '[]'::jsonb END) s WHERE s -> 'model' ->> 'provider' = t.name)
                    OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(tm.definition -> 'workflow' -> 'nodes') = 'array' THEN tm.definition -> 'workflow' -> 'nodes' ELSE '[]'::jsonb END) n WHERE n -> 'model' ->> 'provider' = t.name))
             UNION
-            SELECT 'worker setup ' || p.name
-            FROM worker_profiles p, target t
-            WHERE p.org_id = $1 AND p.provider = t.name
-            UNION
             SELECT 'environment mapping ' || e.name
             FROM env_mappings e, target t
             WHERE e.org_id = $1 AND $4
