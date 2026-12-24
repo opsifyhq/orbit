@@ -168,8 +168,8 @@ function Executions() {
     });
   }
 
-  // Team-run groups are named after their team and task, not a run id (#456). The runs
-  // list covers the recent runs; an older group falls back to the id.
+  // Team-run groups are named after their team and task, not a run id (#456). A group whose
+  // run has not loaded, or that this person may not see, falls back to the id.
   const teamRuns = useTeamRunsOf(paged.items);
   const teams = useAgentTeams();
   const teamRunInfo = useMemo(() => {

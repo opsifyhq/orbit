@@ -172,7 +172,7 @@ query string (path `path` or `query`) is a 422.
 | `GET/POST /api/v1/agent-teams/{id}/runs` | runs of one team / start a team run (`harness`, alias `harnessOverride`) |
 | `GET/POST /api/v1/agent-teams/{id}/queue` | list / enqueue work items |
 | `POST /api/v1/agent-teams/{id}/queue/{item_id}/{run,retry,requeue,cancel}` | queue item actions |
-| `GET /api/v1/team-runs` | paged team runs (`archived`, `teamId`, `q`, `limit`, `cursor`) |
+| `GET /api/v1/team-runs` | paged team runs (`archived`, `teamId`, `q`, `limit`, `cursor`; `ids` for up to 100 named runs, `details=false` without `input.definition` and `output`) |
 | `GET /api/v1/team-runs/{id}` | one team run with its steps; `waitingForApproval` on the run and on a step says that a person has to decide |
 | `POST /api/v1/team-runs/{id}/cancel` | cancel a running team run and request cancellation of its executions |
 | `POST /api/v1/team-runs/{id}/rerun` | start a new run from a terminal run's input and definition snapshot (201); 409 while the run is active |

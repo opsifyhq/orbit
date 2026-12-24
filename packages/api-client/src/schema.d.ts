@@ -15347,6 +15347,13 @@ export interface operations {
                 archived?: boolean;
                 /** @description Only runs of this agent team. */
                 teamId?: string;
+                /**
+                 * @description Only these runs: up to 100 ids, separated by commas. A run that does not exist or
+                 *     that the caller may not see is left out.
+                 */
+                ids?: string;
+                /** @description `false` leaves out what makes a run large: `input.definition` and `output`. */
+                details?: boolean;
                 /** @description Newest first; 1 to 200, default 100. */
                 limit?: number;
                 /** @description Opaque cursor from the previous page. */

@@ -146,6 +146,11 @@ pub struct TeamRunListQuery {
     pub archived: Option<bool>,
     /// Only runs of this agent team.
     pub team_id: Option<Uuid>,
+    /// Only these runs: up to 100 ids, separated by commas. A run that does not exist or
+    /// that the caller may not see is left out.
+    pub ids: Option<String>,
+    /// `false` leaves out what makes a run large: `input.definition` and `output`.
+    pub details: Option<bool>,
     /// Newest first; 1 to 200, default 100.
     pub limit: Option<u32>,
     /// Opaque cursor from the previous page.

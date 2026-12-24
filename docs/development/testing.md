@@ -78,6 +78,7 @@ and a new test has an obvious home (#665):
 | The metrics endpoint | `api_integration/metrics.rs` | `cargo test -p orbit-api --test api_integration metrics::` |
 | Owned responsibilities: versions, what the owner may do for each occurrence, the work an occurrence is admitted as, pause and retire | `api_integration/responsibilities.rs` | `cargo test -p orbit-api --test api_integration responsibilities::` |
 | Work runs: work that is admitted, started, tried again, cancelled and completed, for an agent and for a team | `api_integration/work_runs.rs` | `cargo test -p orbit-api --test api_integration work_runs::` |
+| What a response says the caller may do, next to what the routes answer | `api_integration/caller_answers.rs` | `cargo test -p orbit-api --test api_integration caller_answers::` |
 | Typed artifacts: storing, handing on, expiry and the acceptance of a report | `api_integration/artifacts.rs` | `cargo test -p orbit-api --test api_integration artifacts::` |
 | Agent memory | `api_integration/memory.rs` | `cargo test -p orbit-api --test api_integration memory::` |
 | The guided composer and self-learning | `api_integration/composer_self_learning.rs` | `cargo test -p orbit-api --test api_integration composer_self_learning::` |

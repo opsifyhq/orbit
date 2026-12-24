@@ -1916,6 +1916,23 @@ async fn replay_team_run(
     ))
 }
 
+/// Most runs one request may name, so they fit on one page.
+const MAX_RUN_IDS: usize = 100;
+
+fn parse_run_ids(ids: &str) -> Result<Vec<Uuid>, ApiError> {
+    let refused =
+        |message: String| ApiError::validation(vec![ValidationIssue::new("ids", message)]);
+    let ids = ids
+        .split(',')
+        .map(|id| id.trim().parse())
+        .collect::<Result<Vec<Uuid>, _>>()
+        .map_err(|_| refused("must be run ids separated by commas".into()))?;
+    if ids.len() > MAX_RUN_IDS {
+        return Err(refused(format!("must name at most {MAX_RUN_IDS} runs")));
+    }
+    Ok(ids)
+}
+
 #[utoipa::path(get, path = "/api/v1/team-runs", tag = "agent-teams", params(TeamRunListQuery), responses((status = 200, body = TeamRunPage)))]
 pub async fn list_runs(
     State(state): State<AppState>,
@@ -1923,11 +1940,13 @@ pub async fn list_runs(
     Query(query): Query<TeamRunListQuery>,
 ) -> Result<Json<TeamRunPage>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
+    let ids = query.ids.as_deref().map(parse_run_ids).transpose()?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
-    let (items, next_cursor, total) = state
+    let (mut items, next_cursor, total) = state
         .store
-        .list_team_runs(
+        .list_team_runs_filtered(
             auth.org_id,
+            ids.as_deref(),
             query.archived,
             query.team_id,
             query.cursor.as_deref(),
@@ -1936,6 +1955,14 @@ pub async fn list_runs(
             Some(&access.store_access()),
         )
         .await?;
+    if query.details == Some(false) {
+        for run in &mut items {
+            run.output = None;
+            if let Some(input) = run.input.as_object_mut() {
+                input.remove("definition");
+            }
+        }
+    }
     Ok(Json(TeamRunPage {
         items,
         next_cursor,
@@ -1963,6 +1990,8 @@ pub async fn list_team_runs(
         Query(TeamRunListQuery {
             archived: query.archived,
             team_id: Some(team_id),
+            ids: None,
+            details: None,
             limit: query.limit,
             cursor: query.cursor,
             q: query.q,

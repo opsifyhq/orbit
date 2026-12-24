@@ -42,6 +42,7 @@ import {
   listAgentTeams,
   listTeamQueue,
   listTeamRuns,
+  listTeamRunsById,
   type TeamQueueItem,
 } from "./teams";
 import { workerLaunches } from "./launcher";
@@ -678,21 +679,18 @@ export function useTeamRuns(
 /**
  * The team runs that these executions are steps of, for the name and status of each group.
  * Nothing is asked when none is a step, and nothing again once those runs and their steps are
- * finished: a newer team run on the page changes the key.
+ * finished: another team run on the page changes the key.
  */
 export function useTeamRunsOf(executions: readonly ExecutionRecord[]) {
   const active = executions.some((execution) => execution.teamRunId && !TERMINAL_RUN.has(execution.status));
-  const ids = new Set(executions.map((execution) => execution.teamRunId));
-  const newest = executions.find((execution) => execution.teamRunId)?.teamRunId;
+  const ids = [...new Set(executions.flatMap((execution) => execution.teamRunId ?? []))].sort();
   return useQuery<TeamRun[]>({
-    queryKey: [...queryKeys.teamRuns, "of-executions", newest ?? ""],
-    queryFn: async () => (await listTeamRuns({ limit: 100 })).items,
-    enabled: Boolean(newest),
+    queryKey: [...queryKeys.teamRuns, "of-executions", ids],
+    queryFn: () => listTeamRunsById(ids),
+    enabled: ids.length > 0,
     placeholderData: (previous) => previous,
     refetchInterval: (query) =>
-      active || query.state.data?.some((run) => ids.has(run.id) && !TERMINAL_RUN.has(run.status))
-        ? 10_000
-        : false,
+      active || query.state.data?.some((run) => !TERMINAL_RUN.has(run.status)) ? 10_000 : false,
   });
 }
 

@@ -11435,6 +11435,24 @@
             }
           },
           {
+            "name": "ids",
+            "in": "query",
+            "description": "Only these runs: up to 100 ids, separated by commas. A run that does not exist or\nthat the caller may not see is left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "details",
+            "in": "query",
+            "description": "`false` leaves out what makes a run large: `input.definition` and `output`.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "limit",
             "in": "query",
             "description": "Newest first; 1 to 200, default 100.",

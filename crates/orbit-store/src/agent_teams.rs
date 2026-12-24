@@ -441,6 +441,26 @@ impl Store {
         limit: i64,
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<(Vec<TeamRun>, Option<String>, i64)> {
+        self.list_team_runs_filtered(
+            org_id, None, archived, team_id, cursor, query, limit, access,
+        )
+        .await
+    }
+
+    /// [`Self::list_team_runs`], with `ids` only the named runs. One that does not exist or
+    /// that `access` does not reach is left out.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn list_team_runs_filtered(
+        &self,
+        org_id: Uuid,
+        ids: Option<&[Uuid]>,
+        archived: Option<bool>,
+        team_id: Option<Uuid>,
+        cursor: Option<&str>,
+        query: Option<&str>,
+        limit: i64,
+        access: Option<&crate::access::ResourceAccess>,
+    ) -> StoreResult<(Vec<TeamRun>, Option<String>, i64)> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         let (cursor_ts, cursor_id) = match cursor {
             Some(raw) => match decode_cursor(raw)? {
@@ -458,6 +478,7 @@ impl Store {
             JOIN agent_teams t ON t.id = r.team_id AND t.org_id = r.org_id
             WHERE r.org_id = $1
               AND ($7::uuid IS NULL OR r.team_id = $7)
+              AND ($12::uuid[] IS NULL OR r.id = ANY($12))
               AND ($2::boolean IS NULL
                    OR ($2 = FALSE AND r.archived_at IS NULL)
                    OR ($2 = TRUE AND r.archived_at IS NOT NULL))
@@ -486,6 +507,7 @@ impl Store {
         .bind(&query)
         .bind(cursor_ts)
         .bind(cursor_id)
+        .bind(ids)
         .fetch_all(&self.pool)
         .await?;
         let total: i64 = sqlx::query_scalar(
@@ -494,6 +516,7 @@ impl Store {
             JOIN agent_teams t ON t.id = r.team_id AND t.org_id = r.org_id
             WHERE r.org_id = $1
               AND ($7::uuid IS NULL OR r.team_id = $7)
+              AND ($9::uuid[] IS NULL OR r.id = ANY($9))
               AND ($2::boolean IS NULL
                    OR ($2 = FALSE AND r.archived_at IS NULL)
                    OR ($2 = TRUE AND r.archived_at IS NOT NULL))
@@ -516,6 +539,7 @@ impl Store {
         .bind(isolation)
         .bind(team_id)
         .bind(query)
+        .bind(ids)
         .fetch_one(&self.pool)
         .await?;
         let (rows, next) = page_of(rows, limit, |row| (row.created_at, row.id));
