@@ -653,3 +653,26 @@ fn the_task_of_a_report_is_derived_from_its_goal_and_nothing_else() {
         assert_eq!(other.task(), None, "{name}");
     }
 }
+
+#[test]
+fn deployment_investigations_do_not_trust_the_declared_effect() {
+    let contract = accepted("health-investigation");
+    for capability in [
+        "kubernetes.deployments.restart",
+        "kubernetes.pods.delete",
+        "kubernetes.secrets.get",
+        "kubernetes.secrets.list",
+        "kubernetes.pods.exec",
+        "kubernetes.configmaps.get",
+        "kubernetes.namespaces.list",
+        "github.issues.create",
+    ] {
+        let mut changed = contract.clone();
+        changed.actions[0].capability = capability.into();
+        assert_eq!(changed.actions[0].effect, CapabilityEffect::Read);
+        assert!(
+            matches!(changed.validate(), Err(Refusal::Invalid(_))),
+            "{capability}"
+        );
+    }
+}
