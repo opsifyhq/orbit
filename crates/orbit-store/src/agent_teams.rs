@@ -106,6 +106,8 @@ impl Store {
         .await?)
     }
 
+    /// Leaves `updated_at` alone, as `set_team_scan_progress` does: it tells an open form
+    /// whether a person changed the team.
     pub async fn set_team_poll_status(
         &self,
         org_id: Uuid,
@@ -115,7 +117,7 @@ impl Store {
         sqlx::query_as::<_, AgentTeam>(
             r#"
             UPDATE agent_teams
-            SET last_poll_at = now(), last_poll_error = $3, updated_at = now()
+            SET last_poll_at = now(), last_poll_error = $3
             WHERE org_id = $1 AND id = $2
             RETURNING *
             "#,
@@ -142,7 +144,7 @@ impl Store {
             r#"
             UPDATE agent_teams
             SET last_poll_at = now(), last_poll_error = $3, work_source_page = $4,
-                work_source_not_before = $5, updated_at = now()
+                work_source_not_before = $5
             WHERE org_id = $1 AND id = $2
             RETURNING *
             "#,

@@ -9092,6 +9092,56 @@ async fn team_scan_progress_keeps_the_next_page_with_the_poll_status() {
         .await
         .is_err());
 }
+/// #997: a poll of the work source is not an edit, so a person who opened the team before
+/// it can still save.
+#[tokio::test]
+async fn a_poll_does_not_make_an_open_team_form_stale() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let opened = store
+        .create_agent_team(org, "polled", "", &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    store
+        .set_team_poll_status(org, opened.id, Some("nothing to do"))
+        .await
+        .unwrap();
+    store
+        .set_team_scan_progress(org, opened.id, None, 2, None)
+        .await
+        .unwrap();
+    let saved = store
+        .update_agent_team(
+            org,
+            opened.id,
+            "renamed",
+            "",
+            &serde_json::json!({}),
+            Some(opened.updated_at),
+        )
+        .await
+        .expect("the poll is not an edit");
+    assert_eq!(
+        (saved.name.as_str(), saved.work_source_page),
+        ("renamed", 2)
+    );
+    // A real edit still makes the older form stale.
+    assert!(store
+        .update_agent_team(
+            org,
+            opened.id,
+            "again",
+            "",
+            &serde_json::json!({}),
+            Some(opened.updated_at),
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("changed after you loaded it"));
+}
 /// #700: a cancelled item keeps its issue while its last attempt's write to the code
 /// host is not resolved. A closure does not end that; a verified absence and a
 /// reconciled delivery do.
