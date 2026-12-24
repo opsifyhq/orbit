@@ -297,11 +297,8 @@ fn handed_on(workflow: &WorkflowDefinition, step: &TeamStep) -> Option<Value> {
 }
 
 async fn is_terminal(state: &AppState, execution_id: uuid::Uuid) -> anyhow::Result<bool> {
-    let execution = state.store.get_execution_by_id(execution_id).await?;
-    Ok(matches!(
-        orbit_domain::ExecutionStatus::parse(&execution.status),
-        Some(status) if status.is_terminal()
-    ))
+    let status = state.store.execution_status(None, execution_id).await?;
+    Ok(status.is_some_and(|status| status.is_terminal()))
 }
 
 /// Whether advancing the run can change anything: a running step's execution ended, a
@@ -375,13 +372,10 @@ async fn settle(
         let Some(execution_id) = step.execution_id else {
             continue;
         };
-        let execution = state.store.get_execution_by_id(execution_id).await?;
-        if !matches!(
-            orbit_domain::ExecutionStatus::parse(&execution.status),
-            Some(status) if status.is_terminal()
-        ) {
+        if !is_terminal(state, execution_id).await? {
             continue;
         }
+        let execution = state.store.get_execution_by_id(execution_id).await?;
         let node = step.node_id.as_deref().and_then(|id| workflow.node(id));
         let declared = node
             .map(|node| node.outcomes.as_slice())

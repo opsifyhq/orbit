@@ -612,8 +612,24 @@ pub async fn stream_execution_events(
                 yield Ok(Event::default().event("shutdown").data("{}"));
                 break;
             }
-            let execution = match store.get_execution(org_id, execution_id).await {
-                Ok(execution) => execution,
+            // The status is read before the events, so a run that ends in between has its
+            // last events sent by the next turn.
+            let read = if snapshot_sent {
+                store.execution_status(Some(org_id), execution_id).await
+            } else {
+                match store.get_execution(org_id, execution_id).await {
+                    Ok(execution) => {
+                        yield Ok(Event::default()
+                            .event("snapshot")
+                            .data(serde_json::to_string(&execution).unwrap_or_default()));
+                        snapshot_sent = true;
+                        Ok(ExecutionStatus::parse(&execution.status))
+                    }
+                    Err(err) => Err(err),
+                }
+            };
+            let status = match read {
+                Ok(status) => status,
                 Err(err) => {
                     // The envelope's message: a storage error's own text is not sent.
                     yield Ok(Event::default().event("error").data(
@@ -622,12 +638,6 @@ pub async fn stream_execution_events(
                     break;
                 }
             };
-            if !snapshot_sent {
-                yield Ok(Event::default()
-                    .event("snapshot")
-                    .data(serde_json::to_string(&execution).unwrap_or_default()));
-                snapshot_sent = true;
-            }
 
             match store
                 .list_execution_events(org_id, execution_id, last, 100)
@@ -653,13 +663,15 @@ pub async fn stream_execution_events(
                 }
             }
 
-            let terminal = ExecutionStatus::parse(&execution.status)
-                .map(|status| status.is_terminal())
-                .unwrap_or(false);
-            if terminal {
-                yield Ok(Event::default()
-                    .event("done")
-                    .data(serde_json::to_string(&execution).unwrap_or_default()));
+            if status.is_some_and(|status| status.is_terminal()) {
+                yield Ok(match store.get_execution(org_id, execution_id).await {
+                    Ok(execution) => Event::default()
+                        .event("done")
+                        .data(serde_json::to_string(&execution).unwrap_or_default()),
+                    Err(err) => Event::default().event("error").data(
+                        serde_json::json!({ "message": ApiError::from(err).message }).to_string(),
+                    ),
+                });
                 break;
             }
             tokio::select! {

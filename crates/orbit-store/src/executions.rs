@@ -329,6 +329,25 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("execution".into()))
     }
 
+    /// Only the status, for loops that wait for a run to end: its input and output can be
+    /// large. `None` is a status this build does not know. `org_id` is for callers that
+    /// answer for one organization.
+    pub async fn execution_status(
+        &self,
+        org_id: Option<Uuid>,
+        execution_id: Uuid,
+    ) -> StoreResult<Option<ExecutionStatus>> {
+        sqlx::query_scalar::<_, String>(
+            "SELECT status FROM executions WHERE id = $1 AND ($2::uuid IS NULL OR org_id = $2)",
+        )
+        .bind(execution_id)
+        .bind(org_id)
+        .fetch_optional(&self.pool)
+        .await?
+        .map(|status| ExecutionStatus::parse(&status))
+        .ok_or_else(|| StoreError::NotFound("execution".into()))
+    }
+
     pub async fn get_execution_by_idempotency_key(
         &self,
         org_id: Uuid,

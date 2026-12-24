@@ -1400,11 +1400,8 @@ async fn has_work(state: &AppState, run: &TeamRun) -> anyhow::Result<bool> {
     let Some(execution_id) = current.execution_id else {
         return Ok(false);
     };
-    let execution = state.store.get_execution_by_id(execution_id).await?;
-    Ok(matches!(
-        orbit_domain::ExecutionStatus::parse(&execution.status),
-        Some(status) if status.is_terminal()
-    ))
+    let status = state.store.execution_status(None, execution_id).await?;
+    Ok(status.is_some_and(|status| status.is_terminal()))
 }
 
 /// The definition a run was started with, when the run carries a readable snapshot.
