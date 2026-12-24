@@ -63,6 +63,12 @@ function teamRowsOf(settings: OidcSettings): TeamRow[] {
   });
 }
 
+/** The stored values this page edits, as one key. */
+function mappingsKey(settings: OidcSettings): string {
+  const { groupRoles, teamGroups, roleClaim, syncRoles, requireMappedGroup, autoCreateTeams } = settings;
+  return JSON.stringify([groupRoles, teamGroups, roleClaim, syncRoles, requireMappedGroup, autoCreateTeams]);
+}
+
 /** Stable comparison for the two mapping objects (key order does not matter). */
 function sameMap(a: Record<string, string> | undefined, b: Record<string, string>) {
   const left = Object.entries(a ?? {}).sort(([x], [y]) => x.localeCompare(y));
@@ -106,7 +112,7 @@ export function GroupMappings() {
         <Callout tone="neutral" title="Only people who can change settings see the sign-in mappings">
           Ask an Owner to review or change how identity provider groups map to roles and access teams.
         </Callout>
-      ) : settings.isError ? (
+      ) : settings.isError && !settings.data ? (
         <Callout
           tone="danger"
           title="Could not load the sign-in mappings"
@@ -128,8 +134,8 @@ export function GroupMappings() {
       ) : (
         <>
           <SignInStatus mode={mode} settings={settings.data} />
-          {/* Remount with fresh rows whenever the stored settings change (a save here or in Settings). */}
-          <MappingsEditor key={settings.dataUpdatedAt} loaded={settings.data} mode={mode} />
+          {/* Fresh rows when the stored mappings change, not each time they are read: that would drop edits. */}
+          <MappingsEditor key={mappingsKey(settings.data)} loaded={settings.data} mode={mode} />
         </>
       )}
     </Section>
@@ -210,6 +216,7 @@ function MappingsEditor({ loaded, mode }: { loaded: OidcSettings; mode: string |
       request<OidcSettings>("/api/v1/settings/oidc", { method: "PUT", body: JSON.stringify({ settings: body }) }),
     onSuccess: (saved) => {
       queryClient.setQueryData(oidcQueryKey, saved);
+      reset(saved);
       toast.success(
         mode === "oidc" ? "Group mappings saved. They apply after the API restarts." : "Group mappings saved",
       );
@@ -267,13 +274,14 @@ function MappingsEditor({ loaded, mode }: { loaded: OidcSettings; mode: string |
     save.mutate(patch);
   }
 
-  function discard() {
-    setRoleRows(roleRowsOf(loaded));
-    setTeamRows(teamRowsOf(loaded));
-    setRoleClaim(loaded.roleClaim ?? "");
-    setSyncRoles(Boolean(loaded.syncRoles));
-    setRequireMappedGroup(Boolean(loaded.requireMappedGroup));
-    setAutoCreateTeams(Boolean(loaded.autoCreateTeams));
+  /** Show what is stored: on Discard, and after a save. */
+  function reset(stored: OidcSettings) {
+    setRoleRows(roleRowsOf(stored));
+    setTeamRows(teamRowsOf(stored));
+    setRoleClaim(stored.roleClaim ?? "");
+    setSyncRoles(Boolean(stored.syncRoles));
+    setRequireMappedGroup(Boolean(stored.requireMappedGroup));
+    setAutoCreateTeams(Boolean(stored.autoCreateTeams));
     setErrors({});
     setSaveError(null);
   }
@@ -483,7 +491,7 @@ function MappingsEditor({ loaded, mode }: { loaded: OidcSettings; mode: string |
           Save mappings
         </Button>
         {dirty ? (
-          <Button type="button" variant="ghost" onClick={discard} disabled={save.isPending}>
+          <Button type="button" variant="ghost" onClick={() => reset(loaded)} disabled={save.isPending}>
             Discard changes
           </Button>
         ) : (

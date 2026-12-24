@@ -91,7 +91,8 @@ export function AutoModeSection() {
     },
   });
   if (settings.isLoading) return <Skeleton className="h-64 rounded-xl" />;
-  if (settings.isError) {
+  // Only without data: a later read that fails must not take a half-filled form away.
+  if (settings.isError && !settings.data) {
     return (
       <Callout tone="danger" title="Could not load auto mode settings">
         <p>{errorMessage(settings.error)}</p>

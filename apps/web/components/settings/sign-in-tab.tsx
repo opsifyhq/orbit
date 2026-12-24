@@ -123,7 +123,8 @@ function OidcSettingsForm({ onSaved }: { onSaved: (at: Date) => void }) {
     queryFn: async () => unwrap(await api.GET("/api/v1/settings/oidc")),
   });
 
-  if (settings.isError) {
+  // Only without data: a later read that fails must not take a half-filled form away.
+  if (settings.isError && !settings.data) {
     return (
       <Callout tone="danger" title="Could not load the sign-in settings">
         <p>{errorMessage(settings.error)}</p>
