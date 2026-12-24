@@ -638,6 +638,14 @@ pub async fn claim(
     {
         return Ok(Json(ClaimResponse { execution: None }));
     }
+    if !state
+        .store
+        .has_queued_execution(auth.org_id, &harnesses)
+        .await?
+    {
+        state.metrics.worker_claim("empty");
+        return Ok(Json(ClaimResponse { execution: None }));
+    }
     let agent_ids = profile
         .as_ref()
         .map(profile_agent_ids)

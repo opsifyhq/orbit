@@ -1016,6 +1016,23 @@ impl Store {
         })
     }
 
+    /// Whether anything waits in the queue for one of these harnesses. Most claims find
+    /// nothing, so this is asked before the claim's costlier questions.
+    pub async fn has_queued_execution(
+        &self,
+        org_id: Uuid,
+        harnesses: &[String],
+    ) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM executions
+                            WHERE org_id = $1 AND status = 'queued' AND harness_kind = ANY($2))",
+        )
+        .bind(org_id)
+        .bind(harnesses)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Whether a run this trigger started is still in the queue.
     pub async fn trigger_run_is_queued(&self, trigger_id: Uuid) -> StoreResult<bool> {
         Ok(sqlx::query_scalar(
