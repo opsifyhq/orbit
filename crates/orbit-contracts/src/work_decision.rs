@@ -298,6 +298,22 @@ pub enum Verdict {
     Final(Box<Decision>),
 }
 
+/// A stable UID can survive an endpoint change. It cannot authorize
+/// evidence collected from a different Kubernetes resource path.
+fn evidence_subject(actual: &SubjectRef, expected: &SubjectRef) -> Sameness {
+    if let (
+        SubjectRef::ClusterResource { resource: a },
+        SubjectRef::ClusterResource { resource: b },
+    ) = (actual, expected)
+    {
+        if a.namespace != b.namespace || a.group != b.group || a.kind != b.kind || a.name != b.name
+        {
+            return Sameness::Different;
+        }
+    }
+    actual.same(expected)
+}
+
 /// Why `fact` is not about what `bound` and `subject` name, when it is not.
 fn misbound(
     fact: &Fact,
@@ -317,7 +333,7 @@ fn misbound(
     if fact.run != bound.run {
         return Some("it belongs to another run");
     }
-    match fact.subject.same(subject) {
+    match evidence_subject(&fact.subject, subject) {
         Sameness::Same => {}
         Sameness::Different => return Some("it is about another subject"),
         Sameness::Unknown => {
@@ -559,7 +575,7 @@ fn resource_read(
     };
     let found = |sameness: Sameness| {
         of(
-            &|answer| matches!(answer, ReadAnswer::Found { observed, .. } if observed.same(subject) == sameness),
+            &|answer| matches!(answer, ReadAnswer::Found { observed, .. } if evidence_subject(observed,subject) == sameness),
         )
     };
     let is = |kind: ReadAnswer| of(&|answer| *answer == kind);

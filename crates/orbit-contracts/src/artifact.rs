@@ -227,6 +227,23 @@ pub struct Admitted {
 }
 
 impl Admitted {
+    /// Enforce the frozen investigation budget on the canonical bytes that
+    /// will be stored. Never echo producer-controlled fields in the refusal.
+    pub fn check_goal(&self, goal: &crate::work_contract::GoalSpec) -> Result<(), Refusal> {
+        if let crate::work_contract::GoalSpec::HealthInvestigation { max_findings, .. } = goal {
+            if self.kind == ArtifactKind::FindingSet
+                && !serde_json::from_str::<FindingSet>(&self.content)
+                    .is_ok_and(|set| set.findings.len() <= usize::from(*max_findings))
+            {
+                return Err(Refusal::Malformed {
+                    kind: self.kind.as_str(),
+                    reason: "finding set exceeds the investigation limit".into(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     pub fn size(&self) -> usize {
         self.content.len()
     }

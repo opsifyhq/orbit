@@ -669,3 +669,46 @@ fn a_read_does_not_show_that_a_recovery_worked() {
     assert_eq!(after.state, EvidenceState::Unsupported);
     assert!(after.reason.contains("approved_recovery"), "{after:?}");
 }
+
+#[test]
+fn a_delivered_investigation_requires_the_exact_read_findings_and_receipt() {
+    let mut duty = contract("health-investigation");
+    duty.evidence
+        .push(contract("delivered-report").evidence[0].clone());
+    duty.validate().unwrap();
+    let bound = bound(&duty);
+    let seen = read(&duty, 1, object(&duty, |_| {}), 1);
+    let findings = relabelled(
+        &stored(&duty, 2, ArtifactCondition::Intact, 2),
+        Some(&duty.evidence[1].id),
+        Some(ArtifactKind::FindingSet),
+    );
+    let receipt = delivery(&duty, 3, DeliveryStatus::Succeeded, 3);
+    let complete = |facts: &[Fact]| {
+        final_of(decide(&duty, &bound, facts, at(6))).outcome == Outcome::Completed
+    };
+    let facts = [seen, findings, receipt];
+    assert!(complete(&facts));
+    for skip in 0..3 {
+        let mut missing = facts.to_vec();
+        missing.remove(skip);
+        assert!(!complete(&missing));
+        let mut foreign = facts.clone();
+        foreign[skip].attempt = id(999);
+        assert!(!complete(&foreign));
+    }
+    let mut wrong = facts.clone();
+    wrong[0] = read(
+        &duty,
+        1,
+        object(&duty, |r| r.namespace = Some("elsewhere".into())),
+        1,
+    );
+    assert!(!complete(&wrong));
+    let mut other = facts;
+    let SubjectRef::ClusterResource { resource } = &mut other[2].subject else {
+        panic!()
+    };
+    resource.name = "other".into();
+    assert!(!complete(&other));
+}
