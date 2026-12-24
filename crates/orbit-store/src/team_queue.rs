@@ -746,6 +746,15 @@ impl Store {
         item_id: Uuid,
         team_run_id: Uuid,
     ) -> StoreResult<bool> {
+        Self::link_team_run(&self.pool, org_id, item_id, team_run_id).await
+    }
+
+    pub(crate) async fn link_team_run(
+        executor: impl sqlx::PgExecutor<'_>,
+        org_id: Uuid,
+        item_id: Uuid,
+        team_run_id: Uuid,
+    ) -> StoreResult<bool> {
         let result = sqlx::query(
             r#"
             UPDATE team_queue_items
@@ -758,7 +767,7 @@ impl Store {
         .bind(org_id)
         .bind(item_id)
         .bind(team_run_id)
-        .execute(&self.pool)
+        .execute(executor)
         .await?;
         Ok(result.rows_affected() == 1)
     }

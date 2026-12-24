@@ -618,8 +618,6 @@ pub(crate) async fn start_step(
 
 /// The first steps of a new run.
 pub(crate) struct FirstSteps {
-    /// Every step the run has now.
-    pub steps: Vec<TeamStep>,
     /// The steps this call created. The caller launches workers for these only; steps
     /// the background loop created were launched by the loop.
     pub started: Vec<TeamStep>,
@@ -637,7 +635,6 @@ pub(crate) async fn start_first_steps(
     }
     let step = start_step(state, run, definition, 0, None).await?;
     Ok(FirstSteps {
-        steps: vec![step.clone()],
         started: vec![step],
     })
 }
@@ -1969,25 +1966,31 @@ pub(crate) async fn start_queue_item(
     }
     let run = match state
         .store
-        .create_team_run_as(
+        .create_team_run_for_queue_item(
             auth.org_id,
             team.id,
             run_id,
             &input,
             Some(auth.user_id),
-            None,
+            item.id,
         )
         .await
     {
-        Ok(run) => run,
+        Ok(Some(run)) => run,
+        // The claim is no longer this caller's, so there is nothing to give back.
+        Ok(None) => {
+            return Err(ApiError::conflict(
+                "queue item was cancelled or claimed elsewhere while starting",
+            ));
+        }
         Err(error) => {
             let error = ApiError::from(error);
             release_failed_claim(state, auth, &item, None, &error.message).await;
             return Err(error);
         }
     };
-    match start_claimed_run(state, auth, &item, &run, &definition).await {
-        Ok(_) => {
+    match start_claimed_run(state, auth, &run, &definition).await {
+        Ok(()) => {
             // Listed again so the steps carry `agentName`.
             let steps = state.store.list_team_steps(run.id).await?;
             Ok(crate::team_runs::TeamRunDetail { run, steps })
@@ -2018,24 +2021,14 @@ pub(crate) fn effective_payload(
 async fn start_claimed_run(
     state: &AppState,
     auth: &AuthContext,
-    item: &TeamQueueItem,
     run: &orbit_store::TeamRun,
     definition: &crate::team_runs::TeamDefinition,
-) -> Result<Vec<orbit_store::TeamStep>, ApiError> {
-    if !state
-        .store
-        .attach_team_run_to_queue_item(auth.org_id, item.id, run.id)
-        .await?
-    {
-        return Err(ApiError::conflict(
-            "queue item was cancelled or claimed elsewhere while starting",
-        ));
-    }
+) -> Result<(), ApiError> {
     let first = crate::team_runs::start_first_steps(state, run, definition).await?;
     for step in &first.started {
         crate::team_runs::auto_launch_step(state, run, definition, step, Some(auth)).await?;
     }
-    Ok(first.steps)
+    Ok(())
 }
 
 /// Undo a failed start: cancel the run and its not-yet-running execution so nothing

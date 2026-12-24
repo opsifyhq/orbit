@@ -590,7 +590,8 @@ bounded:
   step's override the same way.
 - **Stale queue claims.** A queue item that is `running` but has no run attached for more
   than 600 seconds (for example the API died between claiming and creating the run)
-  returns to `pending` with the error "start interrupted; re-queued".
+  returns to `pending` with the error "start interrupted; re-queued". The run and the
+  item's link to it are written together, so such an item never has a run somewhere.
 - **Outcomes.** The team-run loop only ends a run (`team_runs.outcome_due_at`). A loop of
   its own, also every 2 seconds, then decides the delivery, updates the source issue and
   closes the queue item, and tries again until that is settled. So the item of a run that

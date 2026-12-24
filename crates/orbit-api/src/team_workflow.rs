@@ -571,12 +571,11 @@ pub(crate) async fn start_run(
         .await?
     else {
         return Ok(FirstSteps {
-            steps: state.store.list_team_steps(run.id).await?,
             started: Vec::new(),
         });
     };
     let result = async {
-        let mut steps = state.store.list_team_steps(run.id).await?;
+        let steps = state.store.list_team_steps(run.id).await?;
         let mut started = Vec::new();
         let first_index = steps
             .iter()
@@ -597,8 +596,7 @@ pub(crate) async fn start_run(
             .await?;
             started.push(step);
         }
-        steps.extend(started.iter().cloned());
-        Ok(FirstSteps { steps, started })
+        Ok(FirstSteps { started })
     }
     .await;
     if let Err(error) = state.store.release_team_run_advance(run.id, lease).await {

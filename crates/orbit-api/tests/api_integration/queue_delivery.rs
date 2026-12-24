@@ -718,6 +718,53 @@ async fn outcome_writer_never_contacts_a_foreign_repository() {
     );
 }
 
+/// #997: the run of a queue item and the item's link to it are one write, so a stop in
+/// between cannot leave a run that starts for an item another run is made for as well.
+#[tokio::test]
+async fn a_queue_items_run_does_not_exist_without_the_link_to_it() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let item = queue_item(&app, team, "acme/app#1", 3).await;
+    let name = format!("no_link_{}", item.simple());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "CREATE FUNCTION {name}() RETURNS trigger AS $$ BEGIN \
+           IF NEW.id = '{item}' AND NEW.team_run_id IS NOT NULL THEN \
+             RAISE EXCEPTION 'stopped here'; END IF; \
+           RETURN NEW; END; $$ LANGUAGE plpgsql; \
+         CREATE TRIGGER {name} BEFORE UPDATE ON team_queue_items \
+           FOR EACH ROW EXECUTE FUNCTION {name}();"
+    )))
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let path = format!("/api/v1/agent-teams/{team}/queue/{item}/run");
+    let (refused, body) = send(&app.router, post(&path, json!({}))).await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "DROP TRIGGER {name} ON team_queue_items; DROP FUNCTION {name}();"
+    )))
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    assert!(refused.is_server_error(), "{body}");
+    let runs = || async {
+        app.store
+            .list_team_runs(app.org_id, None, Some(team), None, None, 10, None)
+            .await
+            .unwrap()
+            .0
+    };
+    assert!(runs().await.is_empty());
+
+    let (status, body) = send(&app.router, post(&path, json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let run = runs().await.pop().unwrap();
+    assert_eq!(run.input["queueItemId"], json!(item));
+    let item = app.store.get_team_queue_item(app.org_id, item).await;
+    assert_eq!(item.unwrap().team_run_id, Some(run.id));
+}
+
 /// #997: a run ends without waiting for its code host. What the host has to be told is
 /// left to the outcome pass, so one host that does not answer holds no other team's run.
 #[tokio::test]

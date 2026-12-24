@@ -7,3 +7,5 @@
   result) is now handled by a loop of its own, so a queue item can say `running` for a few
   seconds after its run ended. The loop shows up as `team_outcomes` in
   `orbit_background_tick_duration_seconds` (#997).
+- A restart of the API while a queue item was being started can no longer give one issue
+  two team runs (#997).

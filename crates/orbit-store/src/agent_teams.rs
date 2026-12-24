@@ -330,6 +330,51 @@ impl Store {
         requested_by: Option<Uuid>,
         idempotency_key: Option<&str>,
     ) -> StoreResult<TeamRun> {
+        Self::insert_team_run(
+            &self.pool,
+            org_id,
+            team_id,
+            id,
+            input,
+            requested_by,
+            idempotency_key,
+        )
+        .await
+    }
+
+    /// The run a claimed queue item starts, created together with the item's link to it.
+    /// `None` when the claim was lost (cancelled, or claimed elsewhere): no run exists
+    /// then. In one transaction, so a stop in between cannot leave a run whose item is
+    /// given back to the queue and started a second time.
+    pub async fn create_team_run_for_queue_item(
+        &self,
+        org_id: Uuid,
+        team_id: Uuid,
+        id: Uuid,
+        input: &Value,
+        requested_by: Option<Uuid>,
+        item_id: Uuid,
+    ) -> StoreResult<Option<TeamRun>> {
+        let mut tx = self.pool.begin().await?;
+        let run =
+            Self::insert_team_run(&mut *tx, org_id, team_id, id, input, requested_by, None).await?;
+        if !Self::link_team_run(&mut *tx, org_id, item_id, id).await? {
+            tx.rollback().await?;
+            return Ok(None);
+        }
+        tx.commit().await?;
+        Ok(Some(run))
+    }
+
+    async fn insert_team_run(
+        executor: impl sqlx::PgExecutor<'_>,
+        org_id: Uuid,
+        team_id: Uuid,
+        id: Uuid,
+        input: &Value,
+        requested_by: Option<Uuid>,
+        idempotency_key: Option<&str>,
+    ) -> StoreResult<TeamRun> {
         sqlx::query_as::<_, TeamRun>(
             r#"
             INSERT INTO team_runs (id, org_id, team_id, status, input, requested_by,
@@ -350,7 +395,7 @@ impl Store {
         .bind(input)
         .bind(requested_by)
         .bind(idempotency_key)
-        .fetch_one(&self.pool)
+        .fetch_one(executor)
         .await
         .map_err(Into::into)
     }
