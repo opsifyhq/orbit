@@ -392,12 +392,14 @@ async fn upgrade(url: String) {
         snapshot("github_delivery_verifications").await,
         verifications_before
     );
-    // Runs got two columns since (0113, 0128), empty on every row; nothing else differs.
+    // Runs got three columns since (0113, 0128, 0136), empty on every row; nothing else differs.
     let runs_after: Value = sqlx::query_scalar(
         "SELECT COALESCE(jsonb_agg(to_jsonb(t) - 'work_advance_claimed_at'
                                        - 'outcome_comment_posted_at'
+                                       - 'outcome_due_at'
                                    ORDER BY (to_jsonb(t) - 'work_advance_claimed_at'
-                                                 - 'outcome_comment_posted_at')::text),
+                                                 - 'outcome_comment_posted_at'
+                                                 - 'outcome_due_at')::text),
                          '[]'::jsonb)
          FROM team_runs t",
     )
@@ -407,7 +409,8 @@ async fn upgrade(url: String) {
     assert_eq!(runs_after, runs_before);
     let turns: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM team_runs
-         WHERE work_advance_claimed_at IS NOT NULL OR outcome_comment_posted_at IS NOT NULL",
+         WHERE work_advance_claimed_at IS NOT NULL OR outcome_comment_posted_at IS NOT NULL
+            OR outcome_due_at IS NOT NULL",
     )
     .fetch_one(&pool)
     .await
