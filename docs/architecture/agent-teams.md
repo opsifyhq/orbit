@@ -614,7 +614,8 @@ bounded:
   replaying it would hand the team's connections, mappings and subagents to anyone who
   can view the execution. Rerun the whole team run instead with
   `POST /api/v1/team-runs/{run_id}/rerun`: it starts a new run (201) from the original
-  run's input and definition snapshot, with `rerunOf` set to the original run. Only a
+  run's input and definition snapshot, with `rerunOf` set to the original run. The same
+  `Idempotency-Key` header returns the run it already started (200). Only a
   terminal run (`succeeded`, `failed` or `cancelled`) can be rerun; an active run, or one
   without a definition snapshot, is refused with 409. It needs `executions:create` and use
   access to the team, and the same preflight as a new run; `autoApprove` is dropped unless

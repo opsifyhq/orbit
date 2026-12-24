@@ -3143,6 +3143,19 @@ async fn a_repeated_rerun_with_one_key_starts_one_run() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    make_private(&app.store, app.org_id, "agents", agent, owner.id).await;
+    make_private(&app.store, app.org_id, "agent_teams", team, owner.id).await;
+    let stranger = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("rerun-{}@example.test", Uuid::now_v7()),
+            "Stranger",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap();
+    let stranger = token_for(&app.store, app.org_id, stranger.id, "stranger").await;
 
     for (path, id) in [
         (format!("/api/v1/executions/{original}/rerun"), "/id"),
@@ -3165,13 +3178,35 @@ async fn a_repeated_rerun_with_one_key_starts_one_run() {
         assert_eq!(first.pointer(id), second.pointer(id), "{path}");
         let (status, body) = again("k".repeat(201)).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        // Knowing the key gives nothing to somebody who may not use the agent or team.
+        let request = Request::builder()
+            .method("POST")
+            .uri(&path)
+            .header("content-type", "application/json")
+            .header("authorization", format!("Bearer {stranger}"))
+            .header("idempotency-key", "press-1")
+            .body(Body::from("{}"))
+            .unwrap();
+        let (status, body) = send(&app.router, request).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     }
+    // The longest key a client may send fits, also with what is stored in front of it.
+    let (status, body) = send(
+        &app.router,
+        post_with_headers(
+            &format!("/api/v1/team-runs/{team_run}/rerun"),
+            json!({}),
+            &[("idempotency-key", &"k".repeat(200))],
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
     let (runs, _, _) = app
         .store
         .list_team_runs(app.org_id, None, Some(team), None, None, 50, None)
         .await
         .unwrap();
-    assert_eq!(runs.len(), 2);
+    assert_eq!(runs.len(), 3);
     assert_eq!(execution_count(app.store.pool(), agent).await, 2);
 }
 

@@ -14687,11 +14687,6 @@ async fn an_issue_sync_survives_a_failed_read_of_its_run_or_team() {
             .execute(&pool)
             .await
             .unwrap();
-        sqlx::query("UPDATE team_issue_sync SET next_attempt_at = now() WHERE team_run_id = $1")
-            .bind(planned.run)
-            .execute(&pool)
-            .await
-            .unwrap();
         // This store finds a view that cannot be read in place of the table.
         let schema = format!("broken_{}", Uuid::now_v7().simple());
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
@@ -14715,6 +14710,12 @@ async fn an_issue_sync_survives_a_failed_read_of_its_run_or_team() {
             .unwrap(),
             None,
         );
+        // Due only now: a pass of another test must not take it first.
+        sqlx::query("UPDATE team_issue_sync SET next_attempt_at = now() WHERE team_run_id = $1")
+            .bind(planned.run)
+            .execute(&pool)
+            .await
+            .unwrap();
         orbit_api::issue_sync::run_due_in(&broken, Some(app.org_id))
             .await
             .unwrap();
