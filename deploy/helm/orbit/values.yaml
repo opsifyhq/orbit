@@ -231,6 +231,9 @@ launcher:
     tag: ""
     # Optional content digest (sha256:...); pins the image (#706).
     digest: ""
+  # Extra environment variables for the launcher (list of env objects), such as RUST_LOG or
+  # ORBIT_LAUNCHER_JOB_DEADLINE_SECONDS. See docs/development/kubernetes-launcher.md.
+  extraEnv: []
   # ValidatingAdmissionPolicies limiting what the launcher ServiceAccount may create:
   # only orbit-worker-<launch> workloads and Opaque orbit-worker-<launch>-env Secrets,
   # pods that mount only the auth Secrets above and the CA bundle (never the platform
@@ -587,7 +590,8 @@ maxApprovalWaitSeconds: 3600
 # still caps it. Sets ORBIT_APPROVAL_WAIT_SECONDS on the launcher and workers.
 approvalWaitSeconds: 900
 
-# Extra environment variables for all backend workloads (list of env objects).
+# Extra environment variables for the API and the fixed workers (list of env objects). The
+# launcher has its own list, `launcher.extraEnv`.
 extraEnv: []
 
 # Custom CA certificates for environments with private CAs (e.g. corporate proxies).

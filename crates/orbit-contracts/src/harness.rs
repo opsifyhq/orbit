@@ -376,7 +376,7 @@ pub const APPROVAL_WAIT_ENV: &str = "ORBIT_APPROVAL_WAIT_SECONDS";
 /// A worker setup may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a setup would
 /// send the worker, with its token, to another host or identity. The API refuses them when
 /// a setup is saved and the launcher when it launches. `ORBIT_LOG_FORMAT` is not here:
-/// Kubernetes workers get it only from the setup, and it changes the log format.
+/// a setup may change it for its Kubernetes workers.
 pub const RESERVED_WORKER_ENV: [&str; 13] = [
     "ORBIT_API_URL",
     "ORBIT_WORKER_TOKEN",

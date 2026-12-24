@@ -220,12 +220,15 @@ fn docker_target(target: Option<&str>) -> bool {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let subscriber = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
+    if log_format() == "json" {
+        subscriber.json().flatten_event(true).init();
+    } else {
+        subscriber.init();
+    }
     let state = AppState {
         token: launcher_token(std::env::var("ORBIT_LAUNCHER_TOKEN").ok())?,
         docker_network: std::env::var("ORBIT_LAUNCHER_DOCKER_NETWORK")
@@ -562,6 +565,11 @@ async fn remove_expired_containers(state: &AppState, retention: Duration) {
     }
 }
 
+/// The launcher's own log format, which the workers it starts use too.
+fn log_format() -> String {
+    std::env::var("ORBIT_LOG_FORMAT").unwrap_or_else(|_| "text".into())
+}
+
 /// Env values that must never appear in argv, Job/Deployment specs or logs: every
 /// worker-profile env value (which may carry provider keys) and, last, the worker token.
 fn docker_secret_env(
@@ -638,10 +646,7 @@ fn docker_env_args(
         ("ORBIT_EXECUTION_DRIVER", request.execution_driver.clone()),
         ("ORBIT_WORKER_ID", request.worker_id.clone()),
         ("ORBIT_WORKSPACE_ROOT", "/tmp/orbit-workspaces".to_string()),
-        (
-            "ORBIT_LOG_FORMAT",
-            std::env::var("ORBIT_LOG_FORMAT").unwrap_or_else(|_| "text".into()),
-        ),
+        ("ORBIT_LOG_FORMAT", log_format()),
     ] {
         args.push("--env".into());
         args.push(format!("{key}={value}"));
@@ -1177,7 +1182,8 @@ fn kubernetes_env(
             "valueFrom": { "secretKeyRef": { "name": secret_name, "key": key } }
         })
     };
-    let mut env: Vec<Value> = secret_env.iter().map(|(key, _)| secret_ref(key)).collect();
+    let mut env = vec![json!({ "name": "ORBIT_LOG_FORMAT", "value": log_format() })];
+    env.extend(secret_env.iter().map(|(key, _)| secret_ref(key)));
     env.extend([
         json!({ "name": "ORBIT_API_URL", "value": request.api_url }),
         json!({ "name": "ORBIT_WORKER_PROFILE_ID", "value": request.profile_id.to_string() }),
@@ -2133,6 +2139,8 @@ mod credential_tests {
             assert!(position(name) > profile, "{name} must follow profile env");
         }
         assert_eq!(position("ORBIT_WORKER_TOKEN"), env.len() - 1);
+        // The log format is only a default, which a profile may change.
+        assert!(position("ORBIT_LOG_FORMAT") < profile);
         let secret = docker_secret_env(&req, &[]).unwrap();
         assert_eq!(secret.last().unwrap().0, "ORBIT_WORKER_TOKEN");
     }

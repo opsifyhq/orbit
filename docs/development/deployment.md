@@ -190,12 +190,12 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `platform.seedDemo` | `true` | Seed demo data |
 | `platform.seedWorkerProfile` | `true` | Seed one launchable mock worker profile when a launcher is configured |
 | `platform.corsOrigins`, `platform.publicBaseUrl` | `http://orbit.example.com` | Use `https://` in production |
-| `platform.logFormat` | `json` | `json` or `text` |
+| `platform.logFormat` | `json` | `json` or `text`, for the API, the launcher and the workers |
 | `platform.bodyLimitBytes` | `2097152` | Maximum request body size. A worker's intake batch may be 16 MiB whatever this is |
 | `platform.archiveAfterDays` | `30` | See below; `0` disables |
 | `platform.auditRetentionDays` | `0` | See below |
 | `caCertificates.*` | disabled | Mount a private CA bundle into every workload and set `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` (git in the worker images does not read `SSL_CERT_FILE`) |
-| `extraEnv` | `[]` | Extra environment variables for the backend workloads (a list of env objects) |
+| `extraEnv`, `launcher.extraEnv` | `[]` | Extra environment variables (a list of env objects) for the API and the fixed workers, and for the launcher |
 | `ingress.*` | enabled, `nginx`, host `orbit.example.com` | Annotations keep SSE buffering disabled. `ingress.tls.enabled` with `ingress.tls.secretName` turns on TLS |
 | `vault.*` | disabled | Sets `VAULT_ADDR` only; no component reads it yet |
 

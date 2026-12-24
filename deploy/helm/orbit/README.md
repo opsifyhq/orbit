@@ -327,6 +327,7 @@ single executions). The settings below only apply to fixed Deployments.
 | `launcher.token` | `""` | internal API↔launcher token; generated and reused from the release Secret when empty |
 | `launcher.authSecrets` | `orbit-opencode-auth*,orbit-pi-auth*` | harness auth Secrets a worker profile may mount (`authSecretName`): exact names or `prefix*`, comma-separated; enforced by the API and the launcher |
 | `launcher.imagePullSecret` | `""` | registry secret for launched pods; defaults to the first `imagePullSecrets` entry |
+| `launcher.extraEnv` | `[]` | extra env for the launcher, for example `RUST_LOG` or `ORBIT_LAUNCHER_JOB_DEADLINE_SECONDS` |
 | `launcher.admissionPolicy.enabled` | `true` | ValidatingAdmissionPolicies limiting what the launcher ServiceAccount may create (Kubernetes 1.30+, cluster-scoped) |
 
 The launcher gets a namespaced Role: it may create, read and delete Pods, Deployments and
@@ -404,7 +405,7 @@ applied on the next API start.
 | `outbound.mode` | `open` | `allowlist`: only `outbound.allowedHosts` pass in the API and every worker; needs `networkPolicy.enabled`, a non-empty list and no worker rule for every address |
 | `serviceAccount.create` / `.name` / `.annotations` | `true` / `""` / `{}` | namespaced, no cluster-admin |
 | `podAnnotations` | `{}` | |
-| `extraEnv` | `[]` | extra env for backend workloads |
+| `extraEnv` | `[]` | extra env for the API and the fixed workers |
 | `podSecurityContext` / `containerSecurityContext` | non-root, read-only root | |
 | `nodeSelector` / `tolerations` / `affinity` / `topologySpreadConstraints` | `{}` / `[]` / `{}` / `[]` | every Deployment, bundled storage included; refused while `launcher.enabled=true` ([PLACEMENT.md](PLACEMENT.md)) |
 | `terminationGracePeriodSeconds` | `30` | |
