@@ -247,8 +247,6 @@ function FormSection({
   children,
 }: {
   id: SectionId;
-  /** Kept for call sites; the section nav shows the numbers now. */
-  step?: number;
   title: string;
   description: string;
   /** Hide instead of unmounting, for a section whose own state Save still reads. */
@@ -739,7 +737,6 @@ export function AgentForm({
 
           <FormSection
             id="identity"
-            step={1}
             title="Identity"
             description="How people will find and recognize this agent."
           >
@@ -782,7 +779,6 @@ export function AgentForm({
 
           <FormSection
             id="instructions"
-            step={2}
             title="Instructions"
             description="What the agent should do, and the rules it must keep."
           >
@@ -910,7 +906,6 @@ export function AgentForm({
 
           <FormSection
             id="model"
-            step={3}
             title="Model"
             description="Which model the agent thinks with."
           >
@@ -1215,7 +1210,6 @@ export function AgentForm({
 
           <FormSection
             id="connectors"
-            step={4}
             title="Connectors and skills"
             description="What the agent can reach. ORBIT enforces this list, together with the autonomy level and approvals; without one, only read capabilities are granted."
           >
@@ -1515,7 +1509,6 @@ export function AgentForm({
 
           <FormSection
             id="triggers"
-            step={5}
             title="Triggers"
             description="When the agent runs by itself. You can always run it by hand."
           >
@@ -1623,7 +1616,6 @@ export function AgentForm({
 
           <FormSection
             id="autonomy"
-            step={6}
             title="Autonomy and limits"
             description="How much the agent may do without a person, enforced by ORBIT rather than by the prompt."
           >

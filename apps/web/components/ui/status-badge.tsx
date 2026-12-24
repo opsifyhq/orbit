@@ -1,4 +1,3 @@
-import { Badge } from "@/components/ui/badge";
 import { Status, agentStatusMeta, executionStatusMeta, type StatusMeta } from "@/components/ui/status";
 import { isTerminalStatus } from "@/lib/utils";
 
@@ -32,15 +31,4 @@ export function AgentStatusBadge({
   hideLabel?: boolean;
 }) {
   return <Status meta={agentStatusMeta(status)} className={className} hideLabel={hideLabel} />;
-}
-
-/** How real a harness adapter is. Honest by contract: see AGENTS.md rule 6. */
-export function ImplementationBadge({ status }: { status: string }) {
-  const variant =
-    status === "available" ? "success" : status === "scaffolded" ? "warning" : "outline";
-  return (
-    <Badge variant={variant} className="capitalize">
-      {status}
-    </Badge>
-  );
 }

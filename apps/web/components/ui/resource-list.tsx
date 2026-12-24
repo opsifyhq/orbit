@@ -125,9 +125,9 @@ export function SelectionBar({
             // bottom edge; bottom left of the content on desktop, clear of the toasts.
             "fixed inset-x-3 top-[4rem] z-30 bg-card shadow-lg lg:inset-x-auto lg:bottom-6 lg:left-[18rem] lg:top-auto lg:w-max lg:max-w-[calc(100vw-20rem)]"
           : "bg-subtle",
+        className,
       )}
     >
-
       <Checkbox
         aria-label={`Select all shown ${noun}`}
         checked={allShownSelected}

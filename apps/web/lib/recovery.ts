@@ -146,7 +146,7 @@ export function resolutionLabel(kind: string | null | undefined, provider?: stri
 
 export function readWords(status: string | null | undefined, provider?: string | null): string | null {
   if (!status) return null;
-  const { name, request, Request } = hostWords(provider);
+  const { name, request } = hostWords(provider);
   const words: Record<string, string> = {
     verified: `The ${request} matches this attempt`,
     missing: `No matching ${request}`,
@@ -157,7 +157,6 @@ export function readWords(status: string | null | undefined, provider?: string |
     unsupported: "This cannot be compared",
     not_compared: `No ${request} was compared`,
   };
-  void Request;
   return words[status] ?? status;
 }
 

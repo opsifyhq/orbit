@@ -220,10 +220,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .log-line {
-    @apply border-b border-border/70 py-2 font-mono text-xs leading-relaxed last:border-b-0;
-  }
-
   .code-block {
     @apply overflow-auto rounded-md border bg-subtle p-3 font-mono text-xs leading-relaxed;
   }
@@ -298,26 +294,12 @@
     -ms-overflow-style: none;
     scrollbar-width: none;
   }
-
-  .scroll-fade-x {
-    mask-image: linear-gradient(to right, transparent 0, #000 12px, #000 calc(100% - 12px), transparent 100%);
-  }
 }
 
 /* Status glyph motion: only the satellite moves, and only while work is live. */
 @keyframes orbit-spin {
   to {
     transform: rotate(360deg);
-  }
-}
-
-@keyframes orbit-breathe {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
   }
 }
 
