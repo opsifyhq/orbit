@@ -45,7 +45,7 @@ import {
 import { request } from "@/lib/http";
 import { humanizeIdentifier } from "@/lib/presentation";
 import { fetchAllAgents, useAllAgents } from "@/lib/queries";
-import { queryKeys, sharingInvalidationKeys } from "@/lib/query-keys";
+import { bulkSharingInvalidationKeys, queryKeys } from "@/lib/query-keys";
 import { listAgentTeams } from "@/lib/teams";
 import { cn, formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
@@ -531,8 +531,8 @@ function AddResourcesDialog({
           `${teamName} now owns ${result.updated.length} ${result.updated.length === 1 ? "resource" : "resources"}`,
         );
       }
-      for (const id of result.updated) {
-        for (const key of sharingInvalidationKeys(type, id)) void queryClient.invalidateQueries({ queryKey: key });
+      for (const queryKey of bulkSharingInvalidationKeys(type, result.updated)) {
+        void queryClient.invalidateQueries({ queryKey });
       }
       void queryClient.invalidateQueries({ queryKey: ["team-add-resources"] });
       onDone();

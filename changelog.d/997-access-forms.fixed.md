@@ -5,3 +5,6 @@
   exists (#997).
 - After renaming a custom role, the question before deleting it counts the people who have it.
   It said that nobody did until the page was loaded again (#997).
+- **Change access** for several items updates every page that shows them, also the list of
+  worker setups. Moving many items to an access team reads each list once in place of once
+  per item (#997).

@@ -73,3 +73,9 @@ export function sharingInvalidationKeys(resource: string, id: string): (readonly
   }
   return keys;
 }
+
+/** `sharingInvalidationKeys` for several resources, each query once: every repeat reads it again. */
+export function bulkSharingInvalidationKeys(resource: string, ids: string[]): (readonly unknown[])[] {
+  const keys = ids.flatMap((id) => sharingInvalidationKeys(resource, id));
+  return [...new Map(keys.map((key) => [JSON.stringify(key), key])).values()];
+}
