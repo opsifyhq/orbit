@@ -12,10 +12,11 @@ import { cn } from "@/lib/utils";
 export function useAccessControlAvailable(): { available: boolean; loading: boolean } {
   const license = useLicense();
   const features = license.data?.license.features ?? [];
-  const unread = license.isError && !license.data;
+  // Not `isError`: showing the step reads the license again, and that would hide the step.
+  const unread = !license.data && license.errorUpdateCount > 0;
   return {
     available: unread || (features.includes("teams") && features.includes("resource_permissions")),
-    loading: !license.data && !license.isError,
+    loading: !license.data && !unread,
   };
 }
 

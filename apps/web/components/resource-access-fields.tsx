@@ -136,8 +136,9 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
     [commit],
   );
 
-  if (licenseLoading) return null;
-  if (license.isError && !license.data) return <LoadError title="The license could not be loaded" query={license} />;
+  if (!license.data) {
+    return license.isError ? <LoadError title="The license could not be loaded" query={license} /> : null;
+  }
 
   if (!enabled) {
     return (
