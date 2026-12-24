@@ -342,7 +342,7 @@ impl ResponsibilitySpec {
 
     /// The work contract of one occurrence of this version: what is frozen. `subject`
     /// must be one of the resources in scope (or nothing, when none is named), and
-    /// `source` of the kind this responsibility occurs by.
+    /// `source` the configured event source or this responsibility’s cadence.
     pub fn occurrence(
         &self,
         responsibility: ResponsibilityRef,
@@ -365,17 +365,46 @@ impl ResponsibilitySpec {
                 ));
             }
         }
+        if let (Occurs::Source { source: expected }, SourceRef::Event { source: actual, .. }) =
+            (&self.occurs, &source)
+        {
+            if actual != expected {
+                return Err(invalid(
+                    "occurs",
+                    "the occurrence names a different event source",
+                ));
+            }
+        }
         if source.kind() != self.probe_source().kind() {
             return Err(invalid(
                 "occurs",
                 "the occurrence does not come from what this responsibility occurs by",
             ));
         }
-        if !self
-            .scopes()
-            .iter()
-            .any(|scope| scope.same(&subject) == orbit_domain::work::Sameness::Same)
-        {
+        if !self.scopes().iter().any(|scope| {
+            // Equality of UIDs establishes identity. An occurrence cannot use
+            // those UIDs to redirect a read to another Kubernetes path.
+            if let (
+                SubjectRef::ClusterResource { resource: allowed },
+                SubjectRef::ClusterResource { resource: actual },
+            ) = (scope, &subject)
+            {
+                if (
+                    allowed.namespace.as_ref(),
+                    &allowed.group,
+                    &allowed.kind,
+                    &allowed.name,
+                ) != (
+                    actual.namespace.as_ref(),
+                    &actual.group,
+                    &actual.kind,
+                    &actual.name,
+                ) {
+                    return false;
+                }
+            }
+            scope.same(&subject) == orbit_domain::work::Sameness::Same
+        }) {
             return Err(invalid(
                 "subjects",
                 "the occurrence is about a resource outside this responsibility's scope",

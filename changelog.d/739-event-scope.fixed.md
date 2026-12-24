@@ -1,0 +1,1 @@
+- A standing duty refuses events from another source and Kubernetes targets whose names or namespaces disagree with its scope (#739).

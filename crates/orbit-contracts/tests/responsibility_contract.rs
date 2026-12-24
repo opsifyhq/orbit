@@ -176,6 +176,41 @@ fn an_occurrence_stays_inside_its_version() {
             ..
         })
     ));
+    for (field, value) in [
+        ("namespace", "elsewhere"),
+        ("name", "replacement"),
+        ("group", "other"),
+        ("kind", "StatefulSet"),
+        ("uid", "replacement-uid"),
+    ] {
+        let mut changed = example["subject"].clone();
+        changed["resource"][field] = json!(value);
+        let changed = serde_json::from_value(changed).unwrap();
+        assert!(
+            matches!(
+                spec.occurrence(responsibility.clone(), source.clone(), changed, attempt),
+                Err(SpecRefusal::Invalid {
+                    field: "subjects",
+                    ..
+                })
+            ),
+            "{field}"
+        );
+    }
+    // A replay from a different event source is outside the frozen duty,
+    // even for the same tenant, Deployment and occurrence.
+    let mut foreign = source.clone();
+    let SourceRef::Event { source: id, .. } = &mut foreign else {
+        panic!("expected an event")
+    };
+    *id = Uuid::now_v7();
+    assert!(matches!(
+        spec.occurrence(responsibility.clone(), foreign, subject.clone(), attempt),
+        Err(SpecRefusal::Invalid {
+            field: "occurs",
+            ..
+        })
+    ));
     // A duty that occurs by a source does not occur by a schedule.
     let schedule = SourceRef::Schedule {
         trigger: Uuid::now_v7(),
