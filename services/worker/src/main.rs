@@ -186,10 +186,19 @@ async fn main() -> anyhow::Result<()> {
     let boot_id = uuid::Uuid::now_v7();
     let boot_started_at = chrono::Utc::now();
 
+    let single_execution = std::env::var("ORBIT_SINGLE_EXECUTION_ID").is_ok();
+
+    // Held until the process ends. Before the first claim, so nothing of this worker is there.
+    let workspace_root = std::path::Path::new(&config.workspace_root);
+    let _workspaces = runner::hold_workspace_root(workspace_root, !single_execution)
+        .await
+        .inspect_err(|error| {
+            tracing::warn!(%error, "could not lock the workspace directory; not cleaning it")
+        });
+
     // Long-running instances live in this process, so only a long-lived worker that runs
     // harnesses itself can host them: not a single-execution container, and not a worker
     // that hands each execution to a container.
-    let single_execution = std::env::var("ORBIT_SINGLE_EXECUTION_ID").is_ok();
     let instances = match instances::InstanceSettings::from_env() {
         Some(_) if single_execution || execution_driver != "process" => {
             tracing::warn!(

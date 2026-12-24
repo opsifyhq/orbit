@@ -211,6 +211,11 @@ where
         }
         Err(join) => format!("execution runner task was aborted: {join}"),
     };
+    // A run that panicked did not get to its own clean-up.
+    let workspace = state.workspace_root.join(execution_id.to_string());
+    if let Err(error) = cleanup_execution_workspace(&workspace).await {
+        tracing::error!(%error, %execution_id, "could not clean execution workspace");
+    }
     // A no-op when the runner already reported a terminal state before failing.
     if let Err(error) =
         report_unfinished(state, execution_id, "worker_runner_failed", &failure).await
@@ -438,12 +443,86 @@ async fn finish_execution_workspace(
     result
 }
 
-async fn cleanup_execution_workspace(path: &std::path::Path) -> std::io::Result<()> {
-    match tokio::fs::remove_dir_all(path).await {
-        Ok(()) => Ok(()),
+/// Say that this worker uses the directory, for as long as the returned file is open. With
+/// `clean`, a worker that is alone there first removes the workspaces a killed one left.
+/// Workers on one host can share the directory, so the lock on the file decides, never
+/// the age of a workspace.
+pub async fn hold_workspace_root(
+    root: &std::path::Path,
+    clean: bool,
+) -> std::io::Result<std::fs::File> {
+    let root = root.to_path_buf();
+    let held = tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&root)?;
+        let lock = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join(".orbit-worker.lock"))?;
+        if clean && lock.try_lock().is_ok() {
+            for entry in std::fs::read_dir(&root)?.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name != "instances" && Uuid::parse_str(&name).is_err() {
+                    continue;
+                }
+                match remove_workspace(&entry.path()) {
+                    Ok(()) => tracing::info!(%name, "removed a workspace of an earlier worker"),
+                    Err(error) => {
+                        tracing::warn!(%error, %name, "could not remove a workspace of an earlier worker")
+                    }
+                }
+            }
+            lock.unlock()?;
+        }
+        lock.lock_shared()?;
+        Ok(lock)
+    });
+    held.await.map_err(std::io::Error::other)?
+}
+
+pub(crate) async fn cleanup_execution_workspace(path: &std::path::Path) -> std::io::Result<()> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || remove_workspace(&path))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+fn remove_workspace(path: &std::path::Path) -> std::io::Result<()> {
+    let removed = match std::fs::remove_dir_all(path) {
+        // Go's module cache, for one, has directories without write permission.
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            make_writable(path);
+            std::fs::remove_dir_all(path)
+        }
+        result => result,
+    };
+    match removed {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+        result => result,
     }
+}
+
+/// Give the owner full access to a directory and every directory in it. Links are not
+/// followed.
+fn make_writable(dir: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let Ok(meta) = std::fs::symlink_metadata(dir) else {
+            return;
+        };
+        if !meta.is_dir() {
+            return;
+        }
+        let mode = std::fs::Permissions::from_mode(meta.permissions().mode() | 0o700);
+        let _ = std::fs::set_permissions(dir, mode);
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            make_writable(&entry.path());
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 async fn run_execution_inner(
@@ -2012,8 +2091,12 @@ mod tests {
     #[tokio::test]
     async fn runner_panic_reports_failed_and_cleans_up_active() {
         let api = FakeApi::default();
-        let state = serve(api.clone()).await;
+        let mut state = serve(api.clone()).await;
+        let root = tempfile::tempdir().unwrap();
+        state.workspace_root = root.path().to_path_buf();
         let id = Uuid::now_v7();
+        let workspace = root.path().join(id.to_string());
+        std::fs::create_dir(&workspace).unwrap();
         let (guard, _cancel) = track(&state, id);
         assert_eq!(active_ids(&state), vec![id]);
 
@@ -2026,6 +2109,7 @@ mod tests {
         .await;
 
         assert!(result.is_err());
+        assert!(!workspace.exists(), "the workspace is removed");
         assert!(
             active_ids(&state).is_empty(),
             "active entry must be removed"
@@ -2374,7 +2458,7 @@ mod tests {
 
 #[cfg(test)]
 mod cleanup_tests {
-    use super::{finish_execution_workspace, run_execution, WorkerState};
+    use super::{finish_execution_workspace, hold_workspace_root, run_execution, WorkerState};
     use crate::client::{WorkerClient, WorkerExecutionContext};
     use axum::{http::Uri, routing::any, Json, Router};
     use orbit_harness::HarnessRegistry;
@@ -2478,6 +2562,72 @@ mod cleanup_tests {
             assert_eq!(final_result.is_err(), failed);
             assert!(!workspace.exists());
         }
+    }
+
+    /// Tools such as Go's module cache leave directories without write permission. What a
+    /// link points at is not touched.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_workspace_with_read_only_directories_is_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let read_only = std::fs::Permissions::from_mode(0o555);
+        let root = tempfile::tempdir().unwrap();
+        let outside = root.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::set_permissions(&outside, read_only.clone()).unwrap();
+        let workspace = root.path().join("execution");
+        let module = workspace.join("mod/example");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("go.mod"), "module example").unwrap();
+        std::os::unix::fs::symlink(&outside, workspace.join("link")).unwrap();
+        std::fs::set_permissions(&module, read_only.clone()).unwrap();
+        std::fs::set_permissions(workspace.join("mod"), read_only).unwrap();
+
+        finish_execution_workspace(&workspace, Uuid::now_v7(), Ok(()))
+            .await
+            .unwrap();
+        assert!(!workspace.exists());
+        let mode = std::fs::metadata(&outside).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o555);
+    }
+
+    /// A killed worker leaves its workspaces behind. The next one removes them, but never
+    /// while another worker uses the same directory.
+    #[tokio::test]
+    async fn a_worker_that_is_alone_removes_what_a_killed_one_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("workspaces");
+        let left_behind = |what: &str| {
+            let run = root.join(Uuid::now_v7().to_string());
+            let instance = root.join("instances").join(Uuid::now_v7().to_string());
+            for path in [&run, &instance] {
+                std::fs::create_dir_all(path).unwrap();
+                std::fs::write(path.join("file"), what).unwrap();
+            }
+            [run, instance]
+        };
+        let first = left_behind("a run of a killed worker");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+
+        // A worker for one execution takes nothing away.
+        let single = hold_workspace_root(&root, false).await.unwrap();
+        assert!(first.iter().all(|path| path.exists()));
+        // Nor does another worker beside it.
+        let beside = hold_workspace_root(&root, true).await.unwrap();
+        assert!(first.iter().all(|path| path.exists()));
+        drop((single, beside));
+
+        let alone = hold_workspace_root(&root, true).await.unwrap();
+        assert!(first.iter().all(|path| !path.exists()));
+        assert!(root.join("notes").exists(), "not a workspace");
+
+        // It keeps the others out for as long as it runs.
+        let running = left_behind("a run of this worker");
+        let second = hold_workspace_root(&root, true).await.unwrap();
+        assert!(running.iter().all(|path| path.exists()));
+        drop((alone, second));
+        hold_workspace_root(&root, true).await.unwrap();
+        assert!(running.iter().all(|path| !path.exists()));
     }
 
     #[tokio::test]

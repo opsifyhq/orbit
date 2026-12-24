@@ -807,11 +807,11 @@ impl InstanceSupervisor {
                 .unwrap_or_else(|e| e.into_inner())
                 .contains_key(&entry.runtime_id);
             if !replaced {
-                if let Err(error) = tokio::fs::remove_dir_all(&entry.workspace).await {
-                    if error.kind() != std::io::ErrorKind::NotFound {
-                        tracing::warn!(runtime_id = %entry.runtime_id, %error,
-                            "could not remove instance workspace");
-                    }
+                if let Err(error) =
+                    crate::runner::cleanup_execution_workspace(&entry.workspace).await
+                {
+                    tracing::warn!(runtime_id = %entry.runtime_id, %error,
+                        "could not remove instance workspace");
                 }
             }
         }
