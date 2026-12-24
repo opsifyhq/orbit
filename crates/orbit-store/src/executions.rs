@@ -1309,7 +1309,9 @@ impl Store {
                   {team_filter}
                 ORDER BY executions.created_at ASC
                 LIMIT 1
-                FOR UPDATE SKIP LOCKED
+                -- Only the run: a lock on its agent's version would hide the agent's other
+                -- runs from every worker that asks at the same time.
+                FOR UPDATE OF executions SKIP LOCKED
             )
             RETURNING *
             "#

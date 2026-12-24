@@ -542,6 +542,142 @@ async fn a_run_without_a_worker_does_not_block_its_agent() {
     }
 }
 
+/// Two workers that ask at the same time get two runs of the same agent. The first is
+/// held between taking its run and its commit, the moment the second used to go away
+/// with nothing.
+#[tokio::test]
+async fn workers_that_ask_together_get_runs_of_one_agent() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let mut value = definition();
+    value["spec"]["resources"] = json!({ "maxConcurrentExecutions": 2 });
+    let definition: orbit_domain::AgentDefinition = serde_json::from_value(value).unwrap();
+    let (agent, version) = app
+        .store
+        .create_agent(app.org_id, Some(owner.id), &definition)
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        sqlx::query(
+            "INSERT INTO executions (id, org_id, agent_id, agent_version_id, agent_name,
+                                     harness_kind, trigger_source, status, input)
+             VALUES ($1, $2, $3, $4, 'Two at once', 'mock', 'manual', 'queued', '{\"task\":\"t\"}')",
+        )
+        .bind(Uuid::now_v7())
+        .bind(app.org_id)
+        .bind(agent.id)
+        .bind(version.id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    }
+    let pool = raw_pool().await;
+    let mut turn = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('agent-claims:' || $1::text), 0)")
+        .bind(agent.id)
+        .execute(&mut *turn)
+        .await
+        .unwrap();
+    let claim = |worker: &'static str| {
+        let (store, org, agents) = (app.store.clone(), app.org_id, [agent.id]);
+        tokio::spawn(async move {
+            store
+                .claim_next_queued(
+                    org,
+                    worker,
+                    &["mock".to_string()],
+                    "local",
+                    &agents,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap()
+        })
+    };
+    let waiting = |count: i64| {
+        let pool = &pool;
+        async move {
+            for _ in 0..200 {
+                let waiters: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_locks
+                     WHERE locktype = 'advisory' AND NOT granted
+                       AND classid = hashtext('agent-claims:' || $1::text)::bit(32)::bigint::oid",
+                )
+                .bind(agent.id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                if waiters >= count {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
+    };
+    let first = claim("w1");
+    waiting(1).await;
+    let second = claim("w2");
+    waiting(2).await;
+    turn.commit().await.unwrap();
+    let first = first.await.unwrap().expect("a run for the first worker");
+    let second = second.await.unwrap().expect("a run for the second worker");
+    assert_ne!(first.id, second.id);
+    // The limit of the agent still holds.
+    assert!(claim("w3").await.unwrap().is_none());
+}
+
+/// A worker that asks while nothing is queued is answered before the credentials of its
+/// setup are looked up: a setup that cannot be read shows whether they were.
+#[tokio::test]
+async fn an_idle_claim_does_not_look_up_the_setups_credentials() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let profile = d2_profile(&app, &format!("idle-{}", Uuid::now_v7())).await;
+    sqlx::query("UPDATE worker_profiles SET env_mappings = '[\"broken\"]' WHERE id = $1")
+        .bind(profile)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    app.store
+        .create_worker_token(
+            app.org_id,
+            Some(profile),
+            "idle",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let claim = || {
+        send(
+            &app.router,
+            worker_request(
+                "POST",
+                "/api/v1/worker/claim",
+                &issued.token,
+                Some(json!({
+                    "workerId": "idle", "harnesses": ["mock"], "target": "local",
+                    "guarantees": current_guarantees(),
+                })),
+            ),
+        )
+    };
+    let (status, body) = claim().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["execution"], Value::Null);
+
+    // With work in the queue the setup is read, and its error is reported.
+    queue_execution(&app, "work").await;
+    let (status, body) = claim().await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+}
+
 /// A follow-up keeps which run it continues, and may only name a run of the same agent.
 #[tokio::test]
 async fn a_follow_up_keeps_the_run_it_continues() {
