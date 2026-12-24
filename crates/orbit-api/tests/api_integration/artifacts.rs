@@ -1244,3 +1244,44 @@ async fn internal_acceptance_is_scoped_to_the_reader_and_exact_report() {
     assert_eq!(send(&app.router, request()).await.0, StatusCode::CONFLICT);
     assert_eq!(count().await.unwrap(), 1);
 }
+
+#[tokio::test]
+async fn investigation_artifacts_respect_the_frozen_finding_limit() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let token = worker_token(&app.store, app.org_id, "reader").await;
+    let run = running_execution(&app, app.agent_id).await;
+    // Exercise artifact admission in isolation. No investigation is dispatched.
+    let mut contract: Value = serde_json::from_str(include_str!(
+        "../../../orbit-contracts/tests/fixtures/work-v1/health-investigation.json"
+    ))
+    .unwrap();
+    contract["authority"]["actor"] = json!({"kind":"agent","id":app.agent_id});
+    contract["tenant"] = json!(app.org_id);
+    contract["authority"]["tenant"] = json!(app.org_id);
+    contract["subject"]["resource"]["tenant"] = json!(app.org_id);
+    contract["goal"]["maxFindings"] = json!(1);
+    sqlx::query("UPDATE executions SET input=jsonb_set(input,'{workContract}',$2) WHERE id=$1")
+        .bind(run)
+        .bind(contract)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let mut too_many = findings("Readiness degraded");
+    too_many["content"]["findings"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"F2","title":"CANARY","severity":"low"}));
+    let (status, response) = store(&app, &token, run, too_many).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{response}");
+    assert!(!response.to_string().contains("CANARY"));
+    let (status, stored) = store(&app, &token, run, findings("Readiness degraded")).await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM artifacts WHERE execution_id=$1")
+        .bind(run)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}

@@ -2069,6 +2069,11 @@ pub async fn store_artifact(
             .get(orbit_contracts::work_contract::RUN_INPUT_KEY)
             .cloned(),
     };
+    if let Some(contract) = &carried {
+        let goal = serde_json::from_value(contract["goal"].clone())
+            .map_err(|_| ApiError::conflict("the frozen work goal cannot be verified"))?;
+        admitted.check_goal(&goal).map_err(artifact_refused)?;
+    }
     let work_attempt = carried
         .as_ref()
         .and_then(|contract| contract.get("attempt"))

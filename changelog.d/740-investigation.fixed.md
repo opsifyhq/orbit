@@ -1,0 +1,1 @@
+- Investigations enforce the finding limit at storage and reject evidence from a different Kubernetes path even if the supplied UID matches (#740, #741).

@@ -238,3 +238,22 @@ fn a_run_stores_what_its_step_declares_or_its_contract_requires() {
     let (none, _) = run_artifacts(&json!({ "workContract": report, "team": { "step": {} } }));
     assert!(none.is_empty());
 }
+
+#[test]
+fn the_investigation_limit_applies_to_the_bytes_being_stored() {
+    use orbit_contracts::work_contract::GoalSpec;
+    let mut example = file("finding-set");
+    let entries = example["content"]["findings"].as_array_mut().unwrap();
+    entries.truncate(1);
+    let goal = GoalSpec::HealthInvestigation {
+        question: "Readiness?".into(),
+        max_findings: 1,
+    };
+    admit_file(&example).unwrap().check_goal(&goal).unwrap();
+    example["content"]["findings"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"extra","title":"CANARY","severity":"high"}));
+    let refused = admit_file(&example).unwrap().check_goal(&goal).unwrap_err();
+    assert!(!refused.to_string().contains("CANARY"));
+}
