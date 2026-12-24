@@ -45,6 +45,19 @@ and Team Studio both refuse a native team whose harness is set to anything else.
 team harness, a primary agent's legacy `spec.harness` (from an older version) must be
 OpenCode.
 
+### Helper connectors in a native team
+
+Native teams run one execution, but each agent can use its own connectors when the team
+sets `nativeSubagentConnections: true` (Team Studio: **Give helper agents their own
+connectors**). Bind the connection on each helper agent (Agent Studio → Connectors and
+skills). When more than one agent in the team binds the same connector type, every such
+binding needs a unique `alias`; tool names carry it (`kubernetes_prod_pods_list`,
+`kubernetes_staging_pods_list`). The primary agent sees its own bindings and shared team
+connections; each helper sees its own bindings and shared team connections, and OpenCode
+denies every other connector tool in that execution. A team-wide connection cannot reuse
+a connector type an agent already binds. Without the opt-in, a helper agent that binds
+connectors is refused instead of silently ignoring them (#982, ADR 0033).
+
 ## Scheduled runs
 
 A team can have **schedule** triggers, like an agent. Choose the team's **Triggers**

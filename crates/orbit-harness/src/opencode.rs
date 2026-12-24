@@ -70,6 +70,10 @@ pub struct OpenCodeSettings {
     /// Native tool name -> allow|ask|deny, written to OpenCode `permission`.
     #[serde(default)]
     pub native_tool_permissions: std::collections::BTreeMap<String, String>,
+    /// OpenCode MCP tool actions the primary agent may not use in this execution
+    /// (`orbit_<tool>`). Platform-set for native teams with per-subagent bindings.
+    #[serde(default)]
+    pub orbit_tool_denied_actions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -358,6 +362,7 @@ fn write_open_code_tool_permissions(
     web_fetch: bool,
     native: &std::collections::BTreeMap<String, String>,
     autonomy: AutonomyLevel,
+    denied_tool_actions: &[String],
 ) -> std::io::Result<()> {
     let native = merge_native_permissions(autonomy_native_baseline(autonomy), native);
     let mut config = read_open_code_config(workspace);
@@ -383,6 +388,23 @@ fn write_open_code_tool_permissions(
         map.insert(
             "webfetch".into(),
             serde_json::json!(if web_fetch { "allow" } else { "deny" }),
+        );
+    }
+    // Per-agent MCP tool scope: only the actions outside the primary agent's bindings.
+    // A subagent's own permission rules are appended after these and can allow its own.
+    if denied_tool_actions.is_empty() {
+        root.remove("permissions");
+    } else {
+        root.insert(
+            "permissions".into(),
+            serde_json::json!(denied_tool_actions
+                .iter()
+                .map(|action| serde_json::json!({
+                    "action": action,
+                    "resource": "*",
+                    "effect": "deny"
+                }))
+                .collect::<Vec<_>>()),
         );
     }
     // Hiding the tools is stronger than denying them: a denied tool is still advertised
@@ -946,7 +968,14 @@ fn map_open_code_event(
 /// not stay hidden, and a permission granted for a higher one must not stay granted.
 /// A repository's own configuration is not at stake: an agent that checks out a
 /// repository does not run on an instance.
-const ORBIT_OWNED_CONFIG_KEYS: &[&str] = &["permission", "tools", "mcp", "provider", "websearch"];
+const ORBIT_OWNED_CONFIG_KEYS: &[&str] = &[
+    "permission",
+    "permissions",
+    "tools",
+    "mcp",
+    "provider",
+    "websearch",
+];
 
 fn reset_orbit_owned_config(workspace: &Path) -> std::io::Result<()> {
     let mut config = read_open_code_config(workspace);
@@ -1170,6 +1199,7 @@ pub(crate) async fn prepare_workspace(
         settings.web_fetch(),
         &settings.native_tool_permissions,
         setup.autonomy,
+        &settings.orbit_tool_denied_actions,
     )
     .map_err(|error| {
         HarnessError::new(
@@ -2073,6 +2103,7 @@ mod config_tests {
             true,
             &Default::default(),
             AutonomyLevel::AUTONOMOUS,
+            &["orbit_kubernetes_staging_pods_list".into()],
         )
         .unwrap();
         let config: serde_json::Value =
@@ -2083,6 +2114,14 @@ mod config_tests {
         assert_eq!(config["tools"]["websearch"], false);
         assert_eq!(config["tools"]["webfetch"], true);
         assert_eq!(config["websearch"], false);
+        assert_eq!(
+            config["permissions"],
+            serde_json::json!([{
+                "action": "orbit_kubernetes_staging_pods_list",
+                "resource": "*",
+                "effect": "deny"
+            }])
+        );
         let bridge = OrbitMcpBridge {
             command: vec!["orbit".into()],
             environment: std::collections::BTreeMap::from([
@@ -2181,7 +2220,7 @@ mod config_tests {
             .iter()
             .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
             .collect();
-        write_open_code_tool_permissions(&dir, false, false, &profile, autonomy).unwrap();
+        write_open_code_tool_permissions(&dir, false, false, &profile, autonomy, &[]).unwrap();
         let config =
             serde_json::from_str(&std::fs::read_to_string(dir.join("opencode.json")).unwrap())
                 .unwrap();

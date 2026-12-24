@@ -9,11 +9,11 @@ test("usedByFromError reads only usedBy details of a 409", () => {
     code: "conflict",
     details: [
       { path: "usedBy", message: "agent Triage" },
-      { path: "usedBy", message: "worker profile ci" },
+      { path: "usedBy", message: "worker setup ci" },
       { path: "other", message: "ignored" },
     ],
   });
-  assert.deepEqual(usedByFromError(conflict), ["agent Triage", "worker profile ci"]);
+  assert.deepEqual(usedByFromError(conflict), ["agent Triage", "worker setup ci"]);
   assert.deepEqual(
     usedByFromError(new ApiError(422, "bad", { details: [{ path: "usedBy", message: "x" }] })),
     [],

@@ -49,7 +49,7 @@ export function LoadFailure({
       <EmptyState
         icon={<ShieldX />}
         title={`You don't have access to this ${noun}`}
-        description="Ask its owner or an administrator to share it with you."
+        description="Ask the person who owns it, or an Owner of this organization, to share it with you."
         action={backButton}
       />
     );

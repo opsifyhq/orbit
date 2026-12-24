@@ -57,6 +57,13 @@ rules:
 
 The Helm chart creates a dedicated `ServiceAccount` and `Role`/`RoleBinding` for this.
 
+Some namespaces grant no `list` and no access to pods or Jobs. Long-running workers still
+launch there with `get`, `create` and `delete` on Deployments and `create` on Secrets.
+Status then comes from the Deployment itself (see
+[Without permission to list](#without-permission-to-list)). Worker logs and
+single-execution Jobs stay unavailable. This path is covered by tests with a stand-in
+`kubectl`, not yet by a run against a restricted cluster.
+
 RBAC cannot limit `create` by name or content, so this Role alone would let anyone with
 the launcher's token create a pod that mounts any Secret in the namespace (the master
 key, the database URL), or delete ORBIT's own workloads. The chart therefore also
@@ -141,6 +148,7 @@ The launcher adds `imagePullSecrets` to every pod it creates.
 | `ORBIT_LAUNCHER_JOB_DEADLINE_SECONDS` | `7200` | Job deadline when the API sends no timeout. |
 | `ORBIT_LAUNCHER_DOCKER_RETENTION` | `1h` | How long exited single-execution Docker containers are kept. |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Approval budget added to the Job deadline; set it identically on workers. |
+| `ORBIT_APPROVAL_WAIT_SECONDS` | `900` | How long one approval request stays open. Forwarded to the workers the launcher starts; set it identically on the others. |
 | `ORBIT_WORKER_AUTH_SECRETS` | `orbit-opencode-auth*,orbit-pi-auth*` | Allowlist for `authSecretName`: comma-separated exact names or `prefix*` patterns (empty allows none). Read by both the API (rejects on save) and the launcher (refuses at launch). Helm: `launcher.authSecrets`. |
 | `ORBIT_WORKER_TOOLS` | `utility` | Catalog tools a profile may add: comma-separated slugs and classes (`utility`, `infrastructure`), `all` or `none`. Read by the API (rejects on save) and the launcher (refuses at launch). Helm: `launcher.tools.allowed`. |
 | `ORBIT_LAUNCHER_TOOLS_IMAGE` | unset | The `orbit-worker-tools` image the tools are copied from. A launch that asks for tools fails without it. Helm sets it from `launcher.tools.image` and `launcher.tools.tag`. |
@@ -165,7 +173,7 @@ The launcher adds `imagePullSecrets` to every pod it creates.
   (`<workload>-env`, labelled `orbit.launch-id`) and referenced with `secretKeyRef`; they
   never appear as plain `value` in the Job/Deployment spec. The launcher sets the workload
   as the Secret's owner, so the Secret is garbage-collected when the workload is deleted
-  (stop, relaunch, Job TTL). The Secret is created right after the workload with the
+  (stop, relaunch, Job TTL). It is immutable. The Secret is created right after the workload with the
   owner reference already set (pods wait for it), so the launcher needs only
   `create`/`delete` on `secrets`.
   Secrets are only as private as your cluster's etcd: enable encryption at rest.
@@ -210,6 +218,18 @@ The launcher adds `imagePullSecrets` to every pod it creates.
   limits. `host.docker.internal` is mapped only when the API URL uses it. See
   `ORBIT_DOCKER_USER`, `ORBIT_DOCKER_PIDS_LIMIT` and `ORBIT_DOCKER_HOST_GATEWAY` below.
 - The launcher never exposes kubectl or the Docker socket to the API or web app.
+
+## Replicas and worker identity
+
+A long-lived Kubernetes Deployment renders the setup's `replicas` count (1–20). Every
+Deployment pod gets `ORBIT_WORKER_ID` from its pod name via the downward API, while a
+single-execution Job keeps the launch id used by its claim. All replicas use the launch's
+token; stop, relaunch and revocation cover every replica. A pod failure does not fail the
+launch while another replica is running, and a launch fails only when no replica is
+healthy. The worker licence limit sums replicas across active launches. Docker and local
+targets refuse more than one replica. Autoscaling is not built in; workers currently
+cancel in-flight runs on SIGTERM, so graceful drain and a usable per-harness queue metric
+must come first.
 
 ## Custom CA certificates
 
@@ -290,6 +310,23 @@ Lifecycle:
 - The launcher image runs as UID 10001. Under Compose the socket needs a group: set
   `DOCKER_GID` (`stat -c %g /var/run/docker.sock`) on Linux; the default `0` suits Docker Desktop.
 - Worker pods have no health endpoint, so no probes are set on them.
+
+### Without permission to list
+
+When the API server answers the label query with `Forbidden`, the launcher reads the
+Deployment by its exact name, and then the Job if there is no Deployment:
+
+| Observed | Status | Message |
+|---|---|---|
+| Deployment with a ready replica | `running` | none |
+| Deployment not ready | `starting` | the `ReplicaFailure` or failed `Progressing` condition, if any |
+| Job | as in the table above, from the Job's own conditions | condition reason |
+| Neither exists | `stopped` | none |
+| Either cannot be read, and the other was not found | `starting` | read error (never terminal) |
+
+Pods are not visible on this path, so a worker that crashes or cannot pull its image stays
+`starting` instead of `failed`, and there is no `OOMKilled` or eviction detail. Stop the
+launch to end it.
 
 ## Verifying termination handling on a cluster
 

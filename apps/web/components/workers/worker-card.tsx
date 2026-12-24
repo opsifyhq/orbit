@@ -57,6 +57,8 @@ export type ProfileActivity = {
   launch?: WorkerLaunch;
   /** The worker's heartbeat, absent until it connects. */
   worker?: { workerId: string; live: boolean; lastHeartbeatAt: string };
+  /** A launch started this worker and has ended, while the worker still reports. */
+  launchEnded?: boolean;
 };
 
 function activityState(item: ProfileActivity): StatusMeta {
@@ -148,7 +150,8 @@ export function WorkerCard({
             </p>
           ) : null}
           <p className="text-[13px] text-muted-foreground">
-            {brandName(profile.harnessKind)} · {targetLabel(profile.target)} ·{" "}
+            {brandName(profile.harnessKind)} · {targetLabel(profile.target)}
+            {profile.replicas > 1 ? ` · ${profile.replicas} replicas` : ""} ·{" "}
             {profile.executionDriver === "docker" ? "container per execution" : "long-lived process"}
             <span className="hidden sm:inline"> · Updated {relativeTime(profile.updatedAt)}</span>
           </p>
@@ -306,7 +309,7 @@ export function WorkerCard({
                     "Waiting for the worker to connect"
                   )}
                   {item.worker ? ` · heartbeat ${relativeTime(item.worker.lastHeartbeatAt)}` : ""}
-                  {item.launch ? "" : " · started by hand"}
+                  {item.launch ? "" : item.launchEnded ? " · its launch has ended" : " · started by hand"}
                 </p>
                 {item.launch ? (
                   <div className="flex items-center gap-1">

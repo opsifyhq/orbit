@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 # ORBIT control plane (orbit-api). Multi-stage, non-root, reproducible with --locked.
-FROM rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
+FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS builder
 WORKDIR /app
 
 # Dependency layer: manifests first for better build caching.
@@ -50,7 +50,7 @@ RUN case "$CARGO_PROFILE" in \
       *) echo "unsupported CARGO_PROFILE: $CARGO_PROFILE (use release or dev)" >&2; exit 1 ;; \
     esac
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS harness
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS harness
 RUN apt-get update \
     && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates curl \

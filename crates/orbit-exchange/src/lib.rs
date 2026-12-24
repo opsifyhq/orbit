@@ -2313,24 +2313,49 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
         assert_eq!(seen.ops().iter().filter(|op| *op == "GetFolder").count(), 1);
     }
 
+    /// Write an executable script without this process ever holding it open for writing.
+    ///
+    /// A file this process has open for writing is inherited by every child another test
+    /// forks until that child execs, and exec of the file fails with ETXTBSY ("Text file
+    /// busy") meanwhile. A short-lived `sh` writes the script instead: forks here never see
+    /// that descriptor, and it is closed once `sh` has exited.
+    #[cfg(unix)]
+    fn write_executable(path: &std::path::Path, contents: &str) {
+        use std::io::Write;
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        writer
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(contents.as_bytes())
+            .unwrap();
+        assert!(
+            writer.wait().unwrap().success(),
+            "writing {}",
+            path.display()
+        );
+    }
+
     /// curl runs with `-q` first (no `~/.curlrc`), without any proxy, and with only the
     /// variables it needs: a curlrc or a proxy variable could route the call around the
     /// pinned addresses.
     #[cfg(unix)]
     #[test]
     fn ntlm_curl_runs_without_curlrc_proxy_or_inherited_environment() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("curl");
-        std::fs::write(
+        write_executable(
             &script,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{dir}/args'\nenv > '{dir}/env'\ncat > /dev/null\nprintf 'body\\n200'\n",
                 dir = dir.path().display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let config = dir.path().join("config");
         std::fs::write(&config, "").unwrap();
         let (body, status) = run_curl(
@@ -2367,15 +2392,12 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
     #[cfg(unix)]
     #[test]
     fn ntlm_curl_output_is_capped() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("curl");
-        std::fs::write(
+        write_executable(
             &script,
             "#!/bin/sh\ncat > /dev/null\nwhile :; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; done\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let config = dir.path().join("config");
         std::fs::write(&config, "").unwrap();
         let error = run_curl(

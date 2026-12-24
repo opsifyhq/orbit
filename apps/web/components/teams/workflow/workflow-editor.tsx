@@ -286,7 +286,7 @@ function StepFields({
           value={node.instructions ?? ""}
           maxLength={4000}
           onChange={(event) => patch({ instructions: event.target.value })}
-          placeholder="Run the test suite and report what failed."
+          placeholder="For example: Run the test suite and report what failed."
         />
       </Field>
 
@@ -484,7 +484,7 @@ function StepFields({
               className="font-mono"
               value={node.model?.provider ?? ""}
               onChange={(event) => patch({ model: { ...node.model, provider: event.target.value } })}
-              placeholder="openai"
+              placeholder="For example: openai"
             />
           </Field>
           <Field label="Model" htmlFor={`${key}-model`} optional>
@@ -493,7 +493,7 @@ function StepFields({
               className="font-mono"
               value={node.model?.model ?? ""}
               onChange={(event) => patch({ model: { ...node.model, model: event.target.value } })}
-              placeholder="gpt-5"
+              placeholder="For example: gpt-5"
             />
           </Field>
         </div>

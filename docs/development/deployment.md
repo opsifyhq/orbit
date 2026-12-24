@@ -184,6 +184,7 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `outbound.allowedHosts` | empty | Comma-separated hostnames, IPs or CIDRs exempt from the block (never metadata addresses) |
 | `license.*` | empty | `existingSecret` and `key`, or an inline `value`. See [licensing.md](licensing.md) |
 | `maxApprovalWaitSeconds` | `3600` | Most time a run may spend waiting for approvals; sets `ORBIT_MAX_APPROVAL_WAIT_SECONDS` on the launcher and workers |
+| `approvalWaitSeconds` | `900` | How long one approval request stays open before it expires (up to a day; the total above still caps it); sets `ORBIT_APPROVAL_WAIT_SECONDS` on the launcher and workers |
 | `platform.environment` | `development` | `production` makes the chart reject dev auth and default secrets |
 | `platform.seedDemo` | `true` | Seed demo data |
 | `platform.seedWorkerProfile` | `true` | Seed one launchable mock worker profile when a launcher is configured |
@@ -376,6 +377,7 @@ ENTRYPOINT ["/usr/local/bin/orbit-worker"]
 | `ORBIT_WORKER_POLL_MS` | no | Poll interval in ms (default `1000`) |
 | `ORBIT_WORKER_CONCURRENCY` | no | Max concurrent executions (default `4`) |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | no | Most time (seconds), in total, a run may spend paused waiting for approvals (default `3600`). Past it, further approvals are denied and the run ends as `timed_out`. Set the same value on the launcher: Job `activeDeadlineSeconds` and the Docker dispatch backstop are `timeout + this budget + grace`. |
+| `ORBIT_APPROVAL_WAIT_SECONDS` | no | How long (seconds) one approval request stays open before it expires (default `900`, at most 86400). `ORBIT_MAX_APPROVAL_WAIT_SECONDS` still caps the total per run, so raise both for a longer wait. Set the same value on the launcher. |
 | `ORBIT_WORKER_PROFILE_ID` | no | Set by the launcher and the profile bootstrap snippets. The worker does not load a profile from it: the API applies the profile its token belongs to |
 
 ### Obtaining the binary
@@ -457,6 +459,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_DEFAULT_ORG_SLUG`, `ORBIT_DEFAULT_ORG_NAME` | `orbit`, `ORBIT` | Default organization |
 | `ORBIT_WORKER_API_URL` | `http://orbit-api:8080` | API URL that launched workers use |
 | `ORBIT_LAUNCHER_URL`, `ORBIT_LAUNCHER_TOKEN` | unset | Launcher address and shared bearer token. Without a URL, launching is unavailable |
+| `ORBIT_LAUNCHER_TARGET` | unset | Where that launcher starts workers: `docker` or `kubernetes`. **Add a worker** and the seeded worker setup start from it. Compose and the chart set it |
 | `ORBIT_IMAGE_PREFIX`, `ORBIT_IMAGE_TAG` | `ghcr.io/opsifyhq/orbit`, the API's own version | Default image for worker profiles that name none. Before #706 the tag defaulted to `latest`; the chart and Compose always set it |
 | `ORBIT_CA_SECRET_NAME`, `ORBIT_CA_SECRET_KEY` | unset, `ca-bundle.crt` | Custom CA Secret mounted into launched workers |
 | `ORBIT_WORKER_AUTH_SECRETS` | `orbit-opencode-auth*,orbit-pi-auth*` | Allowlist for a profile's `authSecretName` (also read by the launcher) |
@@ -468,6 +471,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_EXECUTION_TIMEOUT_GRACE_SECONDS` | `300` | Slack added to a run's timeout before the platform ends a run that is still `running` |
 | `ORBIT_WORKER_STALE_RETENTION_HOURS` | `24` | Hours a worker heartbeat row is kept after the worker disappears (minimum 1) |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Most time a run may wait for approvals |
+| `ORBIT_APPROVAL_WAIT_SECONDS` | `900` | How long one approval request stays open |
 | `ORBIT_OUTBOUND_ALLOW_PRIVATE` | `true` | Allow private address ranges in provider, output and work-source URLs |
 | `ORBIT_OUTBOUND_ALLOWED_HOSTS` | empty | Hostnames, IPs or CIDRs exempt from the outbound block |
 | `ORBIT_OUTBOUND_MODE` | `open` | `allowlist`: only `ORBIT_OUTBOUND_ALLOWED_HOSTS` pass, and connections and providers that would use another host are refused when saved. Set on the API, the workers and the launcher, which hands it to the workers it starts (#707) |
@@ -499,6 +503,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_DOCKER_USER`, `ORBIT_DOCKER_PIDS_LIMIT`, `ORBIT_DOCKER_HOST_GATEWAY` | `10001:10001`, `4096`, `auto` | Sandbox for dispatched containers, as for launcher Docker launches; capabilities are always dropped and `no-new-privileges` always set (see [kubernetes-launcher.md](kubernetes-launcher.md)) |
 | `ORBIT_MCP_BROKER_BIN` | `/usr/local/bin/orbit-worker` | Tool broker command; see [local.md](local.md) |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Same budget as above |
+| `ORBIT_APPROVAL_WAIT_SECONDS` | `900` | How long one approval request stays open |
 
 ### Launcher (`orbit-launcher`)
 

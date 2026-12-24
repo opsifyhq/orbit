@@ -149,6 +149,7 @@ async fn create_rows(store: &Store, org_id: Uuid, connector_id: Uuid) -> anyhow:
             vec![ConnectorBinding {
                 connector: "mock".into(),
                 connection_id: Some(connection.id),
+                alias: None,
                 capabilities: vec!["notes.list".into(), "notes.create".into()],
             }],
             // Prepare: reads run, a write waits for a person. A run that waits stays

@@ -213,13 +213,15 @@ trigger may also carry a `task`: the text given to the agent each time it fires.
 one the run gets a generic "perform your configured task" prompt. Triggers can be disabled
 without being deleted, and a trigger auto-disables after `max_failures` consecutive
 failures. A trigger also stores an optional `harness_kind` and the shareable-resource
-ownership columns. A due schedule is skipped when the agent is not `active` or its
-`maxConcurrentExecutions` is reached.
+ownership columns. A due schedule is skipped when the agent is not `active`, its
+`maxConcurrentExecutions` is reached, or its own previous run is still queued.
 
 `resources.maxConcurrentExecutions` (manual runs, reruns and schedules) and
 `autonomy.maxExecutionsPerHour` (every start, team steps and 24/7 runtime ticks included)
 are counted under a per-agent lock that is held until the execution row is inserted, so
-parallel requests cannot all pass the count. A request over a limit gets `429`.
+parallel requests cannot all pass the count. A request over a limit gets `429`. A queued run
+that no online worker can take does not count, and the concurrency limit is checked again when
+a run leaves the queue ([ADR 0032](../decisions/0032-runs-without-a-worker.md)).
 
 Schedule semantics: the cron expression is evaluated in the trigger's `timezone`, so
 `0 9 * * *` in `Europe/Amsterdam` fires at 09:00 local time across DST changes. The

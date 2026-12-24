@@ -53,6 +53,8 @@ struct ToolSpec {
 /// One connector binding the broker serves: its connection and API client.
 struct Binding {
     slug: String,
+    /// Tool-name prefix: the connector slug, or `connector_alias`.
+    tool_prefix: String,
     connection: Connection,
     client: ConnectorClient,
 }
@@ -273,6 +275,8 @@ pub struct BrokerHandle {
     pub connectors: Vec<String>,
     /// MCP tool names exposed to the harness, in registration order.
     pub tool_names: Vec<String>,
+    /// Connector tool name -> binding tool prefix, for per-agent tool scoping.
+    pub connector_tools: Vec<(String, String)>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -1029,23 +1033,20 @@ async fn start_with_http(
     runtime: BrokerRuntime,
 ) -> anyhow::Result<Option<BrokerHandle>> {
     // Every supported binding contributes its tools (#307). Tool names carry the connector
-    // (`github_…`, `kubernetes_…`), so one binding per connector type is served: the first
-    // that yields tools. A binding without agent tools (for example X `posts.search`,
-    // which is pre-execution hydration) does not take the slot.
+    // (`github_…`, `kubernetes_…`), and an aliased binding carries its alias
+    // (`kubernetes_prod_…`) so several bindings of one connector type can be served in
+    // the same execution. A binding without agent tools (for example X `posts.search`,
+    // which is pre-execution hydration) contributes no tools.
     let mut bindings: Vec<Binding> = Vec::new();
     let mut secrets: Vec<String> = Vec::new();
     let mut tools = Vec::new();
-    let mut skipped: Vec<String> = Vec::new();
     for binding in spec
         .connectors
         .iter()
         .filter(|b| is_served_connector(&b.connector) && !b.capabilities.is_empty())
     {
         let connector_slug = binding.connector.clone();
-        if bindings.iter().any(|served| served.slug == connector_slug) {
-            skipped.push(connector_slug);
-            continue;
-        }
+        let tool_prefix = binding.tool_prefix();
         let Some(connection_id) = binding.connection_id else {
             // A mock binding without a connection is the simulated context of the mock
             // harness (agent versions saved before the mock connector took calls): it has
@@ -1101,6 +1102,15 @@ async fn start_with_http(
         if binding_tools.is_empty() {
             continue;
         }
+        if tool_prefix != connector_slug {
+            let old_prefix = format!("{connector_slug}_");
+            let new_prefix = format!("{tool_prefix}_");
+            for tool in &mut binding_tools {
+                if let Some(rest) = tool.name.strip_prefix(&old_prefix) {
+                    tool.name = format!("{new_prefix}{rest}");
+                }
+            }
+        }
         let credential = worker_connection
             .credential
             .as_ref()
@@ -1137,6 +1147,7 @@ async fn start_with_http(
         tools.extend(binding_tools);
         bindings.push(Binding {
             slug: connector_slug,
+            tool_prefix,
             connection: conn,
             client: connector_client,
         });
@@ -1206,19 +1217,6 @@ async fn start_with_http(
         tools = state.tools.len(),
         "tool broker started on loopback"
     );
-    if !skipped.is_empty() {
-        record_event(
-            &state,
-            "log",
-            LogLevel::Warn,
-            &format!(
-                "only the first binding per connector type is served; ignored another {} binding",
-                skipped.join(", ")
-            ),
-            json!({ "ignoredBindings": skipped }),
-        )
-        .await;
-    }
     Ok(Some(BrokerHandle {
         state: state.clone(),
         url: format!("http://{address}"),
@@ -1228,6 +1226,16 @@ async fn start_with_http(
             .bindings
             .iter()
             .map(|binding| binding.slug.clone())
+            .collect(),
+        connector_tools: state
+            .tools
+            .iter()
+            .map(|tool| {
+                (
+                    tool.name.clone(),
+                    state.bindings[tool.binding].tool_prefix.clone(),
+                )
+            })
             .collect(),
         tool_names: state
             .tools
@@ -2929,7 +2937,10 @@ async fn request_approval_action(
 
     // Cumulative approval time is capped: once the budget is used up no further pause is
     // granted and the call is denied; further waiting then counts toward the run timeout.
-    let Some(wait_seconds) = approval_wait_seconds(state.pause.remaining_budget()) else {
+    let Some(wait_seconds) = approval_wait_seconds(
+        orbit_contracts::approval_wait_seconds(),
+        state.pause.remaining_budget(),
+    ) else {
         record_event(
             state,
             "tool_call",
@@ -2979,14 +2990,24 @@ async fn request_approval_action(
     // turn into an execution timeout.
     let decided = {
         let _paused = state.pause.pause();
-        // Only reconnect the GET. Never retry a write or create a new approval.
-        crate::retry::RetryPolicy::lifecycle()
-            .run("approval wait", || {
-                state
-                    .client
-                    .await_approval(state.execution.id, approval.id, wait_seconds)
-            })
-            .await?
+        // One read waits 15 minutes at most; a request that stays open longer is read
+        // again. The API ends the request at its own deadline, so this ends as well.
+        let give_up = tokio::time::Instant::now() + Duration::from_secs(wait_seconds + 60);
+        loop {
+            // Only reconnect the GET. Never retry a write or create a new approval.
+            let read = crate::retry::RetryPolicy::lifecycle()
+                .run("approval wait", || {
+                    state.client.await_approval(
+                        state.execution.id,
+                        approval.id,
+                        wait_seconds.min(crate::client::APPROVAL_POLL_SECONDS),
+                    )
+                })
+                .await?;
+            if read.status != "pending" || tokio::time::Instant::now() >= give_up {
+                break read;
+            }
+        }
     };
     if is_remembered_denial(&decided.status) {
         state
@@ -3026,18 +3047,16 @@ async fn request_approval_action(
     Ok(decided)
 }
 
-/// How long an approval request stays open. It no longer has to fit inside the
-/// execution timeout, because the run's clock is paused while it waits.
-const APPROVAL_WAIT_SECONDS: u64 = 900;
-
-/// Seconds to wait for one approval: the per-request window, capped by the remaining
-/// approval budget. `None` when the budget is used up (a budgetless clock never is).
-fn approval_wait_seconds(remaining_budget: Option<Duration>) -> Option<u64> {
+/// Seconds to wait for one approval: the per-request window (`window`, from
+/// `ORBIT_APPROVAL_WAIT_SECONDS`), capped by the remaining approval budget. It does not
+/// have to fit inside the execution timeout: the run's clock is paused while it waits.
+/// `None` when the budget is used up (a budgetless clock never is).
+fn approval_wait_seconds(window: u64, remaining_budget: Option<Duration>) -> Option<u64> {
     match remaining_budget {
-        None => Some(APPROVAL_WAIT_SECONDS),
+        None => Some(window),
         Some(remaining) => match remaining.as_secs() {
             0 => None,
-            seconds => Some(seconds.min(APPROVAL_WAIT_SECONDS)),
+            seconds => Some(seconds.min(window)),
         },
     }
 }
@@ -3329,24 +3348,24 @@ mod tests {
     #[test]
     fn approval_wait_is_capped_by_the_remaining_budget() {
         // No budget: the per-request window applies.
-        assert_eq!(approval_wait_seconds(None), Some(APPROVAL_WAIT_SECONDS));
+        assert_eq!(approval_wait_seconds(900, None), Some(900));
         // Plenty left: still the per-request window.
         assert_eq!(
-            approval_wait_seconds(Some(Duration::from_secs(3600))),
-            Some(APPROVAL_WAIT_SECONDS)
+            approval_wait_seconds(900, Some(Duration::from_secs(3600))),
+            Some(900)
         );
         // Less than a window left: capped.
         assert_eq!(
-            approval_wait_seconds(Some(Duration::from_secs(120))),
+            approval_wait_seconds(900, Some(Duration::from_secs(120))),
             Some(120)
         );
     }
 
     #[test]
     fn exhausted_budget_denies_further_pauses() {
-        assert_eq!(approval_wait_seconds(Some(Duration::ZERO)), None);
+        assert_eq!(approval_wait_seconds(900, Some(Duration::ZERO)), None);
         assert_eq!(
-            approval_wait_seconds(Some(Duration::from_millis(900))),
+            approval_wait_seconds(900, Some(Duration::from_millis(900))),
             None
         );
         let clock = orbit_contracts::PauseClock::with_budget(Duration::from_millis(50));
@@ -3354,7 +3373,7 @@ mod tests {
             let _paused = clock.pause();
             std::thread::sleep(Duration::from_millis(80));
         }
-        assert_eq!(approval_wait_seconds(clock.remaining_budget()), None);
+        assert_eq!(approval_wait_seconds(900, clock.remaining_budget()), None);
     }
 
     #[test]
@@ -4551,6 +4570,9 @@ mod tests {
             updated_at: now,
             archived_at: None,
             waiting_for_approval: false,
+            action_not_done: false,
+            agent_version: None,
+            requested_by_email: None,
             last_execution_heartbeat_at: None,
             execution_lease_until: None,
             worker_boot_id: None,
@@ -4850,6 +4872,79 @@ mod tests {
         value["connector"]["slug"] = json!(slug);
         value["connector"]["capabilities"] = capabilities;
         (id, value)
+    }
+
+    #[tokio::test]
+    async fn aliased_bindings_of_one_connector_serve_their_own_connection() {
+        let (first_id, first) = connection_record(
+            "mock",
+            json!({}),
+            json!([
+                { "id": "notes.list", "effect": "read" },
+                { "id": "notes.create", "effect": "write" }
+            ]),
+        );
+        let (second_id, second) = connection_record(
+            "mock",
+            json!({}),
+            json!([{ "id": "notes.list", "effect": "read" }]),
+        );
+        let (client, control_plane) = spawn_control_plane(first).await;
+        control_plane
+            .connections
+            .lock()
+            .unwrap()
+            .insert(second_id, second);
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [
+                { "connector": "mock", "connectionId": first_id, "alias": "prod", "capabilities": ["notes.list"] },
+                { "connector": "mock", "connectionId": second_id, "alias": "staging", "capabilities": ["notes.list"] }
+            ],
+            "autonomy": { "level": 4, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let workspace = tempfile::tempdir().unwrap();
+        let handle = start_with_http(
+            client,
+            &spec,
+            &broker_execution(),
+            workspace.path(),
+            &[],
+            BrokerRuntime {
+                http: reqwest::Client::new(),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("broker");
+        assert_eq!(handle.connectors, ["mock", "mock"]);
+        assert_eq!(
+            handle.tool_names,
+            ["mock_prod_notes_list", "mock_staging_notes_list"]
+        );
+        assert_eq!(
+            handle.connector_tools,
+            [
+                ("mock_prod_notes_list".to_string(), "mock_prod".to_string()),
+                (
+                    "mock_staging_notes_list".to_string(),
+                    "mock_staging".to_string()
+                )
+            ]
+        );
+        let mut leased = control_plane.leased.lock().unwrap().clone();
+        leased.sort();
+        let mut expected = vec![first_id, second_id];
+        expected.sort();
+        assert_eq!(leased, expected);
+        for tool in ["mock_prod_notes_list", "mock_staging_notes_list"] {
+            let listed = broker_call(&handle, tool, json!({})).await;
+            assert_eq!(listed["isError"], false, "{tool}: {listed}");
+        }
     }
 
     /// #307: every supported binding contributes its tools, and a binding without agent

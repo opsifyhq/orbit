@@ -2,8 +2,8 @@
 
 A worker is the program that runs an agent's work. A **worker setup** says what a
 worker runs and where: its harness, its image, where it starts and which agents it may take
-work from. You create a setup once and launch workers from it. Open **Workers** in the
-Infrastructure group of the sidebar (`/workers`). Creating, changing and launching setups
+work from. You create a setup once and launch workers from it. Open **Settings** in
+the sidebar; **Workers** is its first tab (`/workers`). Creating, changing and launching setups
 needs `settings:write`.
 
 Without a worker online for the right harness, a run waits as Queued.
@@ -14,12 +14,17 @@ Without a worker online for the right harness, a run waits as Queued.
 2. Pick the **Harness** (for example OpenCode). ORBIT fills in the rest: the image of this
    installation, all agents and the usual CPU and memory. The setup is named after the
    harness, for example "OpenCode worker", with a number when that name is taken.
-3. Check **Runs on**. It starts at where this installation's workers run already (Docker
-   when there are none yet).
+3. Check **Runs on**. It starts at where the launcher starts workers. When the
+   installation does not say, it is where its workers run already (Docker when there are
+   none yet).
 4. Read **What OpenCode needs to sign in** (the title names your harness). It says which login the harness needs
    and where to put it, before you start a worker that cannot sign in. For Claude Code,
    choose the [variable set](#worker-variables) that holds its key under **Variable set
    with the login**.
+   When there is no default harness yet, or only the mock one, a checkbox also makes this
+   harness the default, so nobody has to choose it per run. Clear it to keep things as they
+   are. If a setup for this harness and place exists already, the dialog offers that one;
+   **Set up another** makes a second.
 5. Choose **Start worker**. The worker appears under **Live workers** when it reports in.
 
 When ORBIT cannot start workers itself, the page says so at the top ("ORBIT cannot start
@@ -54,10 +59,13 @@ resources. The editor shows one section at a time.
 
 ORBIT starts workers through a launcher, a separate service an installation may leave
 out. `GET /api/v1/meta` reports `features.workerLauncher`: true when a launcher is
-configured (it does not say the launcher answers right now).
+configured (it does not say the launcher answers right now). `launcherTarget` beside it
+says where that launcher starts workers, `docker` or `kubernetes`, and is null when the
+installation does not say.
 
 Without a launcher there is no **Launch** button. Each setup's card has **Show command**
-instead, and **Add a worker** ends with the command. With a launcher the same dialog is
+instead, and **Add a worker** ends with the command itself: that dialog has issued the
+token for you, once. A line under the command says when the worker is online. With a launcher the same dialog is
 under **Start by hand** in the setup's menu. When a launch is refused, the reason stays
 at the top of the page with **Show command** beside it.
 
@@ -68,7 +76,7 @@ The dialog shows only what fits the setup's target:
 | Kubernetes | A Kubernetes manifest |
 | Docker, Local | A `docker run` command and a Compose file |
 
-**Show the command** issues one new worker token for the setup and shows it once.
+Opened from a setup, the dialog waits for you: **Show the command** issues one new worker token for the setup and shows it once.
 Workers that are already running keep theirs. Run the command on the machine that should
 do the work.
 
@@ -122,6 +130,7 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 | `envMappings` | Connection/secret → env mappings (inline). References only (`envVar` plus `connectionId`, `secretKey` or `secretRef`); other keys are rejected |
 | `envMappingIds` | Variable sets shared across setups; see [Worker variables](#worker-variables) |
 | `resources` | CPU/memory requests + limits and workspace size |
+| `replicas` | Fixed number of worker pods for a long-lived Kubernetes setup (1–20, default 1). Above 1 requires `target: kubernetes` and is ignored for single-execution Jobs; Docker and local setups must use 1 |
 | `allowWebSearch` / `allowWebFetch` | Allow the built-in web search and web fetch tools of OpenCode and Claude Code. Both are off by default for headless runs. Switched off, a Claude Code run does not have the tool at all, in subagents either |
 | `allowGlab` / `allowGh` | Inject GitLab or GitHub CLI tokens; see [CLI tools](cli-tools.md) |
 | `nativeToolPermissions` | OpenCode per-tool `allow`/`ask`/`deny` map; see [below](#native-opencode-tool-permissions) |
@@ -131,6 +140,17 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 Provider and model are chosen on the **agent or team**, not on the worker setup. Older
 setups may still contain a provider/model pair; it is ignored and migration `0070` clears
 those values. The harness auth secret remains a setup field.
+
+### Replicas
+
+A long-lived Kubernetes setup can run a fixed number of pods with `replicas` (1–20;
+default 1). The launcher renders that count on the Deployment and every pod takes its
+worker id from its own pod name, so replicas never replace one another's heartbeat. All
+pods share the launch token: stop or relaunch removes the Deployment and revokes the token
+for every replica. One failing pod does not end the launch while another replica is
+running; the launch fails only when no replica is healthy. The licence's `workers` limit
+counts each replica, not the launch. Single-execution Jobs always run one pod.
+Autoscaling (HPA/KEDA) is not built in yet.
 
 ### Updating `env`
 
@@ -171,8 +191,8 @@ limit and say so in a note. **Worker CPU/memory belong here, not in the agent de
 A variable set is a named set of environment variables for worker processes (the API calls
 it an env mapping). A value comes from a connection's credential, a stored secret, or a literal value. Literal
 values are write-only: responses expose `hasValue`, never the value, and leaving the field
-blank while editing keeps the stored value. Manage them under **Worker variables** in the
-Infrastructure group of the sidebar (`/environments`; the old `/environment-mappings`
+blank while editing keeps the stored value. Manage them under **Settings → Workers → Worker
+variables** (`/environments`; the old `/environment-mappings`
 address redirects there).
 
 The list works like the other registries: search by name, variable or connection, a filter
@@ -204,7 +224,8 @@ with them in `details`, path `usedBy`); detach it first.
 
 ### Workers page
 
-**Workers** in the Infrastructure group has three parts:
+**Settings → Workers** also leads to [Harnesses](harnesses.md) and
+[Worker variables](#worker-variables). The page itself has three parts:
 
 - **Setups**: one card per setup, with **Launch** (or **Relaunch**), a menu with
   "Start by hand", Export as YAML, enable or disable, and delete (a setup must be
@@ -222,8 +243,9 @@ with them in `details`, path `usedBy`); detach it first.
   the launch record after you confirm. **Archive all ended** archives every launch in
   History at once, and **Restore** on an archived launch moves it back. Running launches
   are on their setup's card, not here.
-- **Live workers**: workers that have reported a heartbeat, marked Live or Stale. A
-  worker is stale when its heartbeat stops. Each row shows the worker build version, the
+- **Live workers**: workers that have reported a heartbeat, marked Live, Stale or Offline. A
+  worker is stale when its heartbeat stops, and offline when its token no longer works, as
+  right after **Stop**. Each row shows the worker build version, the
   connector kinds it advertised and the command-line tools it found. A worker older than the platform is marked
   **Outdated**; one that predates capability reporting is **Legacy**; one without a
   worker token is **Unmanaged**. **Revoke token** stops that worker from claiming new
@@ -261,7 +283,8 @@ history with `POST /api/v1/worker-launches/{id}/unarchive`, or **Restore** under
 on the Workers page; **Archive all ended** there archives every ended launch in one go.
 
 On the Workers page a setup's row shows what is running from it: each active launch with
-its worker and heartbeat, and any worker started by hand with that setup. **Launch
+its worker and heartbeat, and any worker started by hand with that setup. A stopped worker
+leaves the row at once. **Launch
 history** below lists the launches that have ended.
 
 `GET /api/v1/worker-profiles/auth-secrets` returns the installer's allowlist (`patterns`)

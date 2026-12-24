@@ -673,7 +673,15 @@ impl Store {
     /// without its limit, so "not used" here means a delete will not be refused for it.
     pub async fn connection_usage(&self, org_id: Uuid) -> StoreResult<Vec<ConnectionUsageRow>> {
         let query = r#"
-            SELECT c.id AS connection_id, u.kind, u.id, u.name, u.owner_user_id, u.owner_team_id, u.visibility
+            SELECT c.id AS connection_id, u.kind, u.id, u.name, u.owner_user_id, u.owner_team_id, u.visibility,
+                   CASE WHEN u.kind = 'agent' THEN ARRAY(
+                       SELECT DISTINCT p.id FROM agents a
+                       JOIN agent_versions v ON v.agent_id = a.id AND v.version = a.current_version
+                       CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v.spec -> 'connectors') = 'array' THEN v.spec -> 'connectors' ELSE '[]'::jsonb END) b
+                       CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN jsonb_typeof(b -> 'capabilities') = 'array' THEN b -> 'capabilities' ELSE '[]'::jsonb END) p(id)
+                       WHERE a.id = u.id AND b ->> 'connectionId' = c.id::text
+                       ORDER BY p.id
+                   ) ELSE '{}'::text[] END AS capabilities
             FROM connections c
             JOIN LATERAL (
                 SELECT 'agent' AS kind, a.id, a.name, a.owner_user_id, a.owner_team_id, a.visibility

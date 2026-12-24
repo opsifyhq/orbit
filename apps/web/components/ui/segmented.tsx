@@ -88,7 +88,7 @@ export function Segmented<T extends string>({
           >
             {option.label}
             {option.count !== undefined ? (
-              <span className={cn("tabular text-xs", active ? "text-muted-foreground" : "opacity-70")}>
+              <span className="tabular text-xs text-muted-foreground">
                 {option.count}
               </span>
             ) : null}

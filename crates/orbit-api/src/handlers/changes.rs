@@ -811,7 +811,7 @@ pub async fn approve_change_proposal(
                 auth.org_id,
                 proposal_id,
                 &definition,
-                auth.user_id,
+                Some(auth.user_id),
                 &auth.email,
                 note,
             )
@@ -837,7 +837,7 @@ pub async fn approve_change_proposal(
                 auth.org_id,
                 proposal_id,
                 &content.change(),
-                auth.user_id,
+                Some(auth.user_id),
                 &auth.email,
                 note,
             )

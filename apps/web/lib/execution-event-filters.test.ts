@@ -158,6 +158,7 @@ test("repeated tool calls fold into one group; errors and approvals stay expande
     assert.equal(group.label, "Github issues list");
     assert.deepEqual(group.events.map((item) => item.seq), [2, 7, 8]);
   }
+  assert.deepEqual(groupTimelineEvents([tool, approval], true).map((entry) => entry.kind), ["event", "event"]);
   assert.deepEqual(
     groupTimelineEvents(events, false).map((entry) => entry.kind),
     events.map(() => "event"),

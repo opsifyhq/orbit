@@ -62,6 +62,8 @@ pub struct AppState {
     pub cors_origins: Vec<String>,
     pub launcher_url: Option<String>,
     pub launcher_token: Option<String>,
+    /// Where the launcher starts workers: `docker` or `kubernetes`, when the installation says.
+    pub launcher_target: Option<String>,
     pub worker_api_url: String,
     /// Secret name/key mounted into launcher-created workers for private CAs.
     pub ca_secret_name: Option<String>,
@@ -181,15 +183,26 @@ impl AppState {
     /// Returns `None` without touching the database when the license has no worker limit.
     pub async fn worker_limit_guard(
         &self,
+        requested_workers: i64,
     ) -> Result<Option<LicenseLimitGuard<'_>>, crate::error::ApiError> {
         let guard = self.license_limit_lock("workers").await?;
         if guard.is_some() {
-            self.enforce_limit(
-                "workers",
-                self.store
-                    .count_active_worker_launches_installation()
-                    .await?,
-            )?;
+            let current = self
+                .store
+                .count_active_worker_launches_installation()
+                .await?;
+            let status = self.license_status();
+            if let Some(maximum) = status.limit("workers") {
+                if current + requested_workers.max(1) > maximum as i64 {
+                    return Err(crate::error::ApiError::new(
+                        axum::http::StatusCode::PAYMENT_REQUIRED,
+                        "license_limit",
+                        format!(
+                            "license limit reached: workers {current}/{maximum}; this launch asks for {requested_workers} worker(s). Renew or upgrade the license."
+                        ),
+                    ));
+                }
+            }
         }
         Ok(guard)
     }

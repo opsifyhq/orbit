@@ -541,7 +541,7 @@ async fn worker_limit_guard_is_inactive_without_a_limit() {
         return;
     };
     // An unlimited license takes no advisory lock and counts nothing for launches (#396).
-    assert!(app.state.worker_limit_guard().await.unwrap().is_none());
+    assert!(app.state.worker_limit_guard(1).await.unwrap().is_none());
     assert!(app
         .state
         .license_limit_lock("workers")
@@ -590,7 +590,7 @@ async fn worker_launch_releases_the_license_lock_before_calling_the_launcher() {
     // ...and a second launch's limit check does not wait for it.
     let guard = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        app.state.worker_limit_guard(),
+        app.state.worker_limit_guard(1),
     )
     .await
     .expect("the worker limit lock must not be held across the launcher call")

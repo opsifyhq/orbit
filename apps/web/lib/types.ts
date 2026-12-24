@@ -21,6 +21,7 @@ export type User = components["schemas"]["User"];
 export type AgentDefinition = components["schemas"]["AgentDefinition"];
 export type AgentSpec = components["schemas"]["AgentSpec"];
 export type ProviderProbeResponse = components["schemas"]["ProviderProbeResponse"];
+export type Trigger = components["schemas"]["Trigger"];
 export type ApprovalWithExecution = components["schemas"]["ApprovalWithExecution"];
 export type WorkerView = components["schemas"]["WorkerView"];
 export type Skill = components["schemas"]["Skill"];
@@ -49,6 +50,7 @@ export type AgentTeam = Omit<components["schemas"]["AgentTeam"], "definition"> &
     skills?: string[];
     harness?: string | null;
     connectionIds?: string[];
+    nativeSubagentConnections?: boolean;
     envMappingIds?: string[];
     triggers?: Array<{ type: "schedule"; cron: string; timezone?: string; task?: string }>;
     timeoutSeconds?: number | null;

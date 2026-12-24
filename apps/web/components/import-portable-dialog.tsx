@@ -267,7 +267,7 @@ export function ImportPortableButton({
                 id="import-content"
                 className="min-h-32 font-mono text-base md:text-[13px]"
                 spellCheck={false}
-                placeholder={"apiVersion: orbit.io/v1\nkind: Skill\nmetadata:\n  name: ..."}
+                placeholder={"For example:\napiVersion: orbit.io/v1\nkind: Skill\nmetadata:\n  name: ..."}
                 value={content}
                 onChange={(event) => {
                   setContent(event.target.value);

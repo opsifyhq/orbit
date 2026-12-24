@@ -87,6 +87,10 @@ pub struct CreateTeamRequest {
     pub harness: Option<String>,
     #[serde(default)]
     pub connection_ids: Vec<Uuid>,
+    /// Native teams only: give each helper agent its own connector bindings. Off by
+    /// default so helpers whose connectors were ignored before do not gain tools.
+    #[serde(default)]
+    pub native_subagent_connections: bool,
     #[serde(default)]
     pub env_mapping_ids: Vec<Uuid>,
     /// Schedule triggers for automatic team runs. Team triggers are schedule-only.
@@ -674,7 +678,7 @@ async fn validate_team_request(
         if !viewable {
             issues.push(ValidationIssue::new(
                 "workerProfileId",
-                format!("unknown worker profile '{profile_id}'"),
+                format!("unknown worker setup '{profile_id}'"),
             ));
         }
     }
@@ -743,6 +747,18 @@ async fn validate_team_request(
         &mut issues,
     )
     .await;
+    let step_ids: Vec<Uuid> = body.steps.iter().map(|step| step.agent_id).collect();
+    issues.extend(
+        crate::team_runs::native_connector_issues(
+            state,
+            auth.org_id,
+            &body.mode,
+            body.native_subagent_connections,
+            &step_ids,
+            &body.connection_ids,
+        )
+        .await,
+    );
     let (elevations, autonomy) = validate_team_autonomy(
         state,
         auth,
@@ -768,6 +784,7 @@ async fn validate_team_request(
         "skills": body.skills,
         "harness": body.harness,
         "connectionIds": body.connection_ids,
+        "nativeSubagentConnections": body.native_subagent_connections,
         "envMappingIds": body.env_mapping_ids,
         "triggers": body.triggers,
         "timeoutSeconds": body.timeout_seconds,
@@ -1571,6 +1588,18 @@ async fn rerun_checked(
         &crate::team_runs::team_connection_ids(&definition),
     )
     .await?;
+    let issues = crate::team_runs::native_connector_issues(
+        state,
+        auth.org_id,
+        &definition.mode,
+        definition.native_subagent_connections,
+        &step_agent_ids,
+        &crate::team_runs::team_connection_ids(&definition),
+    )
+    .await;
+    if !issues.is_empty() {
+        return Err(ApiError::validation(issues));
+    }
 
     let mut input = original.input.clone();
     // Auto-approval is a privilege, not a property of the old run. After a recovery it
@@ -1702,6 +1731,18 @@ pub async fn create_run(
         &team_connection_ids(&definition),
     )
     .await?;
+    let issues = crate::team_runs::native_connector_issues(
+        &state,
+        auth.org_id,
+        &definition.mode,
+        definition.native_subagent_connections,
+        &step_agent_ids,
+        &team_connection_ids(&definition),
+    )
+    .await;
+    if !issues.is_empty() {
+        return Err(ApiError::validation(issues));
+    }
     let idempotency_key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())

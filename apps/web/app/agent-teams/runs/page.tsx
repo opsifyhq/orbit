@@ -52,7 +52,6 @@ export default function TeamRunsPage() {
   return (
     <div className="space-y-6">
       <PageHeader
-        back={{ href: "/agent-teams", label: "Agent teams" }}
         title="Team runs"
         description="Every run of every agent team. Open one to follow its steps; start new runs from a team."
       />

@@ -37,7 +37,7 @@ The agent's own limit on concurrent runs does not make a run wait. See the note 
 1. Read the notice on the execution page. It names the harness, the placement and the
    tools the run needs.
 2. Open **Workers**. **Live workers** lists each online worker with its harnesses and
-   tools. The **Harnesses** page names under **Ready here** the harnesses an online worker
+   tools. **Settings → Workers → Harnesses** names under **Ready here** the harnesses an online worker
    offers; with no worker online it lists what ORBIT supports and says so.
 3. No worker for the harness: launch a worker setup for it, or create one with **Add a
    worker** (**Advanced setup** opens the full form). See [Get a worker for a real harness](first-real-run.md#3-get-a-worker-for-a-real-harness).
@@ -55,6 +55,10 @@ not finished yet.", and a link to the run in the way. The API message is "agent 
 has N active execution(s); maxConcurrentExecutions is M". At the **Runs per hour** limit the message
 is "agent execution quota reached (N/hour)". A schedule skips that tick. Wait for a run
 to end, or raise the limit.
+
+A run that no online worker can take does not count, so it does not keep the agent from
+starting another. At most 10 such runs may wait per agent. When a worker comes online they
+start in order, never more at a time than **Concurrent runs** allows.
 
 ## The model key is refused
 
@@ -129,7 +133,8 @@ and both buttons are disabled. The execution timeline shows "Nobody decided in t
 and then "Not done: ..." with "It needed approval and nobody decided in time." Deciding
 through the API answers `409` with "approval expired".
 
-**Why.** A request waits for a decision for up to 15 minutes. After that it expires and
+**Why.** A request waits for a decision for 15 minutes, unless this installation sets another
+time. After that it expires and
 counts like a rejection: the action is refused, and the agent cannot ask for the same
 action again in that run. A request also ends when its run ends or is cancelled. Those
 show as **Withdrawn**.
@@ -141,8 +146,8 @@ show as **Withdrawn**.
 2. When the run has finished, choose **Run again** on the execution page and decide the
    new request in time. A step of an agent team run cannot be run again on its own: start
    a new team run.
-3. To hear about requests sooner, keep **Approvals** open. The sidebar shows how many
-   requests wait.
+3. To hear about requests sooner, keep **Approvals** open. **Review** in the sidebar
+   shows how many requests and proposed changes wait.
 
 Who may decide, and how to require a second person, is in
 [Approvals](approvals.md#who-can-decide).
@@ -190,10 +195,9 @@ URL." Other tests and the API show the short form `endpoint refused (blocked)`. 
 allowlist mode the text is `endpoint refused (not_listed)`.
 
 When you save a connection with such an address, the field shows the longer text:
-"outbound address is not permitted (loopback, link-local, metadata or reserved range);
-see ORBIT_OUTBOUND_ALLOWED_HOSTS". In allowlist mode, saving a provider or a connection
-shows "outbound host is not listed in ORBIT_OUTBOUND_ALLOWED_HOSTS
-(ORBIT_OUTBOUND_MODE=allowlist)".
+"ORBIT is not allowed to connect to this address (a loopback, link-local, metadata or
+reserved address)." In allowlist mode, saving a provider or a connection shows "ORBIT is not
+allowed to connect to this host: it is not on this installation's list of allowed hosts."
 
 **Why.** ORBIT calls addresses that people type in: model endpoints, connection tests,
 notification webhooks and GitHub or GitLab base URLs. An address policy keeps those calls

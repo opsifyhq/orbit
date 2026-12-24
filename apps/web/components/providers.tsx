@@ -1,11 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { usePathname } from "next/navigation";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { PwaRegister } from "@/components/pwa-register";
 import { ConfirmProvider } from "@/components/ui/confirm";
 import { isPermanentClientError } from "@/lib/http";
+import { dismissErrorsOfLastPage } from "@/lib/lasting-errors";
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [client] = useState(
@@ -21,13 +23,17 @@ export function Providers({ children }: { children: React.ReactNode }) {
         },
       }),
   );
+  // An error is about the page it was raised on: it does not follow someone to the next one.
+  const pathname = usePathname();
+  useEffect(() => dismissErrorsOfLastPage(), [pathname]);
   return (
     <QueryClientProvider client={client}>
       <ConfirmProvider>{children}</ConfirmProvider>
       <Toaster
         position="bottom-right"
         offset={20}
-        mobileOffset={{ bottom: 76 }}
+        // Above the bottom bar and the save bar of a long form: an error stays until it is closed.
+        mobileOffset={{ bottom: 132 }}
         toastOptions={{
           classNames: {
             toast:

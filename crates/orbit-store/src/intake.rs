@@ -106,7 +106,7 @@ impl Store {
         .execute(&self.pool)
         .await?;
         if created.rows_affected() == 0 {
-            return Err(StoreError::NotFound("worker profile".into()));
+            return Err(StoreError::NotFound("worker setup".into()));
         }
         Ok(id)
     }

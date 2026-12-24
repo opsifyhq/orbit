@@ -1,8 +1,8 @@
 # Model providers
 
 A model provider tells ORBIT where an agent's model comes from. It is either an endpoint
-with a credential that ORBIT stores, or a harness that signs in by itself. Open **Model
-providers** in the Connect group of the sidebar (`/models`). Adding and changing providers
+with a credential that ORBIT stores, or a harness that signs in by itself. Open
+**Connections** in the sidebar and choose the **Model providers** tab (`/models`). Adding and changing providers
 needs `providers:write`.
 
 An agent names a provider and a model. Without a provider that works, a real harness has

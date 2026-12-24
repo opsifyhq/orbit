@@ -7,17 +7,21 @@ import { Menu, Play, Search, X } from "lucide-react";
 
 import { BrandLockup } from "@/components/shell/brand";
 import { useCommandPalette } from "@/components/shell/command-palette";
-import {
-  START_WORK_PERMISSION,
-  isActivePath,
-  isWorkPath,
-  mobilePrimaryFor,
-  navGroupsFor,
-} from "@/components/shell/nav";
-import { NavLink, type NavSignals } from "@/components/shell/sidebar";
+import { ENTRY_ICONS } from "@/components/shell/nav";
+import { NavList } from "@/components/shell/sidebar";
 import { UserMenuCompact } from "@/components/shell/user-menu";
 import { DialogOverlay, DialogPortal, useRestoreFocus } from "@/components/ui/dialog";
 import { hasPermission } from "@/lib/access";
+import {
+  START_WORK_PERMISSION,
+  entryHref,
+  isWorkPath,
+  locate,
+  mobilePrimaryFor,
+  navEntriesFor,
+  waitingOn,
+  type NavSignals,
+} from "@/lib/navigation";
 import { useMe } from "@/lib/queries";
 import { cn } from "@/lib/utils";
 
@@ -29,8 +33,9 @@ export function MobileHeader() {
       data-ink
       className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b border-ink-border bg-ink px-3 text-ink-foreground lg:hidden"
     >
-      <Link href="/" aria-label="ORBIT overview" className="flex h-9 items-center rounded-md px-1">
+      <Link href="/" className="flex h-9 items-center rounded-md px-1">
         <BrandLockup />
+        <span className="sr-only">, to Overview</span>
       </Link>
       <span className="flex-1" />
       <button
@@ -48,18 +53,20 @@ export function MobileHeader() {
 
 /**
  * Phone bottom bar: the four daily destinations plus "More", which opens every
- * other page. Nothing in the product is desktop-only.
+ * other entry. Nothing in the product is desktop-only.
  */
 export function MobileTabBar({ pathname, signals }: { pathname: string; signals: NavSignals }) {
   const [open, setOpen] = React.useState(false);
   const focus = useRestoreFocus();
   // Only what this role can use, here and in the More sheet.
   const permissions = useMe().data?.permissions;
-  const groups = navGroupsFor(permissions);
+  const entries = navEntriesFor(permissions);
+  const current = isWorkPath(pathname) ? "work" : locate(pathname)?.entry.id;
   const canStartWork = hasPermission(permissions, START_WORK_PERMISSION);
   const primary = mobilePrimaryFor(permissions);
   // Start work is its own destination (the button in the More sheet), not one of "More"'s pages.
-  const inMore = !isWorkPath(pathname) && !primary.some((item) => isActivePath(pathname, item.href));
+  // A page whose entry this role does not see (a change opened from its agent) marks nothing.
+  const inMore = entries.some((entry) => entry.id === current) && !primary.includes(current ?? "");
 
   React.useEffect(() => {
     setOpen(false);
@@ -78,36 +85,36 @@ export function MobileTabBar({ pathname, signals }: { pathname: string; signals:
         aria-label="Primary"
         className="safe-bottom fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-ink-border bg-ink lg:hidden"
       >
-        {primary.map((item) => {
-          const active = isActivePath(pathname, item.href) && !isWorkPath(pathname);
-          const badge =
-            item.href === "/approvals"
-              ? signals.pendingApprovals
-              : item.href === "/executions"
-                ? signals.runningExecutions
-                : 0;
+        {primary.map((id) => {
+          const entry = entries.find((item) => item.id === id);
+          const active = id === current;
+          const Icon = ENTRY_ICONS[id];
+          const waiting = entry ? waitingOn(entry.pages.map((page) => page.href), signals) : 0;
+          const running = id === "executions" ? signals.runningExecutions : 0;
+          const badge = waiting || running;
           return (
             <Link
-              key={item.href}
-              href={item.href}
+              key={id}
+              href={entry ? entryHref(entry, signals) : "/work"}
               aria-current={active ? "page" : undefined}
               className={tabClass(active)}
             >
               {active ? <span className="absolute inset-x-5 top-0 h-0.5 rounded-full bg-ink-accent" aria-hidden /> : null}
               <span className="relative">
-                <item.icon className={cn("h-5 w-5", active && "text-ink-accent")} />
+                <Icon className={cn("h-5 w-5", active && "text-ink-accent")} />
                 {badge > 0 ? (
                   <span
                     className={cn(
                       "tabular absolute -right-2.5 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1 text-xs font-bold leading-none text-ink",
-                      item.href === "/approvals" ? "bg-warning" : "bg-info",
+                      waiting ? "bg-warning" : "bg-info",
                     )}
                   >
-                    {badge > 9 ? "9+" : badge}
+                    <span aria-hidden>{badge > 9 ? "9+" : badge}</span>
+                    <span className="sr-only">{waiting ? `${waiting} waiting` : `${running} running`}</span>
                   </span>
                 ) : null}
               </span>
-              {item.label}
+              {entry?.label ?? "Start work"}
             </Link>
           );
         })}
@@ -135,7 +142,7 @@ export function MobileTabBar({ pathname, signals }: { pathname: string; signals:
             className="safe-bottom fixed inset-x-0 bottom-0 z-50 flex max-h-[88dvh] flex-col rounded-t-2xl border-t border-ink-border bg-ink text-ink-foreground data-[state=open]:animate-sheet-in lg:hidden"
           >
             <div className="flex items-center justify-between px-4 pb-1 pt-3">
-              <DialogPrimitive.Title className="font-display text-base">All pages</DialogPrimitive.Title>
+              <DialogPrimitive.Title className="font-display text-base">Menu</DialogPrimitive.Title>
               <DialogPrimitive.Close
                 aria-label="Close"
                 className="flex h-9 w-9 items-center justify-center rounded-md text-ink-muted hover:bg-ink-raised hover:text-ink-foreground"
@@ -153,26 +160,15 @@ export function MobileTabBar({ pathname, signals }: { pathname: string; signals:
                   <Play className="h-4 w-4" /> Start work
                 </Link>
               ) : null}
-              {groups.map((group) => (
-                <div key={group.id} className="mt-4">
-                  {group.label ? (
-                    <p className="px-2.5 pb-1 text-xs font-medium text-ink-muted">{group.label}</p>
-                  ) : null}
-                  <ul>
-                    {group.items.map((item) => (
-                      <li key={item.href}>
-                        <NavLink
-                          item={item}
-                          size="lg"
-                          active={isActivePath(pathname, item.href)}
-                          signals={signals}
-                          onNavigate={() => setOpen(false)}
-                        />
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
+              <nav aria-label="Menu" className="mt-4">
+                <NavList
+                  entries={entries}
+                  current={current}
+                  signals={signals}
+                  size="lg"
+                  onNavigate={() => setOpen(false)}
+                />
+              </nav>
             </div>
           </DialogPrimitive.Content>
         </DialogPortal>

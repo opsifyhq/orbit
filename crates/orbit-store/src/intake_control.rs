@@ -228,7 +228,7 @@ impl Store {
             .fetch_one(&mut *tx)
             .await?;
             if !known {
-                return Err(StoreError::NotFound("worker profile".into()));
+                return Err(StoreError::NotFound("worker setup".into()));
             }
         }
         let version: i64 = sqlx::query_scalar(

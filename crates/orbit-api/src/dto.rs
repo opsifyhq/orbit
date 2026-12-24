@@ -54,6 +54,14 @@ pub struct ExecutionListQuery {
     pub status: Option<String>,
     pub agent_id: Option<Uuid>,
     pub archived: Option<bool>,
+    /// Text in the agent's name, the run's own name or the task, whatever the case.
+    pub q: Option<String>,
+    /// Only runs created at or after this time.
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+    /// Only runs created before this time.
+    pub until: Option<chrono::DateTime<chrono::Utc>>,
+    /// `true`: only runs that wait for a person to decide an action. `false`: only the others.
+    pub waiting: Option<bool>,
 }
 
 /// Team access overview query. `type` is a shareable resource key from
@@ -203,6 +211,12 @@ pub struct AuditListQuery {
     pub action: Option<String>,
     /// Action family: the part before the first dot, for example `agent` or `team_run`.
     pub area: Option<String>,
+    /// Part of the email address of the person who acted.
+    pub actor: Option<String>,
+    /// Only entries recorded at or after this time.
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+    /// Only entries recorded before this time.
+    pub until: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 // ------------------------------------------------------------------- agents
@@ -244,7 +258,7 @@ pub struct AgentSummary {
 pub struct AgentActivityView {
     /// The latest execution that is not archived.
     pub last_run: Option<AgentLastRun>,
-    /// Executions queued, dispatched or running.
+    /// Executions queued, dispatched or running, without those that wait for a person.
     pub running: i64,
     /// Executions waiting for an approval.
     pub awaiting_approval: i64,
@@ -260,6 +274,9 @@ pub struct AgentActivityView {
 pub struct AgentLastRun {
     pub id: Uuid,
     pub status: String,
+    /// It waits for a person. A worker keeps the run `running` meanwhile, so the status
+    /// does not say it.
+    pub waiting_for_approval: bool,
     /// When it finished, or started, or was queued.
     pub at: DateTime<Utc>,
 }
@@ -275,6 +292,7 @@ impl From<&orbit_store::AgentActivity> for AgentActivityView {
                 (Some(id), Some(status), Some(at)) => Some(AgentLastRun {
                     id,
                     status: status.clone(),
+                    waiting_for_approval: activity.last_waits,
                     at,
                 }),
                 _ => None,
@@ -416,6 +434,10 @@ pub struct CreateExecutionRequest {
     /// callers should leave it unset.
     #[serde(default)]
     pub session_ref: Option<String>,
+    /// The earlier execution of this agent that this one follows up on. Kept with the run
+    /// as `input.continues`, so the two stay linked whatever session the harness uses.
+    #[serde(default)]
+    pub continues: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -523,7 +545,7 @@ pub struct ProviderLastTest {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderUsage {
-    /// Labels such as "agent Triage" or "worker profile ci", sorted.
+    /// Labels such as "agent Triage" or "worker setup ci", sorted.
     pub used_by: Vec<String>,
     /// The list is cut off: more records use the provider than are named.
     pub truncated: bool,
@@ -727,6 +749,9 @@ pub struct ConnectionUser {
     pub kind: String,
     pub id: Uuid,
     pub name: String,
+    /// For an agent: what its current version asks for through this connection. The
+    /// connection's own list decides what of it the agent gets. Empty for other kinds.
+    pub capabilities: Vec<String>,
 }
 
 /// What uses one connection. Only connections the caller can view are listed, and only
@@ -805,6 +830,9 @@ pub struct MetaResponse {
     pub auth: serde_json::Value,
     pub events_driver: String,
     pub features: MetaFeatures,
+    /// Where the worker launcher starts workers, `docker` or `kubernetes`. Null without a
+    /// launcher, or when the installation does not say (`ORBIT_LAUNCHER_TARGET`).
+    pub launcher_target: Option<String>,
     /// What an anonymous caller may know about the licence. Customer, licence id, limits
     /// and dates are only in the authenticated `GET /api/v1/license` (#449).
     pub license: PublicLicense,

@@ -35,6 +35,13 @@ async fn seed_org(store: &Store) -> (uuid::Uuid, uuid::Uuid) {
     (org.id, user.id)
 }
 
+/// An agent that may have several runs with a worker at a time.
+fn busy_definition(name: &str) -> AgentDefinition {
+    let mut definition = definition(name);
+    definition.spec.resources.max_concurrent_executions = 5;
+    definition
+}
+
 fn definition(name: &str) -> AgentDefinition {
     AgentDefinition {
         api_version: orbit_domain::AGENT_API_VERSION.into(),
@@ -1055,7 +1062,7 @@ async fn launch_claimed_executions_are_not_reaped_before_the_first_heartbeat() {
     };
     let (org, user) = seed_org(&store).await;
     let (agent, version) = store
-        .create_agent(org, Some(user), &definition("Launch Reaper Agent"))
+        .create_agent(org, Some(user), &busy_definition("Launch Reaper Agent"))
         .await
         .unwrap();
     let make_execution = || {
@@ -2324,6 +2331,7 @@ async fn delivery_parts_resume_and_pruning_keep_live_rows() {
         output_id: output.id,
         execution_id: Some(execution.id),
         team_run_id: None,
+        approval_id: None,
         attempts: 1,
         claim_token,
         parts_sent: 0,
@@ -2372,6 +2380,7 @@ async fn delivery_parts_resume_and_pruning_keep_live_rows() {
         output_id: job.output_id,
         execution_id: job.execution_id,
         team_run_id: job.team_run_id,
+        approval_id: None,
         attempts: 2,
         claim_token: resumed_token,
         parts_sent,
@@ -3520,6 +3529,27 @@ async fn expired_approvals_cannot_be_decided() {
     .unwrap();
     assert_eq!(result.status, "expired");
 
+    // One read that ends before the deadline leaves the request open: a request may stay
+    // open longer than a worker's single read waits (#966).
+    let patient = store
+        .create_approval(
+            org,
+            execution.id,
+            serde_json::json!({}),
+            Some(chrono::Utc::now() + chrono::Duration::seconds(300)),
+        )
+        .await
+        .unwrap();
+    let result = store
+        .await_approval(org, patient.id, std::time::Duration::from_millis(50))
+        .await
+        .unwrap();
+    assert_eq!(result.status, "pending");
+    store
+        .decide_approval(org, patient.id, "rejected", user, None)
+        .await
+        .unwrap();
+
     // A live approval is still decidable, and pending ones are counted.
     let live = store
         .create_approval(
@@ -3779,8 +3809,17 @@ async fn claimed_schedule_trigger_always_has_next_run() {
     assert_eq!(Some(pending.scheduled_at), after.last_fired_at);
     assert!(store.next_pending_fire(Some(org)).await.unwrap().is_none());
     // Dropping the transaction simulates a process crash without committing a result.
+    // The rollback is only queued by the drop, and a claim skips the row until it is done.
     drop(pending);
-    let recovered = store.next_pending_fire(Some(org)).await.unwrap().unwrap();
+    let mut recovered = None;
+    for _ in 0..500 {
+        recovered = store.next_pending_fire(Some(org)).await.unwrap();
+        if recovered.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let recovered = recovered.expect("the fire waits again after the crash");
     assert_eq!(recovered.agent_id, Some(agent.id));
     store
         .finish_fire(org, trigger.id, Some(recovered), None)
@@ -6421,7 +6460,7 @@ async fn lease_renewal_does_not_hide_a_run_that_never_starts() {
     };
     let (org, user) = seed_org(&store).await;
     let (agent, version) = store
-        .create_agent(org, Some(user), &definition("Hung Start Agent"))
+        .create_agent(org, Some(user), &busy_definition("Hung Start Agent"))
         .await
         .unwrap();
     let token = worker_token(&store, org, "hung-start").await;
@@ -6509,7 +6548,7 @@ async fn active_executions_for_worker_covers_every_in_flight_state() {
     };
     let (org, user) = seed_org(&store).await;
     let (agent, version) = store
-        .create_agent(org, Some(user), &definition("Terminated Agent"))
+        .create_agent(org, Some(user), &busy_definition("Terminated Agent"))
         .await
         .unwrap();
     let token = worker_token(&store, org, "terminated").await;
@@ -6573,7 +6612,7 @@ async fn execution_leases_only_touch_listed_active_executions() {
     };
     let (org, user) = seed_org(&store).await;
     let (agent, version) = store
-        .create_agent(org, Some(user), &definition("Lease Touch Agent"))
+        .create_agent(org, Some(user), &busy_definition("Lease Touch Agent"))
         .await
         .unwrap();
     let token = worker_token(&store, org, "lease-touch").await;
@@ -6644,7 +6683,7 @@ async fn expired_execution_leases_are_reaped_only_when_the_worker_is_alive() {
     };
     let (org, user) = seed_org(&store).await;
     let (agent, version) = store
-        .create_agent(org, Some(user), &definition("Lease Reaper Agent"))
+        .create_agent(org, Some(user), &busy_definition("Lease Reaper Agent"))
         .await
         .unwrap();
     let live_token = worker_token(&store, org, "lease-live").await;
@@ -7029,7 +7068,7 @@ async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
         used_by,
         [
             "environment mapping Gateway key",
-            "worker profile Gateway worker"
+            "worker setup Gateway worker"
         ]
     );
 
@@ -7181,6 +7220,7 @@ async fn claims_require_the_workers_advertised_connectors() {
     definition.spec.connectors = vec![ConnectorBinding {
         connector: "exchange".into(),
         connection_id: Some(uuid::Uuid::now_v7()),
+        alias: None,
         capabilities: vec!["mail.search".into()],
     }];
     definition.spec.triggers.clear();
@@ -13186,4 +13226,188 @@ async fn a_run_records_its_completion_comment_once() {
         .team_run_outcome_comment_posted(uuid::Uuid::now_v7())
         .await
         .unwrap());
+}
+
+/// A schedule a person paused stays paused when its agent or team is saved again; one that
+/// repeated failures switched off is tried again (#966).
+#[tokio::test]
+async fn a_schedule_a_person_paused_survives_a_save() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let schedule = TriggerSpec::Schedule {
+        cron: "0 8 * * *".into(),
+        timezone: None,
+        task: Some("report".into()),
+    };
+    let mut spec = definition("Paused Schedule");
+    spec.spec.triggers = vec![schedule.clone()];
+    let (agent, _) = store.create_agent(org, Some(user), &spec).await.unwrap();
+    let team = store
+        .create_agent_team(org, "Paused team", "", &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    // A save needs a change; the schedule itself stays the same.
+    let save = |note: &'static str| {
+        let mut next = spec.clone();
+        next.spec.instructions.system = note.into();
+        let (store, schedule) = (&store, &schedule);
+        async move {
+            store
+                .add_agent_version(org, agent.id, Some(user), &next)
+                .await
+                .unwrap();
+            store
+                .sync_team_triggers(
+                    org,
+                    team.id,
+                    std::slice::from_ref(schedule),
+                    Some(user),
+                    None,
+                    "org",
+                )
+                .await
+                .unwrap();
+        }
+    };
+    save("first").await;
+    let triggers = store.list_triggers(org, None, None).await.unwrap();
+    assert_eq!(triggers.len(), 2);
+    for trigger in &triggers {
+        store
+            .set_trigger_enabled(org, trigger.id, false)
+            .await
+            .unwrap();
+    }
+    save("second").await;
+    let after = store.list_triggers(org, None, None).await.unwrap();
+    assert!(after.iter().all(|trigger| !trigger.enabled), "{after:?}");
+
+    sqlx::query("UPDATE triggers SET paused_by_person = false WHERE org_id = $1")
+        .bind(org)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    save("third").await;
+    let after = store.list_triggers(org, None, None).await.unwrap();
+    assert!(after.iter().all(|trigger| trigger.enabled), "{after:?}");
+}
+
+/// A row names the agent and run it is about, and the log narrows by person and period.
+#[tokio::test]
+async fn audit_rows_name_their_run_and_filter_by_person_and_period() {
+    use orbit_store::audit::AuditFilter;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Audited Agent"))
+        .await
+        .unwrap();
+    let execution = store
+        .create_execution(NewExecution {
+            org_id: org,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: HarnessKind::Mock,
+            trigger_source: TriggerSource::Manual,
+            placement: "auto",
+            trigger_id: None,
+            input: serde_json::json!({ "task": "audited" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 3600,
+            requested_by: Some(user),
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap();
+    for (actor, email, action, kind, target, metadata) in [
+        (
+            "worker",
+            None,
+            "tool.call.executed",
+            "connection",
+            None,
+            serde_json::json!({ "capability": "x", "executionId": execution.id }),
+        ),
+        (
+            "worker",
+            None,
+            "tool.call.failed",
+            "connection",
+            None,
+            serde_json::json!({ "executionId": "not an id" }),
+        ),
+        (
+            "user",
+            Some("Ada.Person@test.local"),
+            "execution.requested",
+            "execution",
+            Some(execution.id),
+            serde_json::json!({}),
+        ),
+    ] {
+        store
+            .append_audit_log(
+                org,
+                actor,
+                None,
+                email,
+                action,
+                Some(kind),
+                target,
+                metadata,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let page = |filter: AuditFilter<'static>| {
+        let store = &store;
+        async move {
+            let (rows, _) = store
+                .list_audit_log_page(org, 10, None, &filter)
+                .await
+                .unwrap();
+            let total = store.count_audit_logs(org, &filter).await.unwrap();
+            assert_eq!(rows.len() as i64, total);
+            rows
+        }
+    };
+    let named = page(AuditFilter {
+        area: Some("tool"),
+        ..Default::default()
+    })
+    .await;
+    // Newest first: the malformed one names no run and does not break the page.
+    assert_eq!(named[0].execution_id, None);
+    assert_eq!(named[1].execution_id, Some(execution.id));
+    assert_eq!(named[1].agent_name.as_deref(), Some("Audited Agent"));
+    let by_person = page(AuditFilter {
+        actor: Some("ada.person"),
+        ..Default::default()
+    })
+    .await;
+    assert_eq!(by_person.len(), 1);
+    assert_eq!(by_person[0].execution_id, Some(execution.id));
+    let later = Some(chrono::Utc::now() + chrono::Duration::minutes(5));
+    assert!(page(AuditFilter {
+        since: later,
+        ..Default::default()
+    })
+    .await
+    .is_empty());
+    assert!(!page(AuditFilter {
+        until: later,
+        ..Default::default()
+    })
+    .await
+    .is_empty());
 }

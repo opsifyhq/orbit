@@ -212,6 +212,7 @@ impl Store {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         let terms = filter.terms();
         let filter_sql = agent_filter_sql();
+        let needs_attention = needs_attention_sql();
         let sql = format!(
             r#"
             SELECT
@@ -219,7 +220,7 @@ impl Store {
               COUNT(*) FILTER (WHERE a.status = 'active') AS active,
               COUNT(*) FILTER (WHERE a.status = 'paused') AS paused,
               COUNT(*) FILTER (WHERE a.status = 'archived') AS archived,
-              COUNT(*) FILTER (WHERE a.status <> 'archived' AND {NEEDS_ATTENTION}) AS attention
+              COUNT(*) FILTER (WHERE a.status <> 'archived' AND {needs_attention}) AS attention
             FROM agents a
             LEFT JOIN agent_versions av ON av.agent_id = a.id AND av.version = a.current_version
             WHERE {filter_sql}
@@ -253,23 +254,27 @@ impl Store {
         if agent_ids.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(sqlx::query_as::<_, AgentActivity>(
-            r#"
+        Ok(
+            sqlx::query_as::<_, AgentActivity>(sqlx::AssertSqlSafe(format!(
+                r#"
             SELECT a.id AS agent_id,
                    last.id AS last_execution_id,
                    last.status AS last_status,
+                   COALESCE(last.waits, false) AS last_waits,
                    COALESCE(last.finished_at, last.started_at, last.created_at) AS last_at,
                    (SELECT COUNT(*) FROM executions e
-                     WHERE e.agent_id = a.id AND e.status IN ('queued', 'dispatched', 'running')) AS running,
+                     WHERE e.agent_id = a.id AND e.status IN ('queued', 'dispatched', 'running')
+                       AND NOT {RUN_WAITS}) AS running,
                    (SELECT COUNT(*) FROM executions e
-                     WHERE e.agent_id = a.id AND e.status = 'awaiting_approval') AS awaiting_approval,
+                     WHERE e.agent_id = a.id AND {RUN_WAITS}) AS awaiting_approval,
                    CASE WHEN a.status = 'active' THEN
                      (SELECT MIN(t.next_run_at) FROM triggers t
                        WHERE t.agent_id = a.id AND t.enabled AND t.kind = 'schedule')
                    END AS next_trigger_at
             FROM agents a
             LEFT JOIN LATERAL (
-              SELECT e.id, e.status, e.created_at, e.started_at, e.finished_at
+              SELECT e.id, e.status, e.created_at, e.started_at, e.finished_at,
+                     {RUN_WAITS} AS waits
               FROM executions e
               WHERE e.agent_id = a.id AND e.archived_at IS NULL
               ORDER BY e.created_at DESC, e.id DESC
@@ -277,11 +282,12 @@ impl Store {
             ) last ON true
             WHERE a.org_id = $1 AND a.id = ANY($2)
             "#,
+            )))
+            .bind(org_id)
+            .bind(agent_ids)
+            .fetch_all(&self.pool)
+            .await?,
         )
-        .bind(org_id)
-        .bind(agent_ids)
-        .fetch_all(&self.pool)
-        .await?)
     }
 
     pub async fn update_agent_metadata(
@@ -707,21 +713,31 @@ pub fn stale_version_message(expected: i32, current: i32) -> String {
     )
 }
 
+/// Whether the run `e` waits for a person. A worker keeps the run `running` while it waits,
+/// so a pending approval counts too: the rule of the executions list and the Overview.
+const RUN_WAITS: &str = r#"(e.status = 'awaiting_approval' OR (
+    e.status IN ('dispatched', 'running') AND EXISTS (
+        SELECT 1 FROM approvals p WHERE p.execution_id = e.id AND p.status = 'pending')))"#;
+
 /// An agent that needs a person: a run is waiting for an approval, or its latest run that
 /// is not archived failed or timed out. Kept next to `AgentActivity::needs_attention`,
 /// which applies the same rule to one agent's activity.
-const NEEDS_ATTENTION: &str = r#"(
-    EXISTS (SELECT 1 FROM executions e
-            WHERE e.agent_id = a.id AND e.status = 'awaiting_approval')
+fn needs_attention_sql() -> String {
+    format!(
+        r#"(
+    EXISTS (SELECT 1 FROM executions e WHERE e.agent_id = a.id AND {RUN_WAITS})
     OR (SELECT e.status FROM executions e
         WHERE e.agent_id = a.id AND e.archived_at IS NULL
         ORDER BY e.created_at DESC, e.id DESC LIMIT 1) IN ('failed', 'timed_out')
-)"#;
+)"#
+    )
+}
 
 /// The list filter and access check shared by `list_agents` and `count_agents`. Binds:
 /// $1 org, $2 status, $3 search terms, $4 no team, $5 team, $6 visibility, $7 attention,
 /// $8-$11 access. Expects `agents a` joined with its current version as `av`.
 fn agent_filter_sql() -> String {
+    let needs_attention = needs_attention_sql();
     format!(
         r#"a.org_id = $1
   AND ($2::text IS NULL
@@ -735,7 +751,7 @@ fn agent_filter_sql() -> String {
   AND (NOT $4::bool OR a.owner_team_id IS NULL)
   AND ($5::uuid IS NULL OR a.owner_team_id = $5)
   AND ($6::text IS NULL OR a.visibility = $6)
-  AND (NOT $7::bool OR (a.status <> 'archived' AND {NEEDS_ATTENTION}))
+  AND (NOT $7::bool OR (a.status <> 'archived' AND {needs_attention}))
   AND ($8::bool OR a.owner_user_id = $9
        OR CASE WHEN $11::bool AND a.owner_team_id IS NOT NULL
             THEN a.owner_team_id = ANY($10)
@@ -777,7 +793,7 @@ pub struct AgentListFilter<'a> {
     pub team: TeamFilter,
     /// `private`, `team` or `org`.
     pub visibility: Option<&'a str>,
-    /// Only agents that need attention (see `NEEDS_ATTENTION`).
+    /// Only agents that need attention (see `needs_attention_sql`).
     pub attention: bool,
 }
 

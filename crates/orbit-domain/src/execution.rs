@@ -185,6 +185,44 @@ pub struct NetworkPolicy {
     pub allowed_hosts: Vec<String>,
 }
 
+/// How many of an agent's runs may wait while no online worker can take them.
+pub const MAX_RUNS_WITHOUT_WORKER: i64 = 10;
+
+/// An agent's unfinished runs, as its limit on concurrent runs sees them (ADR 0032).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentLoad {
+    /// Runs a worker has, and queued runs that an online worker can take.
+    pub active: i64,
+    /// Queued runs that no online worker can take. They use nothing, so they do not
+    /// count as active.
+    pub without_worker: i64,
+}
+
+/// Why an agent may not start another run now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartRefusal {
+    AtLimit { active: i64, maximum: u8 },
+    TooManyWithoutWorker { waiting: i64 },
+}
+
+impl AgentLoad {
+    /// Whether another run may be created under `maxConcurrentExecutions`.
+    pub fn may_start(self, maximum: u8) -> Result<(), StartRefusal> {
+        if self.active >= i64::from(maximum) {
+            return Err(StartRefusal::AtLimit {
+                active: self.active,
+                maximum,
+            });
+        }
+        if self.without_worker >= MAX_RUNS_WITHOUT_WORKER {
+            return Err(StartRefusal::TooManyWithoutWorker {
+                waiting: self.without_worker,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Limits enforced by the platform and honoured by harness isolation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -517,5 +555,35 @@ mod tests {
         assert!(network_report(None, &[]).is_valid());
         assert!(!network_report(None, &["example.org"]).is_valid());
         assert!(!network_report(Some(EgressMode::Denied), &[]).is_valid());
+    }
+}
+
+#[cfg(test)]
+mod agent_load_tests {
+    use super::*;
+
+    #[test]
+    fn a_run_without_a_worker_does_not_use_the_limit() {
+        let load = |active, without_worker| AgentLoad {
+            active,
+            without_worker,
+        };
+        assert_eq!(load(0, 0).may_start(1), Ok(()));
+        assert_eq!(load(0, 3).may_start(1), Ok(()));
+        assert_eq!(
+            load(1, 0).may_start(1),
+            Err(StartRefusal::AtLimit {
+                active: 1,
+                maximum: 1
+            })
+        );
+        assert_eq!(load(1, 5).may_start(2), Ok(()));
+        // They may not pile up without end.
+        assert_eq!(
+            load(0, MAX_RUNS_WITHOUT_WORKER).may_start(20),
+            Err(StartRefusal::TooManyWithoutWorker {
+                waiting: MAX_RUNS_WITHOUT_WORKER
+            })
+        );
     }
 }

@@ -66,6 +66,10 @@ pub struct TeamDefinition {
     pub harness: Option<String>,
     #[serde(default)]
     pub connection_ids: Vec<Uuid>,
+    /// Native teams only: give each helper agent its own connector bindings. Off by
+    /// default because helpers' bindings were ignored before this option existed.
+    #[serde(default)]
+    pub native_subagent_connections: bool,
     #[serde(default)]
     pub env_mapping_ids: Vec<Uuid>,
     /// Schedule triggers stored with the team definition and reconciled into `triggers`.
@@ -162,6 +166,135 @@ pub(crate) fn team_connection_ids(definition: &TeamDefinition) -> Vec<Uuid> {
         }
     }
     ids
+}
+
+/// Structural checks for connector bindings of a native Agent Team.
+///
+/// Native subagents' connectors used to be ignored. They are active only with
+/// `nativeSubagentConnections`; without it a helper that binds connectors is refused
+/// instead of silently doing less. With it, every binding of a connector type shared by
+/// more than one agent needs a unique alias, and a team-wide connection cannot reuse a
+/// connector type an agent already binds.
+pub(crate) async fn native_connector_issues(
+    state: &AppState,
+    org_id: Uuid,
+    mode: &str,
+    enabled: bool,
+    step_agent_ids: &[Uuid],
+    connection_ids: &[Uuid],
+) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    if mode != "native" {
+        if enabled {
+            issues.push(ValidationIssue::new(
+                "nativeSubagentConnections",
+                "only applies to a native Agent Team",
+            ));
+        }
+        return issues;
+    }
+    let mut loaded: Vec<(String, orbit_domain::AgentSpec)> = Vec::new();
+    for agent_id in step_agent_ids {
+        let Ok(agent) = state.store.get_agent(org_id, *agent_id).await else {
+            continue;
+        };
+        let Ok(version) = state.store.get_current_version(org_id, &agent).await else {
+            continue;
+        };
+        if let Ok(spec) = serde_json::from_value::<orbit_domain::AgentSpec>(version.spec) {
+            loaded.push((agent.name, spec));
+        }
+    }
+    if !enabled {
+        for (index, (name, spec)) in loaded.iter().enumerate().skip(1) {
+            if !spec.connectors.is_empty() {
+                issues.push(ValidationIssue::new(
+                    "nativeSubagentConnections",
+                    format!(
+                        "helper agent '{name}' binds connectors; enable nativeSubagentConnections to give native helpers their own connectors, or remove those bindings (step {})",
+                        index + 1
+                    ),
+                ));
+            }
+        }
+        return issues;
+    }
+    let mut connector_counts: std::collections::BTreeMap<&str, usize> =
+        std::collections::BTreeMap::new();
+    for (_, spec) in &loaded {
+        for binding in &spec.connectors {
+            *connector_counts
+                .entry(binding.connector.as_str())
+                .or_default() += 1;
+        }
+    }
+    let mut prefixes: std::collections::BTreeMap<String, String> =
+        std::collections::BTreeMap::new();
+    for (step_index, (name, spec)) in loaded.iter().enumerate() {
+        for binding in &spec.connectors {
+            if binding.alias.is_none()
+                && connector_counts
+                    .get(binding.connector.as_str())
+                    .copied()
+                    .unwrap_or(0)
+                    > 1
+            {
+                issues.push(ValidationIssue::new(
+                    format!("steps[{step_index}]"),
+                    format!(
+                        "connector '{}' is bound by more than one agent in this native team; give every binding of that connector a unique alias (agent '{name}')",
+                        binding.connector
+                    ),
+                ));
+            }
+            let prefix = binding.tool_prefix();
+            if let Some(other) = prefixes.insert(prefix.clone(), name.clone()) {
+                issues.push(ValidationIssue::new(
+                    format!("steps[{step_index}]"),
+                    format!(
+                        "agent '{name}' binds connector '{}' with the same tool prefix as '{other}'; give every binding of that connector a unique alias",
+                        binding.connector
+                    ),
+                ));
+            }
+        }
+    }
+    let mut shared_connectors: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for (index, connection_id) in connection_ids.iter().enumerate() {
+        let Ok(row) = state
+            .store
+            .get_connection_with_connector(org_id, *connection_id)
+            .await
+        else {
+            continue;
+        };
+        if let Some(previous) = shared_connectors.insert(row.connector_slug.clone(), index) {
+            issues.push(ValidationIssue::new(
+                format!("connectionIds[{index}]"),
+                format!(
+                    "team connections bind connector '{}' more than once (also at connectionIds[{previous}]); bind the extra connection on the agents instead",
+                    row.connector_slug
+                ),
+            ));
+            continue;
+        }
+        if let Some((step_index, (name, _))) = loaded.iter().enumerate().find(|(_, (_, spec))| {
+            spec.connectors
+                .iter()
+                .any(|binding| binding.connector == row.connector_slug)
+        }) {
+            issues.push(ValidationIssue::new(
+                format!("connectionIds[{index}]"),
+                format!(
+                    "team connection uses connector '{}' that agent '{name}' already binds (step {}); bind it on the agents with aliases or remove it from the team",
+                    row.connector_slug,
+                    step_index + 1
+                ),
+            ));
+        }
+    }
+    issues
 }
 
 /// A caller-supplied repository must be one of the team's configured repositories; the
@@ -919,6 +1052,21 @@ pub(crate) async fn start_step_with(
         crate::preflight::BackgroundVerdict::Delayed(_, error) => return Err(error),
     }
     let native = definition.mode == "native";
+    if native {
+        let step_ids: Vec<Uuid> = definition.steps.iter().map(|step| step.agent_id).collect();
+        let issues = native_connector_issues(
+            state,
+            run.org_id,
+            &definition.mode,
+            definition.native_subagent_connections,
+            &step_ids,
+            &team_connection_ids(definition),
+        )
+        .await;
+        if !issues.is_empty() {
+            return Err(ApiError::validation(issues));
+        }
+    }
     if native && harness_kind != HarnessKind::OpenCode {
         return Err(ApiError::conflict(
             "native Agent Teams currently require an OpenCode primary agent",
@@ -934,6 +1082,7 @@ pub(crate) async fn start_step_with(
         // Delegated context for later steps; never part of the run instruction.
         "previous": previous,
         "connectionIds": definition.connection_ids,
+        "nativeSubagentConnections": definition.native_subagent_connections,
         // Set server-side like connectionIds; the worker context applies it (#305).
         "modelOverride": model_override,
         "envMappingIds": definition.env_mapping_ids,

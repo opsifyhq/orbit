@@ -364,19 +364,32 @@ pub async fn create_execution_within_agent_limits(
         return Ok(existing);
     }
     if limits == AgentLimits::ConcurrencyAndQuota {
-        let active = state
+        let load = state
             .store
-            .count_active_executions_for_agent(new.org_id, new.agent_id)
+            .agent_load(
+                new.org_id,
+                new.agent_id,
+                crate::handlers::catalog::LIVE_WORKER_SECS,
+            )
             .await?;
-        let maximum = spec.resources.max_concurrent_executions;
-        if active >= maximum as i64 {
-            return Err(ApiError::rate_limited(format!(
-                "agent already has {active} active execution(s); maxConcurrentExecutions is {maximum}"
-            )));
-        }
+        load.may_start(spec.resources.max_concurrent_executions)
+            .map_err(start_refused)?;
     }
     require_hourly_quota(state, new.org_id, new.agent_id, spec).await?;
     state.create_execution_with_limit(new).await
+}
+
+fn start_refused(refusal: orbit_domain::StartRefusal) -> ApiError {
+    use orbit_domain::StartRefusal;
+    ApiError::rate_limited(match refusal {
+        StartRefusal::AtLimit { active, maximum } => format!(
+            "agent already has {active} active execution(s); maxConcurrentExecutions is {maximum}"
+        ),
+        StartRefusal::TooManyWithoutWorker { waiting } => format!(
+            "{waiting} executions of this agent are already waiting and no online worker can take \
+             them. Start a worker for them or cancel some, then try again."
+        ),
+    })
 }
 
 async fn replay(

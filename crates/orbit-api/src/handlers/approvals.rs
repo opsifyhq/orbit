@@ -151,7 +151,7 @@ pub async fn list_approvals(
     }
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let store_access = access.store_access();
-    let approvals = state
+    let mut approvals = state
         .store
         .list_approvals(
             auth.org_id,
@@ -163,6 +163,12 @@ pub async fn list_approvals(
             Some(&store_access),
         )
         .await?;
+    // As on the run itself: who started it is for someone who may see people.
+    if !auth.can(Permission::MembersRead) {
+        for approval in &mut approvals {
+            approval.requested_by_email = None;
+        }
+    }
     Ok(Json(Page::from_window(approvals, &query.page(), 100)?))
 }
 

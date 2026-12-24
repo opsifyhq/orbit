@@ -6,9 +6,11 @@ it runs, and see what happens afterwards. Open it with the **Start work** button
 sidebar, or find it in the command palette. You need the `executions:create` permission and
 use access to the agent or team.
 
-The page shows one section at a time (Who, What, When, Where, Then). The section list shows
-a summary of each choice and marks what is missing. On a phone the sections are a row of
-steps and the action button stays at the bottom of the screen.
+Who and what are on one screen. **More options** below them holds when it starts, where it
+runs and what happens after. Its line says what these are set to, for example "Now, once,
+anywhere, no notifications", so you only open it to change something. A choice in there that
+stops the work, such as a missing harness, is shown above it without opening it. The action
+button stays in view.
 
 What you fill in is kept while the browser tab is open. You can leave the page, for
 example to create an agent or a notification, and find the task and your choices again
@@ -47,15 +49,16 @@ instance; pushes, comments and merge requests are not requested. A connection wi
 
 ## Choose who does the work
 
-To pick the executor, open **Who** and choose **One agent** or **An agent team**. Then pick
+Under **Who does the work?**, choose **One agent** or **An agent team**. Then pick
 a card. Agents that are Active or Draft are offered, and a Draft agent carries a "Draft"
 badge: you can run it by hand, but its schedules only fire once it is activated. Each
 agent card shows its harness (or "Any harness") and autonomy level. Archived and Paused
-agents are not offered.
+agents are not offered. With more than six, a search field appears and the rest is behind
+**Show more**.
 
 ## Describe the task
 
-To describe the work, open **What** and fill in:
+Under **What should be done?**, fill in:
 
 - **Task** (required): the outcome you want, as you would describe it to a colleague.
 - **Name** (optional): shown in the executions list instead of the agent name.
@@ -68,16 +71,17 @@ fires.
 
 ## Run now or on a schedule
 
-Open **When** and choose one of these:
+Open **More options**. Under **When should it start, and does it repeat?**, choose one of
+these. Once you choose a schedule, and when you come from **New schedule**, that part is on
+the form itself, under the task:
 
 - **Now**: runs once, as soon as you start it.
 - **On a schedule**: repeats. This page schedules agents only, so the option is disabled
-  for an agent team ("Schedules are set per agent, not per team"). Teams have schedules
-  too: add one in the team's **Triggers** section (see
-  [Scheduled runs](agent-teams.md#scheduled-runs)).
-- **On an event** and **From a connector** are shown disabled ("Not available yet").
-  Event and webhook triggers can be saved on an agent, but nothing fires them yet; see
-  [Agents](agents.md#triggers).
+  for an agent team ("Team schedules are set in Team Studio"); see
+  [Scheduled runs](agent-teams.md#scheduled-runs).
+
+Starting work from an event or a connector message is not available yet. Event and webhook
+triggers can be saved on an agent, but nothing fires them; see [Agents](agents.md#triggers).
 
 To set a schedule, choose how often it **Repeats** (Minutes, Hourly, Daily, Weekly, Monthly
 or Custom) and fill in the matching fields, or choose Custom and enter a **Cron
@@ -88,31 +92,38 @@ when it is empty. The page refuses an invalid cron expression.
 The button then reads **Create schedule**. It adds a schedule trigger (cron, time zone and
 this task) to the agent by saving a new version of the agent, the same thing Agent Studio
 does, and opens the agent page. Nothing runs until the schedule next fires. To change or
-remove the schedule later, edit the agent's Triggers in Agent Studio.
+remove the schedule later, edit the agent's Triggers in Agent Studio. To see every schedule,
+or pause one, open **Executions → Schedules** ([Schedules](executions.md#schedules)).
 
 A schedule fires only while the agent is **Active**, and skips a tick when the agent is
 already at its concurrent-run limit. After five consecutive failures to start a run, ORBIT
 disables the trigger. A schedule runs on the agent's own harness or the installation
-default harness, so set one under **Settings → General → Default harness**
-([Settings](settings.md)) if the agent has none; Start work refuses to create the schedule
-otherwise. If a schedule does not run, see
+default harness. When there is neither, an Owner chooses one under **Who does the work?**
+and that becomes the default. For anyone else Start work refuses to create the schedule;
+ask an Owner to set **Settings → General → Default harness** ([Settings](settings.md)).
+If a schedule does not run, see
 [A schedule never fires](troubleshooting.md#a-schedule-never-fires).
 
 ## Choose where it runs
 
-For a run you start now, open **Where**:
+For a run you start now, open **More options** and look under **Where should it run?**:
 
 - **Placement**: **Anywhere**, **Local**, **Docker** or **Kubernetes**. This says which
   kind of worker may take the run. "Anywhere" leaves the agent's own placement in charge.
 - **Harness**: **Agent default** (the agent's own harness, or the installation default),
-  or a specific harness. A harness that is not available is disabled. A harness stored on
-  an older agent is its default, not a lock: the harness you pick here wins for this run.
+  or a specific harness. When the agent has none and there is no default, the only harness
+  with a worker online is chosen for you. With more than one, **Harness** is asked under
+  **Who does the work?** instead, and an Owner can make the answer the default there. A harness that is not available is disabled. A harness
+  stored on an older agent is its default, not a lock: the harness you pick here wins for
+  this run.
 
-Below the harness, the page tells you whether a matching worker is online. If none is, it
-lists the worker setups for that harness, or offers **Create setup**. When you start
-the work and no matching worker is online, Start work reuses an enabled profile for that
-harness that covers the agent, or creates one named "Auto: <harness>", enables it and
-launches it. If it cannot start a worker, the run stays queued until one connects; see
+The page tells you when no matching worker is online, also with **More options** closed.
+Inside, it then lists the worker setups for that harness, or offers **Create setup**. When you start
+the work and no matching worker is online, Start work reuses an enabled setup for that
+harness that covers the agent, or creates one named "Auto: <harness>" (with a number when
+that name is taken), enables it and launches it. For work that runs anywhere, it uses the
+place where the launcher starts workers, and passes over setups for another place. When ORBIT cannot start workers itself, it creates nothing: the run stays
+queued, and its page has the step that gets a worker. See
 [Workers](worker-profiles.md#workers-page) and
 [A run stays Queued](troubleshooting.md#a-run-stays-queued). For a schedule this section only explains that
 runs go to any free worker. For an agent team only the harness choice is sent, not the
@@ -120,7 +131,7 @@ placement.
 
 ## Notifications and options
 
-Open **Then** to see what happens afterwards:
+**What happens after?**, the last part of **More options**, shows:
 
 - The enabled [notifications](outputs.md) that apply to the chosen agent or team, with the links
   **New notification** and **Manage** (**View all** when you cannot change them). Notifications are set up on the Notifications page, not here.
@@ -136,8 +147,8 @@ timeline ([Executions](executions.md)). Pressing the button twice, or retrying a
 network error, returns the first run because the page sends an idempotency key. For an
 agent team, ORBIT starts a team run and opens its page.
 
-If something is missing, the page shows "Fix before starting" in each section that needs
-attention. If ORBIT refuses the start, "The work was not started" stays at the top of the
+If the agent or the task is missing, the page shows "Fix before starting" there. A choice
+under **More options** that stops the work is named above it, with a button that opens it. If ORBIT refuses the start, "The work was not started" stays at the top of the
 page with the reason, **Try again** and **Dismiss**. When the agent is already at its
 limit of runs at a time, the page shows the run that is in the way.
 

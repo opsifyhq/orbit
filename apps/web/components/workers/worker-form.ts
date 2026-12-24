@@ -45,6 +45,7 @@ export type WorkerFormValues = {
   cpuLimit: string;
   memoryLimit: string;
   workspaceSize: string;
+  replicas: string;
   allowWebSearch: boolean;
   allowWebFetch: boolean;
   allowGlab: boolean;
@@ -97,6 +98,7 @@ export const DEFAULT_WORKER_FORM: WorkerFormValues = {
   cpuLimit: "1",
   memoryLimit: "1Gi",
   workspaceSize: "1Gi",
+  replicas: "1",
   allowWebSearch: false,
   allowWebFetch: false,
   allowGlab: false,
@@ -144,6 +146,7 @@ export function valuesFromProfile(profile: WorkerProfile): WorkerFormValues {
     cpuLimit: resources.limits?.cpu ?? "1",
     memoryLimit: resources.limits?.memory ?? "1Gi",
     workspaceSize: resources.workspace?.sizeLimit ?? "1Gi",
+    replicas: String(profile.replicas ?? 1),
     allowWebSearch: profile.allowWebSearch,
     allowWebFetch: profile.allowWebFetch,
     allowGlab: profile.allowGlab,
@@ -199,6 +202,12 @@ export function validateWorkerForm(values: WorkerFormValues): EditorIssue[] {
   }
 
   for (const issue of resourceIssues(values)) add(issue.field, issue.message, true);
+  const replicas = Number(values.replicas);
+  if (!Number.isInteger(replicas) || replicas < 1 || replicas > 20) {
+    add("replicas", "Replicas must be a whole number between 1 and 20.", true);
+  } else if (replicas > 1 && values.target !== "kubernetes") {
+    add("replicas", "Replicas above 1 requires the Kubernetes target.", true);
+  }
 
   return issues.sort((a, b) => SECTION_ORDER.indexOf(a.section) - SECTION_ORDER.indexOf(b.section));
 }
@@ -285,6 +294,7 @@ export function buildProfileBody(values: WorkerFormValues, editing: WorkerProfil
     nativeToolPermissions: toolRulesBody(values.toolRules),
     tools: values.tools,
     resources: resourcesFrom(values),
+    replicas: Number(values.replicas),
   };
 }
 
@@ -301,6 +311,7 @@ export function restartFieldsChanged(editing: WorkerProfile | null, values: Work
     editing.harnessKind !== values.harness ||
     (editing.authSecretName ?? "") !== values.authSecret ||
     (editing.tools ?? []).join(",") !== values.tools.join(",") ||
+    (editing.replicas ?? 1) !== Number(values.replicas) ||
     JSON.stringify(existingResources) !== JSON.stringify(resourcesFrom(values))
   );
 }

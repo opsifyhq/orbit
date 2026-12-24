@@ -19,7 +19,7 @@ export const ADDRESS_REFUSED =
   "This address is not allowed from this installation. The person who runs this ORBIT installation can allow it.";
 
 function addressProblem(raw: string): OutputProblem | null {
-  if (/not listed|not_listed|not permitted|\(blocked\)/i.test(raw)) return { message: ADDRESS_REFUSED, refused: true };
+  if (/not listed|not_listed|not permitted|is not allowed to connect|\(blocked\)/i.test(raw)) return { message: ADDRESS_REFUSED, refused: true };
   if (/invalid or not http|\(invalid\)/i.test(raw)) {
     return { message: "This is not a web address ORBIT can use. It must start with https:// or http://." };
   }
