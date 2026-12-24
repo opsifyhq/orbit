@@ -440,8 +440,9 @@ impl KubernetesClientConfig {
                     .unwrap_or(200)
                     .clamp(1, 5000)
                     .to_string();
+                // No `limitBytes`: it keeps the start of the selected lines, and
+                // `read_tail` bounds the text at its end.
                 query.push(("tailLines", tail));
-                query.push(("limitBytes", self.max_log_bytes.to_string()));
                 if let Some(value) = args.get("container") {
                     let name = value.as_str().ok_or("invalid container")?;
                     if !is_dns_name(name, 63, false) {
@@ -475,9 +476,7 @@ impl KubernetesClientConfig {
                     return Err(refused(status, &error_body(response).await));
                 }
                 let (text, truncated) = read_tail(response, self.max_log_bytes).await?;
-                return Ok(
-                    json!({ "logs": text, "truncated": truncated || text.len()>=self.max_log_bytes, "untrusted":true }),
-                );
+                return Ok(json!({ "logs": text, "truncated": truncated, "untrusted":true }));
             }
             "deployments.list" => {
                 let namespace = self.namespace(args)?;
@@ -1758,6 +1757,75 @@ users:
         assert!(s.containers[0].init && s.containers[0].image_id.is_none());
         assert_eq!(s.containers[1].image_id.as_deref(), Some("runtime"));
         assert!(!json!(s).to_string().contains("private"));
+    }
+
+    /// The list item of the stored inventory counts as an entry too, so a namespace with
+    /// 500 containers gives a shorter, incomplete inventory that can still be stored.
+    #[tokio::test]
+    async fn an_inventory_of_500_containers_can_be_stored() {
+        let (_server, client) = MockApiServer::start(
+            |line| {
+                let page: usize = line
+                    .split_once("continue=p")
+                    .and_then(|(_, rest)| rest.split_once(' '))
+                    .map_or(0, |(page, _)| page.parse().unwrap());
+                let items: Vec<Value> = (page * 50..(page + 1) * 50)
+                    .map(|pod| {
+                        json!({
+                            "metadata": { "namespace": "demo", "uid": format!("u{pod}"), "name": format!("p{pod}") },
+                            "spec": { "containers": [{ "name": "app", "image": "app:1" }] },
+                        })
+                    })
+                    .collect();
+                let mut metadata = json!({ "resourceVersion": "14" });
+                if page < 9 {
+                    metadata["continue"] = json!(format!("p{}", page + 1));
+                }
+                (200, json!({ "metadata": metadata, "items": items }))
+            },
+            json!({ "allowedResources": ["pods"], "namespaces": ["demo"] }),
+        )
+        .await;
+        let snapshot = client
+            .inventory("id".into(), &json!({ "namespace": "demo" }))
+            .await
+            .unwrap();
+        assert!(snapshot.artifact().is_ok(), "{:?}", snapshot.artifact());
+        assert!(!snapshot.complete);
+        assert_eq!(snapshot.containers.len(), 499);
+    }
+
+    /// A log larger than `maxLogBytes` loses its oldest lines, not the newest. The server
+    /// applies `limitBytes` as documented: from the start of the selected lines.
+    #[tokio::test]
+    async fn pod_logs_keep_the_newest_lines() {
+        let (_server, client) = MockApiServer::start(
+            |line| {
+                let mut log: String = (0..5000).map(|n| format!("line {n:04}\n")).collect();
+                if let Some((_, rest)) = line.split_once("limitBytes=") {
+                    let limit = rest.split(['&', ' ']).next().unwrap();
+                    log.truncate(limit.parse().unwrap());
+                }
+                (200, Value::String(log))
+            },
+            json!({ "allowedResources": ["pods/log"], "namespaces": ["demo"], "maxLogBytes": 4096 }),
+        )
+        .await;
+        let answer = client
+            .invoke(
+                "pods.logs",
+                &json!({ "namespace": "demo", "name": "web", "tailLines": 5000 }),
+            )
+            .await
+            .unwrap();
+        let logs = answer["logs"].as_str().unwrap();
+        assert!(
+            logs.ends_with("line 4999\n"),
+            "{}",
+            &logs[logs.len() - 40..]
+        );
+        assert_eq!(answer["truncated"], true);
+        assert!(logs.len() <= 4096);
     }
 
     #[tokio::test]

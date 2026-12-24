@@ -104,7 +104,8 @@ impl KubernetesClientConfig {
         let (resource_version, pod_count, complete) = self
             .inventory_pages(&path, "PodList", |pod| {
                 let rows = project(pod, &namespace)?;
-                if containers.len() + rows.len() > 500 {
+                // The list itself is one entry of the stored inventory.
+                if containers.len() + rows.len() >= orbit_contracts::artifact::MAX_ENTRIES {
                     return None;
                 }
                 containers.extend(rows);
