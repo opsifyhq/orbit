@@ -118,7 +118,7 @@ function decode(target) {
 }
 
 function isExternal(target) {
-  return /^(?:[a-z][a-z\d+.-]*:|\/\/|\/|#|mailto:)/i.test(target);
+  return /^(?:[a-z][a-z\d+.-]*:|\/\/|\/|mailto:)/i.test(target);
 }
 
 function exists(fromFile, target) {
@@ -152,8 +152,8 @@ function checkLink(file, line, raw) {
   const [before, ...rest] = decode(raw).split('#');
   const anchor = rest.join('#');
   const target = before.replace(/\?.*$/, '');
-  if (!target) return; // #anchor in the current page
-  const found = exists(file, target);
+  // A link without a path points into the same page.
+  const found = target ? exists(file, target) : { resolved: file, isMarkdown: true };
   if (!found) {
     report(file, line, `broken link \`${raw}\` (no such file)`);
     return;
