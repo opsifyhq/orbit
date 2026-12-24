@@ -6,6 +6,8 @@
 use orbit_contracts::CallError;
 use serde_json::{json, Value};
 
+use crate::body::BodyError;
+
 #[derive(Clone)]
 pub struct GitLabClientConfig {
     pub base_url: String,
@@ -163,7 +165,7 @@ impl GitLabClientConfig {
     }
 }
 
-fn encode(value: &str) -> String {
+pub(crate) fn encode(value: &str) -> String {
     value
         .bytes()
         .map(|byte| {
@@ -181,6 +183,37 @@ fn iid(args: &Value) -> Result<u64, String> {
         .or_else(|| args.get("number"))
         .and_then(Value::as_u64)
         .ok_or_else(|| "issue/merge request iid is required".to_string())
+}
+
+/// Items on one page of a list, on both code hosts.
+pub(crate) const PAGE_SIZE: usize = 20;
+
+/// The `page` argument of a list; the first page without one.
+pub(crate) fn page_number(args: &Value) -> Result<u64, String> {
+    match args.get("page") {
+        None | Some(Value::Null) => Ok(1),
+        Some(page) => page
+            .as_u64()
+            .filter(|page| *page > 0)
+            .ok_or_else(|| "page must be a whole number from 1".to_string()),
+    }
+}
+
+/// The end of a list's query for the `page` argument.
+pub(crate) fn page_query(args: &Value) -> Result<String, String> {
+    Ok(match page_number(args)? {
+        1 => String::new(),
+        page => format!("&page={page}"),
+    })
+}
+
+/// The answer of a list tool. `more`: there is another page.
+pub(crate) fn listed(key: &str, items: Vec<Value>, more: bool) -> Value {
+    let mut result = json!({ "count": items.len(), key: items });
+    if more {
+        result["more"] = json!(true);
+    }
+    result
 }
 
 fn query_string(args: &Value, defaults: &[(&str, &str)]) -> String {
@@ -478,7 +511,10 @@ pub async fn invoke(
     let (method, url, body) = match capability {
         "projects.list" => (
             reqwest::Method::GET,
-            format!("{base}/projects?membership=true&per_page=20"),
+            format!(
+                "{base}/projects?membership=true&per_page=20{}",
+                page_query(args)?
+            ),
             None,
         ),
         "group_issues.list" => {
@@ -486,9 +522,10 @@ pub async fn invoke(
             (
                 reqwest::Method::GET,
                 format!(
-                    "{base}/groups/{}/issues?{}",
+                    "{base}/groups/{}/issues?{}{}",
                     encode(&group),
-                    query_string(args, &[("state", "opened"), ("per_page", "20")])
+                    query_string(args, &[("state", "opened"), ("per_page", "20")]),
+                    page_query(args)?
                 ),
                 None,
             )
@@ -497,7 +534,11 @@ pub async fn invoke(
             let group = config.group(args)?;
             (
                 reqwest::Method::GET,
-                format!("{base}/groups/{}/boards", encode(&group)),
+                format!(
+                    "{base}/groups/{}/boards?per_page=20{}",
+                    encode(&group),
+                    page_query(args)?
+                ),
                 None,
             )
         }
@@ -506,9 +547,10 @@ pub async fn invoke(
             (
                 reqwest::Method::GET,
                 format!(
-                    "{base}/projects/{}/issues?{}",
+                    "{base}/projects/{}/issues?{}{}",
                     encode(&project),
-                    query_string(args, &[("state", "opened"), ("per_page", "20")])
+                    query_string(args, &[("state", "opened"), ("per_page", "20")]),
+                    page_query(args)?
                 ),
                 None,
             )
@@ -604,9 +646,10 @@ pub async fn invoke(
             (
                 reqwest::Method::GET,
                 format!(
-                    "{base}/projects/{}/merge_requests?{}",
+                    "{base}/projects/{}/merge_requests?{}{}",
                     encode(&project),
-                    query_string(args, &[("state", "opened"), ("per_page", "20")])
+                    query_string(args, &[("state", "opened"), ("per_page", "20")]),
+                    page_query(args)?
                 ),
                 None,
             )
@@ -714,7 +757,7 @@ pub async fn invoke(
     let status = response.status();
     let body: Value = match crate::body::json(response).await {
         Ok(body) => body,
-        Err(error @ crate::body::BodyError::TooLarge) => {
+        Err(error) if status.is_success() || matches!(error, BodyError::TooLarge) => {
             return Err(CallError::answered(
                 status.as_u16(),
                 format!("GitLab returned {status}, but {error}"),
@@ -742,28 +785,28 @@ pub async fn invoke(
         ));
     }
 
+    if capability.ends_with(".list") {
+        let Some(page) = body.as_array() else {
+            return Err(CallError::answered(
+                status.as_u16(),
+                format!("GitLab returned {status}, but the answer is not a list"),
+            ));
+        };
+        let (key, summarize): (_, fn(&Value) -> Value) = match capability {
+            "projects.list" => ("projects", summarize_project),
+            "merge_requests.list" => ("mergeRequests", summarize_mr),
+            "boards.list" => ("boards", summarize_board),
+            _ => ("issues", summarize_issue),
+        };
+        let items = page
+            .iter()
+            .filter(|item| capability != "projects.list" || config.project_visible(item))
+            .map(summarize)
+            .collect();
+        return Ok(listed(key, items, page.len() >= PAGE_SIZE));
+    }
+
     Ok(match capability {
-        "projects.list" => {
-            let projects = body
-                .as_array()
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter(|project| config.project_visible(project))
-                        .map(summarize_project)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            json!({ "count": projects.len(), "projects": projects })
-        }
-        "issues.list" | "group_issues.list" => json!({
-            "count": body.as_array().map(Vec::len).unwrap_or(0),
-            "issues": body.as_array().map(|items| items.iter().map(summarize_issue).collect::<Vec<_>>()).unwrap_or_default(),
-        }),
-        "merge_requests.list" => json!({
-            "count": body.as_array().map(Vec::len).unwrap_or(0),
-            "mergeRequests": body.as_array().map(|items| items.iter().map(summarize_mr).collect::<Vec<_>>()).unwrap_or_default(),
-        }),
         "merge_requests.get" | "merge_requests.merge" => summarize_mr(&body),
         "merge_requests.approve" | "merge_requests.comment" => body,
         "pipelines.status" => {
@@ -774,15 +817,15 @@ pub async fn invoke(
                 .unwrap_or(body);
             summarize_pipeline(&latest)
         }
-        "boards.list" => json!({
-            "count": body.as_array().map(Vec::len).unwrap_or(0),
-            "boards": body.as_array().map(|items| items.iter().map(|board| json!({
-                "id": board.get("id"),
-                "name": board.get("name"),
-                "group": board.get("group").and_then(|group| group.get("full_path")),
-            })).collect::<Vec<_>>()).unwrap_or_default(),
-        }),
         _ => summarize_issue(&body),
+    })
+}
+
+fn summarize_board(board: &Value) -> Value {
+    json!({
+        "id": board.get("id"),
+        "name": board.get("name"),
+        "group": board.get("group").and_then(|group| group.get("full_path")),
     })
 }
 

@@ -355,6 +355,10 @@ impl Drop for BrokerHandle {
     }
 }
 
+/// Added to the description of every list of a code host.
+const LIST_PAGES: &str =
+    " 20 per page; `more` in the answer means that the next `page` has more of them.";
+
 fn github_tool_specs(
     capabilities: &[String],
     effects: &std::collections::BTreeMap<String, CapabilityEffect>,
@@ -367,7 +371,7 @@ fn github_tool_specs(
                 .get(capability)
                 .copied()
                 .unwrap_or(CapabilityEffect::Read);
-            let input_schema = match capability.as_str() {
+            let mut input_schema = match capability.as_str() {
                 "issues.list" => json!({
                     "type": "object",
                     "properties": {
@@ -471,8 +475,10 @@ fn github_tool_specs(
                 }),
                 _ => json!({ "type": "object", "properties": {} }),
             };
-            let description = match capability.as_str() {
-                "issues.list" => "List open issues in a GitHub repository (read-only).",
+            let mut description = match capability.as_str() {
+                "issues.list" => {
+                    "List issues in a GitHub repository, the open ones unless `state` is given (read-only)."
+                }
                 "issues.get" => "Read one GitHub issue (read-only).",
                 "issues.comment" => {
                     "Post a comment on a GitHub issue. Write action, may require human approval."
@@ -492,11 +498,16 @@ fn github_tool_specs(
                 "repo.commit" => "Commit all workspace changes. Write action.",
                 "repo.push" => "Push the current workspace HEAD to a branch. External side effect.",
                 _ => "GitHub capability.",
-            };
+            }
+            .to_string();
+            if capability.ends_with(".list") {
+                input_schema["properties"]["page"] = json!({ "type": "integer", "minimum": 1 });
+                description.push_str(LIST_PAGES);
+            }
             ToolSpec {
                 capability: capability.clone(),
                 name: tool,
-                description: description.to_string(),
+                description,
                 effect,
                 input_schema,
                 binding: 0,
@@ -833,7 +844,7 @@ fn gitlab_tool_specs(
                 .get(capability)
                 .copied()
                 .unwrap_or(CapabilityEffect::Read);
-            let input_schema = match capability.as_str() {
+            let mut input_schema = match capability.as_str() {
                 "projects.list" => json!({ "type": "object", "properties": {} }),
                 "group_issues.list" => json!({
                     "type": "object",
@@ -977,7 +988,7 @@ fn gitlab_tool_specs(
                 }),
                 _ => json!({ "type": "object", "properties": {} }),
             };
-            let description = match capability.as_str() {
+            let mut description = match capability.as_str() {
                 "projects.list" => "List accessible GitLab projects.",
                 "group_issues.list" => "List issues across a GitLab group or group board.",
                 "boards.list" => "List issue boards for a GitLab group.",
@@ -996,11 +1007,16 @@ fn gitlab_tool_specs(
                 "repo.commit" => "Commit workspace changes.",
                 "repo.push" => "Push the workspace branch to GitLab.",
                 _ => "GitLab capability.",
-            };
+            }
+            .to_string();
+            if capability.ends_with(".list") {
+                input_schema["properties"]["page"] = json!({ "type": "integer", "minimum": 1 });
+                description.push_str(LIST_PAGES);
+            }
             ToolSpec {
                 capability: capability.clone(),
                 name: tool,
-                description: description.to_string(),
+                description,
                 effect,
                 input_schema,
                 binding: 0,
@@ -5648,6 +5664,133 @@ mod tests {
         let x = XClientConfig::from_connection(&json!({ "baseUrl": url }), Some("t".into()));
         let error = x::invoke(&http, &x, "posts.create", &json!({ "text": "x" })).await;
         assert_eq!(error.unwrap_err().outcome, Unknown);
+    }
+
+    /// A login page of a proxy, or an answer of another shape, is not an empty list.
+    #[tokio::test]
+    async fn a_success_that_cannot_be_read_is_an_error() {
+        let http = reqwest::Client::new();
+        let args = json!({ "owner": "a", "repo": "b", "project": "a/b", "group": "a",
+            "ref": "main", "title": "x" });
+        for body in ["<html>log in</html>", r#"{"login":"needed"}"#] {
+            let (url, _) = answering(Some((200, body))).await;
+            let config = json!({ "baseUrl": url, "groupId": "a" });
+            let github = GitHubClientConfig::from_connection(&config, Some("t".into()));
+            let gitlab = GitLabClientConfig::from_connection(&config, Some("t".into()));
+            let mut answers = Vec::new();
+            for list in ["issues.list", "pulls.list", "checks.list"] {
+                answers.push((list, github::invoke(&http, &github, list, &args).await));
+            }
+            for list in [
+                "projects.list",
+                "issues.list",
+                "group_issues.list",
+                "merge_requests.list",
+                "boards.list",
+            ] {
+                answers.push((list, gitlab::invoke(&http, &gitlab, list, &args).await));
+            }
+            if body.starts_with('<') {
+                let create = "issues.create";
+                answers.push((create, github::invoke(&http, &github, create, &args).await));
+                answers.push((create, gitlab::invoke(&http, &gitlab, create, &args).await));
+            }
+            for (capability, answer) in answers {
+                let error = answer.expect_err(capability);
+                assert_eq!(error.outcome, CallOutcome::Unknown, "{capability}: {error}");
+                assert!(error.message.contains("200"), "{capability}: {error}");
+            }
+        }
+    }
+
+    /// Lists come a page of 20 at a time: the agent learns that there is more, and can ask
+    /// for it. GitHub's list of issues has the pull requests in it.
+    #[tokio::test]
+    async fn a_list_says_when_there_is_more() {
+        let http = reqwest::Client::new();
+        let page = |items: Vec<Value>| Value::Array(items).to_string().leak() as &'static str;
+        let issue = |number: usize| json!({ "number": number });
+        let pull = json!({ "number": 90, "pull_request": {} });
+        let args = json!({ "owner": "a", "repo": "b", "project": "a/b", "group": "a",
+            "ref": "main", "page": 3 });
+        for (body, issues, more) in [
+            (page(vec![issue(1), pull.clone()]), 1, Value::Null),
+            (page((0..20).map(issue).collect()), 20, json!(true)),
+            // The page was full before the pull requests were left out.
+            (
+                page((0..19).map(issue).chain([pull.clone()]).collect()),
+                19,
+                json!(true),
+            ),
+        ] {
+            let (url, seen) = answering(Some((200, body))).await;
+            let config = json!({ "baseUrl": url, "groupId": "a" });
+            let github = GitHubClientConfig::from_connection(&config, Some("t".into()));
+            let gitlab = GitLabClientConfig::from_connection(&config, Some("t".into()));
+            let list = github::invoke(&http, &github, "issues.list", &args).await;
+            let list = list.unwrap();
+            assert_eq!((&list["count"], &list["more"]), (&json!(issues), &more));
+            let pulls = github::invoke(&http, &github, "pulls.list", &args).await;
+            assert_eq!(pulls.unwrap()["more"], more);
+            for list in [
+                "projects.list",
+                "issues.list",
+                "group_issues.list",
+                "merge_requests.list",
+                "boards.list",
+            ] {
+                let answer = gitlab::invoke(&http, &gitlab, list, &args).await;
+                assert_eq!(answer.unwrap()["more"], more, "{list}");
+            }
+            for request in seen.lock().unwrap().iter() {
+                assert!(request.contains("per_page=20"), "{request}");
+                assert!(request.contains("&page=3 "), "{request}");
+            }
+        }
+        // Check runs come with their total.
+        for (total, asked, more) in [(60, 3, Value::Null), (61, 3, json!(true))] {
+            let runs = vec![json!({ "conclusion": "success" }); 20];
+            let body = json!({ "total_count": total, "check_runs": runs }).to_string();
+            let (url, _) = answering(Some((200, body.leak()))).await;
+            let github = GitHubClientConfig::from_connection(&json!({ "baseUrl": url }), None);
+            let args = json!({ "owner": "a", "repo": "b", "ref": "main", "page": asked });
+            let checks = github::invoke(&http, &github, "checks.list", &args).await;
+            assert_eq!(checks.unwrap()["more"], more, "{total}");
+        }
+        let github = GitHubClientConfig::from_connection(&json!({}), None);
+        for wrong in [json!(0), json!(-1), json!("2&state=all"), json!(1.5)] {
+            let args = json!({ "owner": "a", "repo": "b", "page": wrong });
+            let error = github::invoke(&http, &github, "issues.list", &args).await;
+            assert!(error.unwrap_err().message.contains("page"), "{wrong}");
+        }
+
+        // The tools offer the argument and say what a list holds.
+        let lists = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        let effects = Default::default();
+        let mut tools = github_tool_specs(
+            &lists(&["issues.list", "pulls.list", "checks.list"]),
+            &effects,
+        );
+        tools.extend(gitlab_tool_specs(
+            &lists(&[
+                "projects.list",
+                "issues.list",
+                "group_issues.list",
+                "merge_requests.list",
+                "boards.list",
+            ]),
+            &effects,
+        ));
+        for tool in tools {
+            let page = &tool.input_schema["properties"]["page"];
+            assert_eq!(page["type"], "integer", "{}", tool.name);
+            assert!(tool.description.contains("`more`"), "{}", tool.description);
+        }
     }
 
     #[test]

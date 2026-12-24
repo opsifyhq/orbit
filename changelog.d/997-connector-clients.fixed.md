@@ -9,3 +9,10 @@
 - An Exchange reply to all leaves out the connection's own mailbox, so an agent no longer
   gets its own reply as new mail. The `mail.send` tool now tells the agent how to pass
   attachments (#997).
+- The GitHub tool `issues.list` filters on labels such as `kind/bug`, `type: bug` and `c++`.
+  It dropped the special characters, so the filter found nothing or was left out (#997).
+- GitHub, GitLab and X: a successful answer that cannot be read, such as the login page of a
+  proxy, is an error. The agent was told that the list was empty (#997).
+- The list tools of GitHub and GitLab take a `page` and answer `more: true` when there is
+  another page of 20. `issues.list` on GitHub no longer counts pull requests as issues
+  (#997).
