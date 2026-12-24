@@ -796,12 +796,20 @@ async fn private_resources_are_hidden_from_other_users() {
         .unwrap();
     let alice_trigger = app
         .store
-        .create_trigger(app.org_id, alice_agent, "manual", None, json!({}), true)
+        .create_trigger(
+            app.org_id,
+            None,
+            alice_agent,
+            "manual",
+            None,
+            json!({}),
+            true,
+        )
         .await
         .unwrap();
     let bob_trigger = app
         .store
-        .create_trigger(app.org_id, bob_agent, "manual", None, json!({}), true)
+        .create_trigger(app.org_id, None, bob_agent, "manual", None, json!({}), true)
         .await
         .unwrap();
     let alice_policy = app
@@ -2574,6 +2582,7 @@ async fn scheduled_trigger_fails_when_its_owner_lost_connection_access() {
         .store
         .create_trigger(
             app.org_id,
+            None,
             agent,
             "schedule",
             None,
@@ -9523,7 +9532,7 @@ async fn triggers_of_a_private_agent_or_team_are_hidden_from_other_users() {
     let schedule = managed[0].id;
     let webhook = app
         .store
-        .create_trigger(app.org_id, agent.id, "webhook", None, json!({}), true)
+        .create_trigger(app.org_id, None, agent.id, "webhook", None, json!({}), true)
         .await
         .unwrap()
         .id;
@@ -9536,6 +9545,7 @@ async fn triggers_of_a_private_agent_or_team_are_hidden_from_other_users() {
         .store
         .create_team_trigger(
             app.org_id,
+            None,
             team,
             "schedule",
             json!({ "cron": "0 * * * *", "task": "Alice's team task" }),

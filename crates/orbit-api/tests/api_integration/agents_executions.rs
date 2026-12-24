@@ -1430,6 +1430,7 @@ async fn restrictive_network_blocks_manual_and_scheduled_starts() {
         .store
         .create_trigger(
             app.org_id,
+            None,
             app.agent_id,
             "schedule",
             None,
@@ -1957,6 +1958,7 @@ async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
     let t = store
         .create_trigger(
             app.org_id,
+            None,
             app.agent_id,
             "schedule",
             None,
@@ -2012,6 +2014,7 @@ async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
     let tt = store
         .create_team_trigger(
             app.org_id,
+            None,
             team.id,
             "schedule",
             json!({"cron":"* * * * *"}),
@@ -2099,6 +2102,7 @@ async fn a_temporary_limit_skips_a_team_schedule_without_a_failure() {
         let trigger = store
             .create_team_trigger(
                 app.org_id,
+                None,
                 team.id,
                 "schedule",
                 json!({ "cron": "* * * * *" }),
@@ -2153,6 +2157,7 @@ async fn occurrence_recovery_reuses_runs_and_drains_a_crashed_batch() {
     let first = store
         .create_trigger(
             org,
+            None,
             app.agent_id,
             "schedule",
             None,
@@ -2162,12 +2167,20 @@ async fn occurrence_recovery_reuses_runs_and_drains_a_crashed_batch() {
         .await
         .unwrap();
     let second = store
-        .create_team_trigger(org, team.id, "schedule", json!({"cron":"* * * * *"}), true)
+        .create_team_trigger(
+            org,
+            None,
+            team.id,
+            "schedule",
+            json!({"cron":"* * * * *"}),
+            true,
+        )
         .await
         .unwrap();
     let third = store
         .create_trigger(
             org,
+            None,
             app.agent_id,
             "schedule",
             None,
@@ -2493,6 +2506,7 @@ async fn a_failing_occurrence_does_not_hold_back_other_due_schedules() {
         let trigger = store
             .create_trigger(
                 org,
+                None,
                 agent,
                 "schedule",
                 None,
@@ -2586,7 +2600,14 @@ async fn a_scheduled_team_run_survives_a_temporary_storage_error() {
         .await
         .unwrap();
     let trigger = store
-        .create_team_trigger(org, team.id, "schedule", json!({"cron":"0 0 1 1 *"}), true)
+        .create_team_trigger(
+            org,
+            None,
+            team.id,
+            "schedule",
+            json!({"cron":"0 0 1 1 *"}),
+            true,
+        )
         .await
         .unwrap();
     sqlx::query(
@@ -3115,7 +3136,7 @@ async fn owned_triggers_need_manage_on_the_trigger_itself() {
         .unwrap();
     let trigger = app
         .store
-        .create_trigger(app.org_id, agent_id, "manual", None, json!({}), false)
+        .create_trigger(app.org_id, None, agent_id, "manual", None, json!({}), false)
         .await
         .unwrap();
     sqlx::query(
@@ -3162,7 +3183,7 @@ async fn owned_triggers_need_manage_on_the_trigger_itself() {
     assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
     let second = app
         .store
-        .create_trigger(app.org_id, agent_id, "manual", None, json!({}), false)
+        .create_trigger(app.org_id, None, agent_id, "manual", None, json!({}), false)
         .await
         .unwrap();
     sqlx::query(

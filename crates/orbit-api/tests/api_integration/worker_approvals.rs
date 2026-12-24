@@ -535,7 +535,7 @@ async fn a_git_proposal_follows_the_person_the_run_acts_for() {
         .await
         .unwrap();
     let trigger = store
-        .create_trigger(app.org_id, agent.id, "manual", None, json!({}), true)
+        .create_trigger(app.org_id, None, agent.id, "manual", None, json!({}), true)
         .await
         .unwrap();
     let own = |sql: &'static str, id: Uuid, user: Uuid| async move {
@@ -4861,7 +4861,7 @@ async fn a_triggered_run_gets_credentials_for_the_triggers_owner() {
         .unwrap();
     let trigger = app
         .store
-        .create_trigger(app.org_id, agent.id, "manual", None, json!({}), true)
+        .create_trigger(app.org_id, None, agent.id, "manual", None, json!({}), true)
         .await
         .unwrap();
     let set_trigger_owner = |user: Uuid| {

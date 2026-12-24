@@ -384,6 +384,7 @@ async fn dashboard_counts_only_triggers_of_agents_and_teams_the_caller_sees() {
     store
         .create_team_trigger(
             org,
+            None,
             team.id,
             "schedule",
             serde_json::json!({ "cron": "0 * * * *", "task": "t" }),
@@ -3913,6 +3914,7 @@ async fn claimed_schedule_trigger_always_has_next_run() {
     let trigger = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "schedule",
             None,
@@ -3976,6 +3978,7 @@ async fn stuck_schedule_triggers_are_repaired() {
     let trigger = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "schedule",
             None,
@@ -4010,6 +4013,7 @@ async fn enabling_a_schedule_trigger_recomputes_next_run() {
     let trigger = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "schedule",
             None,
@@ -4060,6 +4064,7 @@ async fn timezone_is_applied_when_scheduling() {
     let utc = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "schedule",
             None,
@@ -4071,6 +4076,7 @@ async fn timezone_is_applied_when_scheduling() {
     let ams = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "schedule",
             None,
@@ -4103,6 +4109,7 @@ async fn agent_version_sync_keeps_api_triggers_and_stable_ids() {
     let api_trigger = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "webhook",
             None,
@@ -13656,6 +13663,7 @@ async fn old_settled_schedule_occurrences_are_pruned() {
     let trigger = store
         .create_trigger(
             org,
+            None,
             agent.id,
             "schedule",
             None,

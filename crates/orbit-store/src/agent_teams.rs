@@ -51,8 +51,8 @@ impl Store {
     ) -> StoreResult<AgentTeam> {
         sqlx::query_as::<_, AgentTeam>(
             r#"
-            INSERT INTO agent_teams (id, org_id, name, description, definition, created_by)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO agent_teams (id, org_id, name, description, definition, created_by, owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $6)
             RETURNING *
             "#,
         )

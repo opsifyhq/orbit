@@ -157,15 +157,12 @@ pub async fn create_trigger(
             .store
             .create_team_trigger(
                 auth.org_id,
+                Some(auth.user_id),
                 team_id,
                 &body.kind,
                 body.config,
                 body.enabled.unwrap_or(true),
             )
-            .await?;
-        state
-            .store
-            .assign_resource_owner(auth.org_id, "triggers", trigger.id, auth.user_id)
             .await?;
         audit::record(
             &state,
@@ -205,16 +202,13 @@ pub async fn create_trigger(
             .store
             .create_trigger(
                 auth.org_id,
+                Some(auth.user_id),
                 agent_id,
                 &body.kind,
                 body.harness.as_deref(),
                 body.config,
                 body.enabled.unwrap_or(true),
             )
-            .await?;
-        state
-            .store
-            .assign_resource_owner(auth.org_id, "triggers", trigger.id, auth.user_id)
             .await?;
         audit::record(
             &state,

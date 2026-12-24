@@ -336,6 +336,7 @@ impl Store {
     pub async fn create_team_trigger(
         &self,
         org_id: Uuid,
+        owner: Option<Uuid>,
         team_id: Uuid,
         kind: &str,
         config: serde_json::Value,
@@ -354,8 +355,8 @@ impl Store {
         };
         Ok(sqlx::query_as::<_, Trigger>(
             r#"
-            INSERT INTO triggers (id, org_id, agent_team_id, kind, enabled, config, next_run_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            INSERT INTO triggers (id, org_id, agent_team_id, kind, enabled, config, next_run_at, owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING *
             "#,
         )
@@ -366,6 +367,7 @@ impl Store {
         .bind(enabled)
         .bind(config)
         .bind(next_run_at)
+        .bind(owner)
         .fetch_one(&self.pool)
         .await?)
     }
@@ -380,9 +382,11 @@ impl Store {
     }
 
     /// Add a trigger outside of an agent version (e.g. an operator-managed webhook).
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_trigger(
         &self,
         org_id: Uuid,
+        owner: Option<Uuid>,
         agent_id: Uuid,
         kind: &str,
         harness_kind: Option<&str>,
@@ -401,8 +405,8 @@ impl Store {
         };
         Ok(sqlx::query_as::<_, Trigger>(
             r#"
-            INSERT INTO triggers (id, org_id, agent_id, kind, harness_kind, enabled, config, next_run_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            INSERT INTO triggers (id, org_id, agent_id, kind, harness_kind, enabled, config, next_run_at, owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             RETURNING *
             "#,
         )
@@ -414,6 +418,7 @@ impl Store {
         .bind(enabled)
         .bind(config)
         .bind(next_run_at)
+        .bind(owner)
         .fetch_one(&self.pool)
         .await?)
     }

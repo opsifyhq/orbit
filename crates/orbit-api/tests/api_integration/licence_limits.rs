@@ -229,6 +229,7 @@ async fn execution_limit_skips_scheduled_trigger_without_failing_it() {
         .store
         .create_trigger(
             app.org_id,
+            None,
             app.agent_id,
             "schedule",
             None,
