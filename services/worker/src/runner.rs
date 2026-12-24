@@ -2617,8 +2617,7 @@ mod cleanup_tests {
         assert!(first.iter().all(|path| path.exists()));
         drop((single, beside));
 
-        let alone = hold_workspace_root(&root, true).await.unwrap();
-        assert!(first.iter().all(|path| !path.exists()));
+        let alone = cleaned(&root, &first).await;
         assert!(root.join("notes").exists(), "not a workspace");
 
         // It keeps the others out for as long as it runs.
@@ -2626,8 +2625,21 @@ mod cleanup_tests {
         let second = hold_workspace_root(&root, true).await.unwrap();
         assert!(running.iter().all(|path| path.exists()));
         drop((alone, second));
-        hold_workspace_root(&root, true).await.unwrap();
-        assert!(running.iter().all(|path| !path.exists()));
+        cleaned(&root, &running).await;
+    }
+
+    /// Start a worker that removes these. A process that another test starts holds the
+    /// lock for a moment after it was released here, so this tries again.
+    async fn cleaned(root: &std::path::Path, left: &[std::path::PathBuf]) -> std::fs::File {
+        for _ in 0..200 {
+            let held = hold_workspace_root(root, true).await.unwrap();
+            if left.iter().all(|path| !path.exists()) {
+                return held;
+            }
+            drop(held);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("what a killed worker left is still there");
     }
 
     #[tokio::test]
