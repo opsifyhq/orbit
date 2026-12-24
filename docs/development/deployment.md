@@ -446,7 +446,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_HTTP_ADDR` | `0.0.0.0:8080` | Listen address |
 | `ORBIT_DATABASE_URL` | local development URL | PostgreSQL connection URL. Alternatively `ORBIT_DATABASE_HOST`, `_PORT`, `_NAME`, `_USER`, `_PASSWORD` and `_SSLMODE` (default `require`) |
 | `ORBIT_DB_MAX_CONNECTIONS` | `10` | Pool size |
-| `ORBIT_DB_AUTO_MIGRATE` | `true` | Apply migrations at startup |
+| `ORBIT_DB_AUTO_MIGRATE` | `true` | Apply migrations at startup. Like the two `ORBIT_SEED_*` settings: `true`/`false` in any case, `1`/`0`, `yes`/`no` or `on`/`off`; any other value, also an empty one, stops the start |
 | `ORBIT_MASTER_KEY` | development key | Base64 32-byte key that encrypts stored credentials. Required in production |
 | `ORBIT_EVENTS_DRIVER` | `memory` | `nats` or `memory`. `memory` is refused in production |
 | `ORBIT_NATS_URL` | `nats://localhost:4222` | NATS server |

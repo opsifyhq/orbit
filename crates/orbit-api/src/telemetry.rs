@@ -37,10 +37,3 @@ pub fn init(service_name: &str) {
         "telemetry initialised"
     );
 }
-
-/// Parse a boolean environment variable.
-pub fn env_bool(key: &str, default: bool) -> bool {
-    std::env::var(key)
-        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"))
-        .unwrap_or(default)
-}

@@ -299,7 +299,8 @@ fn env_or(key: &str, default: &str) -> String {
 /// user needs `email_verified: true` unless an operator turns this off (#325).
 pub const DEFAULT_REQUIRE_VERIFIED_EMAIL: bool = true;
 
-fn env_bool(key: &str, default: bool) -> Result<bool, SecurityError> {
+/// A boolean setting from the environment, read by `parse_env_bool`.
+pub fn env_bool(key: &str, default: bool) -> Result<bool, SecurityError> {
     parse_env_bool(key, std::env::var(key).ok().as_deref(), default)
 }
 

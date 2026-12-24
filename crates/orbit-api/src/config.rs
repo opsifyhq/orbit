@@ -1,5 +1,5 @@
 use crate::work_sources::encode_segment;
-use orbit_security::AuthConfig;
+use orbit_security::{env_bool, AuthConfig};
 
 pub const DEFAULT_ANON_RATE_LIMIT_PER_MINUTE: u32 = 120;
 
@@ -67,10 +67,10 @@ impl ApiConfig {
             db_max_connections: env_or("ORBIT_DB_MAX_CONNECTIONS", "10")
                 .parse()
                 .unwrap_or(10),
-            auto_migrate: env_bool("ORBIT_DB_AUTO_MIGRATE", true),
+            auto_migrate: env_bool("ORBIT_DB_AUTO_MIGRATE", true)?,
             cors_origins,
-            seed_demo: env_bool("ORBIT_SEED_DEMO", true),
-            seed_worker_profile: env_bool("ORBIT_SEED_WORKER_PROFILE", true),
+            seed_demo: env_bool("ORBIT_SEED_DEMO", true)?,
+            seed_worker_profile: env_bool("ORBIT_SEED_WORKER_PROFILE", true)?,
             image_tag: crate::images::image_tag(),
             default_org_slug: env_or("ORBIT_DEFAULT_ORG_SLUG", "orbit"),
             default_org_name: env_or("ORBIT_DEFAULT_ORG_NAME", "ORBIT"),
@@ -294,15 +294,24 @@ fn parse_positive_u32(value: &str, default: u32) -> u32 {
         .unwrap_or(default)
 }
 
-fn env_bool(key: &str, default: bool) -> bool {
-    std::env::var(key)
-        .map(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes"))
-        .unwrap_or(default)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `True` once read as false: the API then ran new code on the old schema.
+    #[test]
+    fn yes_or_no_settings_ignore_case_and_refuse_other_values() {
+        let key = "ORBIT_DB_AUTO_MIGRATE";
+        for (value, expected) in [("True", true), ("on", true), ("No", false)] {
+            std::env::set_var(key, value);
+            assert_eq!(ApiConfig::from_env().unwrap().auto_migrate, expected);
+        }
+        std::env::set_var(key, "maybe");
+        let error = ApiConfig::from_env().unwrap_err().to_string();
+        std::env::remove_var(key);
+        assert!(error.contains(key), "{error}");
+        assert!(ApiConfig::from_env().unwrap().auto_migrate);
+    }
 
     #[test]
     fn the_launcher_target_is_docker_or_kubernetes() {
