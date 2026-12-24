@@ -4,3 +4,5 @@
 - `scripts/smoke-worker-termination.sh` no longer stops at the check of the launch,
   `scripts/dump-openapi.sh out.json` writes the file where you called it, and the Node
   scripts work in a checkout whose path has a space (#997).
+- The weekly package clean-up fails when a request to GitHub fails. It still cleans the
+  other packages, and deletes nothing when it cannot read which releases to keep (#997).

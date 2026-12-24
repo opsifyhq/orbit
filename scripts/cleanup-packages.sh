@@ -27,8 +27,12 @@ declare -A PROTECTED
 PROTECTED[latest]=1
 PROTECTED[main]=1
 
+# Bash ignores a command that fails inside `< <(...)`, so every list below is read first.
+releases=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname)
+[[ -n "$releases" ]] || { echo "ERROR: no release tags found, so nothing can be protected." >&2; exit 1; }
+
 # Newest N semver releases.
-mapfile -t TAGS < <(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n "$KEEP_RELEASES")
+mapfile -t TAGS < <(head -n "$KEEP_RELEASES" <<< "$releases")
 for tag in "${TAGS[@]}"; do
   version="${tag#v}"
   PROTECTED["$version"]=1
@@ -46,7 +50,7 @@ while read -r tag; do
     PROTECTED["${minor}"]=1
     MINOR_COUNT["$minor"]=$((count + 1))
   fi
-done < <(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname)
+done <<< "$releases"
 
 now=$(date +%s)
 age_days() {
@@ -62,9 +66,18 @@ echo "Dry run: $DRY_RUN"
 echo "Keep releases: $KEEP_RELEASES, min age: ${MIN_AGE_DAYS}d, sha age: ${SHA_AGE_DAYS}d, artifacts: ${ARTIFACT_AGE_DAYS}d"
 echo "Protected tags: ${!PROTECTED[*]}"
 
+# A request that fails is remembered: the rest is still cleaned, and the run ends as failed.
+failed=0
+failure() { echo "  ERROR: $1" >&2; failed=1; }
+
 for package in "${PACKAGES[@]}"; do
   encoded=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$PACKAGE_PREFIX/$package")
   echo "==> $package"
+  if ! versions=$(gh api --paginate "orgs/$ORG/packages/container/$encoded/versions?per_page=100" \
+    --jq '.[] | [.id, .created_at, ([.metadata.container.tags[]?] | join(","))] | @tsv'); then
+    failure "cannot list the versions of $package"
+    continue
+  fi
   while IFS=$'\t' read -r version_id created tags_csv; do
     [[ -z "$version_id" || "$version_id" == "null" ]] && continue
     age=$(age_days "$created")
@@ -103,13 +116,18 @@ for package in "${PACKAGES[@]}"; do
 
     echo "  delete $version_id [$tags_csv] age=${age}d"
     if [[ "$DRY_RUN" != "true" ]]; then
-      gh api --method DELETE "orgs/$ORG/packages/container/$encoded/versions/$version_id" >/dev/null
+      gh api --method DELETE "orgs/$ORG/packages/container/$encoded/versions/$version_id" >/dev/null ||
+        failure "cannot delete version $version_id"
     fi
-  done < <(gh api --paginate "orgs/$ORG/packages/container/$encoded/versions?per_page=100" \
-    --jq '.[] | [.id, .created_at, ([.metadata.container.tags[]?] | join(","))] | @tsv')
+  done <<< "$versions"
 done
 
 echo "==> Actions artifacts"
+if ! artifacts=$(gh api --paginate "repos/$REPO/actions/artifacts?per_page=100" \
+  --jq '.artifacts[] | [.id, .created_at] | @tsv'); then
+  failure "cannot list the artifacts"
+  artifacts=""
+fi
 while IFS=$'\t' read -r artifact_id created; do
   [[ -z "$artifact_id" || "$artifact_id" == "null" ]] && continue
   age=$(age_days "$created")
@@ -118,7 +136,8 @@ while IFS=$'\t' read -r artifact_id created; do
   fi
   echo "  delete artifact $artifact_id age=${age}d"
   if [[ "$DRY_RUN" != "true" ]]; then
-    gh api --method DELETE "repos/$REPO/actions/artifacts/$artifact_id" >/dev/null
+    gh api --method DELETE "repos/$REPO/actions/artifacts/$artifact_id" >/dev/null ||
+      failure "cannot delete artifact $artifact_id"
   fi
-done < <(gh api --paginate "repos/$REPO/actions/artifacts?per_page=100" \
-  --jq '.artifacts[] | [.id, .created_at] | @tsv')
+done <<< "$artifacts"
+exit "$failed"
