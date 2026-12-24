@@ -5,3 +5,5 @@
   in the agent's OpenCode harness settings replaced it, as Pi already prevented (#997).
   **Upgrade:** an agent that named another model there on purpose now uses the provider's
   model. Change the model of the agent instead.
+- Long-running OpenCode instances show letters such as é whole in the timeline when an event
+  arrives in pieces, and count every child session of a run, also past 200 (#997).
