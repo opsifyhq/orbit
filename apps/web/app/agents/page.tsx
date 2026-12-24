@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -49,6 +49,7 @@ import {
 } from "@/lib/agent-list";
 import { docRoute } from "@/lib/docs";
 import { queryKeys, unwrap, useAgentCounts, useAgentList } from "@/lib/queries";
+import { useUrlText } from "@/lib/use-url-text";
 import { listAccessTeams } from "@/lib/access-teams";
 import { errorMessage } from "@orbit/api-client";
 import { deleteFailureMessage } from "@/lib/delete-impact";
@@ -78,7 +79,7 @@ function Agents() {
   const canSelect = canWrite.allowed || canShare.allowed;
 
   // The search box answers each keystroke; the URL (and the API) follow shortly after.
-  const [query, setQuery] = useState(params.q);
+  const [query, setQuery, settleQuery] = useUrlText(params.q, (q) => navigate({ ...params, q }));
   const [filtersOpen, setFiltersOpen] = useState(() => secondaryFilterCount(params) > 0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -88,19 +89,12 @@ function Agents() {
     router.replace(search ? `${pathname}?${search}` : pathname, { scroll: false });
   }
   function update(change: Partial<AgentListParams>) {
-    navigate({ ...params, q: query, ...change });
+    navigate({ ...params, q: settleQuery(), ...change });
   }
   function resetFilters() {
-    setQuery("");
+    settleQuery("");
     navigate({ ...DEFAULT_PARAMS, sort: params.sort });
   }
-
-  useEffect(() => {
-    if (query === params.q) return;
-    const timer = window.setTimeout(() => navigate({ ...params, q: query }), 250);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the typed text schedules a write
-  }, [query]);
 
   const agents = useAgentList(listQuery(params));
   const counts = useAgentCounts(countQuery(params));

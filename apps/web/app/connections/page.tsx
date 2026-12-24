@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, Suspense, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
@@ -64,6 +64,7 @@ import { docRoute } from "@/lib/docs";
 import { capabilityLabel, humanizeIdentifier } from "@/lib/presentation";
 import { useConnections, useConnectors } from "@/lib/queries";
 import type { ConnectionView, ConnectorView } from "@/lib/types";
+import { useUrlText } from "@/lib/use-url-text";
 import { relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -106,7 +107,7 @@ function Connections() {
   const accessTeams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams, staleTime: 60_000 });
 
   // The search box answers each keystroke; the URL follows shortly after.
-  const [query, setQuery] = useState(params.q);
+  const [query, setQuery, settleQuery] = useUrlText(params.q, (q) => navigate({ ...params, q }));
   const [filtersOpen, setFiltersOpen] = useState(() => secondaryFilterCount(params) > 0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
@@ -116,19 +117,12 @@ function Connections() {
     router.replace(search ? `${pathname}?${search}` : pathname, { scroll: false });
   }
   function update(change: Partial<ConnectionListParams>) {
-    navigate({ ...params, q: query, ...change });
+    navigate({ ...params, q: settleQuery(), ...change });
   }
   function resetFilters() {
-    setQuery("");
+    settleQuery("");
     navigate({ ...DEFAULT_PARAMS, sort: params.sort });
   }
-
-  useEffect(() => {
-    if (query === params.q) return;
-    const timer = window.setTimeout(() => navigate({ ...params, q: query }), 250);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only the typed text schedules a write
-  }, [query]);
 
   // The effect of every capability, so allowed scopes can be counted by what they can do.
   const effectBySlug = useMemo(() => {

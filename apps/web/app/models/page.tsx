@@ -45,6 +45,7 @@ import { useTestProvider } from "@/lib/providers";
 import { useLicense, useProviders } from "@/lib/queries";
 import { listAccessTeams } from "@/lib/access-teams";
 import type { ProviderView } from "@/lib/types";
+import { useUrlText } from "@/lib/use-url-text";
 import { relativeTime } from "@/lib/utils";
 
 type Filter = "all" | ProviderKind;
@@ -84,20 +85,23 @@ function ModelsList() {
   const params = useSearchParams();
 
   // Filters live in the URL, so a filtered view can be linked and survives Back.
-  const search = params.get("q") ?? "";
+  const [search, setSearch, settleSearch] = useUrlText(params.get("q") ?? "", (q) => setParams({ q }));
   const filter: Filter = isFilter(params.get("type")) ? (params.get("type") as Filter) : "all";
   const teamFilter = params.get("team") ?? "all";
   const visibilityFilter = params.get("access") ?? "all";
   function setParams(changes: Record<string, string>) {
     const next = new URLSearchParams(params.toString());
-    for (const [key, value] of Object.entries(changes)) {
+    for (const [key, value] of Object.entries({ q: settleSearch(), ...changes })) {
       if (!value || value === "all") next.delete(key);
       else next.set(key, value);
     }
     const query = next.toString();
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }
-  const clearFilters = () => router.replace(pathname, { scroll: false });
+  function clearFilters() {
+    settleSearch("");
+    router.replace(pathname, { scroll: false });
+  }
 
   // Team and private access are licensed. Without the licence every provider is visible
   // to the organization, so the column and its two filters would only repeat that.
@@ -229,7 +233,7 @@ function ModelsList() {
       <ListToolbar>
         <SearchField
           value={search}
-          onChange={(value) => setParams({ q: value })}
+          onChange={setSearch}
           placeholder="Filter by name, URL or model"
           label="Filter providers"
         />

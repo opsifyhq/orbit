@@ -2,7 +2,7 @@
 
 export const dynamic = "force-dynamic";
 
-import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Activity, CalendarClock, ChevronDown, ChevronRight, Play, Workflow } from "lucide-react";
@@ -23,6 +23,7 @@ import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { partialAgents } from "@/lib/agent-list";
 import { APPROVALS_PAGE_LIMIT, useAgentTeams, useAllAgents, useApprovals, usePagedExecutions, useTeamRunsOf } from "@/lib/queries";
 import { PERIODS, periodParam, periodSince, runFilter, runFilterOptions } from "@/lib/run-filters";
+import { useUrlText } from "@/lib/use-url-text";
 import { plural } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -62,7 +63,8 @@ function Executions() {
   // Fixed while the period is chosen, so the pages of one list belong together.
   const since = useMemo(() => periodSince(period), [period]);
   const q = searchParams.get("q") ?? "";
-  const [search, setSearch] = useState(q);
+  // The server does the filtering; avoid a request for every keystroke.
+  const [search, setSearch, settleSearch] = useUrlText(q, (text) => setParam("q", text, ""));
   const archiveParam = searchParams.get("view");
   const archived: ArchiveFilter =
     archiveParam === "archived" || archiveParam === "all" ? archiveParam : "active";
@@ -96,23 +98,17 @@ function Executions() {
 
   function setParam(key: string, value: string, fallback: string) {
     const next = new URLSearchParams(searchParams.toString());
+    const text = settleSearch();
+    if (text) next.set("q", text);
+    else next.delete("q");
     if (value === fallback) next.delete(key);
     else next.set(key, value);
     const query = next.toString();
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
   }
 
-  // The server does the filtering; avoid a request for every keystroke.
-  const pushSearch = useRef(setParam);
-  pushSearch.current = setParam;
-  useEffect(() => {
-    if (search.trim() === q) return;
-    const timer = window.setTimeout(() => pushSearch.current("q", search.trim(), ""), 250);
-    return () => window.clearTimeout(timer);
-  }, [search, q]);
-
   function clearFilters() {
-    setSearch("");
+    settleSearch("");
     router.replace(pathname, { scroll: false });
   }
 
