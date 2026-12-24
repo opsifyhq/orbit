@@ -119,7 +119,7 @@ interface StatusView {
 
 /** Friendlier wording for the worker's bookkeeping lines. */
 function describeStatus(message: string, data: Record<string, unknown> = {}): StatusView {
-  let match = message.match(/^execution queued; waiting for an? (\S+) worker(?: \(placement: (\w+)\))?/);
+  let match = message.match(/^execution queued(?: as rerun of \S+)?; waiting for an? (\S+) worker(?: \(placement: (\w+)\))?/);
   if (match) {
     const where = match[2] && match[2] !== "auto" ? ` on ${match[2]}` : "";
     return { title: `Queued, waiting for ${article(brandName(match[1]))} worker${where}`, tone: "muted" };
@@ -143,7 +143,7 @@ function describeStatus(message: string, data: Record<string, unknown> = {}): St
   if (/^repository checkout skipped/.test(message)) {
     return { title: "No repository to check out; the agent starts in an empty workspace", tone: "muted" };
   }
-  match = message.match(/^execution (succeeded|cancelled)/);
+  match = message.match(/^execution (?:finished with status )?(succeeded|cancelled)/);
   if (match) return { title: match[1] === "succeeded" ? "Finished successfully" : "Cancelled", tone: match[1] === "succeeded" ? "success" : "muted" };
   if (/^a worker took this execution but never started it/.test(message)) {
     return { title: "Ended: the worker that took it never started it", tone: "danger" };

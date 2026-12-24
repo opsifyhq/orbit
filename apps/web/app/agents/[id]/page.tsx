@@ -6,7 +6,7 @@ import { useCan } from "@/components/role-gate";
 import { useWorkerReadiness } from "@/components/worker-readiness";
 import { agentRunBlockers } from "@/lib/worker-readiness";
 import { whoCan } from "@/lib/role-can";
-import { StatusGlyph } from "@/components/ui/status";
+import { Status, StatusGlyph, executionStatusMeta } from "@/components/ui/status";
 import { LoadFailure } from "@/components/load-failure";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
@@ -37,7 +37,6 @@ import { VersionHistory } from "@/components/changes/version-history";
 import { LinkedOutputs } from "@/components/outputs/linked-outputs";
 import { SelfLearningProposals } from "@/components/self-learning-proposals";
 import { ExecutionListHeader, ExecutionRow, executionTask } from "@/components/executions/execution-row";
-import { executionStatusMeta } from "@/components/ui/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -58,7 +57,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { describeAgent } from "@/lib/agent-starting-points";
 import { Skeleton } from "@/components/ui/skeleton";
-import { AgentStatusBadge, ExecutionStatusBadge } from "@/components/ui/status-badge";
+import { AgentStatusBadge, WAITING_FOR_APPROVAL } from "@/components/ui/status-badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import { errorStatus, request } from "@/lib/http";
@@ -70,7 +69,7 @@ import { useHashTab } from "@/lib/use-hash-tab";
 import { useConfirmAgentDelete } from "@/components/agents/use-confirm-agent-delete";
 import { deleteFailureMessage } from "@/lib/delete-impact";
 import { canRestartRuntime, runtimePhase, runtimeReason, runtimeTone } from "@/lib/runtime-phase";
-import { formatDateTime, formatDuration, formatTimeout, relativeTime, titleCase } from "@/lib/utils";
+import { formatDateTime, formatDuration, formatTimeout, isTerminalStatus, relativeTime, titleCase } from "@/lib/utils";
 import type { ExecutionRecord } from "@/lib/types";
 import { autonomyName, brandName, capabilityLabel, cronDescription } from "@/lib/presentation";
 
@@ -919,13 +918,15 @@ export default function AgentDetailPage() {
  * (links do not nest), so the task and the team run are separate links.
  */
 function TeamStepRow({ execution, teamRunId }: { execution: ExecutionRecord; teamRunId: string }) {
-  const status = executionStatusMeta(execution.status);
+  // A worker keeps a run that waits for a person "running".
+  const waits = execution.waitingForApproval && !isTerminalStatus(execution.status);
+  const status = waits ? WAITING_FOR_APPROVAL : executionStatusMeta(execution.status);
   return (
     <div className="border-b transition-colors [container-type:inline-size] last:border-b-0 hover:bg-muted/50">
-      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3 sm:px-5 [@container(min-width:32rem)]:grid-cols-[8.5rem_minmax(0,1fr)_auto]">
-        <ExecutionStatusBadge status={execution.status} className="hidden [@container(min-width:32rem)]:inline-flex" />
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3 sm:px-5 [@container(min-width:32rem)]:grid-cols-[10.5rem_minmax(0,1fr)_auto]">
+        <Status meta={status} className="hidden [@container(min-width:32rem)]:inline-flex" />
         <span aria-hidden className="[@container(min-width:32rem)]:hidden">
-          <ExecutionStatusBadge status={execution.status} hideLabel className="h-4 w-4" />
+          <Status meta={status} hideLabel className="h-4 w-4" />
         </span>
         <div className="min-w-0">
           <Link

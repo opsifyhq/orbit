@@ -3,7 +3,7 @@
 import { useEffect, useMemo } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
-import { isNoAccessError, isSessionError, request, unwrap } from "./http";
+import { isNoAccessError, isPermanentClientError, isSessionError, request, unwrap } from "./http";
 import { listEnvMappings, workerProfileEnvMappings } from "./env-mappings";
 import { listOutputs } from "./outputs";
 import { queryKeys } from "./query-keys";
@@ -636,6 +636,8 @@ export function useTeamRun(runId: string) {
     enabled: Boolean(runId),
     // A finished run keeps refreshing while its delivery result is still being decided.
     refetchInterval: (query) => {
+      // Gone, or not for this person: asking again gives the same answer.
+      if (isPermanentClientError(query.state.error)) return false;
       const run = query.state.data?.run;
       // Under two seconds, so a step that waits for a person shows while it is news (#989).
       if (!run || !TERMINAL_RUN.has(run.status)) return 1_500;

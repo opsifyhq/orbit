@@ -10,3 +10,9 @@
   changed something (#997).
 - A queued run no longer counts a worker whose setup is disabled or limited to other agents. The
   notice says that the worker does not take runs of this agent (#997).
+- The runs of an agent team and the team steps on an agent's page say **Waiting for approval**
+  when a run waits for a person. They said "Running" (#997).
+- A cancelled run ends in the timeline as "Cancelled" and not as a failure, and a run that was
+  started again says in plain words that it is queued (#997).
+- The page of a team run that is gone, or that you may not see, stops asking for it again every
+  1.5 seconds (#997).

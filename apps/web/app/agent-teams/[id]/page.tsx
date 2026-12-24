@@ -425,9 +425,10 @@ export default function AgentTeamPage() {
               <ul>
                 {teamRuns.map((run) => (
                   <li key={run.id} className="group relative border-b last:border-b-0">
-                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3.5 transition-colors group-hover:bg-muted/50 sm:px-5 md:grid-cols-[8rem_minmax(0,1fr)_6.5rem]">
+                    <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 px-4 py-3.5 transition-colors group-hover:bg-muted/50 sm:px-5 md:grid-cols-[10.5rem_minmax(0,1fr)_6.5rem]">
                       <ExecutionStatusBadge
                         status={run.status}
+                        waitingForApproval={run.waitingForApproval}
                         className="col-start-2 row-start-1 justify-self-end md:col-start-auto md:justify-self-start"
                       />
                       <div className="col-start-1 row-start-1 min-w-0 md:col-start-auto">
