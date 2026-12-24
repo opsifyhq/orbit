@@ -241,6 +241,7 @@ jobs:
 
       - name: Verify the offline delegation benchmark and scoring rules
         run: |
+          python3 -B -m unittest discover scripts/incident
           node scripts/delegation-benchmark.mjs verify
           node --test scripts/delegation-benchmark.test.mjs
           node scripts/delegation-benchmark.mjs score benchmarks/delegation/v1/sample.json > /dev/null
