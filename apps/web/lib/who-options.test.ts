@@ -21,4 +21,6 @@ test("search matches name and detail and keeps the chosen one", () => {
   assert.deepEqual(kept.shown.map((item) => item.id), ["2", "9"]);
   assert.equal(kept.matches, 1);
   assert.equal(shownWho(options, { search: "nothing", chosen: "", all: false }).matches, 0);
+  const described = [...options, { id: "10", name: "Agent 10", about: "Sorts the inbox", detail: "Pi" }];
+  assert.equal(shownWho(described, { search: "INBOX", chosen: "", all: false }).shown[0].id, "10");
 });

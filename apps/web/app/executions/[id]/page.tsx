@@ -57,7 +57,7 @@ import {
 } from "@/lib/utils";
 import { brandName, capabilityLabel, humanizeIdentifier } from "@/lib/presentation";
 import { actionCounts, dispatchedModel, lastAgentMessage, runActions, runAgainWords } from "@/lib/execution-events";
-import { ApprovalDetails } from "@/components/approvals/approval-details";
+import { ActionSubject, ApprovalDetails } from "@/components/approvals/approval-details";
 import { ExecutionProposals } from "@/components/execution-proposals";
 import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
@@ -669,8 +669,15 @@ function ExecutionDetail() {
                   // Asks once, as the Approvals page does (#950 U11).
                   const confirmed = await confirm({
                     title: "Reject this action?",
-                    description:
-                      "The agent is told no and carries on without it. This cannot be undone here. To give a reason, reject it on the Approvals page.",
+                    description: (
+                      <>
+                        <ActionSubject approval={pendingApproval} />
+                        <span className="mt-2 block">
+                          The agent is told no and carries on without it. This cannot be undone here. To give a reason, reject it on
+                          the Approvals page.
+                        </span>
+                      </>
+                    ),
                     confirmLabel: "Reject",
                     destructive: true,
                   });
@@ -695,7 +702,12 @@ function ExecutionDetail() {
                   onClick={async () => {
                     const confirmed = await confirm({
                       title: "Approve this action?",
-                      description: "The agent carries it out as shown. This cannot be undone here.",
+                      description: (
+                        <>
+                          <ActionSubject approval={pendingApproval} />
+                          <span className="mt-2 block">The agent carries it out as shown. This cannot be undone here.</span>
+                        </>
+                      ),
                       confirmLabel: "Approve",
                     });
                     if (confirmed) decideApproval.mutate({ approvalId: pendingApproval.id, decision: "approved" });

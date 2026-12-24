@@ -39,7 +39,18 @@ export function WhoPicker({
               selected={value === option.id}
               onSelect={() => onChange(option.id)}
               title={option.name}
-              description={option.detail}
+              description={
+                option.about ? (
+                  <>
+                    <span className="block truncate text-foreground" title={option.about}>
+                      {option.about}
+                    </span>
+                    {option.detail}
+                  </>
+                ) : (
+                  option.detail
+                )
+              }
               trailing={option.trailing}
             />
           ))}

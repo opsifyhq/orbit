@@ -3,6 +3,8 @@
 // middle named, plus `argumentsBytes` and `argumentsTruncated`. Approvals created by older
 // workers carry a string cut at 4000 bytes and no flag: any string is treated as truncated.
 
+import { capabilityLabel } from "./presentation.ts";
+
 export type ApprovalArguments = {
   /** The arguments as an object, for the summary rows; empty when truncated. */
   args: Record<string, unknown>;
@@ -149,4 +151,28 @@ function humanKey(key: string): string {
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
     .replace(/[_-]+/g, " ")
     .toLowerCase();
+}
+
+/** What a request asks for, in a few words: "Comment on issue #42". */
+export function approvalTitle(requestedAction: unknown): string {
+  const action = (requestedAction ?? {}) as { capability?: string; arguments?: unknown };
+  const args = approvalArguments(action).args;
+  switch (action.capability) {
+    case "repo.commit":
+      return `Commit changes${args.message ? `: ${String(args.message).slice(0, 80)}` : ""}`;
+    case "repo.push":
+      return `Push branch${args.branch ? ` ${args.branch}` : ""}`;
+    case "pulls.create":
+      return `Open pull request${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
+    case "merge_requests.create":
+      return `Open merge request${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
+    case "issues.comment":
+      return `Comment on issue${args.number ? ` #${args.number}` : ""}`;
+    case "issues.update":
+      return `Update issue${args.number ? ` #${args.number}` : ""}`;
+    case "issues.create":
+      return `Create issue${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
+    default:
+      return capabilityLabel(action.capability);
+  }
 }

@@ -22,7 +22,8 @@ instead of calling a model.
 3. The agent asks to add one note, "Summary of 3 notes". That is a write, and the agent's
    autonomy level is 3 (Prepare), so the platform holds the call and the run waits.
 4. Open **Approvals**. The request shows the call (`notes.create`), the connection
-   ("Demo notes") and the full text of the note.
+   ("Demo notes"), "Simulated, nothing outside ORBIT changes", and the full text of the
+   note.
 5. Choose **Approve**: the note is created and the run ends with "The platform allowed
    the write and the note was created." Choose **Reject**: nothing is written and the
    run ends with "A person rejected it, so nothing was written."

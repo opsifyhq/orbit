@@ -795,6 +795,7 @@ function WorkComposer() {
                   options={agentOptions.map((agent) => ({
                     id: agent.id,
                     name: agent.name,
+                    about: agent.description?.trim(),
                     detail: `${agent.harness ? `${brandName(agent.harness)} by default` : "Any harness"}, ${autonomyName(agent.autonomyLevel).toLowerCase()}`,
                     trailing: agent.status === "draft" ? <Badge variant="secondary">Draft</Badge> : undefined,
                   }))}

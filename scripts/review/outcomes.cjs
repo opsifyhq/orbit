@@ -146,18 +146,17 @@ async function main() {
     credential: "fixture-only",
     config: { baseUrl: origin, allowedRepositories: ["example/docs"] },
   });
-  const agent = async (name, level) => {
+  const githubTools = { connector: "github", connectionId: connection.id, capabilities: ["issues.get", "issues.comment"] };
+  const agent = async (name, level, connector = githubTools, description = "") => {
     const made = await created("agents", {
       apiVersion: "orbit.io/v1",
       kind: "Agent",
-      metadata: { name },
+      metadata: { name, description },
       spec: {
         harness: { type: "claude_code", executionMode: "on_demand", config: {} },
         model: { management: "harness" },
         instructions: { system: "Fixture" },
-        connectors: [
-          { connector: "github", connectionId: connection.id, capabilities: ["issues.get", "issues.comment"] },
-        ],
+        connectors: [connector],
         triggers: [],
         autonomy: { level, approvalMode: "auto" },
         resources: { timeoutSeconds: 180, maxConcurrentExecutions: 4 },
@@ -168,6 +167,9 @@ async function main() {
   };
   const writer = await agent("Issue writer", 4);
   const asking = await agent("Careful writer", 3);
+  const notes = await created("connections", { name: "Practice notes", connectorSlug: "mock", config: {} });
+  const PURPOSE = "Practises writing notes, and explains at length what it would have done if the notes were real";
+  const noter = await agent("Note taker", 3, { connector: "mock", connectionId: notes.id, capabilities: ["notes.create"] }, PURPOSE);
   for (const { web } of Object.values(ROLES)) {
     await until(() => fetch(web + "/approvals").then((r) => r.ok).catch(() => false), "web");
   }
@@ -392,6 +394,14 @@ async function main() {
   const next = await asked(queued);
   await sees(owner, "Paused: waiting for approval");
   await never(owner, "Waiting for a worker");
+  // The run page's question names the action and its target, as the queue's does.
+  for (const name of ["Approve", "Reject"]) {
+    await main(owner).getByRole("button", { name }).click();
+    await dialog.getByText("Comment on issue #42").waitFor();
+    await dialog.getByText("Repository: example/docs").waitFor();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await dialog.waitFor({ state: "detached" });
+  }
 
   // Decided with the keyboard only: the note has the focus, and closing gives it back.
   const focused = () => owner.evaluate(() => document.activeElement.tagName + " " + document.activeElement.textContent.trim());
@@ -404,6 +414,7 @@ async function main() {
   };
   await owner.goto("/approvals");
   await sees(owner, "Careful writer");
+  await never(owner, /Simulated/);
   for (const name of ["Approve", "Reject"]) {
     await tabTo(name);
     for (const close of ["Escape", "Cancel"]) {
@@ -426,6 +437,20 @@ async function main() {
   assert.match(JSON.stringify(told.items[0]), /Not this one/);
   console.log("PASS a request is decided with the keyboard only, and its button has the focus again");
   await until(async () => (await request("team-runs/" + teamRun)).body.run.status === "succeeded", "the team run");
+
+  // Start work says what an agent is for, and a request for a stand-in says it is one.
+  await owner.goto("/work");
+  await main(owner).getByRole("radio", { name: new RegExp("Note taker.*" + PURPOSE) }).click();
+  await fits("/work", PURPOSE);
+  const noted = await begin(noter, "Write a note " + script([["mock_notes_create", { title: "Hello", body: "Hi" }]]));
+  const practice = await asked(noted);
+  for (const path of ["/approvals", "/executions/" + noted]) {
+    await owner.goto(path);
+    await sees(owner, "Simulated, nothing outside ORBIT changes");
+  }
+  await created("approvals/" + practice.id + "/approve", {});
+  assert.equal((await ended(noted)).status, "succeeded");
+  console.log("PASS Start work shows what an agent is for, and a simulated request says so");
 
   // A schedule leads to the run it started; pausing says what goes on.
   write = "ok";

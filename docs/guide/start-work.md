@@ -52,7 +52,8 @@ instance; pushes, comments and merge requests are not requested. A connection wi
 Under **Who does the work?**, choose **One agent** or **An agent team**. Then pick
 a card. Agents that are Active or Draft are offered, and a Draft agent carries a "Draft"
 badge: you can run it by hand, but its schedules only fire once it is activated. Each
-agent card shows its harness (or "Any harness") and autonomy level. Archived and Paused
+agent card shows its description, cut to one line, its harness (or "Any harness") and its
+autonomy level; write in the [description](agents.md) what the agent is for. Archived and Paused
 agents are not offered. With more than six, a search field appears and the rest is behind
 **Show more**.
 

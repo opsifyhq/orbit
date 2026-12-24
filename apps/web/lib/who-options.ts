@@ -6,6 +6,8 @@ export interface WhoOption {
   id: string;
   name: string;
   detail: string;
+  /** What it is for, in its owner's words. */
+  about?: string;
 }
 
 /** With more than this, there is a search field and the rest is folded. */
@@ -18,7 +20,7 @@ export function shownWho<T extends WhoOption>(
 ): { shown: T[]; folded: number; matches: number } {
   const term = state.search.trim().toLowerCase();
   const matching = term
-    ? options.filter((option) => `${option.name} ${option.detail}`.toLowerCase().includes(term))
+    ? options.filter((option) => `${option.name} ${option.about ?? ""} ${option.detail}`.toLowerCase().includes(term))
     : [...options];
   const shown = state.all ? matching : matching.slice(0, WHO_LIMIT);
   const folded = matching.length - shown.length;
