@@ -159,19 +159,32 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
         baseVersion: startedFrom.current ?? agent.data!.currentVersion,
       });
       // Access is not reviewed; it is saved now.
-      await proposal.commitAccess();
+      const accessSaved = await proposal.commitAccess();
       setProposal(null);
       await queryClient.invalidateQueries({ queryKey: changeKeys.lists });
       await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
-      toast.success("Change submitted for review");
-      router.push(`/changes/${created.id}`);
+      const outcome = resourceSaveOutcome({
+        mode: "edit",
+        saved: "Change submitted for review",
+        href: `/changes/${created.id}`,
+        accessSaved,
+      });
+      toast[outcome.tone](outcome.message);
+      if (outcome.href) router.push(outcome.href);
     } catch (error) {
       if (errorMessage(error).startsWith("nothing to propose")) {
-        // Only name, description or labels changed: those were saved above and need no review.
+        // Name, description and labels were saved above; like access, they need no review.
+        const accessSaved = await proposal.commitAccess();
         setProposal(null);
         await queryClient.invalidateQueries({ queryKey: queryKeys.agent(agentId) });
-        toast.info("The configuration is unchanged, so there is nothing to review. Name, description and labels were saved.");
-        router.push(`/agents/${agentId}`);
+        const outcome = resourceSaveOutcome({
+          mode: "edit",
+          saved: "Name, description and labels are saved and nothing needs a review",
+          href: `/agents/${agentId}`,
+          accessSaved,
+        });
+        toast[outcome.tone](outcome.message);
+        if (outcome.href) router.push(outcome.href);
         return;
       }
       const details = validationDetails(error);

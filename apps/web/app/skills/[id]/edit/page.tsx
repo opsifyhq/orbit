@@ -108,16 +108,24 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
         baseVersion: startedFrom.current ?? skill.data!.version,
       });
       // Access is not reviewed; it is saved now.
-      await proposal.commitAccess();
+      const accessSaved = await proposal.commitAccess();
       setProposal(null);
       await queryClient.invalidateQueries({ queryKey: changeKeys.lists });
       await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
-      toast.success("Change submitted for review");
-      router.push(`/changes/${created.id}`);
+      const outcome = resourceSaveOutcome({
+        mode: "edit",
+        saved: "Change submitted for review",
+        href: `/changes/${created.id}`,
+        accessSaved,
+      });
+      toast[outcome.tone](outcome.message);
+      if (outcome.href) router.push(outcome.href);
     } catch (error) {
       if (errorMessage(error).startsWith("nothing to propose")) {
+        // Access is not reviewed; a refused change of it says so itself.
+        await proposal.commitAccess();
         setProposal(null);
-        toast.info("Nothing changed, so there is nothing to review.");
+        toast.info("The skill itself did not change, so there is nothing to review.");
         return;
       }
       setServerIssues(validationDetails(error));
