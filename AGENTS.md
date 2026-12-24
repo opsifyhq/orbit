@@ -9,7 +9,7 @@ definitions, harnesses, model providers, connectors, triggers, executions and po
 
 - ORBIT is **not** an agent framework and must not implement an agent reasoning loop.
 - Agent execution belongs to harness adapters running in the **execution plane**
-  (`orbit-worker` and, later, isolated containers/Jobs).
+  (`orbit-worker`, as a local process, a container or a Kubernetes pod or Job).
 - `orbit-api` must never execute agent tasks.
 
 ## Repository map
@@ -33,10 +33,12 @@ crates/orbit-exchange/ Exchange on-premises (EWS) client for the Exchange connec
 crates/orbit-security/ Auth abstractions, permissions, secret encryption
 crates/orbit-harness/  Harness registry + adapters (mock, opencode, pi and claude_code available)
 crates/orbit-api/      HTTP router, handlers, OpenAPI, SSE
-deploy/                Compose, Docker files, Helm chart, seed data
+deploy/                Compose, Docker files, Helm chart, offline bill of materials, examples
 scripts/               Image build/push, deploy, version bump/check, OpenAPI and dev-worker scripts
 docs/                  Handbook (guide/), architecture, ADRs, development, security and deployment
                        docs (sidebar: docs/navigation.yaml)
+benchmarks/            Data of the delegation benchmark; CI verifies it offline
+changelog.d/           Changelog fragments; a release collects them into CHANGELOG.md
 ```
 
 ## Commands
@@ -106,7 +108,7 @@ command or a developer's default context.
 | 0 | Foundation, contracts, DB, API, worker, docs, containers, Helm | Complete (deployment smoke-tested) |
 | 1 | Agent CRUD/Studio, OpenCode adapter verified, executions | OpenCode v2.3.0 + Pi v1.5.2 verified; platform-provider mapping done |
 | 2 | Connectors invocation, Telegram/GitLab, webhooks, approvals, Claude Code | GitHub, GitLab and Kubernetes run through the tool broker with approvals; S3 and Exchange (EWS) tools are also served by the tool broker; GitHub commit, push and pull request creation ran once against a live repository (#618, `docs/development/github-smoke.md`), other GitHub writes need live verification; X `posts.search` hydrates run context and `posts.create` posts through the broker (#265); Telegram **output delivery** works (#268), but Telegram connector tools are not implemented; webhook outputs deliver, while the generic webhook connector is manifest-only; inbound webhooks not started; Claude Code adapter and policy hook verified against Claude Code 2.1.337 (#41: policy, approval and resume with a scripted model; a real-model run on macOS arm64) |
-| 3 | Long-running agents, Pi, memory, scheduling hardening | Pi + skills + worker profiles + memory + scheduling hardening + K8s Jobs mode done; long-running harness instances (#88, opt-in with `ORBIT_WORKER_INSTANCES`) work for mock and OpenCode 2.3.0, with runtime restart, phases and failover between workers (tested with the mock harness); Pi not started |
+| 3 | Long-running agents, Pi, memory, scheduling hardening | Pi + skills + worker profiles + memory + scheduling hardening + K8s Jobs mode done; long-running harness instances (#88, opt-in with `ORBIT_WORKER_INSTANCES`) work for mock and OpenCode 2.3.0, with runtime restart, phases and failover between workers (tested with the mock harness); long-running instances for Pi and Claude Code not started |
 | 4 | Enterprise RBAC, shared connections, quotas, marketplace | Custom roles, access teams, sharing and offline licensing done; shared connections, quotas and marketplace not started |
 
 ## Adding a harness
@@ -185,7 +187,8 @@ built-in connectors are served by the worker's tool broker.
 ## Local requirements
 
 - Rust 1.100.1 (pinned in `rust-toolchain.toml`; CI and Docker use the same version; MSRV is 1.94). Bump all three together
-- Node >= 20 and pnpm 12 (pinned by `packageManager`; `corepack enable`)
+- Node 22.18 or newer and pnpm 12 (pinned by `packageManager`; `corepack enable`, or
+  `npm install -g pnpm@12` on Node 25 and newer, which has no corepack)
 - Docker + Compose v2
 - Helm 3 and (for cluster validation) kubectl + kind/k3d, or OrbStack's Kubernetes on macOS
   (`make k8s-up`, see `docs/development/orbstack.md`)
