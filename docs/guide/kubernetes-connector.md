@@ -130,13 +130,31 @@ read can expose every key in that Secret.
 
 ## Verification
 
-`crates/orbit-kubernetes/tests/live.rs` has opt-in tests for a real cluster:
+`crates/orbit-kubernetes/tests/live.rs` has opt-in tests for a real cluster. These two need
+only a kubeconfig. The second creates a namespace `orbit-e2e-…` with a failing Pod and deletes
+it when the test passes, so use a disposable cluster and check it after a failure:
 
 ```bash
-ORBIT_TEST_KUBECONFIG="$(kubectl config view --raw --minify --context kind-orbit)" \
+ORBIT_TEST_KUBECONFIG="$(kubectl config view --raw --flatten --minify --context kind-orbit)" \
   ORBIT_TEST_KUBECTL_CONTEXT=kind-orbit \
-  cargo test -p orbit-kubernetes --test live -- --ignored
+  cargo test -p orbit-kubernetes --test live -- --ignored \
+  client_certificate_kubeconfig_lists_namespaces \
+  namespace_scan_finds_failed_pod_warning_event_and_logs
 ```
+
+The other two tests in the file, `observe_existing_namespace` and
+`observe_deployment_inventory`, only read. They run against a namespace you name, with the
+token of an observer account, and compare what they find with counts you give them. A test
+fails and names the variable when one is missing:
+
+| Variable | Holds | Needed by |
+|---|---|---|
+| `ORBIT_TEST_NAMESPACE` | the namespace to read | both |
+| `ORBIT_TEST_API` | the address of the API server | both |
+| `ORBIT_TEST_CA` | the certificate of its CA (PEM) | both |
+| `ORBIT_TEST_OBSERVER` | the observer account's token | both |
+| `ORBIT_EXPECT_PODS`, `ORBIT_TEST_POD` | the number of Pods, and the name of one of them | `observe_existing_namespace` |
+| `ORBIT_EXPECT_DEPLOYMENTS`, `ORBIT_EXPECT_TEMPLATES`, `ORBIT_EXPECT_ZERO_TEMPLATES` | the number of Deployments, of Pod templates, and of templates with 0 replicas | `observe_deployment_inventory` |
 
 The second test creates a failing pod in a temporary namespace and verifies pods, warning
 events and pod logs through the same client the worker uses. Verified on kind with
