@@ -6,11 +6,11 @@ import { useCan } from "@/components/role-gate";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { LinkOutputDialog } from "./link-output-dialog";
-import { eventsLabel, kindLabel } from "@/lib/output-meta";
+import { eventsLabel, kindLabel, outputAgentIds, sendsFor } from "@/lib/output-meta";
 import type { OutputView } from "@/lib/outputs";
 
 /**
- * Outputs scoped to one agent or team. They are ordinary Output resources; this card only
+ * Outputs that send for one agent or team, also those for every agent. They are ordinary Output resources; this card only
  * makes the link discoverable from the resource itself.
  */
 export function LinkedOutputs({
@@ -22,11 +22,7 @@ export function LinkedOutputs({
   scope: "agent" | "team";
   id: string;
 }) {
-  const linked = outputs.filter((output) =>
-    scope === "agent"
-      ? (output.agentIds ?? (output.agentId ? [output.agentId] : [])).includes(id)
-      : output.teamId === id,
-  );
+  const linked = outputs.filter((output) => sendsFor(output, scope, id));
   // Notifications are created and linked by roles that can change settings.
   const canManage = useCan("settings:write");
   const addHref = `/outputs/new?${scope === "agent" ? "agent" : "team"}=${id}`;
@@ -58,6 +54,7 @@ export function LinkedOutputs({
                 </Link>
                 <span className="flex items-center gap-2 text-[13px] text-muted-foreground">
                   <Badge variant="outline">{kindLabel(output.kind)}</Badge>
+                  {scope === "agent" && !outputAgentIds(output).length ? <Badge variant="outline">Every agent</Badge> : null}
                   <span>{eventsLabel(output.events)}</span>
                   {!output.enabled ? <Badge variant="secondary">Off</Badge> : null}
                 </span>

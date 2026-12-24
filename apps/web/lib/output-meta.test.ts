@@ -8,9 +8,11 @@ import {
   deliveryReason,
   deliveryStatus,
   eventsLabel,
+  linkReplaces,
   outputInput,
   outputProblem,
   outputState,
+  sendsFor,
 } from "./output-meta.ts";
 import type { OutputView } from "./outputs.ts";
 
@@ -98,4 +100,29 @@ test("only an owner or admin may send for every agent", () => {
   assert.equal(canSendToEveryAgent("operator"), false);
   assert.equal(canSendToEveryAgent("custom-release-manager"), false);
   assert.equal(canSendToEveryAgent(undefined), false);
+});
+
+test("a notification for every agent is linked to each agent, and to no team", () => {
+  const everyAgent = { ...base, teamId: null, agentIds: [] };
+  assert.ok(sendsFor(everyAgent, "agent", "a1"));
+  assert.ok(!sendsFor(everyAgent, "team", "t1"));
+  assert.ok(sendsFor(base, "team", "t1"));
+  assert.ok(!sendsFor(base, "agent", "a1"));
+  const chosen = { ...base, teamId: null, agentIds: ["a1", "a2"] };
+  assert.ok(sendsFor(chosen, "agent", "a2"));
+  assert.ok(!sendsFor(chosen, "agent", "a3"));
+  // The single target of an older record.
+  assert.ok(sendsFor({ ...base, teamId: null, agentId: "a1" }, "agent", "a1"));
+});
+
+test("linking says what the notification stops sending for", () => {
+  const everyAgent = { ...base, teamId: null, agentIds: [] };
+  const chosen = { ...base, teamId: null, agentIds: ["a1", "a2"] };
+  assert.equal(linkReplaces(everyAgent, "team"), "every agent");
+  assert.equal(linkReplaces(chosen, "team"), "2 agents");
+  assert.equal(linkReplaces({ ...chosen, agentIds: ["a1"] }, "team"), "1 agent");
+  assert.equal(linkReplaces(base, "team"), "another agent team");
+  assert.equal(linkReplaces(base, "agent"), "an agent team");
+  // One more agent beside the others takes nothing away.
+  assert.equal(linkReplaces(chosen, "agent"), null);
 });

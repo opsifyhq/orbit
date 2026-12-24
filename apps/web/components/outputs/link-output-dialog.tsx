@@ -7,6 +7,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
+import { Callout } from "@/components/ui/callout";
 import {
   Dialog,
   DialogContent,
@@ -18,7 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Select } from "@/components/ui/select";
-import { kindLabel } from "@/lib/output-meta";
+import { kindLabel, linkReplaces, sendsFor } from "@/lib/output-meta";
 import { retargetOutput, updateOutput, type OutputView } from "@/lib/outputs";
 import { errorMessage } from "@orbit/api-client";
 
@@ -37,11 +38,9 @@ export function LinkOutputDialog({
   const [selected, setSelected] = useState("");
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
-  const already = (output: OutputView) =>
-    scope === "agent"
-      ? (output.agentIds ?? (output.agentId ? [output.agentId] : [])).includes(id)
-      : output.teamId === id;
-  const candidates = outputs.filter((output) => !already(output));
+  const candidates = outputs.filter((output) => !sendsFor(output, scope, id));
+  const chosen = candidates.find((output) => output.id === selected);
+  const replaces = chosen ? linkReplaces(chosen, scope) : null;
 
   async function link() {
     const output = outputs.find((item) => item.id === selected);
@@ -79,13 +78,21 @@ export function LinkOutputDialog({
         <Field label="Notification" htmlFor="link-output">
           <Select id="link-output" value={selected} onChange={(event) => setSelected(event.target.value)}>
             <option value="">Choose a notification</option>
-            {candidates.map((output) => (
-              <option key={output.id} value={output.id}>
-                {output.name} ({kindLabel(output.kind)})
-              </option>
-            ))}
+            {candidates.map((output) => {
+              const others = linkReplaces(output, scope);
+              return (
+                <option key={output.id} value={output.id}>
+                  {`${output.name} (${kindLabel(output.kind)})${others ? `, now for ${others}` : ""}`}
+                </option>
+              );
+            })}
           </Select>
         </Field>
+        {replaces ? (
+          <Callout tone="warning">
+            It sends for {replaces} now. Linked here, it sends only for this {scope === "agent" ? "agent" : "agent team"}.
+          </Callout>
+        ) : null}
         {!candidates.length ? (
           <p className="text-[13px] text-muted-foreground">Every notification is already linked here.</p>
         ) : null}

@@ -44,7 +44,10 @@ message stays until you dismiss it or **Send test again** succeeds. A test is no
 Recent deliveries, so the status goes back to the last real delivery when you reload.
 
 You can also start from an agent or agent team page: **Add notification** opens the studio
-with that agent or team chosen, and **Link existing** attaches one you already have.
+with that agent or team chosen, and **Link existing** attaches one you already have. A
+notification sends for agents or for one agent team. When linking would take it away from what
+it sends for now, the dialog says so first. An agent's page also lists the notifications for
+every agent.
 
 ## Reference
 

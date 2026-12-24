@@ -115,6 +115,31 @@ export function outputProblem(output: Pick<OutputView, "kind" | "hasWebhook" | "
   return null;
 }
 
+type OutputScope = Pick<OutputView, "agentId" | "agentIds" | "teamId">;
+
+/** The agents a notification names. With no agent and no team it sends for every agent. */
+export function outputAgentIds(output: OutputScope): string[] {
+  return output.agentIds?.length ? output.agentIds : output.agentId ? [output.agentId] : [];
+}
+
+/** Whether a finished run of this agent or agent team sends the notification. */
+export function sendsFor(output: OutputScope, scope: "agent" | "team", id: string): boolean {
+  if (scope === "team") return output.teamId === id;
+  const agents = outputAgentIds(output);
+  return !output.teamId && (agents.length === 0 || agents.includes(id));
+}
+
+/**
+ * What a notification stops sending for when it is linked to an agent or team: it names agents
+ * or one team, never both. Null when the new target joins the ones it has.
+ */
+export function linkReplaces(output: OutputScope, scope: "agent" | "team"): string | null {
+  if (output.teamId) return scope === "team" ? "another agent team" : "an agent team";
+  if (scope === "agent") return null;
+  const agents = outputAgentIds(output).length;
+  return agents ? `${agents} ${agents === 1 ? "agent" : "agents"}` : "every agent";
+}
+
 /** The body of an update that changes nothing but what is given. The webhook URL is left out, which keeps it. */
 export function outputInput(output: OutputView, patch: Partial<OutputInput> = {}): OutputInput {
   return {
