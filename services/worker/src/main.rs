@@ -134,9 +134,13 @@ async fn main() -> anyhow::Result<()> {
         _ => {}
     }
 
-    dotenvy::dotenv().ok();
+    let env_file = dotenvy::dotenv();
 
     orbit_api::telemetry::init("orbit-worker");
+    // Without the error itself: it quotes the line, which can hold a secret.
+    if env_file.is_err_and(|error| !error.not_found()) {
+        tracing::warn!("the .env file could not be read, or not to its end: the settings from the first line with an error on are missing");
+    }
 
     let config = WorkerConfig::from_env().context("invalid worker configuration")?;
     let client = WorkerClient::new(&config.api_url, &config.worker_token)
