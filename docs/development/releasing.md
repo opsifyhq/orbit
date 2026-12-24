@@ -94,16 +94,18 @@ The tag triggers the **CI** workflow. On a `v*` tag it:
 
 1. Runs rustfmt, clippy, tests (with a PostgreSQL service), `cargo audit`, `pnpm audit`
    and a TruffleHog secret scan.
-2. Builds and pushes `orbit-api`, `orbit-worker`, `orbit-web` and `orbit-launcher` to
-   GHCR for `linux/amd64`. A tag push `vX.Y.Z` produces the image tags `X.Y.Z`, `X.Y`,
+2. Builds and pushes `orbit-api`, `orbit-worker`, `orbit-web`, `orbit-launcher` and
+   `orbit-worker-tools` to GHCR for `linux/amd64`. A tag push `vX.Y.Z` produces the image tags `X.Y.Z`, `X.Y`,
    `latest` (added by `docker/metadata-action` for a release tag) and the full commit
    SHA. The `v` prefix is dropped: there is no `vX.Y.Z` image tag, and no branch-name or
    pull-request tag is produced on a tag run. A manual run with `push_images=true`
    instead pushes the branch name and the commit SHA.
 3. Builds `orbit-worker-opencode`, `orbit-worker-pi` and `orbit-worker-claude` from the freshly pushed base
    worker image (using the commit SHA tag as `WORKER_BASE`), with the same tags.
-4. Builds the `orbit-worker` binary for `x86_64` and attaches it to the GitHub release.
-5. Publishes the Helm chart package (`orbit-X.Y.Z.tgz`) as a release asset.
+4. Scans every image with Trivy. A fixable CRITICAL finding stops the GitHub release and
+   the chart.
+5. Builds the `orbit-worker` binary for `x86_64` and attaches it to the GitHub release.
+6. Publishes the Helm chart package (`orbit-X.Y.Z.tgz`) as a release asset.
 
 ## 4. Verify the release
 
@@ -117,6 +119,7 @@ docker pull ghcr.io/opsifyhq/orbit/orbit-worker-opencode:X.Y.Z
 docker pull ghcr.io/opsifyhq/orbit/orbit-worker-pi:X.Y.Z
 docker pull ghcr.io/opsifyhq/orbit/orbit-worker-claude:X.Y.Z
 docker pull ghcr.io/opsifyhq/orbit/orbit-launcher:X.Y.Z
+docker pull ghcr.io/opsifyhq/orbit/orbit-worker-tools:X.Y.Z
 ```
 
 The chart is also installable straight from the release:

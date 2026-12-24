@@ -65,20 +65,27 @@ service.
 in modules under `crates/orbit-api/tests/api_integration/`, so one area runs alone
 and a new test has an obvious home (#665):
 
-| Area | File | Tests | Command |
-|---|---|---:|---|
-| Team queues, work sources and claims, completion policies, delivery results, issue synchronisation, recovery holds | `api_integration/queue_delivery.rs` | 64 | `cargo test -p orbit-api --test api_integration queue_delivery::` |
-| Worker API, profiles and launches, runtimes, approvals with their proposals and reviews | `api_integration/worker_approvals.rs` | 58 | `cargo test -p orbit-api --test api_integration worker_approvals::` |
-| Providers, connections, skills, visibility, roles, tokens, settings, environment mappings | `api_integration/catalog_permissions.rs` | 73 | `cargo test -p orbit-api --test api_integration catalog_permissions::` |
-| Teams: validation, runs and their steps, schedules, A2A team tasks, workflows | `api_integration/teams_workflows.rs` | 29 | `cargo test -p orbit-api --test api_integration teams_workflows::` |
-| Agents and executions: CRUD and versions, starting and rerunning, idempotency, concurrency, placement, harness selection, schedule occurrences | `api_integration/agents_executions.rs` | 23 | `cargo test -p orbit-api --test api_integration agents_executions::` |
-| The HTTP surface: public routes, authentication, docs, error envelope, paging, request ids, audit log | `api_integration/http_surface.rs` | 20 | `cargo test -p orbit-api --test api_integration http_surface::` |
-| Licence phases, premium features and the limits on agents, workers and executions | `api_integration/licence_limits.rs` | 18 | `cargo test -p orbit-api --test api_integration licence_limits::` |
-| Output delivery | `api_integration/output_delivery.rs` | 15 | `cargo test -p orbit-api --test api_integration output_delivery::` |
-| The metrics endpoint | `api_integration/metrics.rs` | 5 | `cargo test -p orbit-api --test api_integration metrics::` |
-| Owned responsibilities: versions, what the owner may do for each occurrence, the work an occurrence is admitted as, pause and retire | `api_integration/responsibilities.rs` | 2 | `cargo test -p orbit-api --test api_integration responsibilities::` |
+| Area | File | Command |
+|---|---|---|
+| Team queues, work sources and claims, completion policies, delivery results, issue synchronisation, recovery holds | `api_integration/queue_delivery.rs` | `cargo test -p orbit-api --test api_integration queue_delivery::` |
+| Worker API, profiles and launches, runtimes, approvals with their proposals and reviews | `api_integration/worker_approvals.rs` | `cargo test -p orbit-api --test api_integration worker_approvals::` |
+| Providers, connections, skills, visibility, roles, tokens, settings, environment mappings | `api_integration/catalog_permissions.rs` | `cargo test -p orbit-api --test api_integration catalog_permissions::` |
+| Teams: validation, runs and their steps, schedules, A2A team tasks, workflows | `api_integration/teams_workflows.rs` | `cargo test -p orbit-api --test api_integration teams_workflows::` |
+| Agents and executions: CRUD and versions, starting and rerunning, idempotency, concurrency, placement, harness selection, schedule occurrences | `api_integration/agents_executions.rs` | `cargo test -p orbit-api --test api_integration agents_executions::` |
+| The HTTP surface: public routes, authentication, docs, error envelope, paging, request ids, audit log | `api_integration/http_surface.rs` | `cargo test -p orbit-api --test api_integration http_surface::` |
+| Licence phases, premium features and the limits on agents, workers and executions | `api_integration/licence_limits.rs` | `cargo test -p orbit-api --test api_integration licence_limits::` |
+| Output delivery | `api_integration/output_delivery.rs` | `cargo test -p orbit-api --test api_integration output_delivery::` |
+| The metrics endpoint | `api_integration/metrics.rs` | `cargo test -p orbit-api --test api_integration metrics::` |
+| Owned responsibilities: versions, what the owner may do for each occurrence, the work an occurrence is admitted as, pause and retire | `api_integration/responsibilities.rs` | `cargo test -p orbit-api --test api_integration responsibilities::` |
+| Work runs: work that is admitted, started, tried again, cancelled and completed, for an agent and for a team | `api_integration/work_runs.rs` | `cargo test -p orbit-api --test api_integration work_runs::` |
+| Typed artifacts: storing, handing on, expiry and the acceptance of a report | `api_integration/artifacts.rs` | `cargo test -p orbit-api --test api_integration artifacts::` |
+| Agent memory | `api_integration/memory.rs` | `cargo test -p orbit-api --test api_integration memory::` |
+| The guided composer and self-learning | `api_integration/composer_self_learning.rs` | `cargo test -p orbit-api --test api_integration composer_self_learning::` |
+| Auto mode: its settings, the worker's decision call and its status page | `api_integration/auto_mode.rs` | `cargo test -p orbit-api --test api_integration auto_mode::` |
+| Demo data: what is seeded and what its removal takes away | `api_integration/demo_data.rs` | `cargo test -p orbit-api --test api_integration demo_data::` |
+| Intake over the worker API, and the review of incidents | `api_integration/worker_intake.rs` | `cargo test -p orbit-api --test api_integration worker_intake::` |
 
-All 307 run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
+All run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
 api_integration`, and with the workspace command above. None is ignored, and
 `api_integration.rs` itself holds no test: it declares the modules and the imports
 they share. A test keeps its name; the module is a prefix, so a filter by name (`…
@@ -98,6 +105,7 @@ test binary of its own.
   | `postgres.rs` | Rows read or written directly (`raw_pool`, `new_execution`, `seed_execution`, sharing and roles) |
   | `github.rs` | A controlled GitHub (`github_outcome_fixture`, `private_github_connection`) |
   | `gitlab.rs` | A controlled GitLab (`GitlabIntentFixture`) |
+  | `oidc.rs` | A local identity provider for OIDC logins (`use_oidc`, `oidc_token`) |
   | `work.rs` | Agents, providers, teams, queue items and workers created through the API (`make_team`, `start_queue_run`, `worker_token`, `worker_request`) |
 
   A fixture only one area uses is in that area's file: `ClaimFixture`, `IssueHost`

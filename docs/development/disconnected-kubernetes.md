@@ -414,8 +414,8 @@ Blocking rows, by owner:
   [Checks and dependency inputs](#checks-and-dependency-inputs).
 - **#710 (Jobs).** Behaviour with the registry down has not been observed (X3).
 - **#711 (lifecycle).** The licence is mounted with `subPath`, so a renewed Secret
-  probably needs a restart, against what the licensing guide says (R1). Master key
-  rotation does not exist (R4). No backup tooling ships (X5).
+  needs a restart of the API (R1). Master key rotation does not exist (R4). No backup
+  tooling ships (X5).
 
 Other things found while reading:
 
@@ -573,7 +573,7 @@ The profile runs one harness: **Pi** (pinned at 1.5.2). Pi takes a platform prov
 | P5 | Operating system packages | deb.debian.org, dl-cdn.alpinelinux.org | none | no | apt-get upgrade and apk upgrade take whatever the mirror serves on the build day. |
 | P6 | Release binaries | github.com, gitlab.com, dl.k8s.io, get.helm.sh, download.docker.com | version and SHA-256 | yes | gh, glab, OpenCode, yq, kubectl, helm, tofu and the docker CLI. Each download is checked against a pinned checksum. |
 | P7 | PostgreSQL and NATS images | docker.io | floating tag | no | The chart names tags, not digests. The bundle must record the digest it mirrored. |
-| P8 | Published ORBIT images and chart | ghcr.io, github.com | release tag | no | The alternative to building. The chart has no digest setting, and the scripts also push a latest tag. |
+| P8 | Published ORBIT images and chart | ghcr.io, github.com | release tag | no | The alternative to building. Pin the images with <component>.digest (I5); the scripts also push a latest tag. |
 | P9 | Licence token | none | signed token | yes | Issued by the vendor outside the site and carried in as a file. |
 
 ### Dependencies inside the boundary
@@ -632,7 +632,7 @@ The profile runs one harness: **Pi** (pinned at 1.5.2). Pi takes a platform prov
 
 | ID | Dependency | Class | How | Owner | Test | Evidence |
 |---|---|---|---|---|---|---|
-| R1 | Licence renewal | blocking | A new token in the Secret, no network call. The guide says a mounted file is re-read within a minute, but the chart mounts it with subPath, which Kubernetes does not refresh in a running pod. | #711 | T7 | code |
+| R1 | Licence renewal | blocking | A new token in the Secret, then a restart of the API: the chart mounts the file with subPath, which Kubernetes does not refresh in a running pod. No network call. | #711 | T7 | code |
 | R2 | Certificate and CA rotation | internal | New Secret content. The CA variables are read when a process starts. | #711 | T7 | unverified |
 | R3 | Registry, GitLab and inference credentials | internal | Pull secret replaced in the namespace; connection and provider credentials replaced in ORBIT, stored encrypted | #711 | T7 | unverified |
 | R4 | Master key rotation | blocking | Not implemented: ADR 0004 records that key rotation does not exist yet. | #711 | T7 | unverified |

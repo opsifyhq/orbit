@@ -40,7 +40,11 @@ The table lists every guide page by topic. For design rationale see
 | Connectors and connections | [connections.md](connections.md) |
 | Kubernetes connector (inspection and recovery actions) | [kubernetes-connector.md](kubernetes-connector.md) |
 | Exchange on-premises connector (EWS mail) | [exchange-connector.md](exchange-connector.md) |
+| X connector (search posts, publish a post) | [x-connector.md](x-connector.md) |
+| Agents over A2A | [a2a.md](a2a.md) |
 | Control-plane MCP server | [control-plane-mcp.md](control-plane-mcp.md) |
 | CLI tools (glab/gh escape hatch) | [cli-tools.md](cli-tools.md) |
 | Providers and models | [providers.md](providers.md) |
+| Versions and change review | [change-review.md](change-review.md) |
 | Portable export/import (YAML, SKILL.md, bundles) | [portable-export-import.md](portable-export-import.md) |
+| GitHub support and release checks | [github-support.md](github-support.md) |
