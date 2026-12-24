@@ -47,6 +47,16 @@ test("an event subject uses the API's characters and length", () => {
   }
 });
 
+test("a default task must be one that can be started", () => {
+  const agent = validAgent();
+  // Bytes, not letters: é takes two.
+  agent.spec.runDefaults = { task: "é".repeat(48 * 1024) };
+  assert.deepEqual(pathsOf(agent), []);
+  agent.spec.runDefaults = { task: `${"é".repeat(48 * 1024)}x` };
+  assert.deepEqual(pathsOf(agent), ["spec.runDefaults.task"]);
+  assert.ok(agentSpecSchema.safeParse(agent.spec).success, "a stored one still loads");
+});
+
 test("a stored spec over a cap still loads, so Studio can repair it", () => {
   const agent = validAgent();
   agent.spec.instructions.constraints = Array.from({ length: 51 }, (_, i) => `rule ${i}`);

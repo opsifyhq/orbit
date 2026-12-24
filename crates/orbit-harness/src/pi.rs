@@ -442,13 +442,13 @@ fn default_session_dir(workspace: &Path, agent_id: uuid::Uuid) -> Result<PathBuf
     Ok(dir)
 }
 
-fn validate_prompt_arg(prompt: &str) -> Result<(), HarnessError> {
-    if prompt.len() > MAX_PROMPT_ARG_BYTES {
+fn validate_prompt_arg(what: &str, text: &str) -> Result<(), HarnessError> {
+    if text.len() > MAX_PROMPT_ARG_BYTES {
         return Err(HarnessError::new(
             HarnessErrorKind::InvalidConfig,
             format!(
-                "Pi prompt is {} bytes; prompts larger than {} bytes cannot be passed safely as a CLI argument",
-                prompt.len(),
+                "Pi {what} is {} bytes; more than {} bytes cannot be passed safely as a CLI argument",
+                text.len(),
                 MAX_PROMPT_ARG_BYTES
             ),
         ));
@@ -711,8 +711,9 @@ impl PiHarnessAdapter {
             Some(orbit_contracts::ModelSelection::Platform { .. })
         );
         let system_append = build_system_append(&request);
+        validate_prompt_arg("system instructions text", &system_append)?;
         let prompt = build_run_prompt(&request);
-        validate_prompt_arg(&prompt.text)?;
+        validate_prompt_arg("prompt", &prompt.text)?;
         if let Some((kept, original)) = prompt.payload_shortened {
             emit(
                 &request.events,
@@ -1331,7 +1332,6 @@ console.log(JSON.stringify(await check({{ toolName: "bash", input: {{ command: "
         assert_eq!(usage.output_tokens, Some(4));
     }
 
-    #[test]
     /// Pi names the total next to the parts, so cached input is counted once, whether
     /// `input` has it or not.
     #[test]
@@ -1361,6 +1361,7 @@ console.log(JSON.stringify(await check({{ toolName: "bash", input: {{ command: "
         }
     }
 
+    #[test]
     fn missing_api_key_is_rewritten_into_an_actionable_message() {
         let raw = "pi exited with 1: No API key found for anthropic.\n\nUse /login or set an \
                    API key environment variable. See /usr/lib/node_modules/@pi/docs/providers.md";
@@ -1413,7 +1414,8 @@ console.log(JSON.stringify(await check({{ toolName: "bash", input: {{ command: "
 
     #[test]
     fn rejects_prompt_that_would_be_too_large_for_argv() {
-        let error = validate_prompt_arg(&"x".repeat(MAX_PROMPT_ARG_BYTES + 1)).unwrap_err();
+        let error =
+            validate_prompt_arg("prompt", &"x".repeat(MAX_PROMPT_ARG_BYTES + 1)).unwrap_err();
         assert!(error
             .to_string()
             .contains("cannot be passed safely as a CLI argument"));
@@ -1451,7 +1453,7 @@ console.log(JSON.stringify(await check({{ toolName: "bash", input: {{ command: "
         };
         let prompt = build_run_prompt(&request);
         assert!(prompt.payload_shortened.is_some());
-        validate_prompt_arg(&prompt.text).expect("prompt fits the argument limit");
+        validate_prompt_arg("prompt", &prompt.text).expect("prompt fits the argument limit");
         assert!(prompt.text.contains("OUTCOME: pass"));
     }
 

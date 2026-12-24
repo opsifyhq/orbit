@@ -151,6 +151,14 @@ export const agentDefinitionSchema = z.object({
         message: `at most ${MAX_AGENT_CONSTRAINTS} constraints`,
       });
     }
+    // The API's limit for the task of a run (bytes, not letters), which this one pre-fills.
+    if (new TextEncoder().encode(spec.runDefaults?.task?.trim()).length > 96 * 1024) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["runDefaults", "task"],
+        message: "the default task must be at most 96 KiB (98304 bytes)",
+      });
+    }
     if (spec.triggers.length > MAX_AGENT_TRIGGERS) {
       ctx.addIssue({ code: "custom", path: ["triggers"], message: `at most ${MAX_AGENT_TRIGGERS} triggers per agent` });
     }

@@ -9,3 +9,8 @@
   arrives in pieces, and count every child session of a run, also past 200 (#997).
 - Pi runs count cached input as input tokens: everything in the total that Pi reports and
   that is not output (#997).
+- Pi says that the system instructions of an agent are too long to be passed on, instead of
+  failing to start (#997).
+- The default task of an agent has the same limit as the task of a run, 96 KiB. A longer one
+  could be saved but never started (#997). **Upgrade:** shorten a longer default task before
+  you save such an agent again.

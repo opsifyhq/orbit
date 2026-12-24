@@ -208,6 +208,23 @@ async fn pi_error_with_exit_zero_still_fails_the_run() {
     assert!(outcome.error.unwrap().message.contains("no credits"));
 }
 
+/// One argument of a program is limited to 128 KiB on Linux: past that Pi does not start,
+/// and the reason names neither the agent nor what to shorten.
+#[tokio::test]
+async fn pi_refuses_instructions_that_do_not_fit_an_argument() {
+    let _serial = SERIAL.lock().await;
+    let stubs = tempfile::tempdir().unwrap();
+    let ws = tempfile::tempdir().unwrap();
+    let adapter = PiHarnessAdapter;
+    let mut request = execution_request(&adapter, "go");
+    request.workspace.root = ws.path().to_string_lossy().into_owned();
+    request.instructions.system = "é".repeat(60_000);
+    request.harness_config = serde_json::json!({ "binary": write_stub(stubs.path(), "exit 0") });
+    let error = adapter.execute(request).await.unwrap_err();
+    assert_eq!(error.kind, orbit_contracts::HarnessErrorKind::InvalidConfig);
+    assert!(error.message.contains("system instructions"), "{error}");
+}
+
 /// #708: for a platform provider, Pi gets the offline switches, one provider with one
 /// model at the configured endpoint, and the credential only through its environment.
 #[tokio::test]
