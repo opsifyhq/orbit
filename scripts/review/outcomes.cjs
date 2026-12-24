@@ -291,6 +291,18 @@ async function main() {
     );
     await sees(page, new RegExp("\\d\\d:\\d\\d:\\d\\d.* " + zone.replace(/[+]/g, "\\+")));
   }
+  // Opening a run right after typing stays on that run, also when its page takes longer than
+  // the list waits before it writes the text to the address.
+  await owner.route("**/executions/" + lost.id + "?_rsc=*", async (route) => {
+    await sleep(600);
+    await route.continue().catch(() => {});
+  });
+  await owner.goto("/executions");
+  await row(owner, lost.id).waitFor();
+  await main(owner).getByRole("searchbox", { name: "Filter executions by text" }).fill("example/docs #42");
+  await row(owner, lost.id).click();
+  await owner.waitForURL("**/executions/" + lost.id);
+  await owner.unrouteAll({ behavior: "ignoreErrors" });
   console.log("PASS a run is found by its ID and its target, and its times name a zone");
 
   // A refused credential: the run names the connection, and the connection says so too.

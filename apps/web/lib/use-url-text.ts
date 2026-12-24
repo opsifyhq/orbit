@@ -32,11 +32,19 @@ export function useUrlText(
   useEffect(() => {
     const next = text.trim();
     if (next === written.current) return;
-    timer.current = window.setTimeout(() => {
+    const send = () => {
+      window.clearTimeout(timer.current);
+      if (next === written.current) return;
       written.current = next;
       latestWrite.current(next);
-    }, 250);
-    return () => window.clearTimeout(timer.current);
+    };
+    timer.current = window.setTimeout(send, 250);
+    // Leaving the box writes at once: a write after the next link was opened brings this page back.
+    document.addEventListener("focusout", send);
+    return () => {
+      window.clearTimeout(timer.current);
+      document.removeEventListener("focusout", send);
+    };
   }, [text]);
 
   function settle(next = text) {
