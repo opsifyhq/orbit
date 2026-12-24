@@ -177,6 +177,11 @@ jobs:
           cargo test -p orbit-worker opencode_turns_reach -- --ignored
           cargo test -p orbit-worker opencode_code_fetch_obeys_this_broker -- --ignored
 
+      # Restarts a PostgreSQL container of its own between writing and replaying decisions.
+      - name: Stored decisions survive a database restart
+        if: ${{ github.event_name != 'pull_request' }}
+        run: ./scripts/test-decision-restart.sh
+
   # ---------------------------------------------------------------- MSRV
   # Cargo.toml declares `rust-version`; CI otherwise builds only the pinned toolchain from
   # rust-toolchain.toml. Type-check every crate and target on the declared minimum so a
