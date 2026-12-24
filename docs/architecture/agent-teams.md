@@ -554,8 +554,8 @@ ended by the platform because its worker went away (`worker_lost`, `worker_oom`,
 `worker_evicted`, `worker_exited` or `harness_unresponsive`): its side effects are unknown,
 so its item ends `failed` and an operator decides whether to run it again. Nothing runs after
 such a step either, even through a workflow's "failed" line. The decision is read from the
-stored execution error, so it holds whichever path (reaper, launch poller, team-run loop or
-outcome reconciler) handles the run first, and across API restarts. `worker_did_not_start`
+stored execution error, so it holds whichever path (reaper, launch poller or outcome loop)
+handles the run first, and across API restarts. `worker_did_not_start`
 is not in that list: nothing ran, so the item keeps its retry. Operators can retry, requeue or cancel an item from the UI or
 `POST …/queue/{item_id}/{retry|requeue|cancel}`:
 
@@ -590,8 +590,12 @@ bounded:
   step's override the same way.
 - **Stale queue claims.** A queue item that is `running` but has no run attached for more
   than 600 seconds (for example the API died between claiming and creating the run)
-  returns to `pending` with the error "start interrupted; re-queued". The same loop also
-  re-applies run outcomes to queue items that were never closed.
+  returns to `pending` with the error "start interrupted; re-queued".
+- **Outcomes.** The team-run loop only ends a run (`team_runs.outcome_due_at`). A loop of
+  its own, also every 2 seconds, then decides the delivery, updates the source issue and
+  closes the queue item, and tries again until that is settled. So the item of a run that
+  just ended can still say `running` for a few seconds, or longer while the code host does
+  not answer.
 - **Cancel during a step start.** Cancelling a run (or its queue item, or deleting the
   team) asks the run's live executions to stop again after the run is marked cancelled.
   A step start checks the run again after creating its execution and, if the run ended

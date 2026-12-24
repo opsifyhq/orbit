@@ -170,7 +170,11 @@ async fn close_queue_loop_inner(
         apply_outcome_once(state, &run, status, error, retry_allowed).await
     }
     .await;
-    if let Err(error) = state.store.release_team_run_outcome(run.id, lease).await {
+    if let Err(error) = state
+        .store
+        .release_team_run_outcome(run.id, lease, applied.is_ok())
+        .await
+    {
         tracing::warn!(%error, run_id = %run.id, "could not release the outcome lease; it expires");
     }
     applied

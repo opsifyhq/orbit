@@ -660,7 +660,7 @@ async fn team_loop_queries_use_partial_indexes() {
          WHERE q.status = 'running' \
            AND r.status IN ('succeeded', 'failed', 'cancelled') \
            AND (NULL::uuid IS NULL OR r.org_id = NULL::uuid) \
-         ORDER BY r.updated_at ASC LIMIT 50",
+         ORDER BY COALESCE(r.outcome_due_at, r.updated_at) ASC LIMIT 50",
     )
     .await;
     assert!(reads_only_running_items(&plan), "{plan}");
@@ -13256,7 +13256,10 @@ async fn a_stale_outcome_lease_holder_cannot_release_the_new_one() {
     .unwrap();
     let second = store.claim_team_run_outcome(run.id).await.unwrap().unwrap();
     // The first holder now releases what it believes is its lease.
-    assert!(!store.release_team_run_outcome(run.id, first).await.unwrap());
+    assert!(!store
+        .release_team_run_outcome(run.id, first, true)
+        .await
+        .unwrap());
     assert!(
         store
             .claim_team_run_outcome(run.id)
@@ -13267,7 +13270,7 @@ async fn a_stale_outcome_lease_holder_cannot_release_the_new_one() {
     );
     // The holder of the lease releases it, and the run can be claimed again.
     assert!(store
-        .release_team_run_outcome(run.id, second)
+        .release_team_run_outcome(run.id, second, true)
         .await
         .unwrap());
     assert!(store
@@ -13275,6 +13278,79 @@ async fn a_stale_outcome_lease_holder_cannot_release_the_new_one() {
         .await
         .unwrap()
         .is_some());
+}
+
+/// #997: an outcome that was tried and not settled goes behind the ones that wait, so
+/// those that keep failing cannot hold back the rest. A run that ended is listed until
+/// its outcome is applied, with or without a queue item.
+#[tokio::test]
+async fn a_tried_outcome_goes_behind_the_ones_that_wait() {
+    use serde_json::json;
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "outcomes", "", &json!({}), Some(user))
+        .await
+        .unwrap();
+    let mut queued = Vec::new();
+    let mut direct = Vec::new();
+    for n in 0..4 {
+        let run = store
+            .create_team_run(org, team.id, &json!({}), Some(user))
+            .await
+            .unwrap();
+        if n < 2 {
+            let item = store
+                .try_enqueue_team_item(org, team.id, &format!("a#{n}"), None, &json!({}), 3)
+                .await
+                .unwrap()
+                .unwrap();
+            sqlx::query("UPDATE team_queue_items SET status='running', team_run_id=$2 WHERE id=$1")
+                .bind(item.id)
+                .bind(run.id)
+                .execute(store.pool())
+                .await
+                .unwrap();
+            queued.push(run.id);
+        } else {
+            direct.push(run.id);
+        }
+        store
+            .finish_team_run(run.id, "succeeded", None, None)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let ids = |runs: Vec<orbit_store::TeamRun>| runs.into_iter().map(|r| r.id).collect::<Vec<_>>();
+    let try_once = |run, settled| {
+        let store = &store;
+        async move {
+            let lease = store.claim_team_run_outcome(run).await.unwrap().unwrap();
+            assert!(store
+                .release_team_run_outcome(run, lease, settled)
+                .await
+                .unwrap());
+        }
+    };
+    try_once(queued[0], false).await;
+    let left = store.list_team_runs_pending_outcome(9, Some(org)).await;
+    assert_eq!(ids(left.unwrap()), [queued[1], queued[0]]);
+    try_once(direct[0], false).await;
+    let left = store.list_team_runs_pending_delivery(9, Some(org)).await;
+    assert_eq!(ids(left.unwrap()), [direct[1], direct[0]]);
+    // Settled leaves the list; a delivery that is still pending does not.
+    sqlx::query("UPDATE team_runs SET delivery='{\"result\":\"pending\"}' WHERE id=$1")
+        .bind(direct[0])
+        .execute(store.pool())
+        .await
+        .unwrap();
+    for run in &direct {
+        try_once(*run, true).await;
+    }
+    let left = store.list_team_runs_pending_delivery(9, Some(org)).await;
+    assert_eq!(ids(left.unwrap()), [direct[0]]);
 }
 
 /// Settled schedule occurrences are deleted once old, in bounded batches. A pending

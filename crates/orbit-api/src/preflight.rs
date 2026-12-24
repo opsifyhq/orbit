@@ -715,12 +715,11 @@ pub async fn fail_team_run(
     error: &ApiError,
 ) -> anyhow::Result<()> {
     let message = format!("next step could not start: {}", error.message);
-    // The delivery result reads the run's own status and error, so pass the updated run.
-    let run = &state
+    // Its outcome is applied by `team_runs::reconcile_team_outcomes`.
+    state
         .store
-        .update_team_run(run.id, "failed", None, Some(&message))
+        .finish_team_run(run.id, "failed", None, Some(&message))
         .await?;
-    crate::team_outcomes::close_queue_loop(state, run, "failed", Some(&message)).await?;
     Ok(())
 }
 

@@ -2,3 +2,8 @@
   edit, so a form that was open during a poll was refused as changed by someone else (#997).
 - Deleting an agent team that a responsibility still uses no longer cancels the team's
   running work before it is refused (#997).
+- A code host that does not answer no longer stops the team runs of the whole
+  installation. The outcome of a finished run (its queue item, its issue and its delivery
+  result) is now handled by a loop of its own, so a queue item can say `running` for a few
+  seconds after its run ended. The loop shows up as `team_outcomes` in
+  `orbit_background_tick_duration_seconds` (#997).

@@ -130,25 +130,43 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
                     }
                 }
             }
-            if let Err(error) = crate::team_runs::reconcile_team_outcomes(&team_state).await {
-                ok = false;
-                tracing::warn!(%error, "team outcome reconciliation failed");
-            }
-            if let Err(error) = crate::issue_sync::run_due(&team_state).await {
-                ok = false;
-                tracing::warn!(%error, "issue synchronization failed");
-            }
-            if let Err(error) = crate::github_delivery::retry_unreadable(&team_state).await {
-                ok = false;
-                tracing::warn!(%error, "delivery verification retry failed");
-            }
-            if let Err(error) = crate::gitlab_delivery::retry_unreadable(&team_state).await {
-                ok = false;
-                tracing::warn!(%error, "GitLab delivery verification retry failed");
-            }
             tick.done(ok);
         }
     }));
+
+    // Apart from the loop above: these ask code hosts, and one that does not answer must
+    // not keep any team's next step waiting.
+    handles.push(supervise(
+        "team_outcomes",
+        &state,
+        |outcome_state| async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(2));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticker.tick().await;
+                let tick = Tick::start(&outcome_state, "team_outcomes");
+                let mut ok = true;
+                if let Err(error) = crate::team_runs::reconcile_team_outcomes(&outcome_state).await
+                {
+                    ok = false;
+                    tracing::warn!(%error, "team outcome reconciliation failed");
+                }
+                if let Err(error) = crate::issue_sync::run_due(&outcome_state).await {
+                    ok = false;
+                    tracing::warn!(%error, "issue synchronization failed");
+                }
+                if let Err(error) = crate::github_delivery::retry_unreadable(&outcome_state).await {
+                    ok = false;
+                    tracing::warn!(%error, "delivery verification retry failed");
+                }
+                if let Err(error) = crate::gitlab_delivery::retry_unreadable(&outcome_state).await {
+                    ok = false;
+                    tracing::warn!(%error, "GitLab delivery verification retry failed");
+                }
+                tick.done(ok);
+            }
+        },
+    ));
 
     handles.push(supervise(
         "dispatcher",

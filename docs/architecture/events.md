@@ -149,7 +149,14 @@ database or the event bus directly.
   (`trigger.skipped`). Failures increment `consecutive_failures`; a trigger is auto-disabled after
   `max_failures`. On shutdown the loop finishes the batch it already claimed within a short
   grace window instead of dropping those fires.
-- **Team run advance** (every 2s) advances team runs after a step finishes.
+- **Team run advance** (every 2s) advances team runs after a step finishes. It only reads
+  and writes PostgreSQL and starts workers through the launcher; it asks no code host.
+- **Team outcomes** (every 2s) applies what a team run's end means outside the run: its
+  queue item, its source issue and its delivery result. It also retries issue updates and
+  delivery checks that the code host did not answer. Each of these passes stops starting
+  new work after 20 seconds and leaves the rest for the next tick, and an outcome that was
+  tried goes behind the ones that wait. A code host that does not answer therefore delays
+  outcomes, never the next step of a team.
 - **Work-source dispatcher** (every 15s) polls GitHub/GitLab issues for Agent Teams with
   an enabled work source, takes a per-team advisory lock, claims issues via labels, and
   enqueues deduplicated `team_queue_items`.

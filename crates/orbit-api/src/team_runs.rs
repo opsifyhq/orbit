@@ -1574,9 +1574,9 @@ pub(crate) async fn fail_team_run_for_execution(
     .await
 }
 
-/// Move a run to a terminal status (conditionally) and close the queue loop. If closing
-/// the loop fails the queue item stays `running` with a terminal run; the outcome
-/// reconciler (`reconcile_team_outcomes`) retries it on later ticks.
+/// Move a run to a terminal status (conditionally). Its queue item, its source issue and
+/// its delivery result are left to `reconcile_team_outcomes`: they ask a code host, and a
+/// host that does not answer must not hold the loop that advances every team's runs.
 pub(crate) async fn finalize_run(
     state: &AppState,
     run: &TeamRun,
@@ -1593,18 +1593,15 @@ pub(crate) async fn finalize_run(
         ("succeeded" | "failed", Some(message)) => ("failed", Some(message)),
         _ => (status, error),
     };
-    let Some(updated) = state
+    state
         .store
         .finish_team_run(run.id, status, output, error)
-        .await?
-    else {
-        return Ok(());
-    };
-    crate::team_outcomes::close_queue_loop(state, &updated, status, updated.error.as_deref()).await
+        .await?;
+    Ok(())
 }
 
-/// Same terminal transition as `finalize_run`, but closes the queue item terminal without
-/// offering a retry. Used when the platform - not the harness - ended the execution.
+/// Same terminal transition as `finalize_run`, but closes the queue item right away and
+/// without offering a retry. Used when the platform - not the harness - ended the execution.
 async fn finalize_run_no_retry(
     state: &AppState,
     run: &TeamRun,
@@ -1709,20 +1706,21 @@ pub(crate) async fn fail_run_after_launch_error(
         "could not launch a worker for step '{}': {}",
         step.name, error.message
     );
-    // `finalize_run` also closes the queue item of a queued run, offering a retry.
+    // The outcome pass closes the queue item of a queued run, offering a retry.
     if let Err(finish_error) = finalize_run(state, run, "failed", None, Some(&message)).await {
         tracing::warn!(error = %finish_error, run_id = %run.id, "failed to fail a team run after a launch error");
     }
 }
 
-/// Apply the outcome of one terminal run again, as the reconciler does for each run
-/// whose queue item is still open.
+/// Apply the outcome of one terminal run, as the reconciler does for each run whose
+/// outcome is due.
 pub async fn replay_outcome(state: &AppState, run: &TeamRun) -> anyhow::Result<()> {
     crate::team_outcomes::close_queue_loop(state, run, &run.status, run.error.as_deref()).await
 }
 
-/// Retry queue outcomes that were never applied (terminal run, item still `running`) and
-/// release queue claims that never got a run attached. Called from the team-run loop.
+/// Apply the outcome of every run that ended, again for those whose last try did not
+/// settle it, and release queue claims that never got a run attached. Called from the
+/// `team_outcomes` loop.
 pub async fn reconcile_team_outcomes(state: &AppState) -> anyhow::Result<()> {
     reconcile_team_outcomes_in(state, None).await
 }
@@ -1733,23 +1731,31 @@ pub async fn reconcile_team_outcomes_in(
     state: &AppState,
     org_id: Option<Uuid>,
 ) -> anyhow::Result<()> {
+    let started = std::time::Instant::now();
     for run in state
         .store
         .list_team_runs_pending_outcome(50, org_id)
         .await?
     {
+        if started.elapsed() > crate::issue_sync::DUE_BUDGET {
+            break;
+        }
         if let Err(error) = replay_outcome(state, &run).await {
-            tracing::warn!(%error, run_id = %run.id, "retrying queue outcome failed");
+            tracing::warn!(%error, run_id = %run.id, "applying a queue outcome failed");
         }
     }
-    // A pending delivery result without an open queue item, such as a direct rerun.
+    // Runs without an open queue item, such as a direct rerun.
+    let started = std::time::Instant::now();
     for run in state
         .store
         .list_team_runs_pending_delivery(50, org_id)
         .await?
     {
-        if let Err(error) = crate::delivery_result::decide(state, &run, None, false).await {
-            tracing::warn!(%error, run_id = %run.id, "deciding a pending delivery failed");
+        if started.elapsed() > crate::issue_sync::DUE_BUDGET {
+            break;
+        }
+        if let Err(error) = replay_outcome(state, &run).await {
+            tracing::warn!(%error, run_id = %run.id, "deciding a delivery failed");
         }
     }
     let released = state

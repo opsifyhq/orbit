@@ -719,7 +719,8 @@ impl Store {
 
     /// Move a `running` run to a terminal status. `None` when it was no longer running.
     /// Steps still `running` are closed in the same statement (#431): a finished run
-    /// must never show a live step, whichever path ended it.
+    /// must never show a live step, whichever path ended it. The run's outcome is due from
+    /// here on, until [`Self::release_team_run_outcome`] settles it.
     pub async fn finish_team_run(
         &self,
         run_id: Uuid,
@@ -732,7 +733,7 @@ impl Store {
             WITH run AS (
                 UPDATE team_runs
                 SET status = $2, output = COALESCE($3, output), error = $4,
-                    finished_at = now(), updated_at = now()
+                    finished_at = now(), updated_at = now(), outcome_due_at = now()
                 WHERE id = $1 AND status = 'running'
                 RETURNING *
             ), closed AS (

@@ -3524,6 +3524,7 @@ async fn a_lost_worker_run_is_not_retried_when_the_team_poller_sees_it_first() {
         orbit_api::team_runs::advance(&app.state, run)
             .await
             .unwrap();
+        reconcile_own_outcomes(&app).await.unwrap();
 
         let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
         assert_eq!(run.status, "failed", "{code}");
@@ -3649,6 +3650,7 @@ async fn overlapping_launch_refreshes_report_only_the_failure_they_caused() {
         orbit_api::team_runs::advance(&app.state, run)
             .await
             .unwrap();
+        reconcile_own_outcomes(&app).await.unwrap();
 
         let execution = app
             .store

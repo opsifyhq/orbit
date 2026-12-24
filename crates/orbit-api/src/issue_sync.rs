@@ -24,9 +24,10 @@ use crate::team_outcomes::WorkSourceConnector;
 use crate::work_sources::WorkSourceDefinition;
 
 /// Operations attempted per scheduled pass, and the time after which a pass stops
-/// starting new ones.
+/// starting new ones. Every pass of the `team_outcomes` loop has this budget of its own, so
+/// a code host that does not answer in one of them does not starve the next.
 const DUE_BATCH: i64 = 20;
-const DUE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
+pub(crate) const DUE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Pages of 100 comments read when looking for the completion comment.
 const COMMENT_PAGES: u32 = 10;
@@ -133,8 +134,8 @@ pub(crate) async fn run_now(state: &AppState, run_id: Uuid) {
     }
 }
 
-/// Attempt the operations whose scheduled time has come. Bounded per call, because
-/// the caller's tick also drives team runs: what is left stays due for the next call.
+/// Attempt the operations whose scheduled time has come. Bounded per call, because the
+/// caller's tick has other passes to run: what is left stays due for the next call.
 pub async fn run_due(state: &AppState) -> anyhow::Result<()> {
     run_due_in(state, None).await
 }

@@ -1505,3 +1505,13 @@ cargo test --locked -p orbit-api --test api_integration an_outcome_pass_does_not
 The statements above that no GitLab run ends `completed` hold for every GitLab setup except
 the opt-in project profile of
 [ADR 0020](0020-shared-delivery-contracts.md#opt-in-gitlab-project-qualification-762).
+
+## Amendment (2026-12-24): outcomes have a loop of their own
+
+The loop that advances team runs only ends a run now. It sets `team_runs.outcome_due_at`
+in the statement that ends the run (migration `0136_team_run_outcome_due.sql`), and a
+separate loop applies the outcome: it reads the code host, stores the delivery result,
+closes the queue item and updates the issue. "The finalizer" above is that loop. A run
+stays due until its outcome is applied and its result is not pending, with or without a
+queue item, and every try moves it behind the runs that wait. One code host that does not
+answer therefore no longer holds the runs of every other team.

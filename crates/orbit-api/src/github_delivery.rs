@@ -494,12 +494,22 @@ pub async fn retry_unreadable_in(
     state: &AppState,
     org_id: Option<uuid::Uuid>,
 ) -> anyhow::Result<()> {
-    for (org_id, run_id) in state
-        .store
-        .claim_due_delivery_verifications(20, org_id)
-        .await?
-    {
-        let run = match state.store.get_team_run(org_id, run_id).await {
+    let started = std::time::Instant::now();
+    // Claimed one by one: a claim moves the next check, so one that is claimed and then
+    // left by the budget would wait for nothing.
+    for _ in 0..20 {
+        if started.elapsed() > crate::issue_sync::DUE_BUDGET {
+            break;
+        }
+        let Some((run_org, run_id)) = state
+            .store
+            .claim_due_delivery_verifications(1, org_id)
+            .await?
+            .pop()
+        else {
+            break;
+        };
+        let run = match state.store.get_team_run(run_org, run_id).await {
             Ok(run) => run,
             Err(error) => {
                 tracing::warn!(%error, %run_id, "delivery verification lost its run");

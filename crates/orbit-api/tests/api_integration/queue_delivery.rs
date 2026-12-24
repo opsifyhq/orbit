@@ -718,6 +718,59 @@ async fn outcome_writer_never_contacts_a_foreign_repository() {
     );
 }
 
+/// #997: a run ends without waiting for its code host. What the host has to be told is
+/// left to the outcome pass, so one host that does not answer holds no other team's run.
+#[tokio::test]
+async fn a_silent_code_host_does_not_hold_the_end_of_a_run() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let (team, _) = github_outcome_fixture(&app).await;
+    let (item, run) = start_queue_run(&app, team, "acme/app#1").await;
+    // It takes connections and never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", silent.local_addr().unwrap());
+    let answering: Value = sqlx::query_scalar(
+        "UPDATE connections c SET config = $2 FROM connections old \
+         WHERE old.id = c.id AND c.org_id = $1 AND old.config->>'baseUrl' LIKE 'http://127.0.0.1:%' \
+         RETURNING old.config",
+    )
+    .bind(app.org_id)
+    .bind(json!({ "baseUrl": address }))
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    succeed_current_step(&app, run).await;
+    let current = app.store.get_team_run(app.org_id, run).await.unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        orbit_api::team_runs::advance(&app.state, current),
+    )
+    .await
+    .expect("the run's end waited for the code host")
+    .unwrap();
+    let ended = app.store.get_team_run(app.org_id, run).await.unwrap();
+    assert_eq!(ended.status, "succeeded");
+    let status = || async {
+        app.store
+            .get_team_queue_item(app.org_id, item)
+            .await
+            .unwrap()
+            .status
+    };
+    assert_eq!(status().await, "running");
+
+    sqlx::query("UPDATE connections SET config = $2 WHERE org_id = $1 AND config->>'baseUrl' = $3")
+        .bind(app.org_id)
+        .bind(answering)
+        .bind(address)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    reconcile_own_outcomes(&app).await.unwrap();
+    assert_eq!(status().await, "succeeded");
+}
+
 #[tokio::test]
 async fn github_check_receipts_are_bound_to_the_claim_and_replay_once() {
     let Some(app) = test_app_allowing_loopback().await else {
@@ -2236,7 +2289,7 @@ async fn an_outcome_pass_does_not_wait_for_another_callers_lease() {
     // The holder is gone: the next pass applies the outcome.
     assert!(app
         .store
-        .release_team_run_outcome(run, lease)
+        .release_team_run_outcome(run, lease, false)
         .await
         .unwrap());
     reconcile_own_outcomes(&app).await.unwrap();
@@ -2787,7 +2840,10 @@ async fn github_queue_outcomes_on(app: &TestApp, api_path: &str) {
         if replay {
             let mut offline = app.state.clone();
             offline.outbound = orbit_security::OutboundPolicy::default();
-            assert!(orbit_api::team_runs::advance(&offline, run).await.is_err());
+            orbit_api::team_runs::advance(&offline, run).await.unwrap();
+            orbit_api::team_runs::reconcile_team_outcomes_in(&offline, Some(org))
+                .await
+                .unwrap();
             assert_eq!(
                 store
                     .get_team_queue_item(org, item.id)
@@ -4782,6 +4838,7 @@ async fn github_delivery_is_verified_against_the_remote_before_it_counts() {
             orbit_api::team_runs::advance(&app.state, run)
                 .await
                 .unwrap();
+            reconcile_own_outcomes(app).await.unwrap();
         }
     };
     let delivery = |run: Uuid| {
@@ -6084,6 +6141,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                     .unwrap();
                 let run = app.store.get_team_run(org, run).await.unwrap();
                 let _ = orbit_api::team_runs::advance(&app.state, run).await;
+                reconcile_own_outcomes(app).await.unwrap();
             }
             (run, item.id)
         })
@@ -6454,6 +6512,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     orbit_api::team_runs::advance(&app.state, finished)
         .await
         .unwrap();
+    reconcile_own_outcomes(&app).await.unwrap();
     let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{again}"))).await;
     assert_eq!(body["run"]["delivery"]["result"], "incomplete", "{body}");
     assert_eq!(body["run"]["delivery"]["retry"], false);
@@ -6526,6 +6585,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     orbit_api::team_runs::advance(&app.state, finished)
         .await
         .unwrap();
+    reconcile_own_outcomes(&app).await.unwrap();
     let (_, body) = send(&app.router, get(&format!("/api/v1/team-runs/{run}"))).await;
     assert!(body["run"].get("delivery").is_none(), "{body}");
     let item = queue_item(legacy_team, item.id).await;
