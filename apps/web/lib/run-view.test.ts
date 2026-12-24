@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import {
+  actionMarkers,
+  approvedButFailed,
   TIMELINE_CONTROLS_AFTER,
   githubRows,
   githubSummary,
@@ -87,6 +89,20 @@ test("output is shown as the text a person would read", () => {
   assert.equal(hasOutput({}), false);
   assert.equal(hasOutput("  "), false);
   assert.equal(hasOutput({ text: "x" }), true);
+  // An agent that ended without a word: nothing to show, and no JSON in its place.
+  assert.equal(hasOutput({ text: "", harness: "claude_code", sessionRef: "s1", wallTimeMs: 12 }), false);
+  assert.equal(hasOutput({ text: " \n" }), false);
+  assert.equal(hasOutput({ text: "", files: ["a.txt"] }), true);
+});
+
+test("a run says what it left open", () => {
+  assert.deepEqual(actionMarkers({ actionNotDone: true, actionUnknown: true }, false), [
+    "An action is not confirmed",
+    "An action was not done",
+  ]);
+  // Whether an action was done is settled when the run ends; a lost answer is known at once.
+  assert.deepEqual(actionMarkers({ actionNotDone: true, actionUnknown: true }, true), ["An action is not confirmed"]);
+  assert.deepEqual(actionMarkers({}, false), []);
 });
 
 test("a team's newest result is its last step that finished well with an output", () => {
@@ -131,6 +147,15 @@ test("a decision names the action and who took it", () => {
   assert.equal(line("approved", "ana@example.com"), "Create note: approved by ana@example.com");
   assert.equal(line("rejected", null), "Create note: rejected");
   assert.equal(line("expired", null), "Create note: ended without an answer");
+  const failed = (callOutcome: string | null, effect = "write") => ({
+    status: "approved",
+    requestedAction: { capability: "notes.create", effect },
+    callOutcome,
+  });
+  assert.equal(decisionLine(failed("unknown"), () => "Create note"), "Create note: approved, not confirmed");
+  assert.equal(decisionLine(failed("not_applied"), () => "Create note"), "Create note: approved, the write failed");
+  assert.equal(approvedButFailed(failed("not_applied", "read")), "the read failed");
+  assert.equal(approvedButFailed(failed(null)), null);
 });
 
 test("a follow-up names the run it continues, whatever its session", () => {

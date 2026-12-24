@@ -110,7 +110,10 @@ there is one, and a link to the run. Select a decision's title to see exactly wh
 decided: the same summary and arguments the card showed. A request that ended before its deadline, because
 the run ended or the agent changed what it asked for, is shown as **Withdrawn**; **Expired**
 means nobody answered in time. An approved GitHub change also says whether the agent used
-the approval.
+the approval. An approval allows an action; it does not say that it worked. When the approved
+action failed, the entry says **Approved, the write failed** if nothing changed, or
+**Approved, not confirmed** if no usable answer came back and it may have been applied
+([what to do](troubleshooting.md#an-action-is-not-confirmed)).
 
 If someone else decides first, your decision is refused with 409 and the message says what
 happened and who did it, for example "approval was already rejected by ana@example.com".

@@ -887,7 +887,8 @@ harness tool call ──► worker broker /policy or /tools/call
   `requestedAction` carries the arguments whole up to 64 KiB of serialised JSON, with
   `argumentsBytes` and `argumentsTruncated`; larger arguments become a string with the head,
   the tail and the number of bytes left out between them. Event and audit payloads keep
-  shorter copies, and a cut copy ends with `[truncated: N bytes in total]`. Every deny
+  shorter copies: long texts in it end with `[truncated: N bytes in total]`, and a payload
+  that is still too long becomes one string that ends the same way. Every deny
   and approval is audited and emitted as a `tool_call` execution event.
 
 What is enforced for native tools today:

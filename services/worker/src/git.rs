@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::Duration;
 
+use orbit_contracts::CallError;
 use serde_json::Value;
 use tempfile::TempPath;
 use tokio::process::Command;
@@ -903,16 +904,35 @@ pub async fn push(
     command.env("GIT_NO_REPLACE_OBJECTS", "1");
     command.env("ORBIT_GIT_TOKEN", &token);
     apply_git_auth(&mut command, askpass.as_ref(), &username);
-    let output = run_git(command, cancel, GIT_PUSH_TIMEOUT, "push").await?;
+    // The words of a refusal are read below.
+    command.env("LC_ALL", "C");
+    // From here the push may have reached the remote.
+    let output = run_git(command, cancel, GIT_PUSH_TIMEOUT, "push")
+        .await
+        .map_err(|error| CallError::unknown(error.to_string()))?;
     if !output.status.success() {
-        anyhow::bail!(
-            "git push failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(CallError::unanswered(
+            push_was_refused(&stderr),
+            format!("git push failed: {}", stderr.trim()),
+        )
+        .into());
     }
     Ok(
         serde_json::json!({ "status": "pushed", "repository": repo, "branch": branch, "sha": source }),
     )
+}
+
+/// Whether git says the remote did not take the push: it refused the ref, or the
+/// exchange ended while git was still reading the remote's refs, before it sent any.
+fn push_was_refused(stderr: &str) -> bool {
+    stderr.lines().map(str::trim).any(|line| {
+        line.starts_with("! [rejected]")
+            || line.starts_with("! [remote rejected]")
+            || line.starts_with("fatal: unable to access")
+            || line.starts_with("fatal: Authentication failed")
+            || line.starts_with("fatal: could not read Username")
+    })
 }
 
 /// The full commit id of the workspace HEAD.
@@ -1929,6 +1949,26 @@ mod cleanup_tests {
         let mut command = Command::new("sleep");
         command.arg("30");
         command
+    }
+
+    #[test]
+    fn only_a_refused_push_is_known_not_to_be_applied() {
+        for refused in [
+            "To https://h/r.git\n ! [rejected]        a -> b (fetch first)\nerror: failed to push some refs",
+            " ! [remote rejected] a -> b (protected branch hook declined)",
+            "fatal: unable to access 'https://h/r.git/': The requested URL returned error: 403",
+            "fatal: Authentication failed for 'https://h/r.git/'",
+            "fatal: could not read Username for 'https://h': terminal prompts disabled",
+        ] {
+            assert!(push_was_refused(refused), "{refused}");
+        }
+        for lost in [
+            "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\nfatal: the remote end hung up unexpectedly",
+            "fatal: the remote end hung up unexpectedly",
+            "",
+        ] {
+            assert!(!push_was_refused(lost), "{lost}");
+        }
     }
 
     #[tokio::test]

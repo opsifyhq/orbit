@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { executionTask, executionTitle } from "@/components/executions/execution-row";
 import { ActionNotice } from "@/components/action-notice";
 import { RunAgentDialog } from "@/components/agents/run-agent-dialog";
+import { Badge } from "@/components/ui/badge";
 import { DataPanel } from "@/components/executions/data-panel";
 import { ExecutionTimeline } from "@/components/executions/execution-timeline";
 import { StoredArtifacts } from "@/components/executions/stored-artifacts";
@@ -55,14 +56,14 @@ import {
   titleCase,
 } from "@/lib/utils";
 import { brandName, capabilityLabel, humanizeIdentifier } from "@/lib/presentation";
-import { dispatchedModel, lastAgentMessage } from "@/lib/execution-events";
+import { actionCounts, dispatchedModel, lastAgentMessage, runActions, runAgainWords } from "@/lib/execution-events";
 import { ApprovalDetails } from "@/components/approvals/approval-details";
 import { ExecutionProposals } from "@/components/execution-proposals";
 import { gitReview } from "@/lib/approval-arguments";
 import type { ExecutionEventRecord, ExecutionRecord } from "@/lib/types";
 import { joinTools, unmetRequirement, type ToolReport } from "@/lib/worker-tools";
 import { guaranteeWait } from "@/lib/readiness";
-import { continuedRunId, runContinuing, runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
+import { actionMarkers, continuedRunId, hasOutput, runContinuing, runIdParam, runTabName, runWhen, sessionNeighbours, waitingForApproval, decisionLine, startedBy } from "@/lib/run-view";
 
 /** Reasons the runtime stopped a worker container; the run's outcome is unknown. */
 const WORKER_TERMINATION_CODES = ["worker_oom", "worker_evicted", "worker_exited", "worker_lost"];
@@ -226,6 +227,7 @@ function ExecutionDetail() {
 
   const lastSaid = useMemo(() => lastAgentMessage(events), [events]);
   const model = useMemo(() => dispatchedModel(events), [events]);
+  const actions = useMemo(() => runActions(events), [events]);
 
   const cancel = useMutation({
     mutationFn: async () =>
@@ -309,6 +311,8 @@ function ExecutionDetail() {
       });
       void queryClient.invalidateQueries({ queryKey: queryKeys.executions() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+      // An approved action may have failed since the decision was read.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.approvalLists });
     }
   }, [liveStatus, executionId, queryClient]);
 
@@ -379,6 +383,16 @@ function ExecutionDetail() {
         .join(" ")
     : "";
 
+  // The record may be a moment behind the events, so either says it.
+  const markers = actionMarkers(
+    { actionNotDone: execution.actionNotDone, actionUnknown: execution.actionUnknown || actions.unknown.length > 0 },
+    active,
+  );
+  // A long history is read by the stream: only its end says that nothing else was done.
+  const historyRead =
+    !active && (eventsQuery.data?.complete || Boolean(live.execution && isTerminalStatus(live.execution.status)));
+  const counts = actionCounts(actions, Boolean(historyRead));
+
   const waitedForApproval = events.some((event) => /^approval requested/.test(event.message));
 
   // A run cancelled while it waited is ended by the platform with no event of its own.
@@ -389,8 +403,13 @@ function ExecutionDetail() {
     !errorText &&
     !events.some((event) => /dispatched to harness|worker that took|worker took/.test(event.message));
 
-  /** "Run again" uses the same harness. With no worker online for it, ask before queueing another wait. */
+  /**
+   * "Run again" repeats the task with the same harness. Ask first when this run changed
+   * something, or may have, and when no worker is online to take another.
+   */
   async function runAgain() {
+    const repeats = runAgainWords(actions);
+    if (repeats && !(await confirm(repeats))) return;
     const check = readiness.check(execution!.harnessKind, execution!.placement, execution!.agentId);
     if (check.state === "offline") {
       const confirmed = await confirm(
@@ -415,6 +434,8 @@ function ExecutionDetail() {
 
   // The notice above says what a queued run waits for; the timeline starts with its first event.
   const timeline = execution.status === "queued" && events.length <= 1 ? null : (
+    <div className="space-y-2">
+    {counts ? <p className="text-sm text-muted-foreground">{counts}</p> : null}
     <ExecutionTimeline
       closing={
         cancelledWaiting
@@ -427,6 +448,7 @@ function ExecutionDetail() {
       status={execution.status}
       pendingApproval={waitingOnPerson}
     />
+    </div>
   );
 
   const inputCard = (
@@ -437,12 +459,13 @@ function ExecutionDetail() {
   const when = runWhen(execution);
   const artifacts = <StoredArtifacts executionId={execution.id} active={active} />;
   // A run that ends without a result (timeout, cancel) still said something on the way.
-  const partial = !execution.output && !active ? lastSaid : null;
+  const answer = hasOutput(execution.output) ? execution.output : null;
+  const partial = !answer && !active ? lastSaid : null;
   const output = execution.status === "queued" ? null : (
     <Card className="min-w-0 overflow-hidden">
       <DataPanel
         title={partial ? "Last message from the agent" : "Output"}
-        value={execution.output ?? partial}
+        value={answer ?? partial}
         markdown
         empty={active ? "The answer appears here when the agent finishes." : "This run ended without an answer."}
       />
@@ -462,6 +485,11 @@ function ExecutionDetail() {
             ) : (
               <ExecutionStatusBadge status={execution.status} />
             )}
+            {markers.map((marker) => (
+              <Badge key={marker} variant="warning">
+                {marker}
+              </Badge>
+            ))}
             <Link
               href={`/agents/${execution.agentId}`}
               className="inline-flex items-center gap-1.5 text-[13px] font-medium text-foreground underline-offset-4 hover:underline"
@@ -754,7 +782,7 @@ function ExecutionDetail() {
           {!timeline ? (
             // Nothing happened yet: what was asked, beside the details.
             inputCard
-          ) : active || !execution.output ? (
+          ) : active || !answer ? (
             <>
               {timeline}
               {output}

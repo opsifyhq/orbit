@@ -16478,6 +16478,13 @@
           "createdAt"
         ],
         "properties": {
+          "callOutcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the approved action failed: `not_applied` when nothing changed, `unknown`\nwhen it got no usable answer and may have been applied."
+          },
           "comment": {
             "type": [
               "string",
@@ -16744,6 +16751,13 @@
               "createdAt"
             ],
             "properties": {
+              "callOutcome": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Set when the approved action failed: `not_applied` when nothing changed, `unknown`\nwhen it got no usable answer and may have been applied."
+              },
               "comment": {
                 "type": [
                   "string",
@@ -20128,7 +20142,11 @@
         "properties": {
           "actionNotDone": {
             "type": "boolean",
-            "description": "An action the run asked for was refused, rejected or not answered in time. Set when\nthe run ends; the run itself can still have succeeded."
+            "description": "An action the run asked for was refused, failed, rejected or not answered in time.\nSet when the run ends; the run itself can still have succeeded. A failed call that\nwas tried again and then worked does not count."
+          },
+          "actionUnknown": {
+            "type": "boolean",
+            "description": "A write of this run got no usable answer, so it may have been applied. The target\nhas to be checked before the run is repeated."
           },
           "agentId": {
             "type": "string",
@@ -22708,6 +22726,13 @@
                     "createdAt"
                   ],
                   "properties": {
+                    "callOutcome": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "Set when the approved action failed: `not_applied` when nothing changed, `unknown`\nwhen it got no usable answer and may have been applied."
+                    },
                     "comment": {
                       "type": [
                         "string",

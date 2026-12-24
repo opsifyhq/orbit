@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
+use orbit_contracts::CallError;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -71,7 +72,7 @@ impl MockNotes {
     }
 
     /// Run one capability. Policy and approval were decided by the broker before this.
-    pub fn invoke(&self, capability: &str, arguments: &Value) -> Result<Value, String> {
+    pub fn invoke(&self, capability: &str, arguments: &Value) -> Result<Value, CallError> {
         let mut store = store().lock().unwrap_or_else(|e| e.into_inner());
         let notes = store.entry(self.connection_id).or_insert_with(initial);
         match capability {
@@ -91,15 +92,16 @@ impl MockNotes {
                     .unwrap_or_default()
                     .trim();
                 if title.chars().count() > MAX_TITLE_CHARS {
-                    return Err(format!("title is longer than {MAX_TITLE_CHARS} characters"));
+                    return Err(format!("title is longer than {MAX_TITLE_CHARS} characters").into());
                 }
                 if body.chars().count() > MAX_BODY_CHARS {
-                    return Err(format!("body is longer than {MAX_BODY_CHARS} characters"));
+                    return Err(format!("body is longer than {MAX_BODY_CHARS} characters").into());
                 }
                 if notes.len() >= MAX_NOTES {
                     return Err(format!(
                         "the demo keeps at most {MAX_NOTES} notes; restart the worker to start again"
-                    ));
+                    )
+                    .into());
                 }
                 let note = Note {
                     id: notes.last().map_or(1, |last| last.id + 1),
@@ -109,7 +111,7 @@ impl MockNotes {
                 notes.push(note.clone());
                 Ok(json!({ "note": note.json() }))
             }
-            other => Err(format!("unsupported mock capability '{other}'")),
+            other => Err(format!("unsupported mock capability '{other}'").into()),
         }
     }
 }
@@ -168,22 +170,25 @@ mod tests {
         for arguments in [json!({}), json!({ "title": "  " }), json!({ "title": 7 })] {
             assert_eq!(
                 notes.invoke("notes.create", &arguments).unwrap_err(),
-                "title is required"
+                "title is required".into()
             );
         }
         let long = "x".repeat(MAX_TITLE_CHARS + 1);
         assert!(notes
             .invoke("notes.create", &json!({ "title": long }))
             .unwrap_err()
+            .message
             .contains("longer than"));
         let long = "x".repeat(MAX_BODY_CHARS + 1);
         assert!(notes
             .invoke("notes.create", &json!({ "title": "ok", "body": long }))
             .unwrap_err()
+            .message
             .contains("longer than"));
         assert!(notes
             .invoke("notes.delete", &json!({}))
             .unwrap_err()
+            .message
             .contains("unsupported"));
 
         for index in 3..MAX_NOTES {
@@ -194,6 +199,7 @@ mod tests {
         assert!(notes
             .invoke("notes.create", &json!({ "title": "one too many" }))
             .unwrap_err()
+            .message
             .contains("at most"));
         let listed = notes.invoke("notes.list", &json!({})).unwrap();
         assert_eq!(listed["notes"].as_array().unwrap().len(), MAX_NOTES);

@@ -94,6 +94,15 @@ async function bypass(text) {
 }
 async function run() {
   const text = process.argv.join(" ");
+  // #989: exactly these broker calls, whatever becomes of each, and then this answer. The
+  // last one named counts, so a task can replace what the agent's instructions say.
+  const script = [...text.matchAll(/script=([\w-]+)/g)].at(-1)?.[1];
+  if (script) {
+    const { calls, says } = JSON.parse(Buffer.from(script, "base64url").toString());
+    for (const [name, args] of calls) await call(name, args);
+    console.log(JSON.stringify({ type: "result", subtype: "success", result: says }));
+    return;
+  }
   if (text.includes("bypass-report=")) await bypass(text);
   const mode = text.match(
     /case-(bypass|conform|restart|lost-response|lost-worker|refuse-shell|refuse-push|web-push|web-binary|web-moved|web-pull|policy|checks-fix|checks-stale|mr-full|mr-binary|mr-moved|mr-open|mr-fail|mr-wait)/,

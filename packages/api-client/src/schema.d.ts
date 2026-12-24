@@ -3878,6 +3878,11 @@ export interface components {
             tokenPrefix: string;
         };
         Approval: {
+            /**
+             * @description Set when the approved action failed: `not_applied` when nothing changed, `unknown`
+             *     when it got no usable answer and may have been applied.
+             */
+            callOutcome?: string | null;
             /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
@@ -3975,6 +3980,11 @@ export interface components {
             tree: string;
         };
         ApprovalWithExecution: {
+            /**
+             * @description Set when the approved action failed: `not_applied` when nothing changed, `unknown`
+             *     when it got no usable answer and may have been applied.
+             */
+            callOutcome?: string | null;
             /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
@@ -5171,10 +5181,16 @@ export interface components {
         };
         ExecutionRecord: {
             /**
-             * @description An action the run asked for was refused, rejected or not answered in time. Set when
-             *     the run ends; the run itself can still have succeeded.
+             * @description An action the run asked for was refused, failed, rejected or not answered in time.
+             *     Set when the run ends; the run itself can still have succeeded. A failed call that
+             *     was tried again and then worked does not count.
              */
             actionNotDone?: boolean;
+            /**
+             * @description A write of this run got no usable answer, so it may have been applied. The target
+             *     has to be checked before the run is repeated.
+             */
+            actionUnknown?: boolean;
             /** Format: uuid */
             agentId: string;
             agentName: string;
@@ -6096,6 +6112,11 @@ export interface components {
         Page_ApprovalWithExecution: {
             /** @description Items on this page, in the endpoint's documented order. */
             items: ({
+                /**
+                 * @description Set when the approved action failed: `not_applied` when nothing changed, `unknown`
+                 *     when it got no usable answer and may have been applied.
+                 */
+                callOutcome?: string | null;
                 /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
                 comment?: string | null;
                 /** Format: date-time */

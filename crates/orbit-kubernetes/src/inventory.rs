@@ -212,7 +212,7 @@ impl KubernetesClientConfig {
     }
 
     async fn inventory_page(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
-        let mut response = self.get(path, query).await?;
+        let mut response = self.get(path, query).await.map_err(|e| e.message)?;
         if !response.status().is_success() {
             return Err(format!(
                 "inventory unavailable ({})",

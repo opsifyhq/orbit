@@ -23,6 +23,42 @@ pub(crate) async fn expire_pending_approvals(
     Ok(())
 }
 
+/// Keep what a failed connector call says about itself where it is read: on the approval
+/// that allowed it and, when it may have been applied, on the run. An event without an
+/// outcome this build knows (an older or newer worker) changes nothing.
+async fn record_call_outcome(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    execution_id: Uuid,
+    data: &Value,
+) -> StoreResult<()> {
+    use orbit_contracts::CallOutcome;
+    let Some(outcome) = data[orbit_contracts::CALL_OUTCOME]
+        .as_str()
+        .and_then(CallOutcome::parse)
+    else {
+        return Ok(());
+    };
+    if outcome == CallOutcome::Unknown {
+        sqlx::query("UPDATE executions SET action_unknown = true WHERE id = $1")
+            .bind(execution_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    // Only an approval of this same run.
+    let approval = data["approvalId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok());
+    if let Some(approval) = approval {
+        sqlx::query("UPDATE approvals SET call_outcome = $1 WHERE id = $2 AND execution_id = $3")
+            .bind(outcome.as_str())
+            .bind(approval)
+            .bind(execution_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Narrowing of the executions list. Every field is optional and all are ANDed.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExecutionFilter<'a> {
@@ -519,6 +555,18 @@ impl Store {
                   OR EXISTS (
                     SELECT 1 FROM execution_events ev WHERE ev.execution_id = executions.id
                       AND ev.kind = 'tool_call' AND ev.data->>'decision' = 'deny')
+                  -- A failed call counts unless the same call worked later. One that ended
+                  -- with its approval is counted by the approval above.
+                  OR EXISTS (
+                    SELECT 1 FROM execution_events ev WHERE ev.execution_id = executions.id
+                      AND ev.kind = 'tool_call' AND ev.data->>'callOutcome' = 'not_applied'
+                      AND NOT ev.data ? 'approvalRefused'
+                      AND NOT EXISTS (
+                        SELECT 1 FROM execution_events done
+                        WHERE done.execution_id = ev.execution_id AND done.seq > ev.seq
+                          AND done.kind = 'tool_call'
+                          AND done.data->>'callHash' = ev.data->>'callHash'
+                          AND NOT done.data ? 'callOutcome'))
             WHERE id = $1
               AND status = ANY($7)
             RETURNING *
@@ -758,6 +806,9 @@ impl Store {
         .bind(event_key)
         .fetch_one(&mut *tx)
         .await?;
+        if kind == "tool_call" {
+            record_call_outcome(&mut tx, execution_id, data).await?;
+        }
         tx.commit().await?;
         Ok((record, true))
     }

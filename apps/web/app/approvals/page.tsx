@@ -30,6 +30,7 @@ import { Field } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { actionRows, approvalArguments, gitReview } from "@/lib/approval-arguments";
 import { endedEarly } from "@/lib/git-review";
+import { approvedButFailed } from "@/lib/run-view";
 import { APPROVALS_PAGE_LIMIT, queryKeys, unwrap, useApprovals } from "@/lib/queries";
 import { errorStatus } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
@@ -260,7 +261,9 @@ function ApprovalsQueue() {
                     className="hidden w-fit sm:inline-flex"
                     variant={
                       approval.status === "approved"
-                        ? "success"
+                        ? approvedButFailed(approval)
+                          ? "warning"
+                          : "success"
                         : approval.status === "rejected"
                           ? "destructive"
                           : "outline"
@@ -555,7 +558,9 @@ function decisionLine(approval: ApprovalWithExecution): string {
   const decided = approval.status === "approved" || approval.status === "rejected";
   const who = decider.decidedByEmail || (approval.decidedBy ? "a teammate" : null);
   const status = endedEarly(approval) ? "Withdrawn before its deadline" : titleCase(approval.status);
-  const head = decided && who ? `${status} by ${who}` : status;
+  // "Approved, not confirmed" is one state; who decided follows it.
+  const failed = approval.status === "approved" ? approvedButFailed(approval) : null;
+  const head = `${status}${failed ? `, ${failed} ·` : ""}${decided && who ? ` by ${who}` : ""}`;
   // A Git change approval's comment is the object confirmation, not the reviewer's words.
   const action = (approval.requestedAction ?? {}) as { proposal?: unknown; consumedAt?: unknown };
   const comment = approval.comment?.trim();

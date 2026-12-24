@@ -6,6 +6,7 @@
 //! Kerberos/SPNEGO is not implemented.
 
 use base64::Engine;
+use orbit_contracts::CallError;
 use quick_xml::events::Event;
 use quick_xml::Reader;
 use serde::Deserialize;
@@ -86,13 +87,31 @@ pub enum ExchangeError {
     Config(String),
     #[error("{0}")]
     Auth(String),
+    /// The call may have reached the server and got no usable answer.
     #[error("{0}")]
     Transport(String),
+    /// The call did not leave, or was answered with a 4xx.
+    #[error("{0}")]
+    Refused(String),
+    /// A write that was sent and is not confirmed. Only [`ExchangeClient::submit`] and
+    /// the reading of its answer make it, so a read before the write never does.
+    #[error("{0}")]
+    Unconfirmed(String),
     #[error("{0}")]
     Ews(String),
     /// The answer was larger than the limit, in bytes, set for the call.
     #[error("EWS response is larger than {0} bytes")]
     TooLarge(usize),
+}
+
+impl From<ExchangeError> for CallError {
+    fn from(error: ExchangeError) -> Self {
+        let message = error.to_string();
+        match error {
+            ExchangeError::Unconfirmed(_) => Self::unknown(message),
+            _ => message.into(),
+        }
+    }
 }
 
 /// Largest EWS answer read for a call other than an attachment download.
@@ -241,20 +260,30 @@ impl ExchangeClient {
         }
     }
 
-    pub async fn invoke(&self, capability: &str, args: &Value) -> Result<Value, String> {
-        match capability {
-            "mail.search" => self.search(args).await.map_err(|e| e.to_string()),
-            "mail.get" => self.get(args).await.map_err(|e| e.to_string()),
-            "mail.attachments.get" => self.attachment(args).await.map_err(|e| e.to_string()),
-            "mail.send" => self.send(args).await.map_err(|e| e.to_string()),
-            "mail.reply" => self.reply(args).await.map_err(|e| e.to_string()),
-            "mail.forward" => self.forward(args).await.map_err(|e| e.to_string()),
-            "mail.mark_read" | "mail.markRead" => {
-                self.mark_read(args).await.map_err(|e| e.to_string())
+    pub async fn invoke(&self, capability: &str, args: &Value) -> Result<Value, CallError> {
+        let result = match capability {
+            "mail.search" => self.search(args).await,
+            "mail.get" => self.get(args).await,
+            "mail.attachments.get" => self.attachment(args).await,
+            "mail.send" => self.send(args).await,
+            "mail.reply" => self.reply(args).await,
+            "mail.forward" => self.forward(args).await,
+            "mail.mark_read" | "mail.markRead" => self.mark_read(args).await,
+            "mail.move" => self.move_item(args).await,
+            other => return Err(format!("unsupported Exchange capability '{other}'").into()),
+        };
+        result.map_err(CallError::from)
+    }
+
+    /// The one call that changes something. Without a usable answer the change may have
+    /// been made.
+    async fn submit(&self, body: &str) -> Result<String, ExchangeError> {
+        self.call(body).await.map_err(|error| match error {
+            ExchangeError::Transport(_) | ExchangeError::TooLarge(_) => {
+                ExchangeError::Unconfirmed(error.to_string())
             }
-            "mail.move" => self.move_item(args).await.map_err(|e| e.to_string()),
-            other => Err(format!("unsupported Exchange capability '{other}'")),
-        }
+            other => other,
+        })
     }
 
     async fn send(&self, args: &Value) -> Result<Value, ExchangeError> {
@@ -281,7 +310,7 @@ impl ExchangeClient {
             .ok_or_else(|| ExchangeError::Config("body is required".into()))?;
         let attachments = outgoing_attachments(args)?;
         let xml = self
-            .call(&create_message_body(
+            .submit(&create_message_body(
                 &to,
                 &cc,
                 &bcc,
@@ -290,7 +319,7 @@ impl ExchangeClient {
                 &attachments,
             ))
             .await?;
-        let id = parse_create_item_result(&xml).map_err(ExchangeError::Ews)?;
+        let id = parse_create_item_result(&xml)?;
         Ok(json!({
             "id": id,
             "to": to,
@@ -407,7 +436,7 @@ impl ExchangeClient {
         let item_id = required(args, "itemId")?;
         self.require_item_in_allowed_folder(item_id).await?;
         let read = args.get("read").and_then(Value::as_bool).unwrap_or(true);
-        let xml = self.call(&update_read_body(item_id, read)).await?;
+        let xml = self.submit(&update_read_body(item_id, read)).await?;
         if let Some(error) = parse_ews_error(&xml) {
             return Err(ExchangeError::Ews(error));
         }
@@ -429,7 +458,7 @@ impl ExchangeClient {
             )));
         }
         self.require_item_in_allowed_folder(item_id).await?;
-        let xml = self.call(&move_item_body(item_id, &folder)).await?;
+        let xml = self.submit(&move_item_body(item_id, &folder)).await?;
         if let Some(error) = parse_ews_error(&xml) {
             return Err(ExchangeError::Ews(error));
         }
@@ -620,7 +649,12 @@ impl ExchangeClient {
             request = request.header("SOAPAction", format!("\"{action}\""));
         }
         let response = request.body(envelope).send().await.map_err(|error| {
-            ExchangeError::Transport(orbit_security::describe_request_error(&error))
+            let message = orbit_security::describe_request_error(&error);
+            if orbit_security::never_sent(&error) {
+                ExchangeError::Refused(message)
+            } else {
+                ExchangeError::Transport(message)
+            }
         })?;
         let status = response.status();
         let text = if status.is_success() {
@@ -635,9 +669,7 @@ impl ExchangeClient {
             ));
         }
         if !status.is_success() {
-            return Err(ExchangeError::Transport(format!(
-                "EWS returned HTTP {status}"
-            )));
+            return Err(http_error(status.as_u16()));
         }
         Ok(text)
     }
@@ -667,7 +699,7 @@ impl ExchangeClient {
         let binary = std::env::var_os("ORBIT_CURL_BIN").unwrap_or_else(|| "curl".into());
         tokio::task::spawn_blocking(move || {
             let mut file = tempfile::NamedTempFile::new().map_err(|error| {
-                ExchangeError::Transport(format!("could not create curl config: {error}"))
+                ExchangeError::Refused(format!("could not create curl config: {error}"))
             })?;
             let config = ntlm_curl_config(&NtlmRequest {
                 url: &url,
@@ -679,7 +711,7 @@ impl ExchangeClient {
                 pinned: &pinned,
             });
             file.write_all(config.as_bytes()).map_err(|error| {
-                ExchangeError::Transport(format!("could not write curl config: {error}"))
+                ExchangeError::Refused(format!("could not write curl config: {error}"))
             })?;
             let (body, status) =
                 run_curl(ntlm_curl_command(&binary, file.path()), &envelope, limit)?;
@@ -689,13 +721,21 @@ impl ExchangeClient {
                     "EWS NTLM authentication failed; check the domain, username and password"
                         .into(),
                 )),
-                _ => Err(ExchangeError::Transport(format!(
-                    "EWS returned HTTP {status}"
-                ))),
+                _ => Err(http_error(status)),
             }
         })
         .await
         .map_err(|error| ExchangeError::Transport(format!("NTLM task failed: {error}")))?
+    }
+}
+
+/// An answer that is no success and no sign-in problem.
+fn http_error(status: u16) -> ExchangeError {
+    let name = reqwest::StatusCode::from_u16(status).map_or(status.to_string(), |s| s.to_string());
+    let message = format!("EWS returned HTTP {name}");
+    match status {
+        400..=499 => ExchangeError::Refused(message),
+        _ => ExchangeError::Transport(message),
     }
 }
 
@@ -773,7 +813,7 @@ fn run_curl(
     const STDERR_KEPT: u64 = 16 * 1024;
     let mut child = command
         .spawn()
-        .map_err(|error| ExchangeError::Transport(format!("could not start curl: {error}")))?;
+        .map_err(|error| ExchangeError::Refused(format!("could not start curl: {error}")))?;
     if let Some(mut stdin) = child.stdin.take() {
         stdin.write_all(envelope.as_bytes()).map_err(|error| {
             ExchangeError::Transport(format!("could not write EWS request: {error}"))
@@ -807,11 +847,16 @@ fn run_curl(
         .and_then(|reader| reader.join().ok())
         .unwrap_or_default();
     if !status.success() {
-        return Err(ExchangeError::Transport(format!(
+        let message = format!(
             "curl failed ({}): {}",
             status.code().unwrap_or(-1),
             String::from_utf8_lossy(&stderr).trim()
-        )));
+        );
+        // 6 and 7: the host was not found or did not accept a connection.
+        return Err(match status.code() {
+            Some(6 | 7) => ExchangeError::Refused(message),
+            _ => ExchangeError::Transport(message),
+        });
     }
     let stdout = String::from_utf8_lossy(&stdout);
     let (body, code) = stdout.rsplit_once('\n').unwrap_or((stdout.as_ref(), ""));
@@ -1158,21 +1203,23 @@ fn parse_item_id(xml: &str) -> Option<String> {
     }
 }
 
-fn parse_create_item_result(xml: &str) -> Result<Option<String>, String> {
+fn parse_create_item_result(xml: &str) -> Result<Option<String>, ExchangeError> {
     let id = parse_item_id(xml);
     match parse_response_class(xml).as_deref() {
         // Warning still means Exchange accepted the item; the message may name a
         // recipient problem, but the send itself is not a failure.
         Some("Success" | "Warning") => Ok(id),
-        Some("Error") => {
-            Err(parse_ews_error(xml).unwrap_or_else(|| "EWS rejected the send".into()))
-        }
-        Some(other) => Err(format!("EWS returned ResponseClass={other}")),
+        Some("Error") => Err(ExchangeError::Ews(
+            parse_ews_error(xml).unwrap_or_else(|| "EWS rejected the send".into()),
+        )),
+        Some(other) => Err(ExchangeError::Unconfirmed(format!(
+            "EWS returned ResponseClass={other}"
+        ))),
         // Older/mediated responses may omit ResponseClass. An item id still proves
         // acceptance; anything else is not confirmation.
         None => id
             .map(Some)
-            .ok_or_else(|| "EWS did not confirm the send".into()),
+            .ok_or_else(|| ExchangeError::Unconfirmed("EWS did not confirm the send".into())),
     }
 }
 
@@ -1648,6 +1695,7 @@ pub fn capability_input_schema(capability: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbit_contracts::CallOutcome;
 
     #[test]
     fn parses_find_item_ids_and_previews() {
@@ -1819,20 +1867,29 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
     #[test]
     fn parses_sent_item_id_and_ews_error() {
         let sent = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"><m:Items><t:Message><t:ItemId Id="SENT"/></t:Message></m:Items></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
-        assert_eq!(parse_create_item_result(sent), Ok(Some("SENT".into())));
+        assert_eq!(parse_create_item_result(sent).unwrap(), Some("SENT".into()));
         let direct = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"><m:Items><t:ItemId Id="SENT"/></m:Items></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
-        assert_eq!(parse_create_item_result(direct), Ok(Some("SENT".into())));
+        assert_eq!(
+            parse_create_item_result(direct).unwrap(),
+            Some("SENT".into())
+        );
         let no_id = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Success"/></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
-        assert_eq!(parse_create_item_result(no_id), Ok(None));
+        assert_eq!(parse_create_item_result(no_id).unwrap(), None);
         let error = r#"<s:Envelope xmlns:s="x" xmlns:t="t" xmlns:m="m"><s:Body><m:CreateItemResponse><m:ResponseMessages><m:CreateItemResponseMessage ResponseClass="Error"><m:MessageText>Recipient rejected</m:MessageText></m:CreateItemResponseMessage></m:ResponseMessages></m:CreateItemResponse></s:Body></s:Envelope>"#;
         assert_eq!(
             parse_ews_error(error).as_deref(),
             Some("Recipient rejected")
         );
+        let outcome = |xml: &str| {
+            let error = CallError::from(parse_create_item_result(xml).unwrap_err());
+            (error.message, error.outcome)
+        };
         assert_eq!(
-            parse_create_item_result(error),
-            Err("Recipient rejected".into())
+            outcome(error),
+            ("Recipient rejected".into(), CallOutcome::NotApplied)
         );
+        // An answer that neither accepts nor rejects the message confirms nothing.
+        assert_eq!(outcome("<x/>").1, CallOutcome::Unknown);
     }
 
     #[test]
@@ -1891,8 +1948,9 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
         )
         .unwrap();
+        // Nothing listens there, so nothing was sent.
         let error = listed.call("<m:FindItem/>").await.unwrap_err();
-        assert!(matches!(error, ExchangeError::Transport(_)), "{error}");
+        assert!(matches!(error, ExchangeError::Refused(_)), "{error}");
 
         let strict = ExchangeClient::from_connection_with_policy(
             &json!({
@@ -1959,6 +2017,8 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
     struct FakeLog {
         ops: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         bodies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        /// An operation to answer with this HTTP status; 0 closes the connection instead.
+        fails: std::sync::Arc<std::sync::Mutex<Option<(&'static str, u16)>>>,
     }
 
     impl FakeLog {
@@ -2062,6 +2122,14 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
                     .unwrap_or("unknown");
                     log.ops.lock().unwrap().push(op.to_string());
                     log.bodies.lock().unwrap().push(text.clone());
+                    let fails = *log.fails.lock().unwrap();
+                    if let Some((_, status)) = fails.filter(|(failing, _)| *failing == op) {
+                        if status > 0 {
+                            let answer = format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            let _ = socket.write_all(answer.as_bytes()).await;
+                        }
+                        return;
+                    }
                     let body = fake_ews_answer(op, &text);
                     let envelope = format!(
                         r#"<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="{SOAP_NS}" xmlns:t="{TYPES_NS}" xmlns:m="{MESSAGES_NS}"><s:Body>{body}</s:Body></s:Envelope>"#
@@ -2090,6 +2158,59 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
         // The fake speaks plain HTTP; the HTTPS rule is checked at parse time.
         client.config.ews_url = format!("http://127.0.0.1:{port}/EWS/Exchange.asmx");
         client
+    }
+
+    /// A send whose answer is lost may have been delivered. A reply that stopped at reading
+    /// the original sent nothing, whatever became of that read.
+    #[tokio::test]
+    async fn a_failed_send_says_whether_it_may_have_been_applied() {
+        let (port, seen) = fake_ews().await;
+        let client = fake_client(port, json!({ "allowedRecipients": ["*"] }));
+        let mail = json!({ "to": ["s@example.test"], "subject": "Hi", "body": "Text" });
+        let answer = json!({ "itemId": "ITEM-INBOX", "body": "Thanks" });
+        for (capability, args, fails, outcome) in [
+            ("mail.send", &mail, ("CreateItem", 0), CallOutcome::Unknown),
+            (
+                "mail.send",
+                &mail,
+                ("CreateItem", 500),
+                CallOutcome::Unknown,
+            ),
+            (
+                "mail.send",
+                &mail,
+                ("CreateItem", 401),
+                CallOutcome::NotApplied,
+            ),
+            (
+                "mail.send",
+                &mail,
+                ("CreateItem", 413),
+                CallOutcome::NotApplied,
+            ),
+            (
+                "mail.reply",
+                &answer,
+                ("CreateItem", 0),
+                CallOutcome::Unknown,
+            ),
+            (
+                "mail.reply",
+                &answer,
+                ("GetItem", 0),
+                CallOutcome::NotApplied,
+            ),
+            (
+                "mail.reply",
+                &answer,
+                ("GetItem", 500),
+                CallOutcome::NotApplied,
+            ),
+        ] {
+            *seen.fails.lock().unwrap() = Some(fails);
+            let error = client.invoke(capability, args).await.unwrap_err();
+            assert_eq!(error.outcome, outcome, "{capability} {fails:?}: {error}");
+        }
     }
 
     /// Reading, marking and moving act only on messages in an allowed folder: an item id
@@ -2131,7 +2252,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
         ] {
             let error = client.invoke(capability, &args).await.unwrap_err();
             assert!(
-                error.contains("not in an allowed folder"),
+                error.message.contains("not in an allowed folder"),
                 "{capability}: {error}"
             );
         }
@@ -2184,7 +2305,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             .invoke("mail.search", &json!({ "folder": "GONE" }))
             .await
             .unwrap_err();
-        assert!(error.contains("could not be found"), "{error}");
+        assert!(error.message.contains("could not be found"), "{error}");
         let error = client
             .invoke(
                 "mail.attachments.get",
@@ -2192,7 +2313,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             )
             .await
             .unwrap_err();
-        assert!(error.contains("not found"), "{error}");
+        assert!(error.message.contains("not found"), "{error}");
         assert!(parse_find_items(
             r#"<m:FindItemResponseMessage xmlns:m="m" ResponseClass="Error"><m:MessageText>No access</m:MessageText></m:FindItemResponseMessage>"#,
             10
@@ -2249,7 +2370,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             )
             .await
             .unwrap_err();
-        assert!(error.contains("cc@example.test"), "{error}");
+        assert!(error.message.contains("cc@example.test"), "{error}");
         assert!(!seen.ops().iter().any(|op| op == "CreateItem"));
     }
 
@@ -2273,7 +2394,10 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
                 .invoke("mail.attachments.get", &json!({ "attachmentId": id }))
                 .await
                 .unwrap_err();
-            assert!(error.contains("maxAttachmentBytes"), "{id}: {error}");
+            assert!(
+                error.message.contains("maxAttachmentBytes"),
+                "{id}: {error}"
+            );
         }
         let before = seen.ops().len();
         let error = client
@@ -2283,7 +2407,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             )
             .await
             .unwrap_err();
-        assert!(error.contains("maxAttachmentBytes"), "{error}");
+        assert!(error.message.contains("maxAttachmentBytes"), "{error}");
         let after = seen.ops()[before..].to_vec();
         assert!(
             !after
@@ -2309,7 +2433,10 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             .invoke("mail.get", &json!({ "itemId": "ITEM-OTHER" }))
             .await
             .unwrap_err();
-        assert!(error.contains("not in an allowed folder"), "{error}");
+        assert!(
+            error.message.contains("not in an allowed folder"),
+            "{error}"
+        );
         assert_eq!(seen.ops().iter().filter(|op| *op == "GetFolder").count(), 1);
     }
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { ExecutionEventRecord } from "@/lib/types";
-import { describeEvent } from "./execution-events.ts";
+import { actionCounts, describeEvent, runActions, runAgainWords } from "./execution-events.ts";
 
 function status(message: string, payload: Record<string, unknown> = {}): ExecutionEventRecord {
   return {
@@ -98,4 +98,88 @@ test("a long value is cut between words and says so", () => {
   } as unknown as Parameters<typeof describeEvent>[0];
   const detail = describeEvent(event).detail ?? "";
   assert.match(detail, /^title: Update the release notes .*(Update|the|release|notes)…$/);
+});
+
+/** One connector call as the worker records it. */
+function call(seq: number, payload: Record<string, unknown>, message = "issues.comment"): ExecutionEventRecord {
+  const failed = "error" in payload;
+  return {
+    ...status(message, {
+      capability: "issues.comment",
+      effect: "write",
+      callHash: "a",
+      arguments: { owner: "example", repo: "docs", number: 42, body: "Hello" },
+      ...payload,
+    }),
+    seq,
+    kind: "tool_call",
+    level: failed ? "error" : "info",
+  };
+}
+const NAME = "Comment on issue #42 in example/docs";
+
+test("a failed write says whether it may have been applied", () => {
+  const lost = describeEvent(call(1, { error: "timed out", callOutcome: "unknown" }));
+  assert.equal(lost.title, `Not confirmed: ${NAME}`);
+  assert.deepEqual(lost.badge, { text: "Unknown", tone: "warning" });
+  assert.match(lost.detail ?? "", /may have been applied\. Check the target/);
+
+  const refused = describeEvent(call(1, { error: "GitHub answered 403", callOutcome: "not_applied" }));
+  assert.equal(refused.title, `Not done: ${NAME}`);
+  assert.deepEqual(refused.badge, { text: "Failed", tone: "danger" });
+  assert.equal(refused.detail, "GitHub answered 403");
+
+  // From before the worker said it.
+  assert.equal(describeEvent(call(1, { error: "timed out" })).title, `Not done: ${NAME}`);
+});
+
+test("a write done after approval is approved, not asking for approval", () => {
+  const badge = (decision: string) => describeEvent(call(1, { decision })).badge;
+  assert.deepEqual(badge("require_approval"), { text: "Approved", tone: "success" });
+  assert.deepEqual(badge("allow"), { text: "Allowed", tone: "success" });
+});
+
+test("a run counts what it applied, did not do and could not confirm", () => {
+  const counts = (events: ExecutionEventRecord[], ended = true) => actionCounts(runActions(events), ended);
+  const none = "No outside change was made through ORBIT.";
+  const lost = { error: "x", callOutcome: "unknown" };
+  const refused = { error: "x", callOutcome: "not_applied" };
+
+  assert.equal(counts([]), none);
+  assert.equal(counts([], false), null);
+  assert.equal(counts([call(1, { decision: "allow", effect: "read" })]), none);
+  assert.equal(counts([call(1, { decision: "allow" })]), "Actions through ORBIT: 1 applied.");
+  assert.equal(counts([call(1, refused)]), `${none} 1 action was not done.`);
+  assert.equal(
+    counts([call(1, { decision: "allow" }), call(2, refused), call(3, { ...lost, callHash: "b" })]),
+    "Actions through ORBIT: 1 applied, 1 not done, 1 not confirmed.",
+  );
+  // The same call worked later: a retry, not something left undone.
+  assert.equal(counts([call(1, refused), call(2, { decision: "allow" })]), "Actions through ORBIT: 1 applied.");
+  // A rejection is one thing not done, although the call that asked for it failed too.
+  const rejected = [
+    call(1, {}, "approval requested for issues.comment (approval 1)"),
+    call(2, {}, "approval rejected for issues.comment"),
+    call(3, { ...refused, approvalRefused: true, error: "requires approval; request rejected" }),
+  ];
+  assert.equal(counts(rejected), `${none} 1 action was not done.`);
+  // An older worker did not say what became of the write, so neither does the page.
+  assert.equal(counts([call(1, { error: "timed out" })]), null);
+});
+
+test("running again asks first when the run changed something or may have", () => {
+  const words = (...events: ExecutionEventRecord[]) => runAgainWords(runActions(events))?.description;
+  const lost = { error: "x", callOutcome: "unknown" };
+  assert.equal(words(), undefined);
+  assert.equal(words(call(1, { error: "x", callOutcome: "not_applied" })), undefined);
+  assert.equal(words(call(1, { decision: "allow" })), `This run already did: ${NAME}. A new run can do it a second time.`);
+  assert.equal(
+    words(call(1, lost), call(2, lost)),
+    `Not confirmed: ${NAME}, and 1 more. It may have been applied, so check the target first. A new run can do it a second time.`,
+  );
+  // Without a repository the arguments say what it was.
+  assert.match(
+    words(call(1, { capability: "notes.create", arguments: { title: "Summary" } })) ?? "",
+    /title: Summary\. A new run/,
+  );
 });

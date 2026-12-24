@@ -164,6 +164,27 @@ In the proposed design, `ConnectorContext` contains only platform-approved grant
 connector SDK enforces that `call.capability` is in the grant list before executing. MCP servers are one
 transport option (`mcp` capability provider), not the only connector mechanism.
 
+### What a failed call says
+
+A connector client returns `CallError`: a message and a `CallOutcome`. The broker puts the
+outcome on the `tool_call` event of the failed call:
+
+| `data` field | On | Meaning |
+|---|---|---|
+| `callOutcome` | failed calls | `not_applied`: refused before it was sent, or answered with a 4xx. `unknown`: a write that was sent and got no usable answer (a timeout, a dropped connection, a 5xx, or an answer that does not confirm it). A failed read is always `not_applied` |
+| `callHash` | failed and executed calls | the tool and its whole arguments; a later call with the same hash is the same call tried again |
+| `approvalId` | failed and executed calls | the approval that allowed the call, or null |
+| `approvalRefused` | failed calls | `true` when the call ended because its approval was not given |
+
+`not_applied` needs proof. A client that is not sure says `unknown`, and nothing repeats
+such a write. A message without an outcome converts to `not_applied`, so a client may use
+`?` on a plain message only before it sends a write.
+
+When the API stores the event it sets `actionUnknown` on the execution and `callOutcome` on
+the approval. When the run ends, `not_applied` counts towards `actionNotDone` unless the
+same call worked later. Events without `callOutcome` come from an older worker: they are
+kept as they are and count towards neither.
+
 ### Implemented scope
 
 - **Manifests** seeded for `mock`, `telegram`, `exchange`, `github`, `gitlab`,

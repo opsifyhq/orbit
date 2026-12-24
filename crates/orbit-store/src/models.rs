@@ -530,11 +530,17 @@ pub struct ExecutionRecord {
     #[sqlx(default)]
     #[serde(default)]
     pub waiting_for_approval: bool,
-    /// An action the run asked for was refused, rejected or not answered in time. Set when
-    /// the run ends; the run itself can still have succeeded.
+    /// An action the run asked for was refused, failed, rejected or not answered in time.
+    /// Set when the run ends; the run itself can still have succeeded. A failed call that
+    /// was tried again and then worked does not count.
     #[sqlx(default)]
     #[serde(default)]
     pub action_not_done: bool,
+    /// A write of this run got no usable answer, so it may have been applied. The target
+    /// has to be checked before the run is repeated.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub action_unknown: bool,
     /// The number of the agent version it ran with. Set by the executions list and one
     /// execution read through the API.
     #[sqlx(default)]
@@ -625,6 +631,11 @@ pub struct Approval {
     #[sqlx(default)]
     #[serde(default)]
     pub review_note: Option<String>,
+    /// Set when the approved action failed: `not_applied` when nothing changed, `unknown`
+    /// when it got no usable answer and may have been applied.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub call_outcome: Option<String>,
     pub expires_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
 }

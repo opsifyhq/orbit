@@ -3,6 +3,7 @@
 //! Read operations may work without a credential (public rate limits); write operations
 //! require a token. Credentials never leave the worker.
 
+use orbit_contracts::CallError;
 use serde_json::{json, Value};
 
 #[derive(Clone)]
@@ -200,7 +201,7 @@ pub(crate) async fn reviewed_pull(
     config: &GitHubClientConfig,
     args: &Value,
     p: &orbit_contracts::proposal::GitProposal,
-) -> Result<Value, String> {
+) -> Result<Value, CallError> {
     let stale = "PR target changed or could not be verified";
     let (owner, repo) = config.repo(args)?;
     if format!("{owner}/{repo}") != p.repository
@@ -233,7 +234,7 @@ pub(crate) async fn reviewed_pull(
         || !same_repository("headRepository")
         || !same_repository("baseRepository")
     {
-        return Err("unconfirmed GitHub PR identity".into());
+        return Err(CallError::unknown("unconfirmed GitHub PR identity"));
     }
     Ok(result)
 }
@@ -243,7 +244,7 @@ pub async fn invoke(
     config: &GitHubClientConfig,
     capability: &str,
     args: &Value,
-) -> Result<Value, String> {
+) -> Result<Value, CallError> {
     let (owner, repo) = config.repo(args)?;
     let url = request_url(config, capability, &owner, &repo, args)?;
 
@@ -253,7 +254,7 @@ pub async fn invoke(
         }
         "issues.comment" | "issues.create" | "pulls.create" => client.post(url),
         "issues.update" => client.patch(url),
-        other => return Err(format!("unsupported GitHub capability: {other}")),
+        other => return Err(format!("unsupported GitHub capability: {other}").into()),
     };
     if let Some(token) = &config.token {
         request = request.bearer_auth(token);
@@ -345,15 +346,21 @@ pub async fn invoke(
         _ => {}
     }
 
-    let response = request
-        .send()
-        .await
-        .map_err(|e| format!("GitHub request failed: {e}"))?;
+    // From here a write may have reached GitHub: no plain message may leave with `?`.
+    let response = request.send().await.map_err(|e| {
+        CallError::unanswered(
+            orbit_security::never_sent(&e),
+            format!("GitHub request failed: {e}"),
+        )
+    })?;
     let status = response.status();
     let body: Value = match crate::body::json(response).await {
         Ok(body) => body,
         Err(error @ crate::body::BodyError::TooLarge) => {
-            return Err(format!("GitHub returned {status}, but {error}"))
+            return Err(CallError::answered(
+                status.as_u16(),
+                format!("GitHub returned {status}, but {error}"),
+            ))
         }
         Err(_) => json!({ "message": "empty GitHub response" }),
     };
@@ -363,7 +370,10 @@ pub async fn invoke(
             .get("message")
             .and_then(Value::as_str)
             .unwrap_or("GitHub API error");
-        return Err(format!("GitHub API returned {status}: {message}"));
+        return Err(CallError::answered(
+            status.as_u16(),
+            format!("GitHub API returned {status}: {message}"),
+        ));
     }
 
     Ok(match capability {
@@ -820,8 +830,9 @@ mod review_tests {
         let pr = reviewed_pull(&http, &config, &args, &p).await.unwrap();
         assert_eq!(pr["number"], 12);
         assert_eq!(posts.load(Ordering::SeqCst), 1);
-        // A server-side race must never be reported as a verified write.
-        assert!(reviewed_pull(&http, &config, &args, &p).await.is_err());
+        // A server-side race must never be reported as a verified write, nor as no write.
+        let raced = reviewed_pull(&http, &config, &args, &p).await.unwrap_err();
+        assert_eq!(raced.outcome, orbit_contracts::CallOutcome::Unknown);
         assert_eq!(posts.load(Ordering::SeqCst), 2);
     }
 

@@ -202,12 +202,19 @@ export function renderOutput(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
-/** True when an output holds something to show: not null, not an empty object, list or text. */
+/** What a harness adds to its answer about itself. */
+const OUTPUT_BOOKKEEPING = ["sessionRef", "harness", "wallTimeMs"];
+
+/** True when an output holds something to show: not null, not empty, not a blank answer. */
 export function hasOutput(value: unknown): boolean {
   if (value === null || value === undefined) return false;
   if (typeof value === "string") return value.trim() !== "";
   if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === "object") return Object.keys(value as object).length > 0;
+  if (typeof value === "object") {
+    return Object.entries(value).some(
+      ([key, item]) => !OUTPUT_BOOKKEEPING.includes(key) && (key !== "text" || hasOutput(item)),
+    );
+  }
   return true;
 }
 
@@ -246,15 +253,32 @@ export function startedBy(run: { triggerSource?: string | null; requestedByEmail
   }
 }
 
+/** What a run left open, for its header and its row in a list. */
+export function actionMarkers(run: { actionNotDone?: boolean; actionUnknown?: boolean }, active: boolean): string[] {
+  return [
+    run.actionUnknown ? "An action is not confirmed" : null,
+    run.actionNotDone && !active ? "An action was not done" : null,
+  ].filter((marker): marker is string => marker !== null);
+}
+
+/** What became of an approved action that failed: "the write failed", "not confirmed". */
+export function approvedButFailed(approval: { callOutcome?: string | null; requestedAction: unknown }): string | null {
+  if (approval.callOutcome === "unknown") return "not confirmed";
+  if (approval.callOutcome !== "not_applied") return null;
+  const effect = (approval.requestedAction as { effect?: unknown } | null)?.effect;
+  return effect === "read" ? "the read failed" : "the write failed";
+}
+
 /** "Create note: approved by ana@example.com". One line per answered request of a run. */
 export function decisionLine(
-  approval: { status: string; requestedAction: unknown; decidedByEmail?: string | null },
+  approval: { status: string; requestedAction: unknown; decidedByEmail?: string | null; callOutcome?: string | null },
   label: (capability: string) => string,
 ): string {
   const capability = (approval.requestedAction as { capability?: unknown } | null)?.capability;
   const action = typeof capability === "string" ? label(capability) : "Action";
   const who = approval.decidedByEmail ? ` by ${approval.decidedByEmail}` : "";
-  if (approval.status === "approved") return `${action}: approved${who}`;
+  const failed = approvedButFailed(approval);
+  if (approval.status === "approved") return `${action}: approved${who}${failed ? `, ${failed}` : ""}`;
   if (approval.status === "rejected") return `${action}: rejected${who}`;
   return `${action}: ended without an answer`;
 }

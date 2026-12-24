@@ -7,6 +7,105 @@ use orbit_domain::CapabilityEffect;
 pub const GITHUB_WRITE_START: &str = "GitHub write started; verify remote state if unconfirmed";
 pub const GITHUB_WRITE_OK: &str = "GitHub write confirmed";
 
+/// What is known about a connector call that failed. A failed `tool_call` event carries it
+/// as [`CALL_OUTCOME`]; an event without it is from an older worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CallOutcome {
+    /// Nothing changed: it was refused before it was sent, or answered with a 4xx.
+    /// Every failed read is this.
+    NotApplied,
+    /// A write that was sent and got no usable answer (a timeout, a dropped connection,
+    /// a 5xx, an answer that does not confirm it). It may have been applied.
+    Unknown,
+}
+
+impl CallOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotApplied => "not_applied",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::NotApplied, Self::Unknown]
+            .into_iter()
+            .find(|outcome| outcome.as_str() == value)
+    }
+}
+
+/// Fields of a connector call's `tool_call` event. `callOutcome` is on failed calls only
+/// and not named `outcome`, which other events use for a step's own label.
+pub const CALL_OUTCOME: &str = "callOutcome";
+/// Hash of the tool and its whole arguments, on failed and executed calls: a later call
+/// with the same hash is the same call tried again.
+pub const CALL_HASH: &str = "callHash";
+/// `true` on the event of a call that ended because its approval was not given. The
+/// approval itself says what happened to it.
+pub const APPROVAL_REFUSED: &str = "approvalRefused";
+
+/// Why a connector call failed. A plain message converts to
+/// [`CallOutcome::NotApplied`], so `?` on a message is right only before a write is sent;
+/// after that use one of the constructors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallError {
+    pub message: String,
+    pub outcome: CallOutcome,
+}
+
+impl CallError {
+    /// A write that was sent and is not confirmed.
+    pub fn unknown(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            outcome: CallOutcome::Unknown,
+        }
+    }
+
+    /// The service answered with this HTTP status. Only a 4xx says nothing was changed.
+    pub fn answered(status: u16, message: impl Into<String>) -> Self {
+        if (400..500).contains(&status) {
+            message.into().into()
+        } else {
+            Self::unknown(message)
+        }
+    }
+
+    /// No answer. `never_sent` when the request did not leave, for example because no
+    /// connection could be made.
+    pub fn unanswered(never_sent: bool, message: impl Into<String>) -> Self {
+        if never_sent {
+            message.into().into()
+        } else {
+            Self::unknown(message)
+        }
+    }
+}
+
+impl From<String> for CallError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            outcome: CallOutcome::NotApplied,
+        }
+    }
+}
+
+impl From<&str> for CallError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CallError {}
+
 /// A pulls.create receipt may carry the exact URL returned by GitHub. Never
 /// forward arbitrary response text, credentials, query strings or foreign links.
 ///
@@ -171,6 +270,27 @@ pub struct GitlabIssueLookup {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_4xx_or_an_unsent_call_is_proof_that_nothing_changed() {
+        for (error, outcome) in [
+            (CallError::from("refused here"), CallOutcome::NotApplied),
+            (CallError::answered(403, "x"), CallOutcome::NotApplied),
+            (CallError::answered(404, "x"), CallOutcome::NotApplied),
+            // Accepted, but the answer could not be used.
+            (CallError::answered(201, "x"), CallOutcome::Unknown),
+            (CallError::answered(500, "x"), CallOutcome::Unknown),
+            (CallError::answered(503, "x"), CallOutcome::Unknown),
+            (CallError::unanswered(true, "x"), CallOutcome::NotApplied),
+            (CallError::unanswered(false, "x"), CallOutcome::Unknown),
+        ] {
+            assert_eq!(error.outcome, outcome, "{error:?}");
+            // What events store is what readers of events parse.
+            assert_eq!(serde_json::json!(outcome), outcome.as_str());
+            assert_eq!(CallOutcome::parse(outcome.as_str()), Some(outcome));
+        }
+        assert_eq!(CallOutcome::parse("done"), None);
+    }
 
     #[test]
     fn pull_urls_are_confirmed_on_the_connection_instance() {

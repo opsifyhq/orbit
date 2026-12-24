@@ -2804,6 +2804,154 @@ async fn counts_and_filters_of_runs_agree() {
             .unwrap();
         let (_, run) = send(&app.router, get(&format!("/api/v1/executions/{id}"))).await;
         assert_eq!(run["actionNotDone"], expected, "{case}: {run}");
+        assert_eq!(run["actionUnknown"], false, "{case}: {run}");
+    }
+
+    // A failed connector call says whether it may have been applied (UX-002). `hash`
+    // names the call: the same one that works later was a retry.
+    let failed = |hash: &str, outcome: &str| json!({ "capability": "issues.comment", "callHash": hash, "callOutcome": outcome });
+    let worked = |hash: &str| json!({ "capability": "issues.comment", "callHash": hash });
+    let mut refused = failed("a", "not_applied");
+    refused["approvalRefused"] = json!(true);
+    for (case, events, not_done, unknown) in [
+        (
+            "refused by the target",
+            vec![failed("a", "not_applied")],
+            true,
+            false,
+        ),
+        ("lost answer", vec![failed("a", "unknown")], false, true),
+        (
+            "both",
+            vec![failed("a", "unknown"), failed("b", "not_applied")],
+            true,
+            true,
+        ),
+        (
+            "a retry that worked",
+            vec![failed("a", "not_applied"), worked("a")],
+            false,
+            false,
+        ),
+        // The first may have been applied as well, so it stays open.
+        (
+            "repeated after a lost answer",
+            vec![failed("a", "unknown"), worked("a")],
+            false,
+            true,
+        ),
+        (
+            "another call worked",
+            vec![failed("a", "not_applied"), worked("b")],
+            true,
+            false,
+        ),
+        (
+            "it worked before",
+            vec![worked("a"), failed("a", "not_applied")],
+            true,
+            false,
+        ),
+        ("its approval was withdrawn", vec![refused], false, false),
+        (
+            "an older worker",
+            vec![json!({ "capability": "issues.comment", "error": "x" })],
+            false,
+            false,
+        ),
+        (
+            "a step's own label",
+            vec![json!({ "tool": "report_outcome", "outcome": "unknown" })],
+            false,
+            false,
+        ),
+    ] {
+        let (status, body) = send(&app.router, post(&path, json!({ "task": case }))).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+        app.store.claim_execution(id, "test-worker").await.unwrap();
+        app.store.mark_execution_running(id, None).await.unwrap();
+        for data in events {
+            let level = orbit_domain::LogLevel::Error;
+            app.store
+                .append_execution_event(app.org_id, id, "tool_call", level, "call", &data)
+                .await
+                .unwrap();
+        }
+        app.store
+            .finish_execution(
+                id,
+                orbit_domain::ExecutionStatus::Succeeded,
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        for path in [
+            format!("/api/v1/executions/{id}"),
+            format!("/api/v1/executions?agentId={}&limit=1", agent.id),
+        ] {
+            let (_, body) = send(&app.router, get(&path)).await;
+            let run = body["items"].get(0).unwrap_or(&body);
+            assert_eq!(run["id"], id.to_string(), "{case}: {body}");
+            assert_eq!(run["actionNotDone"], not_done, "{case}: {run}");
+            assert_eq!(run["actionUnknown"], unknown, "{case}: {run}");
+        }
+    }
+
+    // The approval that allowed the action says what became of it, and only that one.
+    let (_, body) = send(&app.router, post(&path, json!({ "task": "approved" }))).await;
+    let id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+    app.store.claim_execution(id, "test-worker").await.unwrap();
+    app.store.mark_execution_running(id, None).await.unwrap();
+    let mut allowed = Vec::new();
+    for outcome in ["not_applied", "unknown", ""] {
+        let action = json!({ "capability": "issues.comment" });
+        let approval = app
+            .store
+            .create_approval(app.org_id, id, action, None)
+            .await
+            .unwrap();
+        app.store
+            .decide_approval(app.org_id, approval.id, "approved", owner.id, None)
+            .await
+            .unwrap();
+        // An approval of another run is not this run's to change.
+        for (run, name) in [(id, approval.id), (runs[1], approval.id)] {
+            let mut data = if run == id {
+                failed("x", outcome)
+            } else {
+                failed("x", "unknown")
+            };
+            data["approvalId"] = json!(name);
+            let level = orbit_domain::LogLevel::Error;
+            app.store
+                .append_execution_event(app.org_id, run, "tool_call", level, "call", &data)
+                .await
+                .unwrap();
+        }
+        allowed.push((approval.id, outcome));
+    }
+    let (_, body) = send(
+        &app.router,
+        get(&format!(
+            "/api/v1/approvals?status=decided&executionId={id}"
+        )),
+    )
+    .await;
+    for (approval, outcome) in allowed {
+        let row = body["items"].as_array().unwrap().iter();
+        let row = row
+            .into_iter()
+            .find(|row| row["id"] == approval.to_string())
+            .unwrap();
+        assert_eq!(
+            row["callOutcome"].as_str().unwrap_or_default(),
+            outcome,
+            "{row}"
+        );
     }
 
     // A paused agent can still be run by hand; only its schedules are skipped.
