@@ -1100,6 +1100,25 @@ async fn team_patch_merges_and_refuses_stale_writes() {
     assert!(cleared["definition"]["repository"].is_null());
     assert_eq!(cleared["definition"]["timeoutSeconds"], 120);
 
+    // Every wrong field at once, not one for each attempt.
+    let (status, refused) = send(
+        &app.router,
+        auth_patch(
+            &path,
+            "orbit-dev-token",
+            json!({ "timeoutSeconds": 0, "repository": "acme" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    let fields: Vec<_> = refused["error"]["details"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(fields, ["timeoutSeconds", "repository"]);
+
     // A write based on an older read is refused; one based on the current read passes.
     let (status, body) = send(
         &app.router,

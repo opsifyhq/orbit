@@ -24,9 +24,7 @@ use crate::team_runs::{
     start_first_steps, team_connection_ids, validate_requested_repositories, TeamModelOverride,
     TeamRunDetail,
 };
-use crate::work_sources::{
-    validate_repositories, validate_work_source, RepositorySpec, WorkSourceDefinition,
-};
+use crate::work_sources::{RepositorySpec, WorkSourceDefinition};
 
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -581,57 +579,7 @@ async fn validate_team_request(
     if !required.is_empty() {
         return Err(ApiError::validation(required));
     }
-    if body
-        .timeout_seconds
-        .is_some_and(|seconds| !(1..=86_400).contains(&seconds))
-    {
-        return Err(ApiError::validation(vec![ValidationIssue::new(
-            "timeoutSeconds",
-            "must be 1..=86400",
-        )]));
-    }
-    if let Some(repository) = body
-        .repository
-        .as_deref()
-        .map(str::trim)
-        .filter(|r| !r.is_empty())
-    {
-        if !repository.contains('/') || repository.chars().any(char::is_whitespace) {
-            return Err(ApiError::validation(vec![ValidationIssue::new(
-                "repository",
-                "repository must be owner/repo",
-            )]));
-        }
-    }
-    let mut issues = Vec::new();
-    if body.triggers.len() > 20 {
-        issues.push(ValidationIssue::new(
-            "triggers",
-            "at most 20 triggers per team",
-        ));
-    }
-    for (index, trigger) in body.triggers.iter().enumerate() {
-        match trigger {
-            TriggerSpec::Schedule { cron, timezone, .. } => {
-                issues.extend(orbit_domain::schedule_issues(
-                    cron,
-                    timezone.as_deref(),
-                    &format!("triggers[{index}]."),
-                ));
-            }
-            TriggerSpec::Manual => {}
-            _ => issues.push(ValidationIssue::new(
-                format!("triggers[{index}]"),
-                "team triggers support only schedule",
-            )),
-        }
-    }
-    if let Some(source) = &body.work_source {
-        issues.extend(validate_work_source(source));
-    }
-    if !body.repositories.is_empty() {
-        issues.extend(validate_repositories(&body.repositories));
-    }
+    let mut issues = super::import_portable::team_request_issues(body);
     let access = crate::access::AccessScope::load(state, auth).await?;
     let mut agent_ids = std::collections::BTreeSet::new();
     for (index, step) in body.steps.iter().enumerate() {
@@ -826,11 +774,6 @@ pub async fn create_team(
             Some(auth.user_id),
         )
         .await?;
-    state
-        .store
-        .assign_resource_owner(auth.org_id, "agent_teams", team.id, auth.user_id)
-        .await?;
-    let team = state.store.get_agent_team(auth.org_id, team.id).await?;
     state
         .store
         .sync_team_triggers(

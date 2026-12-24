@@ -248,9 +248,7 @@ fn nonempty(value: &str) -> Option<&str> {
 }
 
 /// What saving a team refuses without looking anything up.
-/// shortcut: a copy of the same rules in `validate_team_request`, let that one call this
-/// function at the next change of a rule.
-fn team_request_issues(body: &CreateTeamRequest) -> Vec<ValidationIssue> {
+pub(super) fn team_request_issues(body: &CreateTeamRequest) -> Vec<ValidationIssue> {
     let mut issues = Vec::new();
     if let (true, Some(workflow)) = (body.mode == "workflow", &body.workflow) {
         issues.extend(workflow.validate());
