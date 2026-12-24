@@ -1395,3 +1395,54 @@ async fn a_source_with_a_descriptor_this_release_cannot_read_can_be_paused() {
         None
     );
 }
+
+#[tokio::test]
+async fn restarting_a_partial_snapshot_cannot_keep_a_missing_deployment_present() {
+    let Some(store) = store().await else { return };
+    let real = Stored::new(store.clone());
+    let org = organization(&store).await;
+    for (reset, expired) in [(false, false), (true, false), (false, true)] {
+        let source = real.add_source(org, &shapes::kubernetes()).await;
+        let page = |lease: &Lease, after, key: &str, last| Batch {
+            scope: Scope::Snapshot {
+                id: "page-set-1".into(),
+                last,
+            },
+            ..batch(
+                lease,
+                after,
+                key,
+                vec![Record::State {
+                    key: key.into(),
+                    revision: Revision::Opaque { value: key.into() },
+                    present: true,
+                    attention: false,
+                    payload: Value::Null,
+                }],
+            )
+        };
+        let first = real.take_lease(source).await;
+        assert!(real
+            .admit(page(&first, 0, "old-uid", false))
+            .await
+            .unwrap()
+            .durable());
+        real.reconfigure(source, reset.then_some("lost cursor"))
+            .await;
+        let next = real.take_lease(source).await;
+        // A restarted reader may reuse a snapshot ID. Only a compatible
+        // handoff continues the previous reader's partial picture.
+        let mut last = page(&next, 1, "new-uid", true);
+        if expired {
+            last.gap = Some(Gap {
+                after: Some(Position("old-uid".into())),
+                reason: "expired".into(),
+            });
+        }
+        assert!(real.admit(last).await.unwrap().durable());
+        let picture = real.picture(source).await;
+        assert!(picture.states["new-uid"].present);
+        assert_eq!(picture.states["old-uid"].present, !(reset || expired));
+        assert_eq!(picture.gaps.len(), usize::from(reset || expired));
+    }
+}

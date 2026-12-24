@@ -298,6 +298,10 @@ impl Admission for ReferenceAdmission {
             }
             store(&mut entry.picture, record, &mut stored);
         }
+        // A position gap invalidates every partial page from the old list.
+        if batch.gap.is_some() {
+            entry.snapshot = None;
+        }
         match batch.scope {
             // What arrives while a picture is being drawn is not in any of its
             // parts, and is not gone either: a delivery, or a change the reader

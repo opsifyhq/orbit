@@ -573,6 +573,10 @@ impl Store {
         // A picture is drawn in parts. What any part names, and what anything else
         // reports meanwhile, is marked; the last part removes what has no mark.
         let (mut snapshot_id, mut snapshot_seq) = (source.snapshot_id, source.snapshot_seq);
+        // A relist after a gap may reuse the interrupted list's ID.
+        if batch.gap.is_some() {
+            snapshot_id = None;
+        }
         let mut finished = false;
         if let Scope::Snapshot { id, last } = batch.scope {
             if snapshot_id.as_deref() != Some(id.as_str()) {
