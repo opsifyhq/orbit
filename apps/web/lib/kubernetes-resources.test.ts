@@ -46,3 +46,9 @@ test("new Kubernetes resources derive their allowlist entries", () => {
     ["configmaps", "rolebindings", "roles", "secrets", "statefulsets"],
   );
 });
+
+test("inventory and classified logs derive only the resources the reader uses", () => {
+  assert.deepEqual(kubernetesResources(["pods.revision_signals"]), ["pods", "pods/log"]);
+  assert.deepEqual(kubernetesResources(["pods.log_signals"]), ["pods/log"]);
+  assert.deepEqual(kubernetesResources(["deployments.inventory", "workloads.inventory"]), ["deployments", "pods"]);
+});

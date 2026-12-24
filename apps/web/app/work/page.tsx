@@ -493,7 +493,9 @@ function WorkComposer() {
   // A field that holds a value (a restored draft) stays on screen, so nothing unseen is sent.
   const showRepository = showsRepositoryField(repository, codeHost);
   // An issue can only be read through a connection of that kind.
-  const issueEntries = issueSources(useConnections().data);
+  const connections = useConnections().data;
+  const issueEntries = issueSources(connections);
+  const hasCluster = connections?.some((c) => c.connectorSlug === "kubernetes");
   const visibleOutputs = (outputs.data ?? []).filter((output) => {
     if (!output.enabled) return false;
     if (whoType === "team") return output.teamId === who;
@@ -732,8 +734,11 @@ function WorkComposer() {
       <PageHeader
         title="Start work"
         actions={
-          issueEntries.github || issueEntries.gitlab ? (
+          hasCluster || issueEntries.github || issueEntries.gitlab ? (
             <>
+              {hasCluster ? (
+                <Button asChild variant="outline"><Link href="/work/kubernetes">Check namespace access</Link></Button>
+              ) : null}
               {issueEntries.github ? (
                 <Button asChild variant="outline"><Link href="/work/github">Read a GitHub issue</Link></Button>
               ) : null}
