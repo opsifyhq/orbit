@@ -312,10 +312,7 @@ function Skills() {
         onOpenChange={setBulkOpen}
         resource="skills"
         ids={selectedIds}
-        onDone={() => {
-          setSelected(new Set());
-          void queryClient.invalidateQueries({ queryKey: queryKeys.skills });
-        }}
+        onDone={() => setSelected(new Set())}
       />
 
       <StaleNotice what="This list" query={skills} />

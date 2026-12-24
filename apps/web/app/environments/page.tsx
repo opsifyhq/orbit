@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import Link from "next/link";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { KeyRound, Plus } from "lucide-react";
 
 import { useCan } from "@/components/role-gate";
@@ -51,7 +51,6 @@ export default function EnvironmentsPage() {
   const mappings = useEnvMappings();
   const connections = useConnections();
   const usage = useEnvMappingUsage();
-  const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [teamFilter, setTeamFilter] = useState("all");
@@ -100,6 +99,8 @@ export default function EnvironmentsPage() {
       return terms.every((term) => haystack.includes(term));
     });
   }, [rows, filter, search, connectionById, teamFilter, visibilityFilter]);
+  // Only what is on screen: a selection made under another filter must not change unseen.
+  const selectedIds = visible.map(({ mapping }) => mapping.id).filter((id) => selected.has(id));
 
   return (
     <div className="space-y-6">
@@ -144,19 +145,21 @@ export default function EnvironmentsPage() {
             <option value="team">Team</option>
             <option value="org">Organization</option>
           </Select>
-          <SelectAllButton
-            count={visible.length}
-            selected={selected.size}
-            onSelectAll={() => setSelected(new Set(visible.map(({ mapping }) => mapping.id)))}
-          />
+          {canManage.allowed ? (
+            <SelectAllButton
+              count={visible.length}
+              selected={selectedIds.length}
+              onSelectAll={() => setSelected(new Set(visible.map(({ mapping }) => mapping.id)))}
+            />
+          ) : null}
         </div>
       </ListToolbar>
       )}
 
       <SelectionBar
-        count={selected.size}
+        count={selectedIds.length}
         noun="variable sets"
-        allShownSelected={visible.length > 0 && visible.every(({ mapping }) => selected.has(mapping.id))}
+        allShownSelected={visible.length > 0 && selectedIds.length === visible.length}
         onSelectAllShown={(checked) => setSelected((current) => toggleShown(current, visible.map(({ mapping }) => mapping.id), checked))}
         onClear={() => setSelected(new Set())}
       >
@@ -169,11 +172,8 @@ export default function EnvironmentsPage() {
         open={bulkOpen}
         onOpenChange={setBulkOpen}
         resource="env_mappings"
-        ids={[...selected]}
-        onDone={() => {
-          setSelected(new Set());
-          void queryClient.invalidateQueries({ queryKey: ["env-mappings"] });
-        }}
+        ids={selectedIds}
+        onDone={() => setSelected(new Set())}
       />
 
       <StaleNotice what="This list" query={mappings} />

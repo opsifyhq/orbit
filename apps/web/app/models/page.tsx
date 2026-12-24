@@ -3,7 +3,7 @@
 import { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Boxes, Plus, Zap } from "lucide-react";
 import { toast } from "sonner";
 
@@ -42,7 +42,7 @@ import {
   type ProviderKind,
 } from "@/lib/provider-meta";
 import { useTestProvider } from "@/lib/providers";
-import { queryKeys, useLicense, useProviders } from "@/lib/queries";
+import { useLicense, useProviders } from "@/lib/queries";
 import { listAccessTeams } from "@/lib/access-teams";
 import type { ProviderView } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
@@ -79,7 +79,6 @@ function ModelsList() {
   const canShare = useCan("settings:write");
   const providers = useProviders();
   const testProvider = useTestProvider();
-  const queryClient = useQueryClient();
   const router = useRouter();
   const pathname = usePathname();
   const params = useSearchParams();
@@ -304,10 +303,7 @@ function ModelsList() {
         onOpenChange={setBulkOpen}
         resource="providers"
         ids={shownSelected.map((provider) => provider.id)}
-        onDone={() => {
-          setSelected(new Set());
-          void queryClient.invalidateQueries({ queryKey: queryKeys.providers });
-        }}
+        onDone={() => setSelected(new Set())}
       />
 
       <StaleNotice what="This list" query={providers} />

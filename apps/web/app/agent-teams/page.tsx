@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { History, Plus, Users } from "lucide-react";
 
 import { useCan } from "@/components/role-gate";
@@ -34,7 +34,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { ResourceAccess } from "@/components/ui/resource-access";
 import { Status, type StatusMeta } from "@/components/ui/status";
-import { queryKeys, useAllAgents, useAgentTeams } from "@/lib/queries";
+import { useAllAgents, useAgentTeams } from "@/lib/queries";
 import { listAccessTeams } from "@/lib/access-teams";
 import type { AgentTeam } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
@@ -79,7 +79,6 @@ function inFilter(team: AgentTeam, filter: Filter) {
 
 export default function AgentTeamsPage() {
   const router = useRouter();
-  const queryClient = useQueryClient();
   // Creating, importing and changing the access of agent teams is for roles that can
   // change settings. Everyone who can see a team can open it.
   const canManage = useCan("settings:write");
@@ -193,11 +192,13 @@ export default function AgentTeamsPage() {
             <option value="team">Team</option>
             <option value="org">Organization</option>
           </Select>
-          <SelectAllButton
-            count={visible.length}
-            selected={selectedIds.length}
-            onSelectAll={() => setSelected(new Set(visible.map((team) => team.id)))}
-          />
+          {canManage.allowed ? (
+            <SelectAllButton
+              count={visible.length}
+              selected={selectedIds.length}
+              onSelectAll={() => setSelected(new Set(visible.map((team) => team.id)))}
+            />
+          ) : null}
         </div>
       </ListToolbar>
       )}
@@ -219,10 +220,7 @@ export default function AgentTeamsPage() {
         onOpenChange={setBulkOpen}
         resource="agent_teams"
         ids={selectedIds}
-        onDone={() => {
-          setSelected(new Set());
-          void queryClient.invalidateQueries({ queryKey: queryKeys.agentTeams });
-        }}
+        onDone={() => setSelected(new Set())}
       />
 
       <StaleNotice what="This list" query={teams} />

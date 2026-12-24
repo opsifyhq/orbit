@@ -11,3 +11,7 @@
 - **People** no longer offers to change your own role, which the API always refuses (#997).
 - A model provider in an access team's **Resources** opens that provider, and a worker setup on
   a person's page opens that setup. They opened the lists (#997).
+- **Change access** on Worker variables changes only the selected sets that are on screen. Sets
+  selected under another filter were changed too (#997).
+- **Select all** on Worker variables and on Agent teams shows only to roles that can change
+  access. The API refused the others (#997).

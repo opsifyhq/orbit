@@ -320,10 +320,7 @@ function Agents() {
         onOpenChange={setBulkOpen}
         resource="agents"
         ids={selectedIds}
-        onDone={() => {
-          setSelected(new Set());
-          void invalidateAgents();
-        }}
+        onDone={() => setSelected(new Set())}
       />
 
       <StaleNotice what="This list" query={agents} />

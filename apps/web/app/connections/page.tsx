@@ -3,7 +3,7 @@
 import { Fragment, Suspense, useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Cable, CircleHelp, Eye, PencilLine, Plus, RotateCcw, SlidersHorizontal, Webhook } from "lucide-react";
 
 import { useCan } from "@/components/role-gate";
@@ -62,7 +62,7 @@ import { connectionUsageSummary, useConnectionUsage, type ConnectionUsers } from
 import { connectionStatus, initials, type Capability } from "@/lib/connections";
 import { docRoute } from "@/lib/docs";
 import { capabilityLabel, humanizeIdentifier } from "@/lib/presentation";
-import { queryKeys, useConnections, useConnectors } from "@/lib/queries";
+import { useConnections, useConnectors } from "@/lib/queries";
 import type { ConnectionView, ConnectorView } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
@@ -95,7 +95,6 @@ function Connections() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const params = useMemo(() => readParams(searchParams), [searchParams]);
-  const queryClient = useQueryClient();
   // Adding and importing connections is for roles that manage connections. Changing
   // access in bulk is for roles that can change settings.
   const canWrite = useCan("connections:write");
@@ -434,10 +433,7 @@ function Connections() {
         onOpenChange={setBulkOpen}
         resource="connections"
         ids={selectedIds}
-        onDone={() => {
-          setSelected(new Set());
-          void queryClient.invalidateQueries({ queryKey: queryKeys.connections });
-        }}
+        onDone={() => setSelected(new Set())}
       />
 
       <Catalogue
