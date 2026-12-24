@@ -2,7 +2,7 @@
  * Change lifecycle (#86): version history, comparisons, restores and change proposals
  * for agents and skills, and the organization's review policy.
  */
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 
 import { api } from "./api";
 import { ApiError } from "./http";
@@ -58,6 +58,21 @@ export function useChangeProposals(params: {
           params: { query: { ...params, limit: params.limit ?? 100 } },
         }),
       ),
+  });
+}
+
+/** Every proposal that matches, a page at a time, newest first. */
+export function useChangeProposalPages(params: { status?: string; resourceId?: string }) {
+  return useInfiniteQuery({
+    queryKey: [...changeKeys.lists, "pages", params] as const,
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam }): Promise<ChangeProposalPage> =>
+      unwrap(
+        await api.GET("/api/v1/change-proposals", {
+          params: { query: { ...params, limit: 50, cursor: pageParam } },
+        }),
+      ),
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
   });
 }
 
