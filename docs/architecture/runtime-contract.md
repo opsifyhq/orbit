@@ -1088,6 +1088,10 @@ or changed identity discards the result. These checks detect observed changes
 across a read. Kubernetes does not offer an atomic pod and log snapshot.
 Name-only signals cannot establish workload identity.
 
+**Not connected yet:** the reads of Prometheus, Loki and log files described below are
+library code in the worker (`services/worker/src/telemetry.rs`). No setting or capability
+uses them.
+
 For revision-bound Prometheus and Loki reads, configure exact labels for
 namespace, pod UID and revision. Responses missing any requested match are
 refused. Do not silently downgrade to a broader selector.
@@ -1118,6 +1122,9 @@ quiet evidence after entering observation. No phase change starts a run,
 authorizes recovery or writes to the observed system.
 
 ### Registry evidence
+
+**Not connected yet:** this section describes library code in the worker
+(`services/worker/src/registry.rs`). No setting or capability uses it.
 
 Only an explicitly configured HTTPS origin and repository may supply manifest
 metadata. Resolve tags without redirects, discovery, blob reads or writes. Verify
