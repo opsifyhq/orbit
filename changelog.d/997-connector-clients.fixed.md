@@ -6,3 +6,6 @@
   refused with a clear message; ORBIT dropped that part without saying so (#997).
   **Upgrade:** a saved S3 connection or S3 notification whose endpoint has a path stops
   working until the endpoint is only the scheme, host and port.
+- An Exchange reply to all leaves out the connection's own mailbox, so an agent no longer
+  gets its own reply as new mail. The `mail.send` tool now tells the agent how to pass
+  attachments (#997).
