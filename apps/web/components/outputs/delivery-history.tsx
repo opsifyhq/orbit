@@ -49,8 +49,8 @@ export function DeliveryHistory({ outputId }: { outputId: string }) {
       <CardHeader>
         <CardTitle>Recent deliveries</CardTitle>
         <p className="text-[13px] text-muted-foreground">
-          One per finished run that matches. ORBIT retries server errors and timeouts up to five times;
-          other refusals are not retried. Test messages are not listed.
+          One per finished run that matches. After a server error or a timeout ORBIT tries again, five
+          times in all; other refusals are not retried. Test messages are not listed.
         </p>
       </CardHeader>
       <CardContent className="space-y-3">

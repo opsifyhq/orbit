@@ -4,3 +4,8 @@
   agent (#997).
 - The form of an S3 notification names the bucket and marks **Destination** as incomplete only
   while something is missing. It said "no URL" for a complete one (#997).
+- The page of an email or S3 notification names its own credential. It said "Webhook URL", and
+  without a credential the warning was "No events are chosen" with a link to the wrong part of
+  the form (#997).
+- After a delivery that ORBIT gave up on, the page says that it tried five times. It said five
+  retries (#997).

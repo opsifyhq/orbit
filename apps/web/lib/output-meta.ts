@@ -104,14 +104,23 @@ export function deliveryReason(delivery: Pick<OutputDelivery, "responseStatus" |
   return delivery.error?.trim() || null;
 }
 
-/** What is missing before an output can send, or null. */
-export function outputProblem(output: Pick<OutputView, "kind" | "hasWebhook" | "events">): string | null {
-  if (!output.hasWebhook) {
-    if (output.kind === "telegram") return "No bot token";
-    if (output.kind === "smtp") return "No SMTP credential";
-    return "No webhook URL";
-  }
-  if (output.events.length === 0) return "No events chosen";
+const CREDENTIAL_NAMES: Partial<Record<OutputKind, string>> = {
+  telegram: "bot token",
+  smtp: "SMTP credential",
+  s3: "S3 credential",
+};
+
+/** What the stored secret of this kind is called: "webhook URL", "bot token". */
+export function credentialName(kind: OutputKind): string {
+  return CREDENTIAL_NAMES[kind] ?? "webhook URL";
+}
+
+/** What is missing before an output can send and the section of its form that fixes it, or null. */
+export function outputProblem(
+  output: Pick<OutputView, "kind" | "hasWebhook" | "events">,
+): { section: "destination" | "trigger"; text: string } | null {
+  if (!output.hasWebhook) return { section: "destination", text: `No ${credentialName(output.kind)}` };
+  if (output.events.length === 0) return { section: "trigger", text: "No events chosen" };
   return null;
 }
 

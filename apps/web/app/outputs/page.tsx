@@ -192,7 +192,7 @@ export default function OutputsPage() {
                         <span className="shrink-0 text-xs text-muted-foreground">{kindLabel(output.kind)}</span>
                       </p>
                       <p className="mt-0.5 line-clamp-1 text-[13px] text-muted-foreground">
-                        {problem ? <span className="text-warning">{problem}</span> : target}
+                        {problem ? <span className="text-warning">{problem.text}</span> : target}
                       </p>
                       <p className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground [@container(min-width:60rem)]:hidden">
                         {problem ? <span>{target}</span> : null}

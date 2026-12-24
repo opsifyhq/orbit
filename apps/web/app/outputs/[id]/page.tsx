@@ -30,6 +30,7 @@ import {
   eventsLabel,
   kindLabel,
   outputInput,
+  credentialName,
   outputProblem,
   outputState,
 } from "@/lib/output-meta";
@@ -120,7 +121,6 @@ export default function OutputPage() {
 
   const data = output;
   const problem = outputProblem(data);
-  const needsCredential = problem === "No webhook URL" || problem === "No bot token";
   const lastReason = data.lastDelivery ? deliveryReason(data.lastDelivery) : null;
   const agentIds = data.agentIds?.length
     ? data.agentIds
@@ -262,14 +262,14 @@ export default function OutputPage() {
         <Callout
           tone="warning"
           title={
-            needsCredential
-              ? `This notification has no ${data.kind === "telegram" ? "bot token" : "webhook URL"}`
+            problem.section === "destination"
+              ? `This notification has no ${credentialName(data.kind)}`
               : "No events are chosen"
           }
           action={
             canManage.allowed ? (
               <Button asChild size="sm" variant="outline">
-                <Link href={`/outputs/${data.id}/edit#${needsCredential ? "destination" : "trigger"}`}>Fix</Link>
+                <Link href={`/outputs/${data.id}/edit#${problem.section}`}>Fix</Link>
               </Button>
             ) : undefined
           }
@@ -289,7 +289,7 @@ export default function OutputPage() {
           }
         >
           {data.lastDelivery.status === "dead"
-            ? "ORBIT retried five times and gave up."
+            ? "ORBIT tried five times and gave up."
             : "The destination refused it, so ORBIT did not retry."}{" "}
           {canManage.allowed
             ? "Fix the destination credential or the receiving end, then use Send test."
@@ -359,7 +359,7 @@ export default function OutputPage() {
               items={[
                 { label: "Destination", value: kindLabel(data.kind) },
                 {
-                  label: data.kind === "telegram" ? "Bot token" : "Webhook URL",
+                  label: credentialName(data.kind).replace(/^./, (first) => first.toUpperCase()),
                   value: data.hasWebhook ? "Stored, encrypted" : "Not set",
                 },
                 ...(data.kind === "telegram"

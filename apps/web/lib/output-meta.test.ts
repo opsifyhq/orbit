@@ -48,8 +48,17 @@ test("outputState says whether an output will send", () => {
   assert.equal(outputState({ ...base, enabled: false }), "off");
   assert.equal(outputState({ ...base, hasWebhook: false }), "incomplete");
   assert.equal(outputState({ ...base, enabled: false, events: [] }), "incomplete");
-  assert.equal(outputProblem({ ...base, hasWebhook: false }), "No webhook URL");
+  assert.deepEqual(outputProblem({ ...base, hasWebhook: false }), { section: "destination", text: "No webhook URL" });
+  assert.deepEqual(outputProblem({ ...base, events: [] }), { section: "trigger", text: "No events chosen" });
   assert.equal(outputProblem(base), null);
+  // Each kind names its own credential, and all of them are fixed under the destination.
+  for (const [kind, text] of [
+    ["telegram", "No bot token"],
+    ["smtp", "No SMTP credential"],
+    ["s3", "No S3 credential"],
+  ] as const) {
+    assert.deepEqual(outputProblem({ ...base, kind, hasWebhook: false }), { section: "destination", text });
+  }
 });
 
 test("a failed or abandoned last delivery marks an output that is on as failing", () => {
