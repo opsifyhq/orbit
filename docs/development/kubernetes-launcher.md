@@ -338,6 +338,20 @@ Lifecycle:
   `DOCKER_GID` (`stat -c %g /var/run/docker.sock`) on Linux; the default `0` suits Docker Desktop.
 - Worker pods have no health endpoint, so no probes are set on them.
 
+### Stopping a polling launch
+
+Upgrade the launcher before the API. For a starting or running polling launch
+with a runtime ID, the API requests `POST /launches/{id}/drain` and waits
+up to 45 seconds. The launcher checks the launch label before stopping a
+named workload. Kubernetes uses foreground deletion with a 35-second wait.
+Docker sends the configured stop signal and allows 30 seconds before a forced
+stop. Keep worker shutdown budgets within those limits.
+
+An older launcher, missing ownership proof, a denial or a timeout leaves the
+stop unconfirmed. Verify the workload and retry or reconcile it. The API does
+not fall back to forced removal on a failed drain. Single-execution cancellation,
+pending creation and cleanup of ended launches keep the existing stop path.
+
 ### Without permission to list
 
 When the API server answers the label query with `Forbidden`, the launcher reads the

@@ -8918,8 +8918,20 @@ async fn gated_launcher() -> GatedLauncher {
     let stops = Arc::new(AtomicUsize::new(0));
     let (gate, created, reads) = (answer.clone(), exists.clone(), exists.clone());
     let (removed, counter) = (exists.clone(), stops.clone());
+    let (draining, drained) = (seen.clone(), answer.clone());
     let mock =
         axum::Router::new()
+            .route(
+                "/launches/{id}/drain",
+                axum::routing::post(move || {
+                    let (started, done) = (draining.clone(), drained.clone());
+                    async move {
+                        let _ = started.send(());
+                        done.notified().await;
+                        axum::Json(json!({"status":"stopped"}))
+                    }
+                }),
+            )
             .route(
                 "/launches",
                 axum::routing::post(move || {
@@ -9014,6 +9026,30 @@ async fn launch_token_revoked(app: &TestApp, launch: &orbit_store::WorkerLaunch)
         .fetch_one(app.store.pool())
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn a_polling_worker_keeps_authority_until_the_launcher_finishes_draining() {
+    let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let mut launcher = gated_launcher().await;
+    let (launch, launching) = launch_until_called(&mut app, &mut launcher).await;
+    launcher.answer.notify_one();
+    assert_eq!(launching.await.unwrap()["status"], "starting");
+    let router = app.router.clone();
+    let path = format!("/api/v1/worker-launches/{}/stop", launch.id);
+    let stopping = tokio::spawn(async move { send(&router, post(&path, json!({}))).await });
+    tokio::time::timeout(std::time::Duration::from_secs(5), launcher.called.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!launch_token_revoked(&app, &launch).await);
+    launcher.answer.notify_one();
+    let (status, body) = stopping.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(launch_token_revoked(&app, &launch).await);
 }
 
 /// #950: a status read while the launcher is still creating the workload finds nothing. It
