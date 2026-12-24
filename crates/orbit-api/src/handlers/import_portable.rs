@@ -33,7 +33,8 @@ use orbit_contracts::portable::{
 };
 use orbit_contracts::validate_provider_config_update;
 use orbit_domain::{
-    AgentDefinition, ToolPolicyAction, ToolPolicyMatcher, ToolPolicyRule, ValidationIssue,
+    AgentDefinition, ToolPolicyAction, ToolPolicyMatcher, ToolPolicyRule, TriggerSpec,
+    ValidationIssue,
 };
 use orbit_security::{AuthContext, Permission};
 
@@ -48,10 +49,12 @@ use crate::extract::ApiJson;
 use crate::handlers::skills::{CreateSkillRequest, UpdateSkillRequest};
 use crate::handlers::teams::{CreateTeamRequest, TeamStepInput};
 use crate::handlers::tool_policies::ToolPolicyRequest;
-use crate::handlers::worker_profiles::CreateWorkerProfileRequest;
+use crate::handlers::worker_profiles::{self, CreateWorkerProfileRequest};
 use crate::state::AppState;
 use crate::team_runs::TeamModelOverride;
-use crate::work_sources::{RepositorySpec, WorkSourceDefinition};
+use crate::work_sources::{
+    validate_repositories, validate_work_source, RepositorySpec, WorkSourceDefinition,
+};
 
 #[derive(Debug, Clone, Deserialize, utoipa::IntoParams)]
 #[serde(rename_all = "camelCase")]
@@ -210,6 +213,13 @@ impl Findings {
         self.issues.push(ValidationIssue::new(path, message));
     }
 
+    /// Add what a check of the request found, under the paths of the document.
+    fn spec_issues(&mut self, issues: impl IntoIterator<Item = ValidationIssue>) {
+        for issue in issues {
+            self.issue(format!("spec.{}", issue.path), issue.message);
+        }
+    }
+
     /// Drop credentials from a value and warn about each removal.
     fn strip(&mut self, value: &mut Value, path: &str) {
         let mut removed = Vec::new();
@@ -235,6 +245,62 @@ impl Findings {
 fn nonempty(value: &str) -> Option<&str> {
     let trimmed = value.trim();
     (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// What saving a team refuses without looking anything up.
+/// shortcut: a copy of the same rules in `validate_team_request`, let that one call this
+/// function at the next change of a rule.
+fn team_request_issues(body: &CreateTeamRequest) -> Vec<ValidationIssue> {
+    let mut issues = Vec::new();
+    if let (true, Some(workflow)) = (body.mode == "workflow", &body.workflow) {
+        issues.extend(workflow.validate());
+    }
+    if body
+        .timeout_seconds
+        .is_some_and(|seconds| !(1..=86_400).contains(&seconds))
+    {
+        issues.push(ValidationIssue::new("timeoutSeconds", "must be 1..=86400"));
+    }
+    if body
+        .repository
+        .as_deref()
+        .and_then(nonempty)
+        .is_some_and(|name| !name.contains('/') || name.chars().any(char::is_whitespace))
+    {
+        issues.push(ValidationIssue::new(
+            "repository",
+            "repository must be owner/repo",
+        ));
+    }
+    if body.triggers.len() > 20 {
+        issues.push(ValidationIssue::new(
+            "triggers",
+            "at most 20 triggers per team",
+        ));
+    }
+    for (index, trigger) in body.triggers.iter().enumerate() {
+        match trigger {
+            TriggerSpec::Schedule { cron, timezone, .. } => {
+                issues.extend(orbit_domain::schedule_issues(
+                    cron,
+                    timezone.as_deref(),
+                    &format!("triggers[{index}]."),
+                ));
+            }
+            TriggerSpec::Manual => {}
+            _ => issues.push(ValidationIssue::new(
+                format!("triggers[{index}]"),
+                "team triggers support only schedule",
+            )),
+        }
+    }
+    if let Some(source) = &body.work_source {
+        issues.extend(validate_work_source(source));
+    }
+    if !body.repositories.is_empty() {
+        issues.extend(validate_repositories(&body.repositories));
+    }
+    issues
 }
 
 fn replace_connection_ref(object: &mut serde_json::Map<String, Value>, id: Uuid, resolved: bool) {
@@ -567,6 +633,20 @@ async fn translate(
                 .keys()
                 .map(|key| (key.clone(), Value::String(String::new())))
                 .collect();
+            let env = Value::Object(env);
+            for checked in [
+                worker_profiles::validate_profile_tools(&spec.tools).map(drop),
+                worker_profiles::validate_env_names(&env),
+                worker_profiles::merge_profile_env(None, &env).map(drop),
+            ] {
+                if let Err(error) = checked {
+                    found.spec_issues(error.details);
+                }
+            }
+            found.spec_issues(worker_profiles::replicas_issue(
+                &target,
+                spec.replicas.unwrap_or(1),
+            ));
             Some(Translated::WorkerProfile(Box::new(
                 CreateWorkerProfileRequest {
                     name,
@@ -578,7 +658,7 @@ async fn translate(
                     agent_scope: spec.agent_scope,
                     agent_ids,
                     auth_secret_name: None,
-                    env: Value::Object(env),
+                    env,
                     env_mappings: Value::Null,
                     env_mapping_ids,
                     resources: spec.resources,
@@ -625,7 +705,13 @@ async fn translate(
                         }
                     }
                     match serde_json::from_value::<orbit_domain::WorkflowDefinition>(value) {
-                        Ok(workflow) => Some(workflow),
+                        Ok(mut workflow) => {
+                            // Saved without the line break a YAML block text ends with.
+                            for node in &mut workflow.nodes {
+                                node.instructions = node.instructions.trim().to_string();
+                            }
+                            Some(workflow)
+                        }
                         Err(error) => {
                             found.issue("spec.workflow", error.to_string());
                             None
@@ -775,7 +861,7 @@ async fn translate(
                 },
                 None => None,
             };
-            Some(Translated::Team(Box::new(CreateTeamRequest {
+            let request = CreateTeamRequest {
                 name,
                 description: doc.metadata.description.clone(),
                 mode,
@@ -798,7 +884,9 @@ async fn translate(
                 steps,
                 workflow,
                 expected_updated_at: None,
-            })))
+            };
+            found.spec_issues(team_request_issues(&request));
+            Some(Translated::Team(Box::new(request)))
         }
         PortableKind::Trigger => {
             let spec: TriggerPortableSpec = found.spec(doc)?;

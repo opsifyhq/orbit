@@ -731,7 +731,7 @@ pub async fn auth_secrets(
 /// letter or `_`, then letters, digits or `_`), refused when a value is saved for one.
 /// A name stored before this rule and kept with `null` stays, so the profile remains
 /// editable. Empty names are left to [`merge_profile_env`].
-fn validate_env_names(requested: &serde_json::Value) -> Result<(), ApiError> {
+pub(super) fn validate_env_names(requested: &serde_json::Value) -> Result<(), ApiError> {
     let Some(requested) = requested.as_object() else {
         return Ok(());
     };

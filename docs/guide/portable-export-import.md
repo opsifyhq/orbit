@@ -341,10 +341,13 @@ ignored credential fields and what to set after import.
   created, **200** if only updates.
 
 Writes go through the same handlers as the UI, so limits, ownership, validation and the
-normal `*.created` / `*.updated` audit entries are identical. Validation is complete before
-the first write; if a database error still interrupts a multi-document bundle, the message
-says how many documents were already imported and re-running with `mode=upsert` finishes
-the job.
+normal `*.created` / `*.updated` audit entries are identical. What can be
+checked in the documents themselves is checked before the first write. Licence limits, the
+right to give a worker infrastructure tools, and the rules of a team that depend on its
+agents and connections (native mode, autonomy, the connection of a work source) are only
+checked when that document is written. When one of these or a database error interrupts a
+multi-document bundle, the message says how many documents were already imported, and
+re-running with `mode=upsert` finishes the job.
 
 ### Credentials are never imported
 
