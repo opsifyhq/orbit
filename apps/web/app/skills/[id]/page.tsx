@@ -143,10 +143,10 @@ export default function SkillPage() {
         }
         actions={
           <>
-            {canWrite.allowed ? (
+            {canWrite.allowed || canWrite.notMine ? (
               <Button asChild variant="outline">
                 <Link href={`/skills/${data.id}/edit`}>
-                  <Pencil /> Edit
+                  <Pencil /> {canWrite.allowed ? "Edit" : "Propose a change"}
                 </Link>
               </Button>
             ) : null}
@@ -280,6 +280,7 @@ export default function SkillPage() {
               versions={versions.data ?? []}
               loading={versions.isLoading}
               canRestore={canWrite.allowed}
+              canPropose={canWrite.notMine}
             />
           </section>
         </div>

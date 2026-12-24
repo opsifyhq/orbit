@@ -279,6 +279,7 @@ export function AgentForm({
   resourceId,
   serverIssues,
   onPropose,
+  proposalOnly = false,
 }: {
   initial?: AgentDefinition;
   submitLabel: string;
@@ -291,6 +292,8 @@ export function AgentForm({
   serverIssues?: Array<{ path: string; message: string }>;
   /** Offers "Propose for review" next to Save: the change waits for a reviewer instead. */
   onPropose?: ResourceSubmit<AgentDefinition>;
+  /** For someone who may only propose: without the parts a proposal cannot change (name, description, access). */
+  proposalOnly?: boolean;
 }) {
   const providers = useProviders();
   const connectors = useConnectors();
@@ -505,11 +508,15 @@ export function AgentForm({
   // Team and private access are licensed. Without the license the section would hold one
   // sentence, so it is not a step; one line by the save button says who can see the agent.
   const access = useAccessControlAvailable();
-  const accessNote = !access.loading && !access.available;
-  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available);
+  const accessNote = !proposalOnly && !access.loading && !access.available;
+  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available && !proposalOnly).filter(
+    (id) => !(proposalOnly && id === "identity"),
+  );
+  const first = order[0];
+  const absent = (accessNote || proposalOnly) && !order.includes(active);
   useEffect(() => {
-    if (accessNote && active === "access-control") setActive(SECTION_ORDER[0]);
-  }, [accessNote, active]);
+    if (absent) setActive(first);
+  }, [absent, first]);
   useEffect(() => {
     const sync = () => {
       const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
@@ -735,47 +742,49 @@ export function AgentForm({
             </div>
           ) : null}
 
-          <FormSection
-            id="identity"
-            title="Identity"
-            description="How people will find and recognize this agent."
-          >
-            <Field
-              label="Name"
-              htmlFor="agent-name"
-              error={issueFor("metadata.name")}
-              hint="Shown in lists, executions and approvals. For example: Release notes helper"
+          {proposalOnly ? null : (
+            <FormSection
+              id="identity"
+              title="Identity"
+              description="How people will find and recognize this agent."
             >
-              <Input
-                id="agent-name"
-                aria-invalid={issueFor("metadata.name") ? true : undefined}
-                value={definition.metadata.name}
-                onChange={(event) =>
-                  setDefinition((current) => ({
-                    ...current,
-                    metadata: { ...current.metadata, name: event.target.value },
-                  }))
-                }
-              />
-            </Field>
-            <Field
-              label="Description"
-              htmlFor="agent-description"
-              optional
-              hint="A sentence on what this agent is for. For example: Writes the release notes from the merged changes."
-            >
-              <Textarea
-                id="agent-description"
-                value={definition.metadata.description}
-                onChange={(event) =>
-                  setDefinition((current) => ({
-                    ...current,
-                    metadata: { ...current.metadata, description: event.target.value },
-                  }))
-                }
-              />
-            </Field>
-          </FormSection>
+              <Field
+                label="Name"
+                htmlFor="agent-name"
+                error={issueFor("metadata.name")}
+                hint="Shown in lists, executions and approvals. For example: Release notes helper"
+              >
+                <Input
+                  id="agent-name"
+                  aria-invalid={issueFor("metadata.name") ? true : undefined}
+                  value={definition.metadata.name}
+                  onChange={(event) =>
+                    setDefinition((current) => ({
+                      ...current,
+                      metadata: { ...current.metadata, name: event.target.value },
+                    }))
+                  }
+                />
+              </Field>
+              <Field
+                label="Description"
+                htmlFor="agent-description"
+                optional
+                hint="A sentence on what this agent is for. For example: Writes the release notes from the merged changes."
+              >
+                <Textarea
+                  id="agent-description"
+                  value={definition.metadata.description}
+                  onChange={(event) =>
+                    setDefinition((current) => ({
+                      ...current,
+                      metadata: { ...current.metadata, description: event.target.value },
+                    }))
+                  }
+                />
+              </Field>
+            </FormSection>
+          )}
 
           <FormSection
             id="instructions"
@@ -1885,7 +1894,7 @@ export function AgentForm({
           </FormSection>
 
           {/* Kept mounted while hidden: Save reads the pending access edits from it. */}
-          {access.available ? (
+          {access.available && !proposalOnly ? (
             <FormSection
               id="access-control"
               keepMounted

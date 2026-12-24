@@ -90,6 +90,9 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
     spec: parsedSpec.data,
   };
 
+  // Someone who may use the agent but not change it can still propose a change to it.
+  const suggesting = agent.data.canManage === false;
+
   async function handleSubmit(definition: AgentDefinition, commitAccess: CommitAccess) {
     setSubmitting(true);
     setServerIssues([]);
@@ -142,9 +145,10 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
       const { name, description, labels } = proposal.definition.metadata;
       const current = agent.data!;
       const metadataChanged =
-        name !== current.name ||
-        (description ?? "") !== (current.description ?? "") ||
-        JSON.stringify(labels ?? {}) !== JSON.stringify(current.labels ?? {});
+        !suggesting &&
+        (name !== current.name ||
+          (description ?? "") !== (current.description ?? "") ||
+          JSON.stringify(labels ?? {}) !== JSON.stringify(current.labels ?? {}));
       if (metadataChanged) {
         unwrap(
           await api.PATCH("/api/v1/agents/{agent_id}", {
@@ -173,6 +177,11 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
       if (outcome.href) router.push(outcome.href);
     } catch (error) {
       if (errorMessage(error).startsWith("nothing to propose")) {
+        if (suggesting) {
+          setProposal(null);
+          toast.info("Nothing changed, so there is nothing to review.");
+          return;
+        }
         // Name, description and labels were saved above; like access, they need no review.
         const accessSaved = await proposal.commitAccess();
         setProposal(null);
@@ -196,8 +205,9 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
   }
 
   const reviewed = review.data?.reviewRequiredForMe === true;
+  const propose = async (definition: AgentDefinition, commitAccess: CommitAccess) => setProposal({ definition, commitAccess });
   // With review on, Save itself becomes a proposal; without it, proposing is a choice.
-  const offerProposal = review.isSuccess && !reviewed;
+  const offerProposal = review.isSuccess && !reviewed && !suggesting;
 
   const movedOn = startedFrom.current !== null && agent.data.currentVersion > startedFrom.current;
 
@@ -205,11 +215,13 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
     <div className="space-y-6">
       <PageHeader
         back={{ href: `/agents/${agentId}`, label: agent.data.name }}
-        title={`Agent Studio: ${agent.data.name}`}
+        title={suggesting ? `Propose a change to ${agent.data.name}` : `Agent Studio: ${agent.data.name}`}
         description={
-          reviewed
-            ? "Configuration changes are reviewed before they take effect; name, description and labels save directly. Past executions keep the configuration they ran with."
-            : "A changed configuration is saved as a new version; name and description save in place. Past executions keep the configuration they ran with."
+          suggesting
+            ? "You cannot change this agent yourself. What you change here goes to a reviewer, and takes effect once it is approved. Its name, description and access are not part of a proposal."
+            : reviewed
+              ? "Configuration changes are reviewed before they take effect; name, description and labels save directly. Past executions keep the configuration they ran with."
+              : "A changed configuration is saved as a new version; name and description save in place. Past executions keep the configuration they ran with."
         }
       />
       {movedOn ? (
@@ -226,24 +238,27 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
           changes are not overwritten. Copy anything you want to keep, then reload.
         </Callout>
       ) : null}
-      <RoleGate permission="agents:write" canManage={agent.data?.canManage} action="edit this agent">
+      <RoleGate permission="agents:write" action="edit this agent">
         <AgentForm
           serverIssues={serverIssues}
           initial={initial}
-          submitLabel="Save changes"
+          submitLabel={suggesting ? "Propose change" : "Save changes"}
           cancelHref={`/agents/${agentId}`}
           submitting={submitting}
-          onSubmit={handleSubmit}
+          onSubmit={suggesting ? propose : handleSubmit}
           resourceId={agentId}
-          onPropose={!offerProposal ? undefined : async (definition, commitAccess) => setProposal({ definition, commitAccess })}
+          onPropose={offerProposal ? propose : undefined}
+          proposalOnly={suggesting}
         />
       </RoleGate>
       <ProposeDialog
         open={proposal !== null}
         description={
-          reviewed
-            ? undefined
-            : "The configuration change waits for a reviewer instead of taking effect now. Name and description save now; a reviewer sees your reason and a comparison with the current version."
+          suggesting
+            ? "A reviewer sees your reason and a comparison with the current version."
+            : reviewed
+              ? undefined
+              : "The configuration change waits for a reviewer instead of taking effect now. Name and description save now; a reviewer sees your reason and a comparison with the current version."
         }
         onOpenChange={(open) => (open ? null : setProposal(null))}
         submitting={submitting}

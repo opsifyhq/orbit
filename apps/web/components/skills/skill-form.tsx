@@ -187,6 +187,7 @@ export function SkillForm({
   cancelHref,
   serverIssues = [],
   onPropose,
+  proposalOnly = false,
 }: {
   skill?: Skill;
   /** Prefill from the guided composer without saving; still reviewed and saved normally. */
@@ -199,6 +200,8 @@ export function SkillForm({
   serverIssues?: Array<{ path: string; message: string }>;
   /** Offers "Propose for review" next to Save: the change waits for a reviewer instead. */
   onPropose?: ResourceSubmit<SkillInput>;
+  /** For someone who may only propose: without access, which a proposal cannot change. */
+  proposalOnly?: boolean;
 }) {
   const editing = Boolean(skill);
   const [draft, setDraft] = useState<Draft>(() =>
@@ -308,11 +311,11 @@ export function SkillForm({
   // Team and private access are licensed. Without the license the section would hold one
   // sentence, so it is not a step; one line by the save button says who can see the skill.
   const access = useAccessControlAvailable();
-  const accessNote = !access.loading && !access.available;
-  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available);
+  const accessNote = !proposalOnly && !access.loading && !access.available;
+  const order = withoutAccessStep(SECTION_ORDER, "access-control", access.available && !proposalOnly);
   useEffect(() => {
-    if (accessNote && active === "access-control") setActive(SECTION_ORDER[0]);
-  }, [accessNote, active]);
+    if ((accessNote || proposalOnly) && active === "access-control") setActive(SECTION_ORDER[0]);
+  }, [accessNote, proposalOnly, active]);
   useEffect(() => {
     const sync = () => {
       const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
@@ -684,7 +687,7 @@ export function SkillForm({
           </FormSection>
 
           {/* Kept mounted while hidden so its pending edits are still saved with the skill. */}
-          {access.available ? (
+          {access.available && !proposalOnly ? (
             <FormSection
               id="access-control"
               active={active}

@@ -61,6 +61,9 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
     );
   }
 
+  // Someone who may use the skill but not change it can still propose a change to it.
+  const suggesting = skill.data.canManage === false;
+
   async function handleSubmit(input: SkillInput, commitAccess: CommitAccess) {
     setSubmitting(true);
     setServerIssues([]);
@@ -138,17 +141,20 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
   const movedOn = startedFrom.current !== null && skill.data.version > startedFrom.current;
   const reviewed = review.data?.reviewRequiredForMe === true;
   // With review on, Save itself becomes a proposal; without it, proposing is a choice.
-  const offerProposal = review.isSuccess && !reviewed;
+  const offerProposal = review.isSuccess && !reviewed && !suggesting;
+  const propose = async (input: SkillInput, commitAccess: CommitAccess) => setProposal({ input, commitAccess });
 
   return (
     <div className="space-y-6">
       <PageHeader
         back={{ href: `/skills/${skillId}`, label: skill.data.name }}
-        title={`Edit ${skill.data.name}`}
+        title={suggesting ? `Propose a change to ${skill.data.name}` : `Edit ${skill.data.name}`}
         description={
-          reviewed
-            ? "Changes are reviewed before they take effect. Agents pick up the approved version on their next run."
-            : "Saving creates the next version. Agents pick it up on their next run."
+          suggesting
+            ? "You cannot change this skill yourself. What you change here goes to a reviewer, and takes effect once it is approved."
+            : reviewed
+              ? "Changes are reviewed before they take effect. Agents pick up the approved version on their next run."
+              : "Saving creates the next version. Agents pick it up on their next run."
         }
       />
       {movedOn ? (
@@ -165,23 +171,26 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
           overwritten. Copy anything you want to keep, then reload.
         </Callout>
       ) : null}
-      <RoleGate permission="agents:write" canManage={skill.data?.canManage} action="edit this skill">
+      <RoleGate permission="agents:write" action="edit this skill">
         <SkillForm
           skill={skill.data}
-          submitLabel={reviewed ? "Submit for review" : "Save changes"}
+          submitLabel={suggesting ? "Propose change" : reviewed ? "Submit for review" : "Save changes"}
           submitting={submitting}
-          onSubmit={handleSubmit}
+          onSubmit={suggesting ? propose : handleSubmit}
           cancelHref={`/skills/${skillId}`}
           serverIssues={serverIssues}
-          onPropose={!offerProposal ? undefined : async (input, commitAccess) => setProposal({ input, commitAccess })}
+          onPropose={offerProposal ? propose : undefined}
+          proposalOnly={suggesting}
         />
       </RoleGate>
       <ProposeDialog
         open={proposal !== null}
         description={
-          reviewed
-            ? undefined
-            : "The change waits for a reviewer instead of taking effect now. A reviewer sees your reason and a comparison with the current version."
+          suggesting
+            ? "A reviewer sees your reason and a comparison with the current version."
+            : reviewed
+              ? undefined
+              : "The change waits for a reviewer instead of taking effect now. A reviewer sees your reason and a comparison with the current version."
         }
         onOpenChange={(open) => (open ? null : setProposal(null))}
         submitting={submitting}

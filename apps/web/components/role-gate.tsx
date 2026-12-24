@@ -22,6 +22,8 @@ export function useCan(
   canManage?: boolean,
 ): {
   allowed: boolean;
+  /** The role allows it in general, but not on this item. For an agent or skill: propose the change instead. */
+  notMine: boolean;
   loading: boolean;
   role: string | undefined;
   /** "Viewers cannot create agents. Ask an Owner, Admin or Operator." */
@@ -32,6 +34,7 @@ export function useCan(
   const permitted = hasPermission(me.data?.permissions, permission);
   return {
     allowed: permitted && canManage !== false,
+    notMine: permitted && canManage === false,
     loading: me.isLoading,
     role,
     reason: (action) =>

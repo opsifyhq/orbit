@@ -396,10 +396,10 @@ export default function AgentDetailPage() {
                 Stop 24/7
               </Button>
             ) : null}
-            {!archived && canWrite.allowed ? (
+            {!archived && (canWrite.allowed || canWrite.notMine) ? (
               <Button asChild variant="outline">
                 <Link href={`/agents/${data.id}/edit`}>
-                  <Pencil /> Edit
+                  <Pencil /> {canWrite.allowed ? "Edit" : "Propose a change"}
                 </Link>
               </Button>
             ) : null}
@@ -858,6 +858,7 @@ export default function AgentDetailPage() {
             versions={versions.data ?? []}
             loading={versions.isLoading}
             canRestore={!archived && canWrite.allowed}
+            canPropose={!archived && canWrite.notMine}
           />
         </TabsContent>
 
