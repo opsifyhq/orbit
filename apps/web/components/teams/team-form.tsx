@@ -1238,6 +1238,7 @@ export function TeamForm({
           </FormSection>
 
           <FormSection id="skills" active={active} go={go} description="Skills every agent in the team can use, on top of its own.">
+            {sectionIssues("skills")}
             <SkillPicker
               skills={skills.data ?? []}
               value={draft.skills}
@@ -1260,6 +1261,7 @@ export function TeamForm({
             go={go}
             description="Connections and worker variables the team's runs get, in addition to each agent's own."
           >
+            {sectionIssues("connections")}
             <div className="space-y-2">
               <p className="text-sm font-medium">Connections</p>
               <CheckList
@@ -1309,6 +1311,7 @@ export function TeamForm({
           </FormSection>
 
           <FormSection id="worker" active={active} go={go} description="Where the team's runs execute and how long they may take.">
+            {sectionIssues("worker")}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Worker setup" htmlFor="team-worker" optional>
                 <Select id="team-worker" value={draft.workerProfileId} onChange={(event) => set("workerProfileId", event.target.value)}>
