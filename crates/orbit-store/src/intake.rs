@@ -516,7 +516,12 @@ impl Store {
             .execute(&mut *tx)
             .await?;
         }
-        if descriptor.kind == "kubernetes.watch" && sequence.is_some() && !open.is_empty() {
+        if matches!(
+            descriptor.kind.as_str(),
+            "kubernetes.watch" | "kubernetes.deployment.v1"
+        ) && sequence.is_some()
+            && !open.is_empty()
+        {
             // Include existing openings so a new replica can catch up after a
             // previous build admitted the first warning during a rolling upgrade.
             sqlx::query(

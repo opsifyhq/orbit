@@ -36,8 +36,8 @@ impl Store {
     ) -> StoreResult<i64> {
         let mut tx = self.pool.begin().await?;
         // Acquire the source fence before reading any state, just as admission does.
-        let sequence: i64 = sqlx::query_scalar(
-            "SELECT s.sequence FROM intake_sources s JOIN incidents i ON s.id=i.source_id
+        let (sequence, kind): (i64, String) = sqlx::query_as(
+            "SELECT s.sequence, s.kind FROM intake_sources s JOIN incidents i ON s.id=i.source_id
              WHERE s.org_id=$1 AND i.id=$2 FOR UPDATE OF s",
         )
         .bind(org)
@@ -73,6 +73,39 @@ impl Store {
             return Err(StoreError::NotFound("active incident owner".into()));
         }
         if change.phase == Phase::Resolved {
+            if kind == "kubernetes.deployment.v1" {
+                use orbit_contracts::operations::readiness::{Readiness, Window};
+                // A quiet interval before an alert is still degraded. Never use
+                // the absence of an alert as evidence of recovery.
+                let payload: Option<serde_json::Value> = sqlx::query_scalar(
+                    "SELECT r.payload FROM incidents i JOIN intake_records r USING(source_id,key)
+                     JOIN intake_sources s ON s.id=i.source_id
+                     WHERE i.id=$1 AND s.paused_at IS NULL AND s.lease_until > now()
+                       AND r.changed_at > now() - interval '10 seconds'",
+                )
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+                let verified = payload.is_some_and(|p| {
+                    let Ok(counts) = serde_json::from_value::<Readiness>(p["readiness"].clone())
+                    else {
+                        return false;
+                    };
+                    let Ok(window) = serde_json::from_value::<Window>(p["window"].clone()) else {
+                        return false;
+                    };
+                    counts.degraded() == Some(false)
+                        && !window.degraded
+                        && counts.generation == window.generation
+                        && window.contiguous(Utc::now().timestamp())
+                        && window.at.saturating_sub(window.since) >= 45
+                });
+                if !verified {
+                    return Err(StoreError::Conflict(
+                        "sustained Deployment health is unconfirmed".into(),
+                    ));
+                }
+            }
             let closed = sqlx::query(
                 "UPDATE intake_openings o SET closed_at=clock_timestamp()
                  FROM incidents i JOIN intake_records r USING(source_id,key)

@@ -1,10 +1,13 @@
 //! One immutable source scope per reader. No cluster-wide API calls.
 use super::*;
+mod deployment;
+pub use deployment::DeploymentReader;
 use orbit_contracts::intake::{
     Acknowledgement, Durable, IntakeMode, Position, Read, ReadError, Record, RecordKind,
     Redelivery, Revision, Revisions, Scope, SourceDescriptor, SourceReader,
     INTAKE_CONTRACT_VERSION,
 };
+use orbit_contracts::operations::readiness::Readiness;
 use orbit_contracts::work_contract::{ClusterRef, ClusterResourceRef, SubjectRef};
 use orbit_contracts::work_decision::ReadAnswer;
 use serde::{Deserialize, Serialize};
@@ -14,6 +17,7 @@ use uuid::Uuid;
 pub enum Resource {
     Pods,
     Deployments,
+    ReplicaSets,
     Warnings,
 }
 impl Resource {
@@ -21,6 +25,7 @@ impl Resource {
         match self {
             Self::Pods => ("/api/v1", "pods", "Pod", ""),
             Self::Deployments => ("/apis/apps/v1", "deployments", "Deployment", "apps"),
+            Self::ReplicaSets => ("/apis/apps/v1", "replicasets", "ReplicaSet", "apps"),
             Self::Warnings => ("/api/v1", "events", "Event", ""),
         }
     }
@@ -78,6 +83,34 @@ async fn bounded(
         .map_err(|_| ReadError("invalid resource response".into()))
 }
 
+fn readiness(obj: &Value) -> Option<Readiness> {
+    let count = |v: &Value| u32::try_from(v.as_u64()?).ok();
+    // Kubernetes omits zero-valued status counters. Only trust that default
+    // with an observed generation. Malformed counters never default to zero.
+    let available = match obj["status"].get("availableReplicas") {
+        None => 0,
+        Some(value) => count(value)?,
+    };
+    Some(Readiness {
+        generation: obj["metadata"]["generation"].as_u64()?,
+        observed_generation: obj["status"]["observedGeneration"].as_u64()?,
+        desired: count(&obj["spec"]["replicas"])?,
+        available,
+    })
+}
+
+fn controller(metadata: &Value, kind: &str) -> Option<String> {
+    let mut owners = metadata["ownerReferences"]
+        .as_array()?
+        .iter()
+        .filter(|o| o["controller"] == true);
+    let owner = owners.next()?;
+    if owners.next().is_some() || owner["apiVersion"] != "apps/v1" || owner["kind"] != kind {
+        return None;
+    }
+    text(owner, "uid").ok().map(str::to_owned)
+}
+
 impl NamespaceReader {
     pub fn new(
         client: KubernetesClientConfig,
@@ -131,6 +164,7 @@ impl NamespaceReader {
         let mut payload = json!({"name":name,"namespace":self.namespace,"kind":kind,"uid":uid});
         let attention = match self.resource {
             Resource::Pods => {
+                payload["replicaSetUid"] = json!(controller(m, "ReplicaSet"));
                 let phase = obj["status"]["phase"]
                     .as_str()
                     .filter(|s| matches!(*s, "Running" | "Pending" | "Failed" | "Succeeded"))
@@ -152,7 +186,15 @@ impl NamespaceReader {
             Resource::Deployments => {
                 let unavailable = obj["status"]["unavailableReplicas"].as_u64();
                 payload["unavailable"] = json!(unavailable);
-                unavailable.is_some_and(|n| n > 0)
+                let counts = readiness(obj);
+                payload["readiness"] = json!(counts);
+                counts
+                    .and_then(Readiness::degraded)
+                    .unwrap_or_else(|| unavailable.is_some_and(|n| n > 0))
+            }
+            Resource::ReplicaSets => {
+                payload["deploymentUid"] = json!(controller(m, "Deployment"));
+                false
             }
             Resource::Warnings => {
                 if obj["type"] != "Warning" {
@@ -189,7 +231,7 @@ impl NamespaceReader {
     /// from the same authorized namespace under an unfiltered resource grant.
     pub async fn read_identity(&self, tenant: Uuid, name: &str) -> ReadAnswer {
         if !self.selector.is_empty()
-            || self.resource == Resource::Warnings
+            || matches!(self.resource, Resource::Warnings | Resource::ReplicaSets)
             || validate_name(name).is_err()
         {
             return ReadAnswer::Refused;
@@ -389,7 +431,7 @@ impl SourceReader for NamespaceReader {
 mod tests {
     use super::*;
     fn reader(resource: Resource) -> NamespaceReader {
-        let client=KubernetesClientConfig::from_connection(&json!({"apiServer":"https://cluster.example","namespaces":["demo"],"allowedResources":["events","pods","deployments"]}),Some("synthetic".into())).unwrap();
+        let client=KubernetesClientConfig::from_connection(&json!({"apiServer":"https://cluster.example","namespaces":["demo"],"allowedResources":["events","pods","deployments","replicasets"]}),Some("synthetic".into())).unwrap();
         NamespaceReader::new(client, Uuid::now_v7(), "demo", resource, "").unwrap()
     }
     #[test]
@@ -423,5 +465,36 @@ mod tests {
                 ..
             }
         ));
+    }
+    #[test]
+    fn captures_only_controller_uids_and_current_counts() {
+        let mut object = json!({"metadata":{"namespace":"demo","uid":"abcd","name":"api","resourceVersion":"1","generation":2,
+            "ownerReferences":[{"kind":"Deployment","controller":true,"apiVersion":"apps/v1","uid":"parent","name":"CANARY"}]},
+            "spec":{"replicas":2,"template":{"private":"CANARY"}},"status":{"observedGeneration":2}});
+        let deployment = reader(Resource::Deployments);
+        let Record::State {
+            payload, attention, ..
+        } = deployment.project(&object, true, true).unwrap()
+        else {
+            panic!()
+        };
+        assert!(attention);
+        assert_eq!(payload["readiness"]["available"], 0);
+        assert!(!payload.to_string().contains("CANARY"));
+        object["status"]["availableReplicas"] = json!("2");
+        assert!(readiness(&object).is_none());
+        let rs = reader(Resource::ReplicaSets);
+        let Record::State {
+            payload, attention, ..
+        } = rs.project(&object, true, true).unwrap()
+        else {
+            panic!()
+        };
+        assert!(!attention);
+        assert_eq!(payload["deploymentUid"], "parent");
+        assert!(!payload.to_string().contains("CANARY"));
+        assert!(controller(&object["metadata"], "ReplicaSet").is_none());
+        object["metadata"]["ownerReferences"][0]["controller"] = json!(false);
+        assert!(controller(&object["metadata"], "Deployment").is_none());
     }
 }

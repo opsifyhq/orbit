@@ -54,3 +54,26 @@ are not zero. Never publish raw samples or use agent prose as the oracle.
 The standalone deployment trial proves the signal and unaffected sibling
 only. Live dispatch, budgets, delivery, deduplication and recovery require the
 integrations in #1001, #1002 and #1005. The supervised trace is simulated.
+
+## Replay the Deployment detector
+
+Pipe each private two-replica capture into
+`cargo run -q -p orbit-contracts --example readiness_replay`.
+Expect zero sustained failures for healthy and transient, one each for
+recoverable and persistent without a restart. Empty, discontinuous,
+mixed-identity or stale-generation traces fail closed. Only counts are printed.
+
+The named reader uses a fresh GET every five seconds when driven by a caller.
+It needs only get on the named Deployment. The list/watch reader separately
+projects controller UIDs for pods and ReplicaSets. A label match alone proves
+no ownership. A ten-second maximum gap bounds continuity. A replacement UID
+requires a new binding. The durable checkpoint carries the observation window,
+including across a reader takeover. Opening requires 30 seconds of reduced
+availability. Resolution also requires a fresh observation, 45 seconds of
+health, a held lease and the existing incident review transition.
+
+Run `cargo test -p orbit-kubernetes one_readiness` for the HTTP fixture and
+`cargo test -p orbit-store --test intake resolving_a_deployment` with a
+disposable test database for competing admissions, resolution and recurrence.
+These tests drive the reader and store independently. They do not start a
+subscription, dispatch a harness or establish delivery.
