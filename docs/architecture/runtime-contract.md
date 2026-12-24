@@ -6,7 +6,8 @@ Adapters: `crates/orbit-harness/src/{mock,opencode,pi,claude_code,planned}.rs`, 
 
 ## Boundaries
 
-- `orbit-api` never instantiates adapters. It persists intent and publishes events.
+- `orbit-api` never runs an adapter. It reads the descriptors and lets an adapter validate
+  its settings (`validate_config`), persists intent and publishes events.
 - `orbit-worker` resolves an adapter from the registry and executes it.
 - Adapters may spawn subprocesses or containers, but receive no database handle.
 - Adapters communicate progress only through the supplied event channel; they never

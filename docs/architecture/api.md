@@ -229,8 +229,11 @@ SSE stream. Unknown kinds and terms longer than 200 characters return 400.
 ### Worker API (token-authenticated, `/api/v1/worker/*`)
 
 Used only by workers and the launcher-managed execution plane:
-`session`, `heartbeat`, `claim`, `executions/{id}/{context,running,events,complete,cancel}`,
-`approvals` + `approvals/{id}/wait`, `connections/{id}`, `audit`, `env`,
+`session`, `heartbeat`, `heartbeat/{worker_id}`, `claim`,
+`executions/{id}/{context,running,events,complete,cancel,decision,step-outcome}`,
+`executions/{id}/{checks,bound-checks,github-writes,bound-writes,review-evidence}`,
+`executions/{id}/artifacts` + `executions/{id}/artifacts/{artifact_id}`,
+`approvals` + `approvals/{id}/{wait,consume}`, `connections/{id}`, `audit`, `env`,
 `memory/{list,store}`, `runtimes/{id}/instance/{lease,renew,release}` (the
 [instance lease](runtime-contract.md#the-instance-lease) of a continuous runtime), and
 `intake/batches` with `intake/sources/{id}/{lease,renew,release,checkpoint}` (what a

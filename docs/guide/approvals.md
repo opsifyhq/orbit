@@ -301,10 +301,11 @@ at level 3 or 4; it never raises the level. See [Agent teams](agent-teams.md#aut
   response is a page (`items`, `nextCursor`, `total`) over the newest 500 matching
   requests.
 - `POST /api/v1/approvals/{id}/approve` and `.../reject` accept `{"comment": "...", "note": "..."}`.
-  For a GitHub change approval `comment` must be the confirmation `reviewed <SHA>`; `note`
-  (at most 2000 characters) is the reviewer's own text and is returned as `reviewNote`.
-- `GET /api/v1/approvals/{id}/review`: the review of a GitHub change request (target,
-  checks, diff, whether it is still current, what replaced it, when it was used). It needs
-  the same access as deciding and returns 404 for other kinds of request. `?evidence=false`
+  For the approval of a GitHub or GitLab change `comment` must be the confirmation
+  `reviewed <SHA>`; `note` (at most 2000 characters) is the reviewer's own text and is
+  returned as `reviewNote`.
+- `GET /api/v1/approvals/{id}/review`: the review of a proposed GitHub or GitLab change
+  (target, checks, diff, whether it is still current, what replaced it, when it was used).
+  It needs the same access as deciding and returns 404 for other kinds of request. `?evidence=false`
   leaves the diff out; it never changes for a request.
 - `GET/PUT /api/v1/settings/approvals`: the four-eyes setting.

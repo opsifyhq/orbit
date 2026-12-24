@@ -197,8 +197,9 @@ kept as they are and count towards neither.
   `kubernetes`, `s3`, `x`, `webhook` (see the table below).
 - **Connections** stored with encrypted credentials; create / list / update / delete.
   The API never returns the credential (`hasCredential` only).
-- **GitHub** through the tool broker (reads implemented; writes are approval-gated and
-  still need live end-to-end verification).
+- **GitHub** through the tool broker (reads and approval-gated writes). Commit, push and
+  pull request creation ran once against a live repository
+  ([record](../development/github-smoke.md)); the other writes still need that.
 - **GitLab** through the tool broker.
 - **Kubernetes** through the tool broker: inspection and controlled recovery (restart a deployment, delete a pod) using a ServiceAccount
   token or a static kubeconfig (client in `crates/orbit-kubernetes`; see
