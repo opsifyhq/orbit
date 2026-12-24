@@ -6,11 +6,13 @@ import { Lock } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { useAccessControlAvailable } from "@/components/access-control-available";
 import { useCan } from "@/components/role-gate";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { ChoiceCard } from "@/components/ui/choice-card";
 import { Field } from "@/components/ui/field";
+import { LoadError } from "@/components/ui/load-error";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ACCESS_ROUTES, visibilityLabel } from "@/lib/access";
@@ -64,9 +66,8 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
   // Changing who can see a resource is an installation setting. A role without it reads
   // the current access and is never asked to choose one it cannot save.
   const canShare = useCan("settings:write");
-  const features = license.data?.license.features ?? [];
   // Team access is an enterprise feature: without it the sharing API refuses.
-  const enabled = features.includes("teams") && features.includes("resource_permissions");
+  const { available: enabled, loading: licenseLoading } = useAccessControlAvailable();
   const [visibility, setVisibility] = useState("org");
   const [teamId, setTeamId] = useState("");
   const [draftDirty, setDraftDirty] = useState(false);
@@ -106,7 +107,7 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
 
   /** One place for both the explicit button and the parent form's deferred commit. */
   async function commit(id = resourceId): Promise<boolean> {
-    if (!enabled || !canShare.allowed || !id || !changed || license.isLoading) return true;
+    if (!enabled || !canShare.allowed || !id || !changed || licenseLoading) return true;
     if (visibility === "team" && !teamId) {
       toast.error("Choose the access team that owns this resource");
       return false;
@@ -135,7 +136,8 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
     [commit],
   );
 
-  if (license.isLoading) return null;
+  if (licenseLoading) return null;
+  if (license.isError && !license.data) return <LoadError title="The license could not be loaded" query={license} />;
 
   if (!enabled) {
     return (
@@ -150,6 +152,9 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
     );
   }
 
+  // Until the stored access is known there is nothing to show, and nothing to choose: a choice
+  // is compared with it on save and would be dropped.
+  const known = !resourceId || Boolean(sharing.data);
   const ownerTeam = (teams.data ?? []).find((team) => team.id === teamId);
   if (!canShare.allowed) {
     if (canShare.loading) return null;
@@ -157,8 +162,9 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
       <div className="flex gap-2.5 rounded-lg border bg-subtle px-3 py-2.5 text-[13px] text-muted-foreground">
         <Lock aria-hidden className="mt-0.5 h-3.5 w-3.5 shrink-0" />
         <p className="min-w-0">
-          <span className="font-medium text-foreground">Access</span> · {visibilityLabel(visibility)}
-          {ownerTeam ? `, ${ownerTeam.name}` : ""}. {canShare.reason("change who can see this")}
+          <span className="font-medium text-foreground">Access</span> ·{" "}
+          {known ? `${visibilityLabel(visibility)}${ownerTeam ? `, ${ownerTeam.name}` : ""}. ` : ""}
+          {canShare.reason("change who can see this")}
         </p>
       </div>
     );
@@ -175,8 +181,12 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
           Who can see and use this. Organization admins always can.
         </p>
       </div>
-      {resourceId && sharing.isLoading ? (
-        <Skeleton className="h-16" />
+      {!known ? (
+        sharing.isError ? (
+          <LoadError title="The current access could not be loaded" query={sharing} />
+        ) : (
+          <Skeleton className="h-16" />
+        )
       ) : (
         <>
           <div role="radiogroup" aria-labelledby={labelId} className="choice-grid choice-grid-3">

@@ -6,14 +6,16 @@ import { cn } from "@/lib/utils";
 /**
  * Whether the license lets a resource be limited to a team or kept private. Without it
  * there is nothing to choose, so an editor leaves its Access control step out and shows
- * `OrganizationVisibilityNote` instead. While the license loads neither is shown.
+ * `OrganizationVisibilityNote` instead. While the license loads neither is shown. When it
+ * could not be read the step stays: `ResourceAccessFields` says so there and offers a retry.
  */
 export function useAccessControlAvailable(): { available: boolean; loading: boolean } {
   const license = useLicense();
   const features = license.data?.license.features ?? [];
+  const unread = license.isError && !license.data;
   return {
-    available: features.includes("teams") && features.includes("resource_permissions"),
-    loading: license.isLoading,
+    available: unread || (features.includes("teams") && features.includes("resource_permissions")),
+    loading: !license.data && !license.isError,
   };
 }
 
