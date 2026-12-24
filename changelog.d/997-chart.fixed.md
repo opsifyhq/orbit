@@ -5,3 +5,6 @@
 - The chart's values and network notes say that `networkPolicy.worker.egressExcept` must
   be changed together with narrower `egressCidrs`. Kubernetes refuses the policy
   otherwise (#997).
+- The worker images have no Docker health check any more. It counted its own command line
+  and could never fail. Docker shows that the container runs, and the Workers page shows
+  whether the worker reports (#997).
