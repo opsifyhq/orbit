@@ -1594,14 +1594,11 @@ pub(crate) async fn fail_team_run_for_execution(
                 )
                 .await?;
             let error = format!("step '{}' finished with {}", step.name, message);
-            return finalize_run_no_retry(
-                state,
-                &run,
-                "failed",
-                execution.output.as_ref(),
-                Some(&error),
-            )
-            .await;
+            state
+                .store
+                .finish_team_run(run.id, "failed", execution.output.as_ref(), Some(&error))
+                .await?;
+            return Ok(());
         }
     }
     let Some(step) = state.store.current_team_step(run_id).await? else {
@@ -1621,14 +1618,11 @@ pub(crate) async fn fail_team_run_for_execution(
             .await?;
     }
     let error = format!("step '{}' finished with {}", step.name, message);
-    finalize_run_no_retry(
-        state,
-        &run,
-        "failed",
-        execution.output.as_ref(),
-        Some(&error),
-    )
-    .await
+    state
+        .store
+        .finish_team_run(run.id, "failed", execution.output.as_ref(), Some(&error))
+        .await?;
+    Ok(())
 }
 
 /// Move a run to a terminal status (conditionally). Its queue item, its source issue and
@@ -1655,31 +1649,6 @@ pub(crate) async fn finalize_run(
         .finish_team_run(run.id, status, output, error)
         .await?;
     Ok(())
-}
-
-/// Same terminal transition as `finalize_run`, but closes the queue item right away and
-/// without offering a retry. Used when the platform - not the harness - ended the execution.
-async fn finalize_run_no_retry(
-    state: &AppState,
-    run: &TeamRun,
-    status: &str,
-    output: Option<&serde_json::Value>,
-    error: Option<&str>,
-) -> anyhow::Result<()> {
-    let Some(updated) = state
-        .store
-        .finish_team_run(run.id, status, output, error)
-        .await?
-    else {
-        return Ok(());
-    };
-    crate::team_outcomes::close_queue_loop_without_retry(
-        state,
-        &updated,
-        status,
-        updated.error.as_deref(),
-    )
-    .await
 }
 
 async fn continue_after_success(

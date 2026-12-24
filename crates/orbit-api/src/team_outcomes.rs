@@ -64,17 +64,6 @@ pub(crate) async fn close_cancelled_queue_loop(state: &AppState, run: &TeamRun, 
     }
 }
 
-/// Close the queue item of a run ended by the platform without offering a retry: the
-/// worker lost the execution, so replaying it would duplicate unknown side effects.
-pub(crate) async fn close_queue_loop_without_retry(
-    state: &AppState,
-    run: &TeamRun,
-    status: &str,
-    error: Option<&str>,
-) -> anyhow::Result<()> {
-    close_queue_loop_inner(state, run, status, error, false, 0).await
-}
-
 #[derive(Default)]
 pub(crate) struct GithubOutcome {
     pub refusal: Option<String>,
@@ -143,8 +132,7 @@ pub(crate) async fn github_outcome(
 /// the verification, the decision and the closed item of the first, instead of reading
 /// GitHub or commenting a second time. The lease holds no database connection. A
 /// caller that cannot get it within `wait_ms` leaves the run to the outcome reconciler,
-/// which lists every terminal run whose item is still open. The durable "without retry"
-/// check in `apply_outcome_once` (#394) gives the reconciler the caller's decision.
+/// which lists every terminal run whose item is still open.
 async fn close_queue_loop_inner(
     state: &AppState,
     run: &TeamRun,
@@ -299,9 +287,8 @@ async fn apply_outcome_once(
         && retry_allowed
         && status == "failed"
         && item.max_attempts > item.attempts + 1;
-    // Durable form of the "without retry" decision (#394): a run that lost a worker is
-    // not retried even when it reaches this through the team poller or the outcome
-    // reconciler instead of `close_queue_loop_without_retry`.
+    // A run that lost its worker is not retried: replaying it would duplicate side effects
+    // nobody knows about (#394).
     if retry
         && state
             .store

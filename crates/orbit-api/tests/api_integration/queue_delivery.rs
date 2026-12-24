@@ -769,53 +769,84 @@ async fn a_queue_items_run_does_not_exist_without_the_link_to_it() {
 /// left to the outcome pass, so one host that does not answer holds no other team's run.
 #[tokio::test]
 async fn a_silent_code_host_does_not_hold_the_end_of_a_run() {
-    let Some(app) = test_app_allowing_loopback().await else {
-        return;
-    };
-    let (team, _) = github_outcome_fixture(&app).await;
-    let (item, run) = start_queue_run(&app, team, "acme/app#1").await;
-    // It takes connections and never answers.
-    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}", silent.local_addr().unwrap());
-    let answering: Value = sqlx::query_scalar(
-        "UPDATE connections c SET config = $2 FROM connections old \
-         WHERE old.id = c.id AND c.org_id = $1 AND old.config->>'baseUrl' LIKE 'http://127.0.0.1:%' \
-         RETURNING old.config",
-    )
-    .bind(app.org_id)
-    .bind(json!({ "baseUrl": address }))
-    .fetch_one(app.store.pool())
-    .await
-    .unwrap();
-    succeed_current_step(&app, run).await;
-    let current = app.store.get_team_run(app.org_id, run).await.unwrap();
-    tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        orbit_api::team_runs::advance(&app.state, current),
-    )
-    .await
-    .expect("the run's end waited for the code host")
-    .unwrap();
-    let ended = app.store.get_team_run(app.org_id, run).await.unwrap();
-    assert_eq!(ended.status, "succeeded");
-    let status = || async {
-        app.store
-            .get_team_queue_item(app.org_id, item)
-            .await
-            .unwrap()
-            .status
-    };
-    assert_eq!(status().await, "running");
+    let limit = std::time::Duration::from_secs(5);
+    for lost_worker in [false, true] {
+        let Some(app) = test_app_allowing_loopback().await else {
+            return;
+        };
+        let (team, _) = github_outcome_fixture(&app).await;
+        let (item, run) = start_queue_run(&app, team, "acme/app#1").await;
+        // It takes connections and never answers.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", silent.local_addr().unwrap());
+        let answering: Value = sqlx::query_scalar(
+            "UPDATE connections c SET config = $2 FROM connections old \
+             WHERE old.id = c.id AND c.org_id = $1 AND old.config->>'baseUrl' LIKE 'http://127.0.0.1:%' \
+             RETURNING old.config",
+        )
+        .bind(app.org_id)
+        .bind(json!({ "baseUrl": address }))
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+        let expected = if lost_worker {
+            // The worker restarts while it has the run: its heartbeat ends the run.
+            let token = worker_token(&app.store, app.org_id, "restarting").await;
+            let worker_id = format!("restarting-{}", Uuid::now_v7());
+            let execution = claim_as(&app, &token, &worker_id).await.unwrap();
+            app.store
+                .mark_execution_running(execution, None)
+                .await
+                .unwrap();
+            for active in [vec![execution], vec![]] {
+                let beat = worker_request(
+                    "POST",
+                    "/api/v1/worker/heartbeat",
+                    &token,
+                    Some(json!({
+                        "workerId": worker_id, "harnesses": ["mock"], "target": "local",
+                        "bootId": Uuid::now_v7(), "startedAt": Utc::now(),
+                        "activeExecutionIds": active,
+                    })),
+                );
+                let (status, body) = tokio::time::timeout(limit, send(&app.router, beat))
+                    .await
+                    .expect("the heartbeat waited for the code host");
+                assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+            }
+            "failed"
+        } else {
+            succeed_current_step(&app, run).await;
+            let current = app.store.get_team_run(app.org_id, run).await.unwrap();
+            tokio::time::timeout(limit, orbit_api::team_runs::advance(&app.state, current))
+                .await
+                .expect("the run's end waited for the code host")
+                .unwrap();
+            "succeeded"
+        };
+        let ended = app.store.get_team_run(app.org_id, run).await.unwrap();
+        assert_eq!(ended.status, expected);
+        let status = || async {
+            app.store
+                .get_team_queue_item(app.org_id, item)
+                .await
+                .unwrap()
+                .status
+        };
+        assert_eq!(status().await, "running");
 
-    sqlx::query("UPDATE connections SET config = $2 WHERE org_id = $1 AND config->>'baseUrl' = $3")
+        sqlx::query(
+            "UPDATE connections SET config = $2 WHERE org_id = $1 AND config->>'baseUrl' = $3",
+        )
         .bind(app.org_id)
         .bind(answering)
         .bind(address)
         .execute(app.store.pool())
         .await
         .unwrap();
-    reconcile_own_outcomes(&app).await.unwrap();
-    assert_eq!(status().await, "succeeded");
+        reconcile_own_outcomes(&app).await.unwrap();
+        assert_eq!(status().await, expected);
+    }
 }
 
 #[tokio::test]

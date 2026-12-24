@@ -2805,6 +2805,7 @@ async fn heartbeat_with_new_boot_fails_previous_boot_team_execution() {
     assert_eq!(step.status, "failed");
     let run = app.store.get_team_run(app.org_id, run.id).await.unwrap();
     assert_eq!(run.status, "failed");
+    reconcile_own_outcomes(&app).await.unwrap();
     let queue = app
         .store
         .get_team_queue_item(app.org_id, item)
@@ -3449,6 +3450,7 @@ async fn launcher_termination_fails_work_and_never_retries_it() {
         assert_eq!(step.status, "failed", "{reason}");
         let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
         assert_eq!(run.status, "failed", "{reason}");
+        reconcile_own_outcomes(&app).await.unwrap();
         let queue = app
             .store
             .get_team_queue_item(app.org_id, item)
