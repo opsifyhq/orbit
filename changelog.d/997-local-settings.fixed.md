@@ -5,8 +5,9 @@
   `ORBIT_DEV_USER_NAME="ORBIT Developer"`, and remove the lines `ORBIT_DATABASE_URL`,
   `ORBIT_NATS_URL` and `ORBIT_EVENTS_DRIVER`: they fit the containers only, and Compose
   sets them itself. Credentials that a native API stored before were encrypted with its
-  built-in development key. To keep reading them, remove `ORBIT_MASTER_KEY` from the file
-  a native API reads. Compose needs the key you used with it before.
+  built-in development key. To keep reading them, remove the `ORBIT_MASTER_KEY` line too.
+  If it holds the example key, Compose is not affected, because that is its default. A key
+  of your own must stay for Compose.
 - Compose passes the settings of `.env` for sign-in (`ORBIT_OIDC_*`,
   `ORBIT_ALLOW_API_TOKENS`), the development user (`ORBIT_DEV_USER_*`) and the database
   pool (`ORBIT_DB_*`) to the API, so single sign-on can be set up there. The web app takes
