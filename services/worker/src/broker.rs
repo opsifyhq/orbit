@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use orbit_contracts::{
     x_posts_create_input_schema, CallError, CallOutcome, DecisionOutcome, APPROVAL_REFUSED,
-    CALL_HASH, CALL_OUTCOME,
+    CALL_HASH, CALL_OUTCOME, CREDENTIAL_REFUSED,
 };
 use orbit_domain::{
     evaluate_capability, evaluate_tool_call, AgentSpec, ApprovalMode, AutonomyLevel,
@@ -1455,7 +1455,7 @@ async fn call_tool(
                             tool,
                             &call.arguments,
                             Some(approval.id),
-                            gitlab_proposal::refusal_message(&error).unwrap_or("Approval stale, unavailable or already used. Request a fresh review."),
+                            gitlab_proposal::refusal(&error).unwrap_or_else(|| "Approval stale, unavailable or already used. Request a fresh review.".into()),
                         )
                         .await;
                     }
@@ -1782,11 +1782,13 @@ async fn call_tool(
     {
         // What a proven refusal says is worth reading; everything else stays unconfirmed.
         let error = match result {
-            Err(error) if error.outcome == CallOutcome::NotApplied => format!(
-                "GitHub write not done. {}. Inspect the remote branch and PRs before retrying.",
-                error.message.trim_end_matches('.')
-            )
-            .into(),
+            Err(error) if error.outcome == CallOutcome::NotApplied => CallError {
+                message: format!(
+                    "GitHub write not done. {}. Inspect the remote branch and PRs before retrying.",
+                    error.message.trim_end_matches('.')
+                ),
+                ..error
+            },
             _ => CallError::unknown(
                 "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.",
             ),
@@ -1823,6 +1825,7 @@ async fn call_tool(
                 _ => ("unconfirmed", CallOutcome::Unknown),
             };
             let error = CallError {
+                credential_refused: matches!(&result, Err(error) if error.credential_refused),
                 message: format!(
                     "GitLab write {state_of_write}.{detail} Inspect the branch and merge requests of the project before retrying."
                 ),
@@ -2879,6 +2882,7 @@ async fn record_failed_call(
     let mut data = json!({
         "capability": tool.capability,
         "effect": tool.effect.as_str(),
+        "connectionId": state.binding(tool).connection.id,
         "approvalId": approval_id,
         "error": message,
         "arguments": truncate_json(arguments, 2000),
@@ -2887,6 +2891,9 @@ async fn record_failed_call(
     data[CALL_HASH] = json!(arguments_hash(&tool.name, arguments));
     if approval_refused {
         data[APPROVAL_REFUSED] = json!(true);
+    }
+    if error.credential_refused {
+        data[CREDENTIAL_REFUSED] = json!(true);
     }
     record_event(
         state,
@@ -5552,6 +5559,7 @@ mod tests {
     async fn a_failed_call_records_its_outcome_and_what_it_was() {
         let refused = r#"{"message":"no"}"#;
         for (answer, write) in [
+            (Some((401, refused)), "not_applied"),
             (Some((403, refused)), "not_applied"),
             (Some((500, refused)), "unknown"),
             (None, "unknown"),
@@ -5612,6 +5620,10 @@ mod tests {
             assert_eq!(read["callOutcome"], "not_applied", "{answer:?}: {read}");
             assert_eq!(read["effect"], "read");
             assert!(read["approvalId"].is_null());
+            // Whoever repairs it has to know which connection it was.
+            assert_eq!(read["connectionId"], json!(connection_id), "{read}");
+            let bad_credential = answer.is_some_and(|(status, _)| status == 401);
+            assert_eq!(read["credentialRefused"] == true, bad_credential, "{read}");
 
             let comment = call("github_issues_comment", "docs").await;
             assert_eq!(comment["callOutcome"], write, "{answer:?}: {comment}");

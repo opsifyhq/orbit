@@ -245,23 +245,23 @@ const PROJECT_CHANGED: &str =
 const BRANCH_CHANGED: &str =
     "A reviewed GitLab branch moved. Review the current commits before retrying.";
 
-pub(super) fn refusal_message(error: &anyhow::Error) -> Option<&'static str> {
+pub(super) fn refusal(error: &anyhow::Error) -> Option<CallError> {
     use gitlab::ReviewError::Refused;
     use reqwest::StatusCode;
     if let Some(reason) = error.downcast_ref::<RecheckFailure>() {
-        return Some(reason.0);
+        return Some(reason.0.into());
     }
-    match error.downcast_ref::<gitlab::ReviewError>()? {
-        Refused(StatusCode::UNAUTHORIZED) => {
-            Some("GitLab refused the credential. Check the connection before retrying.")
-        }
-        Refused(StatusCode::FORBIDDEN) => {
-            Some("GitLab refused access. Check project permissions before retrying.")
-        }
-        _ => Some(
-            "Cannot verify the GitLab target. Check the connection and project before retrying.",
+    Some(match error.downcast_ref::<gitlab::ReviewError>()? {
+        Refused(StatusCode::UNAUTHORIZED) => CallError::answered(
+            401,
+            "GitLab refused the credential. Check the connection before retrying.",
         ),
-    }
+        Refused(StatusCode::FORBIDDEN) => {
+            "GitLab refused access. Check project permissions before retrying.".into()
+        }
+        _ => "Cannot verify the GitLab target. Check the connection and project before retrying."
+            .into(),
+    })
 }
 
 #[derive(Debug)]

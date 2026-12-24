@@ -304,6 +304,22 @@ pub struct Trigger {
     pub next_run_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The latest run it started: an execution, or a team run for a team's schedule. Filled
+    /// by the trigger lists.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_run_id: Option<Uuid>,
+    /// The occurrence that started it. `last_fired_at` also moves when one is skipped.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_run_at: Option<DateTime<Utc>>,
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_run_status: Option<String>,
+    /// That run waits for a person to decide an action.
+    #[sqlx(default)]
+    #[serde(default)]
+    pub last_run_waiting_for_approval: bool,
 }
 
 /// A standing duty that somebody owns (#738).

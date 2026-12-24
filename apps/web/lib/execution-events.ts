@@ -22,6 +22,8 @@ export interface EventView {
   badge?: { text: string; tone: "neutral" | "success" | "warning" | "danger" };
   /** Agent prose: rendered as text rather than in the mono log face. */
   prose?: boolean;
+  /** The connection a failed call used, to name it and lead to it. */
+  connectionId?: string;
 }
 
 function data(event: ExecutionEventRecord): Record<string, unknown> {
@@ -287,6 +289,7 @@ export function describeEvent(event: ExecutionEventRecord): EventView {
       const action = `${capabilityLabel(capability)} ${target(args)}`.trim();
       if (failed) {
         const reason = String(d.error ?? event.message);
+        const connectionId = typeof d.connectionId === "string" ? d.connectionId : undefined;
         if (d.callOutcome === "unknown") {
           return {
             label: "Action",
@@ -295,6 +298,7 @@ export function describeEvent(event: ExecutionEventRecord): EventView {
             detail:
               "No usable answer came back, so it may have been applied. Check the target before you run this again.",
             badge: { text: "Unknown", tone: "warning" },
+            connectionId,
           };
         }
         const refused = /requires approval/.test(reason);
@@ -308,6 +312,7 @@ export function describeEvent(event: ExecutionEventRecord): EventView {
               : "It needed approval and was rejected."
             : oneLine(reason, 200),
           badge: { text: refused ? "Blocked" : "Failed", tone: "danger" },
+          connectionId: refused ? undefined : connectionId,
         };
       }
       const decision = typeof d.decision === "string" ? d.decision : null;

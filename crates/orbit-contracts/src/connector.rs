@@ -44,6 +44,35 @@ pub const CALL_HASH: &str = "callHash";
 /// `true` on the event of a call that ended because its approval was not given. The
 /// approval itself says what happened to it.
 pub const APPROVAL_REFUSED: &str = "approvalRefused";
+/// `true` on the event of a call whose service refused the connection's credential. The API
+/// then marks the connection's last check as failed.
+pub const CREDENTIAL_REFUSED: &str = "credentialRefused";
+
+/// What a call was aimed at, from its arguments: "acme/app #42", "reports/2026/q1.csv" or
+/// "production/web". `None` when the arguments name no place.
+pub fn call_target(arguments: &serde_json::Value) -> Option<String> {
+    let text = |key: &str| match &arguments[key] {
+        serde_json::Value::String(value) => Some(value.trim().to_string()),
+        serde_json::Value::Number(value) => Some(value.to_string()),
+        _ => None,
+    };
+    let place = [
+        &["owner", "repo"][..],
+        &["project"],
+        &["repository"],
+        &["bucket", "key"],
+        &["namespace", "name"],
+    ]
+    .into_iter()
+    .find_map(|keys| {
+        let parts: Vec<String> = keys.iter().filter_map(|key| text(key)).collect();
+        (!parts.concat().is_empty()).then(|| parts.join("/"))
+    })?;
+    Some(match text("number").or_else(|| text("iid")) {
+        Some(number) => format!("{place} #{number}"),
+        None => place,
+    })
+}
 
 /// Why a connector call failed. A plain message converts to
 /// [`CallOutcome::NotApplied`], so `?` on a message is right only before a write is sent;
@@ -52,6 +81,8 @@ pub const APPROVAL_REFUSED: &str = "approvalRefused";
 pub struct CallError {
     pub message: String,
     pub outcome: CallOutcome,
+    /// The service refused the connection's credential.
+    pub credential_refused: bool,
 }
 
 impl CallError {
@@ -60,13 +91,17 @@ impl CallError {
         Self {
             message: message.into(),
             outcome: CallOutcome::Unknown,
+            credential_refused: false,
         }
     }
 
     /// The service answered with this HTTP status. Only a 4xx says nothing was changed.
     pub fn answered(status: u16, message: impl Into<String>) -> Self {
         if (400..500).contains(&status) {
-            message.into().into()
+            Self {
+                credential_refused: status == 401,
+                ..message.into().into()
+            }
         } else {
             Self::unknown(message)
         }
@@ -88,6 +123,7 @@ impl From<String> for CallError {
         Self {
             message,
             outcome: CallOutcome::NotApplied,
+            credential_refused: false,
         }
     }
 }
@@ -290,6 +326,44 @@ mod tests {
             assert_eq!(CallOutcome::parse(outcome.as_str()), Some(outcome));
         }
         assert_eq!(CallOutcome::parse("done"), None);
+        // Only a 401 is about the credential: a 403 is about what it may do.
+        assert!(CallError::answered(401, "x").credential_refused);
+        assert!(!CallError::answered(403, "x").credential_refused);
+    }
+
+    #[test]
+    fn a_call_names_the_place_it_was_aimed_at() {
+        for (arguments, target) in [
+            (
+                serde_json::json!({ "owner": "acme", "repo": "app", "number": 42 }),
+                Some("acme/app #42"),
+            ),
+            (
+                serde_json::json!({ "owner": "acme", "repo": "app" }),
+                Some("acme/app"),
+            ),
+            (
+                serde_json::json!({ "project": "acme/web", "iid": 7 }),
+                Some("acme/web #7"),
+            ),
+            (
+                serde_json::json!({ "repository": "acme/app", "branch": "x" }),
+                Some("acme/app"),
+            ),
+            (
+                serde_json::json!({ "bucket": "reports", "key": "q1.csv" }),
+                Some("reports/q1.csv"),
+            ),
+            (
+                serde_json::json!({ "namespace": "production", "name": "web" }),
+                Some("production/web"),
+            ),
+            (serde_json::json!({ "text": "hello", "number": 3 }), None),
+            (serde_json::json!({ "project": " " }), None),
+            (serde_json::json!("not an object"), None),
+        ] {
+            assert_eq!(call_target(&arguments).as_deref(), target, "{arguments}");
+        }
     }
 
     #[test]

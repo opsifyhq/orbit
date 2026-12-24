@@ -6706,6 +6706,20 @@ export interface components {
                 kind: string;
                 /** Format: date-time */
                 lastFiredAt?: string | null;
+                /**
+                 * Format: date-time
+                 * @description The occurrence that started it. `last_fired_at` also moves when one is skipped.
+                 */
+                lastRunAt?: string | null;
+                /**
+                 * Format: uuid
+                 * @description The latest run it started: an execution, or a team run for a team's schedule. Filled
+                 *     by the trigger lists.
+                 */
+                lastRunId?: string | null;
+                lastRunStatus?: string | null;
+                /** @description That run waits for a person to decide an action. */
+                lastRunWaitingForApproval?: boolean;
                 /** Format: date-time */
                 nextRunAt?: string | null;
                 /** Format: uuid */
@@ -8377,6 +8391,20 @@ export interface components {
             kind: string;
             /** Format: date-time */
             lastFiredAt?: string | null;
+            /**
+             * Format: date-time
+             * @description The occurrence that started it. `last_fired_at` also moves when one is skipped.
+             */
+            lastRunAt?: string | null;
+            /**
+             * Format: uuid
+             * @description The latest run it started: an execution, or a team run for a team's schedule. Filled
+             *     by the trigger lists.
+             */
+            lastRunId?: string | null;
+            lastRunStatus?: string | null;
+            /** @description That run waits for a person to decide an action. */
+            lastRunWaitingForApproval?: boolean;
             /** Format: date-time */
             nextRunAt?: string | null;
             /** Format: uuid */

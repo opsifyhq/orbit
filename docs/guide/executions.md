@@ -38,11 +38,17 @@ A run that waits for a person keeps the status `running` in the API and carries
 `waitingForApproval`. Older links with `?status=active` still show everything that has not
 finished.
 
-Beside it you can filter by text (the agent's name, the run's name or the task), by
+Beside it you can filter by text (the agent's name, the run's name, the task, or what its
+actions were aimed at, such as `example/docs` or `example/docs #42`), by
 **Period** (when the run was created) and by agent. **Show** chooses **Current**,
 **Archived** or **Current and archived**. All of it is kept in the page address, so you can
 bookmark a filtered view. The Overview counts running, queued and waiting runs apart, and
-each tile opens the list of exactly the runs it counts.
+each tile opens the list of exactly the runs it counts. Targets are kept for runs from the
+version that added this filter on.
+
+With a run's ID, from its **Technical details**, a log or a colleague, paste it into the
+same field or into the search at the top of the sidebar (⌘K or Ctrl+K), which opens the
+run. Times on the pages name their time zone, which is your browser's.
 
 A run can succeed although something it asked for did not happen. The row then carries a
 marker, which the run's own page and the Overview show too:
@@ -64,8 +70,11 @@ for more.
 ## Schedules
 
 **Executions → Schedules** (`/schedules`) lists every schedule of the agents and agent teams
-you can see, the next one first: what it runs, how often, the next and the last run. You need
+you can see, the next one first: what it runs, how often and the next run. **Last run** opens
+the latest run it started and shows that run's status. You need
 `agents:read`. With `triggers:write` you can **Pause** a schedule and **Resume** it here.
+Pausing asks first. It stops new runs only: a run the schedule already started goes on, and
+you cancel that on its own page.
 Saving the agent or team does not resume a schedule that a person paused.
 
 A schedule that is on while its agent is a draft, paused or archived shows **Skipped** with
@@ -133,6 +142,10 @@ claims a change says "No outside change was made through ORBIT." In the timeline
 | the action, with **Allowed** or **Approved** | it was applied, by policy or after a person approved it |
 | **Not done: ...** | nothing changed: it was refused before it was sent, or the other side refused it (a 4xx answer) |
 | **Not confirmed: ...**, with **Unknown** | it was sent and the answer was lost or was an error (a timeout, a dropped connection, a 5xx), so it may have been applied |
+
+A failed action names the connection it used, with a link when you may see that connection.
+When the service refused the credential (401), the connection's last check shows as failed
+in **Connections** too. Saving a new credential there clears it.
 
 ORBIT never repeats a write by itself.
 

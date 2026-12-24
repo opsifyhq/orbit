@@ -481,6 +481,12 @@ const table = [
         checkPushError(t, p.f.kind === "gitlab"
           ? "GitLab refused the credential. Check the connection before retrying."
           : "GitHub write not done. git push failed: ");
+        // The 401 shows on the connection too, not only on this run (#989).
+        const refused = sql(
+          "select count(*) from execution_events ev join executions e on e.id=ev.execution_id where e.team_run_id='" +
+            t.run + "' and ev.message like 'repo.push failed:%' and ev.data->>'credentialRefused'='true'",
+        );
+        assert.equal(refused, "1");
         seen.restart = await restarts(t);
         return seen;
       } finally {

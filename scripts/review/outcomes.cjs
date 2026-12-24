@@ -8,7 +8,7 @@
 //
 // It starts PostgreSQL in a throwaway container, one API and web app as an Owner and one
 // as a Viewer, a worker with the scripted Claude Code stand-in of this directory, and a
-// GitHub stand-in that answers a write normally, with 403, with 500, or takes it and
+// GitHub stand-in that answers a write normally, with 401, 403 or 500, or takes it and
 // drops the connection. Every page is compared with what reached the stand-in.
 //
 // Nothing here talks to a real GitHub.
@@ -52,6 +52,7 @@ const github = createServer(async (req, res) => {
     }
     return /\/issues\/42$/.test(req.url) ? json(200, issue) : json(404, { message: "Not Found" });
   }
+  if (write === "401") return json(401, { message: "Bad credentials" });
   if (write === "403") return json(403, { message: "Resource not accessible" });
   if (write === "500") return json(500, { message: "Server Error" });
   comments.push(JSON.parse(Buffer.concat(chunks)).body);
@@ -299,6 +300,37 @@ async function main() {
   for (const path of ["/executions/" + lost.id, "/executions", "/"]) await fits(path, NOT_CONFIRMED);
   await fits("/approvals", "Approved, not confirmed");
 
+  // Found again by its ID, by what it was aimed at, and from the search everywhere.
+  for (const page of [owner, viewer]) {
+    for (const text of [lost.id, "example/docs #42"]) {
+      await page.goto("/executions");
+      await main(page).getByRole("searchbox", { name: "Filter executions by text" }).fill(text);
+      await row(page, lost.id).waitFor();
+      if (text === lost.id) await until(async () => (await main(page).locator('a[href^="/executions/"]').count()) === 1, "only that run");
+    }
+    await page.keyboard.press("ControlOrMeta+k");
+    await page.getByRole("combobox").fill(lost.id);
+    await page.getByRole("option", { name: /Issue writer/ }).waitFor();
+    await page.keyboard.press("Enter");
+    await page.waitForURL("**/executions/" + lost.id);
+    // Its times name a zone, whatever zone the browser is in.
+    const zone = await page.evaluate(() =>
+      new Intl.DateTimeFormat(undefined, { timeZoneName: "short" }).formatToParts().find((part) => part.type === "timeZoneName").value,
+    );
+    await sees(page, new RegExp("\\d\\d:\\d\\d:\\d\\d.* " + zone.replace(/[+]/g, "\\+")));
+  }
+  console.log("PASS a run is found by its ID and its target, and its times name a zone");
+
+  // A refused credential: the run names the connection, and the connection says so too.
+  write = "401";
+  const refused = await ended(await begin(writer, "Correct issue 42 " + script([comment()])));
+  await owner.goto("/executions/" + refused.id);
+  await sees(owner, "Not done: " + COMMENT);
+  await main(owner).getByRole("link", { name: "GitHub fixture" }).first().click();
+  await owner.waitForURL("**/connections/" + connection.id);
+  await sees(owner, /401/);
+  console.log("PASS a refused credential names its connection, on the run and on the connection");
+
   // Words are not actions, and a retry that worked leaves nothing open.
   write = "ok";
   const claimed = await ended(await begin(writer, "Correct issue 42 " + script([], "I posted the comment.")));
@@ -362,6 +394,24 @@ async function main() {
   await created("approvals/" + next.id + "/reject", {});
   await ended(queued);
   await until(async () => (await request("team-runs/" + teamRun)).body.run.status === "succeeded", "the team run");
+
+  // A schedule leads to the run it started; pausing says what goes on.
+  write = "ok";
+  await created("triggers", { agentId: writer, kind: "schedule", config: { cron: "0 0 1 1 *", task: "Say nothing " + script([], "On time.") } });
+  docker("exec", db, "psql", "-U", "postgres", "-c", "UPDATE triggers SET next_run_at = now()");
+  const fired = await until(async () => (await request("triggers")).body.items.find((item) => item.lastRunId), "the schedule");
+  await ended(fired.lastRunId);
+  await owner.goto("/schedules");
+  await main(owner).getByText("Succeeded").waitFor();
+  await main(owner).getByRole("button", { name: "Pause the schedule of Issue writer" }).click();
+  await dialog.getByText(/A run it already started goes on/).waitFor();
+  await dialog.getByRole("button", { name: "Pause schedule" }).click();
+  await main(owner).getByRole("button", { name: "Resume the schedule of Issue writer" }).waitFor();
+  await fits("/schedules", "Last run");
+  await main(owner).getByRole("link", { name: /Last run/ }).click();
+  await owner.waitForURL("**/executions/" + fired.lastRunId);
+  await sees(owner, "On time.");
+  console.log("PASS a schedule row opens its last run, and pausing says that a started run goes on");
 
   // Start work, its answer lost to a reload: the same form again opens the run that exists.
   const total = async () => (await request("executions?limit=1")).body.total;

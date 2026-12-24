@@ -175,10 +175,16 @@ outcome on the `tool_call` event of the failed call:
 | `callHash` | failed and executed calls | the tool and its whole arguments; a later call with the same hash is the same call tried again |
 | `approvalId` | failed and executed calls | the approval that allowed the call, or null |
 | `approvalRefused` | failed calls | `true` when the call ended because its approval was not given |
+| `connectionId` | failed calls | the connection the call used |
+| `credentialRefused` | failed calls | `true` when the service answered 401. The API then sets the last check of that connection to failed, if the run was given the connection and nobody changed or checked it since the run started |
 
 `not_applied` needs proof. A client that is not sure says `unknown`, and nothing repeats
 such a write. A message without an outcome converts to `not_applied`, so a client may use
 `?` on a plain message only before it sends a write.
+
+The API also keeps what each call was aimed at (`call_target`: a repository with its issue or
+merge request number, a bucket and key, a namespace and name) on the execution, up to 50 per
+run, so the executions list finds the run by it.
 
 When the API stores the event it sets `actionUnknown` on the execution and `callOutcome` on
 the approval. When the run ends, `not_applied` counts towards `actionNotDone` unless the

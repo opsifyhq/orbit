@@ -912,10 +912,14 @@ pub async fn push(
         .map_err(|error| CallError::unknown(error.to_string()))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(CallError::unanswered(
-            push_was_refused(&stderr),
-            format!("git push failed: {}", stderr.trim()),
-        )
+        return Err(CallError {
+            // Git's words for a 401.
+            credential_refused: stderr.contains("fatal: Authentication failed"),
+            ..CallError::unanswered(
+                push_was_refused(&stderr),
+                format!("git push failed: {}", stderr.trim()),
+            )
+        }
         .into());
     }
     Ok(

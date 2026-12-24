@@ -24236,6 +24236,32 @@
                   ],
                   "format": "date-time"
                 },
+                "lastRunAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "The occurrence that started it. `last_fired_at` also moves when one is skipped."
+                },
+                "lastRunId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "uuid",
+                  "description": "The latest run it started: an execution, or a team run for a team's schedule. Filled\nby the trigger lists."
+                },
+                "lastRunStatus": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "lastRunWaitingForApproval": {
+                  "type": "boolean",
+                  "description": "That run waits for a person to decide an action."
+                },
                 "nextRunAt": {
                   "type": [
                     "string",
@@ -28671,6 +28697,32 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "lastRunAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The occurrence that started it. `last_fired_at` also moves when one is skipped."
+          },
+          "lastRunId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The latest run it started: an execution, or a team run for a team's schedule. Filled\nby the trigger lists."
+          },
+          "lastRunStatus": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastRunWaitingForApproval": {
+            "type": "boolean",
+            "description": "That run waits for a person to decide an action."
           },
           "nextRunAt": {
             "type": [

@@ -16,11 +16,13 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { LoadError } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { ListCount, ListSkeleton, SearchField } from "@/components/ui/resource-list";
+import { useConfirm } from "@/components/ui/confirm";
 import { Status, type StatusMeta } from "@/components/ui/status";
+import { ExecutionStatusBadge } from "@/components/ui/status-badge";
 import { api } from "@/lib/api";
 import { queryKeys, unwrap, useAgentTeams, useAllAgents, useTriggers } from "@/lib/queries";
 import { describeSchedule } from "@/lib/schedule";
-import { scheduleConfig, scheduleRows, type ScheduleState } from "@/lib/schedule-list";
+import { lastRun, scheduleConfig, scheduleRows, type ScheduleState } from "@/lib/schedule-list";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
@@ -39,6 +41,7 @@ export default function SchedulesPage() {
   const canStartWork = useCan("executions:create");
   const canWriteAgents = useCan("agents:write");
   const queryClient = useQueryClient();
+  const confirm = useConfirm();
   const [search, setSearch] = useState("");
   const [failure, setFailure] = useState<{ id: string; text: string } | null>(null);
 
@@ -53,6 +56,7 @@ export default function SchedulesPage() {
         return {
           ...row,
           config: scheduleConfig(trigger.config),
+          last: lastRun(trigger),
           name: name ?? (team ? "Agent team" : "Agent"),
           href: team ? `/agent-teams/${trigger.agentTeamId}` : `/agents/${trigger.agentId}`,
         };
@@ -74,6 +78,19 @@ export default function SchedulesPage() {
       void queryClient.invalidateQueries({ queryKey: queryKeys.agentTeams });
     },
   });
+
+  async function change(id: string, name: string, enabled: boolean) {
+    if (!enabled) {
+      const confirmed = await confirm({
+        title: `Pause the schedule of ${name}?`,
+        description:
+          "It starts nothing until someone resumes it. A run it already started goes on: cancel that on its own page.",
+        confirmLabel: "Pause schedule",
+      });
+      if (!confirmed) return;
+    }
+    toggle.mutate({ id, enabled });
+  }
 
   return (
     <div className="space-y-6">
@@ -101,7 +118,7 @@ export default function SchedulesPage() {
           {shown.length ? (
             <Card className="overflow-hidden">
               <ul className="divide-y">
-                {shown.map(({ trigger, state, config, name, href }) => (
+                {shown.map(({ trigger, state, config, name, href, last }) => (
                   <li key={trigger.id} className="px-4 py-3 sm:px-5">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-4">
                       <Status meta={STATE_META[state.label]} className="shrink-0 sm:w-24" />
@@ -119,7 +136,16 @@ export default function SchedulesPage() {
                       </div>
                       <div className="shrink-0 text-[13px] text-muted-foreground sm:text-right">
                         <p>{state.nextRunAt ? `Next ${formatDateTime(state.nextRunAt)}` : "No next run"}</p>
-                        <p>{trigger.lastFiredAt ? `Last ${relativeTime(trigger.lastFiredAt)}` : "Has not run yet"}</p>
+                        {last ? (
+                          <p className="flex flex-wrap items-center gap-x-2 sm:justify-end">
+                            <Link href={last.href} className="underline underline-offset-4 hover:text-foreground">
+                              Last run {relativeTime(last.at)}
+                            </Link>
+                            <ExecutionStatusBadge status={last.status} waitingForApproval={last.waiting} className="text-xs" />
+                          </p>
+                        ) : (
+                          <p>{trigger.lastFiredAt ? `Last ${relativeTime(trigger.lastFiredAt)}` : "Has not run yet"}</p>
+                        )}
                       </div>
                       {canWrite.allowed ? (
                         <Button
@@ -128,7 +154,7 @@ export default function SchedulesPage() {
                           className="self-start sm:self-center"
                           aria-label={`${trigger.enabled ? "Pause" : "Resume"} the schedule of ${name}`}
                           loading={toggle.isPending && toggle.variables.id === trigger.id}
-                          onClick={() => toggle.mutate({ id: trigger.id, enabled: !trigger.enabled })}
+                          onClick={() => void change(trigger.id, name, !trigger.enabled)}
                         >
                           {trigger.enabled ? <Pause /> : <Play />} {trigger.enabled ? "Pause" : "Resume"}
                         </Button>

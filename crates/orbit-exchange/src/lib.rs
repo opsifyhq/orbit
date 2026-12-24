@@ -109,6 +109,7 @@ impl From<ExchangeError> for CallError {
         let message = error.to_string();
         match error {
             ExchangeError::Unconfirmed(_) => Self::unknown(message),
+            ExchangeError::Auth(_) => Self::answered(401, message),
             _ => message.into(),
         }
     }
