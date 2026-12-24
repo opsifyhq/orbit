@@ -1,5 +1,6 @@
 //! What a response says the caller may do, next to what the route then answers: the two
-//! must agree for the owner, the roles of the owning team and an administrator.
+//! must agree for the owner, the roles of the owning team and an administrator. The tests
+//! at the end do the same for rows of `docs/security/idor-matrix.md`.
 
 use super::*;
 
@@ -503,4 +504,320 @@ async fn an_approval_says_whether_the_caller_may_decide_it() {
         }
     }
     reset_approval_policy(&app).await;
+}
+
+/// Give the people of the test one custom role, so that only the item decides.
+async fn same_role(app: &TestApp, people: &People, name: &str, permissions: &[&str]) {
+    let permissions: Vec<String> = permissions.iter().map(|p| p.to_string()).collect();
+    app.store
+        .create_custom_role(app.org_id, name, &permissions)
+        .await
+        .unwrap();
+    for person in people.all.iter().filter(|person| person.who != "admin") {
+        app.store
+            .set_user_role_name(app.org_id, person.id, name)
+            .await
+            .unwrap();
+    }
+}
+
+/// Send a request as each person and compare the status.
+async fn answers(
+    app: &TestApp,
+    people: &People,
+    what: &str,
+    expected: [(&str, StatusCode); 5],
+    request: impl Fn(&str) -> Request<Body>,
+) {
+    for (who, status) in expected {
+        let (answered, body) = send(&app.router, request(&people.get(who).token)).await;
+        assert_eq!(answered, status, "{what} as {who}: {body}");
+    }
+}
+
+/// Someone with the same role outside the team. What the team owns does not exist for them.
+async fn stranger(app: &TestApp, role: &str) -> String {
+    let user = operator(app, &format!("stranger-{}@example.test", Uuid::now_v7())).await;
+    app.store
+        .set_user_role_name(app.org_id, user.id, role)
+        .await
+        .unwrap();
+    token_for(&app.store, app.org_id, user.id, "stranger").await
+}
+
+const OK: StatusCode = StatusCode::OK;
+const NO: StatusCode = StatusCode::FORBIDDEN;
+
+/// Publishing an agent or a team as an A2A server changes it; the card shows to who sees it;
+/// a message starts a run.
+#[tokio::test]
+async fn a2a_publishing_needs_manage_and_a_message_needs_use() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let people = People::new(&app, "matrix-a2a").await;
+    let role = "Matrix A2A";
+    same_role(
+        &app,
+        &people,
+        role,
+        &[
+            "agents:read",
+            "agents:write",
+            "executions:read",
+            "executions:create",
+            "harnesses:read",
+            "settings:write",
+        ],
+    )
+    .await;
+    let outside = stranger(&app, role).await;
+    let agent = create_demo_agent(&app.store, app.org_id, people.get("owner").id).await;
+    people.give(&app, "agents", agent).await;
+    let team = make_team(&app, vec![agent], json!({})).await;
+    people.give(&app, "agent_teams", team).await;
+
+    // A team also needs settings:write, which an administrator does not have.
+    for (publish, server, admin) in [
+        (
+            format!("/api/v1/agents/{agent}/a2a"),
+            format!("/a2a/agents/{agent}"),
+            OK,
+        ),
+        (
+            format!("/api/v1/agent-teams/{team}/a2a"),
+            format!("/a2a/teams/{team}"),
+            NO,
+        ),
+    ] {
+        let enable = |token: &str| auth_post(&publish, token, json!({ "enabled": true }));
+        let expected = [
+            ("viewer", NO),
+            ("member", NO),
+            ("owner", OK),
+            ("lead", OK),
+            ("admin", admin),
+        ];
+        answers(&app, &people, &publish, expected, enable).await;
+        let (status, body) = send(&app.router, enable(&outside)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{publish}: {body}");
+
+        let card = |token: &str| auth_get(&format!("{server}/.well-known/agent-card.json"), token);
+        let expected = ["viewer", "member", "owner", "lead", "admin"].map(|who| (who, OK));
+        answers(&app, &people, &server, expected, card).await;
+        let (status, body) = send(&app.router, card(&outside)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{server}: {body}");
+
+        let message = |token: &str| {
+            auth_post(
+                &server,
+                token,
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "message/send",
+                    "params": { "message": {
+                        "kind": "message", "messageId": Uuid::now_v7(), "role": "user",
+                        "parts": [{ "kind": "text", "text": "hello" }]
+                    }}
+                }),
+            )
+        };
+        let (status, body) = send(&app.router, message(&people.get("viewer").token)).await;
+        assert_eq!(status, NO, "{server}: {body}");
+        let (status, body) = send(&app.router, message(&people.get("member").token)).await;
+        assert_eq!(status, OK, "{server}: {body}");
+        let (status, body) = send(&app.router, message(&outside)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{server}: {body}");
+    }
+}
+
+/// An artifact is read by who sees its run and revoked by who may use the agent that ran.
+#[tokio::test]
+async fn an_artifact_follows_the_access_of_its_run() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let people = People::new(&app, "matrix-artifacts").await;
+    let agent = create_demo_agent(&app.store, app.org_id, people.get("owner").id).await;
+    people.give(&app, "agents", agent).await;
+    let run = seed_execution(&app.store, app.org_id, agent).await;
+    app.store.claim_execution(run, "test-worker").await.unwrap();
+    app.store.mark_execution_running(run, None).await.unwrap();
+    let worker = worker_token(&app.store, app.org_id, "test-worker").await;
+    let (status, stored) = send(
+        &app.router,
+        auth_post(
+            &format!("/api/v1/worker/executions/{run}/artifacts"),
+            &worker,
+            json!({
+                "name": "report", "kind": "report", "version": 1,
+                "content": { "title": "Report", "sections": [
+                    { "heading": "Part 0", "body": "text" }
+                ] }
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, OK, "{stored}");
+    let artifact = &stored["artifact"];
+    let path = format!("/api/v1/artifacts/{}", artifact["id"].as_str().unwrap());
+
+    let sees = ["viewer", "member", "owner", "lead", "admin"].map(|who| (who, OK));
+    answers(&app, &people, &path, sees, |token| auth_get(&path, token)).await;
+    let list = format!("/api/v1/executions/{run}/artifacts");
+    answers(&app, &people, &list, sees, |token| auth_get(&list, token)).await;
+    let uses = [
+        ("viewer", NO),
+        ("member", OK),
+        ("owner", OK),
+        ("lead", OK),
+        ("admin", OK),
+    ];
+    let accept = format!("{path}/accept-report");
+    let digest = json!({ "digest": artifact["digest"] });
+    answers(&app, &people, &accept, uses, |token| {
+        auth_post(&accept, token, digest.clone())
+    })
+    .await;
+    let revoke = format!("{path}/revoke");
+    answers(&app, &people, &revoke, uses, |token| {
+        auth_post(&revoke, token, json!({ "reason": "a test" }))
+    })
+    .await;
+}
+
+/// A self-learning proposal is seen by who sees its agent and decided like the change it
+/// holds: by who manages the agent and decides approvals.
+#[tokio::test]
+async fn a_self_learning_proposal_follows_its_agent_and_its_change() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let people = People::new(&app, "matrix-learning").await;
+    let role = "Matrix learning";
+    same_role(
+        &app,
+        &people,
+        role,
+        &["agents:read", "agents:write", "approvals:decide"],
+    )
+    .await;
+    let outside = stranger(&app, role).await;
+
+    // Analysing a run starts from the agent too. This run has not ended, which only someone
+    // who sees the agent is told.
+    let agent = create_demo_agent(&app.store, app.org_id, people.get("owner").id).await;
+    people.give(&app, "agents", agent).await;
+    let run = seed_execution(&app.store, app.org_id, agent).await;
+    let analyze = format!("/api/v1/self-learning/analyze/{run}");
+    for (token, expected) in [
+        (&people.get("viewer").token, StatusCode::CONFLICT),
+        (&outside, StatusCode::NOT_FOUND),
+    ] {
+        let (status, body) = send(&app.router, auth_post(&analyze, token, json!({}))).await;
+        assert_eq!(status, expected, "{body}");
+    }
+
+    for (decision, decider) in [("approve", "lead"), ("apply", "owner"), ("reject", "admin")] {
+        let agent = create_demo_agent(&app.store, app.org_id, people.get("owner").id).await;
+        people.give(&app, "agents", agent).await;
+        let (_, current) = send(
+            &app.router,
+            auth_get(
+                &format!("/api/v1/agents/{agent}"),
+                &people.get("member").token,
+            ),
+        )
+        .await;
+        let mut changed = definition();
+        changed["metadata"]["name"] = current["name"].clone();
+        changed["spec"]["instructions"]["system"] = json!("Answer in one sentence.");
+        let change = orbit_store::changes::NewChangeProposal {
+            org_id: app.org_id,
+            resource_type: "agent",
+            resource_id: agent,
+            base_version: 1,
+            proposed: &changed,
+            reason: "shorter",
+            kind: "edit",
+            restore_from: None,
+            author_type: "api_token",
+            author_user_id: None,
+            author_email: None,
+            author_token_id: None,
+            client: None,
+        };
+        let learned = orbit_store::self_learning::NewSelfLearningProposal {
+            org_id: app.org_id,
+            resource_type: "agent",
+            resource_id: agent,
+            source_execution_id: None,
+            base_version: 1,
+            before_text: "before",
+            after_text: "after",
+            evidence: &json!({}),
+            rationale: "test",
+            confidence: "medium",
+            risk: "low",
+            estimated_tool_calls_saved: 0,
+            estimated_tokens_saved: 0,
+            analyzer_version: 2,
+            provider_id: None,
+            model: None,
+        };
+        let (_, proposal) = app
+            .store
+            .propose_self_learning_change(&change, &learned)
+            .await
+            .unwrap();
+        let path = format!("/api/v1/self-learning/proposals/{}", proposal.id);
+        let sees = ["viewer", "member", "owner", "lead", "admin"].map(|who| (who, OK));
+        answers(&app, &people, &path, sees, |token| auth_get(&path, token)).await;
+        let decide = |token: &str| auth_post(&format!("{path}/{decision}"), token, json!({}));
+        for token in [&people.get("viewer").token, &people.get("member").token] {
+            let (status, body) = send(&app.router, decide(token)).await;
+            assert_eq!(status, NO, "{decision}: {body}");
+        }
+        for request in [auth_get(&path, &outside), decide(&outside)] {
+            let (status, body) = send(&app.router, request).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{decision}: {body}");
+        }
+        let (status, body) = send(&app.router, decide(&people.get(decider).token)).await;
+        assert_eq!(status, OK, "{decision} as {decider}: {body}");
+    }
+}
+
+/// Incidents belong to the organization: the permission to read the audit log is not enough
+/// without the Owner or Admin role.
+#[tokio::test]
+async fn incidents_are_for_owners_and_admins() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let people = People::new(&app, "matrix-incidents").await;
+    same_role(
+        &app,
+        &people,
+        "Matrix incidents",
+        &["audit:read", "executions:read", "executions:create"],
+    )
+    .await;
+    let auditor = &people.get("owner").token;
+    let admin = &people.get("admin").token;
+    let list = "/api/v1/incidents";
+    let history = format!("{list}/{}/history", Uuid::now_v7());
+    let review = json!({
+        "expectedVersion": 1, "observedSequence": 1, "phase": "investigating", "severity": "warning"
+    });
+    for request in [
+        auth_get(list, auditor),
+        auth_get(&history, auditor),
+        auth_post(&history, auditor, review),
+    ] {
+        let (status, body) = send(&app.router, request).await;
+        assert_eq!(status, NO, "{body}");
+    }
+    let (status, body) = send(&app.router, auth_get(list, admin)).await;
+    assert_eq!(status, OK, "{body}");
+    let (status, body) = send(&app.router, auth_get(&history, admin)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
