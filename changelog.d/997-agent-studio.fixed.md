@@ -7,3 +7,5 @@
 - **Run agent** starts a new run when you change the task after a request that got no answer.
   It could open the earlier run with the old task (#997).
 - A default task that is too long says so under its own field in Agent Studio (#997).
+- On a phone, the schedule and the task of an agent's trigger can be read. The date of the
+  next run left them a few letters of room (#997).

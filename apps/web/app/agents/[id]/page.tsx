@@ -670,7 +670,7 @@ export default function AgentDetailPage() {
                       {data.triggers.map((trigger) => (
                         <li key={trigger.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 first:pt-0 last:pb-0">
                           <Badge variant="secondary">{titleCase(trigger.kind)}</Badge>
-                          <span className="min-w-0 flex-1 text-sm">
+                          <span className="min-w-0 flex-1 basis-44 text-sm">
                             <span className="block truncate">
                               {trigger.kind === "schedule"
                                 ? cronDescription(
@@ -684,7 +684,7 @@ export default function AgentDetailPage() {
                                     : "Started by hand"}
                             </span>
                             {(trigger.config as { task?: string }).task ? (
-                              <span className="mt-0.5 line-clamp-2 block text-[13px] text-muted-foreground">
+                              <span className="mt-0.5 line-clamp-2 text-[13px] text-muted-foreground">
                                 {(trigger.config as { task?: string }).task}
                               </span>
                             ) : null}
