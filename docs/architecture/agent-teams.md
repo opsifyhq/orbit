@@ -244,8 +244,10 @@ queued or completed that still carry them. A poll reads past those.
 GitLab is listed and paged the same way (`order_by=created_at&sort=asc`), per project
 or per group with its nested groups, and goes through the same dispatcher. The tests
 run the claim, recovery, paging, time budget and throttling cases for both code hosts
-against counting stand-ins (#699). None of this has been run against a live GitLab,
-so it is evidence about ORBIT's dispatcher, not about a GitLab instance.
+against counting stand-ins (#699). Paging and competing claims were also seen once
+against a live GitLab CE 19.6.4
+([record](../development/provider-conformance.md#live-project-qualification-762-701)); the
+time budget and throttling only against the stand-ins.
 
 - **Boards.** The issue listing is not narrowed to a board. An enabled source with a
   `boardId` fails validation (`workSource.boardId`), and a definition stored before
@@ -473,9 +475,11 @@ A GitHub run stores the policy as a version 1 `completionSnapshot`. A GitLab
 run stores a version 2 `deliveryBinding` with the project id and path GitLab
 returned at start ([ADR 0020](../decisions/0020-shared-delivery-contracts.md)),
 and its start is refused when the project cannot be resolved. The same
-evaluator decides both. GitLab guarantees none of the evidence yet, so a
-finished GitLab policy run has the result `unverified`, never `completed`: see
-[GitLab policy runs](../decisions/0019-github-completion.md#gitlab-policy-runs-695).
+evaluator decides both. GitLab guarantees none of the evidence by default, so a
+finished GitLab policy run has the result `unverified`, never `completed` (see
+[GitLab policy runs](../decisions/0019-github-completion.md#gitlab-policy-runs-695)),
+unless the connection opts in to the
+[qualified project profile](../decisions/0020-shared-delivery-contracts.md#opt-in-gitlab-project-qualification-762).
 Its worker check receipts are bound to the attempt, the instance and the
 project id (#696) and are listed in the result; they count once the delivered
 commit is read from GitLab (#698).
@@ -510,8 +514,8 @@ comment was sent as wrote it. A copy by somebody else, a duplicate, or a
 marked comment that cannot be attributed sets `hold` on the operation and
 waits for a person; it is never answered with a second comment. An operation
 is tied to the code host and the instance it was planned for. On GitLab only
-the labels operation is planned today, because no GitLab result is `completed`
-yet. A team without a policy has no such operations: its issue is updated in
+the labels operation is planned unless the result is `completed`, which needs the
+qualified project profile. A team without a policy has no such operations: its issue is updated in
 one pass when the run ends. See "Issue synchronization" and "Issue
 synchronization on both code hosts" in the ADR.
 
@@ -608,8 +612,8 @@ bounded:
   the first write the worker records. The statements that claim, retry or requeue an item
   refuse a held one, and so does the rerun of that run. The hold lifts only through one
   recorded resolution per attempt, made after a fresh read of the code host: the existing
-  pull request is accepted as the delivery (GitHub only; no GitLab delivery can be
-  verified yet), or its absence is confirmed. A person with manage access can also close
+  pull request is accepted as the delivery (on GitLab only with the qualified project
+  profile), or its absence is confirmed. A person with manage access can also close
   an attempt without a verification; the item then stays held and starts nothing unless
   an absence is confirmed later. See ADR 0019:
   [recovery](../decisions/0019-github-completion.md#recovery-after-a-github-write-663) and

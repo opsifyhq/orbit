@@ -308,9 +308,10 @@ Limits to know:
   Only one team can own the issue either way: ownership follows the project's id.
 - **A record without a project is skipped.** If GitLab returns an issue that does not
   name its project, it is left alone and the poll note counts it.
-- **Not verified against a live GitLab.** The behaviour above is tested with the real
-  dispatcher and PostgreSQL against a stand-in for the GitLab API (#699). No run
-  against a GitLab instance has been recorded yet.
+- **Tested mostly against a stand-in.** The behaviour above is tested with the real
+  dispatcher and PostgreSQL against a stand-in for the GitLab API (#699). Paging and
+  competing claims were also seen once against a live GitLab CE 19.6.4
+  ([record](../development/provider-conformance.md#live-project-qualification-762-701)).
 
 ## Multi-repository workspace
 
@@ -440,7 +441,7 @@ looks again every minute and when you choose **Check again**.
 
 | Line | What it says |
 | --- | --- |
-| Badge | **Ready**: work starts and its result can be verified. **Starts, not verified**: work starts, and this ORBIT version cannot verify the result on that code host yet (GitLab today). **Not verified**: no completion policy. **Setup needed**: something below keeps work from starting. |
+| Badge | **Ready**: work starts and its result can be verified. **Starts, not verified**: work starts, and this ORBIT version cannot verify the result on that code host yet (GitLab, except [one setup](#the-gitlab-setup-that-can-be-verified)). **Not verified**: no completion policy. **Setup needed**: something below keeps work from starting. |
 | Instance | The host the connection's `baseUrl` names. A GitLab completion policy is not started on a connection without one. |
 | Reads, Connection allows | The repository, project or group of the source, and the connection's allow-list. |
 | Access | What the code host reports for the credential, and whether that is enough: read access for a read-only policy, push (GitHub) or Developer (GitLab) for a change. **Refused** means the code host no longer accepts the token. |
@@ -499,9 +500,9 @@ what was found, and `GET /api/v1/team-runs/<id>/delivery` returns the comparison
 - A write whose answer was lost stays "unconfirmed" and the run writes nothing more.
   ORBIT then looks for the merge request it left on GitLab.
 
-The delivery result is still **Not verified**, also when every requirement is met: these
-paths were checked against a GitLab stand-in only, so ORBIT does not claim a verified
-completion on GitLab yet. The issue gets the failed label, not the done label, and the item
+The delivery result is still **Not verified**, also when every requirement is met: ORBIT
+does not claim a verified completion on GitLab, except for
+[one setup](#the-gitlab-setup-that-can-be-verified). The issue gets the failed label, not the done label, and the item
 is closed as failed. Look at the issue, the branch and its merge requests yourself. Such a
 run is never started again automatically: once it wrote, its item is held, and Run, Retry
 and Requeue are refused until you resolve or close the attempt; see
@@ -525,6 +526,29 @@ the runtime of each check (`node`, `python3` or `cargo`) and the project's test
 dependencies, because nothing is installed or downloaded when a check runs; the agent needs
 a GitLab connector binding with `repo.checkout`, and a harness with the tool broker. See
 [worker prerequisites](../decisions/0019-github-completion.md#worker-prerequisites).
+
+### The GitLab setup that can be verified
+
+ORBIT can verify the delivery in one GitLab setup, which was
+[tested against a live instance](../development/provider-conformance.md#live-project-qualification-762-701).
+You turn it on yourself: set `"deliveryProfile": "gitlab-ce-19.6.4-project-v1"` in the
+connection's configuration (**Advanced config** or the API). It applies only when all of this
+is true:
+
+- The instance is GitLab Community Edition, version 19.6.4 exactly, and the connection has
+  its `baseUrl`.
+- The work source names one `project` by its path, not a group. If the connection has
+  `allowedProjects`, the project is in it.
+- The project is private and not archived, its default branch is `main`, and issues, merge
+  requests and the automatic closing of referenced issues are on.
+- The connection's token has the Developer role on the project itself, and no access through
+  a group.
+- The completion policy is a tested change with target `main`, branch prefix `orbit/` and only
+  the check `node-test-v1`.
+
+ORBIT asks GitLab when a run starts and again before it verifies the result. If something
+differs, the result is **Not verified**. A run that started before you set the profile never
+gets it.
 
 ## Recover a queue item
 
@@ -558,8 +582,9 @@ showed. An attempt can be resolved once, and its evidence stays with it when a n
 starts. If a refusal names what GitHub holds (an open pull request, a branch, a missing
 issue link), fix that on GitHub and submit again.
 
-On GitLab, **Accept the merge request** is listed and never available: ORBIT cannot verify
-a delivery on GitLab yet, so every GitLab run that wrote ends held. Look at the merge
+On GitLab, **Accept the merge request** is listed but not available, because ORBIT cannot
+verify the delivery, so every run that wrote ends held. The exception is
+[one setup](#the-gitlab-setup-that-can-be-verified). Look at the merge
 request yourself. If it is the work, merge or keep it and **Close the attempt**; if it is
 not, close it, delete the branch and **Confirm nothing exists**, then Retry.
 
