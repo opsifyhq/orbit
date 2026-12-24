@@ -17,10 +17,13 @@ export const TERMINAL_RUN_STATUSES = new Set([
   "rejected",
 ]);
 
-/** Newest first, as the API orders runs: `created_at DESC, id DESC`. */
+/**
+ * Newest first, as the API orders runs: `created_at DESC, id DESC`. Compared as text, because
+ * a `Date` drops the microseconds; without the "Z" a shorter fraction sorts first, as it should.
+ */
 function isOlder(run: RunLike, than: RunLike): boolean {
-  const a = Date.parse(run.createdAt);
-  const b = Date.parse(than.createdAt);
+  const a = run.createdAt.replace("Z", "");
+  const b = than.createdAt.replace("Z", "");
   if (a !== b) return a < b;
   return run.id < than.id;
 }

@@ -63,3 +63,11 @@ test("a newest page that moved past the loaded pages asks for a full refetch", (
   assert.equal(headOutrunsPages(page([run(6), run(5)]), loaded), true);
   assert.equal(headOutrunsPages(page([run(6), run(5)], false), loaded), false);
 });
+
+test("runs of one millisecond keep the order of the API, which compares microseconds", () => {
+  const at = (id: string, fraction: string): Run => ({ id, createdAt: `2026-01-01T10:00:00${fraction}Z`, status: "succeeded" });
+  const newest = page([at("c", ".124"), at("a", ".123456")]);
+  // "b" and "d" are older than "a" by less than a millisecond; the API leaves out zeros at the end.
+  const older = page([at("b", ".123100"), at("d", ".123")], false);
+  assert.deepEqual(mergeRunPages(newest, [newest, older]).map((r) => r.id), ["c", "a", "b", "d"]);
+});
