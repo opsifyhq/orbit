@@ -8843,7 +8843,7 @@ export interface components {
              *     `none`, `older` (replace the worker), `current` or `newer` (upgrade the API).
              */
             declaration: string;
-            /** @description Live, and nothing below is missing. */
+            /** @description Live, served by the queue, and nothing below is missing. */
             eligible: boolean;
             /** @description Where the worker found a code-host credential within its harness's reach. */
             isolation: components["schemas"]["IsolationFinding"][];
@@ -8852,6 +8852,11 @@ export interface components {
             missingGuarantees: string[];
             /** @description Check runtimes the worker did not report. */
             missingTools: string[];
+            /**
+             * @description Why the queue gives the worker none of this work, whatever it declares: another
+             *     harness, its setup, or a worker started for one run. Follows the worker's name.
+             */
+            notServed?: string | null;
             profile?: string | null;
             /** @description The worker's profile hands the harness a token for this code host. */
             profileHandsOutToken: boolean;

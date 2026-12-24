@@ -30045,7 +30045,7 @@
           },
           "eligible": {
             "type": "boolean",
-            "description": "Live, and nothing below is missing."
+            "description": "Live, served by the queue, and nothing below is missing."
           },
           "isolation": {
             "type": "array",
@@ -30070,6 +30070,13 @@
               "type": "string"
             },
             "description": "Check runtimes the worker did not report."
+          },
+          "notServed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the queue gives the worker none of this work, whatever it declares: another\nharness, its setup, or a worker started for one run. Follows the worker's name."
           },
           "profile": {
             "type": [

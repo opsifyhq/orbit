@@ -37,6 +37,9 @@ pub struct WorkerHeartbeat {
     pub token_name: Option<String>,
     pub token_expires_at: Option<DateTime<Utc>>,
     pub token_revoked_at: Option<DateTime<Utc>>,
+    /// Started for one run, so it never asks for work. Filled when workers are listed.
+    #[sqlx(default)]
+    pub single_run: bool,
 }
 
 /// Result of a heartbeat that also reports a worker boot identity.
@@ -630,7 +633,10 @@ impl Store {
                    t.expires_at AS token_expires_at, t.revoked_at AS token_revoked_at,
                    (SELECT count(*) FROM executions e
                      WHERE e.worker_id = h.worker_id AND e.org_id = h.org_id
-                       AND e.status IN ('dispatched', 'running', 'awaiting_approval')) AS held
+                       AND e.status IN ('dispatched', 'running', 'awaiting_approval')) AS held,
+                   EXISTS (SELECT 1 FROM worker_launches l
+                     WHERE l.worker_token_id = h.token_id
+                       AND l.single_execution_id IS NOT NULL) AS single_run
             FROM worker_heartbeats h
             LEFT JOIN worker_tokens t ON t.id = h.token_id
             WHERE h.org_id = $1

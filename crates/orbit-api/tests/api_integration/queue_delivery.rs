@@ -10911,6 +10911,208 @@ async fn gitlab_profile_requires_opt_in_and_matching_server_at_capture() {
     assert!(fixture.writes().is_empty());
 }
 
+/// A worker that the claim passes over is not called eligible, whatever it declares: one
+/// for another harness, one of a setup that is off or serves other agents, and one that
+/// was started for a single run. A team that starts its own workers needs none online.
+#[tokio::test]
+async fn readiness_follows_the_claim_and_the_teams_own_workers() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let (store, org) = (&app.store, app.org_id);
+    let gitlab = GitlabIntentFixture::start().await;
+    let read = json!({"version":"v1","goal":{"kind":"read_only"}});
+    let (team, connection) = gitlab.team(&app, Some(&read)).await;
+    give_credential(&app, connection, "glpat-not-a-real-credential-997").await;
+    gitlab.state.lock().unwrap().project_extra = Some(json!({"permissions": {
+        "project_access": {"access_level": 20}, "group_access": null}}));
+    let mut definition = store.get_agent_team(org, team).await.unwrap().definition;
+    definition["connectionIds"] = json!([connection]);
+    let save = |definition: Value| async move {
+        sqlx::query("UPDATE agent_teams SET definition = $1 WHERE id = $2")
+            .bind(&definition)
+            .bind(team)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    save(definition.clone()).await;
+    let router = std::cell::RefCell::new(app.router.clone());
+    let readiness = || async {
+        let router = router.borrow().clone();
+        let (status, body) = send(
+            &router,
+            get(&format!("/api/v1/agent-teams/{team}/readiness")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    };
+    let no_worker = |view: &Value| {
+        view["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|problem| problem["code"] == "no_worker")
+            .cloned()
+    };
+
+    // One worker of a setup, online for the team's harness: it may take the work.
+    let profile = d2_profile(&app, &format!("ready-{}", Uuid::now_v7())).await;
+    let issued = orbit_security::issue_worker_token();
+    let token = store
+        .create_worker_token(
+            org,
+            Some(profile),
+            "setup-worker",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let worker = format!("setup-worker-{}", Uuid::now_v7());
+    let guarantees = Some(current_guarantees());
+    heartbeat_declaring(
+        &app,
+        &issued.token,
+        &worker,
+        &["git"],
+        guarantees,
+        json!([]),
+    )
+    .await;
+    let set = |sql: &'static str| async move {
+        sqlx::query(sql)
+            .bind(profile)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    set("UPDATE worker_profiles SET env_mappings = '[]' WHERE id = $1").await;
+    let view = readiness().await;
+    assert_eq!(view["workers"][0]["eligible"], true, "{view}");
+    assert_eq!(view["workers"][0]["notServed"], Value::Null, "{view}");
+
+    // What the claim would refuse, one at a time.
+    for (change, undo, why) in [
+        (
+            "UPDATE worker_profiles SET harness_kind = 'pi' WHERE id = $1",
+            "UPDATE worker_profiles SET harness_kind = 'mock' WHERE id = $1",
+            "does not run the mock harness",
+        ),
+        (
+            "UPDATE worker_profiles SET enabled = false WHERE id = $1",
+            "UPDATE worker_profiles SET enabled = true WHERE id = $1",
+            "belongs to a worker setup that is turned off",
+        ),
+        (
+            "UPDATE worker_profiles SET agent_scope = 'selected' WHERE id = $1",
+            "UPDATE worker_profiles SET agent_scope = 'all' WHERE id = $1",
+            "belongs to a worker setup that does not serve the team's first agent",
+        ),
+    ] {
+        set(change).await;
+        let view = readiness().await;
+        assert_eq!(view["workers"][0]["eligible"], false, "{why}: {view}");
+        assert_eq!(view["workers"][0]["notServed"], why, "{view}");
+        let problem = no_worker(&view).expect(why);
+        assert_eq!(problem["blocking"], true, "{view}");
+        assert!(
+            problem["message"].as_str().unwrap().contains(why),
+            "{problem}"
+        );
+        set(undo).await;
+        assert_eq!(readiness().await["workers"][0]["eligible"], true);
+    }
+    // A setup limited to its team does not serve another team's private agent.
+    let agent: Uuid = definition["steps"][0]["agentId"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let owner = owner_user(&app).await.id;
+    make_private(store, org, "agents", agent, owner).await;
+    assert_eq!(readiness().await["workers"][0]["eligible"], false);
+    store
+        .set_resource_visibility(org, "agents", agent, "org", None)
+        .await
+        .unwrap();
+    // Started for one other run: it never asks for work.
+    let launch = store
+        .create_worker_launch_with_replicas(
+            org,
+            profile,
+            "single",
+            "local",
+            "image",
+            Some(token.id),
+            None,
+            true,
+            1,
+        )
+        .await
+        .unwrap();
+    store
+        .set_worker_launch_single_execution(launch.id, Uuid::now_v7())
+        .await
+        .unwrap();
+    let view = readiness().await;
+    assert_eq!(
+        view["workers"][0]["notServed"], "was started for one other run",
+        "{view}"
+    );
+    assert_eq!(view["workers"][0]["eligible"], false, "{view}");
+
+    // The team starts its own workers, so none has to be online, as long as they can be
+    // started: with a launcher, and a setup that is on and runs the team's harness.
+    definition["workerProfileId"] = json!(profile);
+    definition["autoLaunch"] = json!(true);
+    save(definition.clone()).await;
+    let view = readiness().await;
+    assert_eq!(no_worker(&view).unwrap()["blocking"], true, "{view}");
+    let mut state = app.state.clone();
+    state.launcher_url = Some("http://127.0.0.1:9".into());
+    state.launcher_token = Some("launcher".into());
+    *router.borrow_mut() = build_router(state);
+    let view = readiness().await;
+    let problem = no_worker(&view).unwrap();
+    assert_eq!(problem["blocking"], false, "{view}");
+    assert!(
+        problem["message"]
+            .as_str()
+            .unwrap()
+            .contains("starts a worker"),
+        "{problem}"
+    );
+    assert_eq!(view["ready"], true, "{view}");
+    for (change, undo) in [
+        (
+            "UPDATE worker_profiles SET enabled = false WHERE id = $1",
+            "UPDATE worker_profiles SET enabled = true WHERE id = $1",
+        ),
+        (
+            "UPDATE worker_profiles SET harness_kind = 'pi' WHERE id = $1",
+            "UPDATE worker_profiles SET harness_kind = 'mock' WHERE id = $1",
+        ),
+        // The setup would hand the harness a token for the code host.
+        (
+            "UPDATE worker_profiles SET allow_glab = true WHERE id = $1",
+            "UPDATE worker_profiles SET allow_glab = false WHERE id = $1",
+        ),
+    ] {
+        set(change).await;
+        let view = readiness().await;
+        assert_eq!(no_worker(&view).unwrap()["blocking"], true, "{view}");
+        assert_eq!(view["ready"], false, "{view}");
+        set(undo).await;
+    }
+    definition["workerProfileId"] = json!(Uuid::now_v7());
+    save(definition).await;
+    let view = readiness().await;
+    assert_eq!(no_worker(&view).unwrap()["blocking"], true, "{view}");
+}
+
 /// #703: an issue-only read is offered no write to its code host, and readiness says
 /// before start what stands in the way: the instance, what the credential may do
 /// there, which check needs which runtime and which worker may take the work. It

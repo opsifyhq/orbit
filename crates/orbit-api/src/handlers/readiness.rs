@@ -18,7 +18,9 @@ use orbit_domain::guarantees::{
 use orbit_domain::work::CodeHostKind;
 use orbit_domain::PolicyDecision;
 use orbit_security::{AuthContext, Permission};
+use orbit_store::{models::WorkerProfile, StoreError};
 use serde::Serialize;
+use std::collections::HashMap;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -99,8 +101,11 @@ pub struct WorkerReadiness {
     pub version: Option<String>,
     pub live: bool,
     pub profile: Option<String>,
-    /// Live, and nothing below is missing.
+    /// Live, served by the queue, and nothing below is missing.
     pub eligible: bool,
+    /// Why the queue gives the worker none of this work, whatever it declares: another
+    /// harness, its setup, or a worker started for one run. Follows the worker's name.
+    pub not_served: Option<String>,
     /// Guarantees the work needs that the worker is not credited with.
     pub missing_guarantees: Vec<String>,
     /// Where the worker's declaration stands against the version this API credits:
@@ -432,6 +437,7 @@ pub async fn get_readiness(
     }
 
     // What the broker would allow the first step's agent.
+    let mut harness = def.harness.clone();
     if let Some(step) = def.steps.first() {
         match team_step_spec(&state, auth.org_id, &access, &def, step.agent_id, false).await {
             Ok((agent, spec)) => {
@@ -473,10 +479,14 @@ pub async fn get_readiness(
                         ),
                     ));
                 }
-                let harness = def
-                    .harness
-                    .clone()
-                    .or_else(|| spec.harness.as_ref().map(|h| h.kind.as_str().to_owned()));
+                harness =
+                    harness.or_else(|| spec.harness.as_ref().map(|h| h.kind.as_str().to_owned()));
+                if harness.is_none() {
+                    harness = state
+                        .default_harness()
+                        .await
+                        .map(|kind| kind.as_str().to_owned());
+                }
                 if harness.as_deref() == Some("mock") {
                     view.problems.push(problem(
                         "mock_harness",
@@ -534,19 +544,51 @@ pub async fn get_readiness(
     }
 
     // The workers, as the claim would see them.
+    let first_agent = match def.steps.first() {
+        Some(step) => match state.store.get_agent(auth.org_id, step.agent_id).await {
+            Ok(agent) => Some(agent),
+            Err(StoreError::NotFound(_)) => None,
+            Err(error) => return Err(error.into()),
+        },
+        None => None,
+    };
+    let refusal = |profile: &WorkerProfile| setup_refusal(profile, first_agent.as_ref());
+    let runs_other_harness = |harnesses: &[String]| {
+        harness
+            .as_ref()
+            .filter(|harness| !harnesses.contains(harness))
+            .map(|harness| format!("does not run the {harness} harness"))
+    };
+    let mut setups = Setups::default();
     let now = chrono::Utc::now();
     for worker in state.store.list_worker_heartbeats(auth.org_id).await? {
         let profile = match worker.profile_id {
-            Some(id) => state.store.get_worker_profile(auth.org_id, id).await.ok(),
+            Some(id) => setups.profile(&state, auth.org_id, id).await?,
             None => None,
         };
         let declared: Option<WorkerGuarantees> = worker
             .guarantees
             .clone()
             .and_then(|value| serde_json::from_value(value).ok());
-        let credited =
-            super::worker_api::credited_declaration(&state, profile.as_ref(), declared.as_ref())
-                .await?;
+        let credited = match (&declared, &profile) {
+            (Some(_), Some(profile)) => {
+                let hands_out = setups.hands_out(&state, profile).await?;
+                crate::broker_only::credited(declared.as_ref(), |host| hands_out.contains(&host))
+            }
+            _ => declared.clone(),
+        };
+        let not_served = if worker.single_run {
+            Some("was started for one other run".to_owned())
+        } else {
+            match (&profile, worker.profile_id) {
+                (Some(profile), _) => {
+                    runs_other_harness(std::slice::from_ref(&profile.harness_kind))
+                        .or_else(|| refusal(profile).map(str::to_owned))
+                }
+                (None, Some(_)) => Some("belongs to a worker setup that is gone".to_owned()),
+                (None, None) => runs_other_harness(&worker.harnesses),
+            }
+        };
         let hands_out = declared.is_some()
             && crate::broker_only::missing(&requirement, declared.as_ref())
                 != crate::broker_only::missing(&requirement, credited.as_ref());
@@ -572,7 +614,11 @@ pub async fn get_readiness(
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default();
         view.workers.push(WorkerReadiness {
-            eligible: live && missing_guarantees.is_empty() && missing_tools.is_empty(),
+            eligible: live
+                && not_served.is_none()
+                && missing_guarantees.is_empty()
+                && missing_tools.is_empty(),
+            not_served,
             worker_id: worker.worker_id,
             version: worker.version,
             live,
@@ -590,11 +636,33 @@ pub async fn get_readiness(
     view.workers
         .sort_by_key(|worker| (!worker.eligible, !worker.live, worker.worker_id.clone()));
     if !view.workers.iter().any(|worker| worker.eligible) {
+        // A team that starts its own workers needs none online, when they can be started.
+        let own_setup = match def.worker_profile_id.filter(|_| def.auto_launch) {
+            Some(id) if state.launcher_url.is_some() && state.launcher_token.is_some() => {
+                setups.profile(&state, auth.org_id, id).await?
+            }
+            _ => None,
+        };
+        let starts_its_own = match own_setup {
+            Some(profile) => {
+                profile.enabled
+                    && runs_other_harness(std::slice::from_ref(&profile.harness_kind)).is_none()
+                    && (goal.is_none()
+                        || !setups.hands_out(&state, &profile).await?.contains(&host))
+            }
+            None => false,
+        };
         let live: Vec<&WorkerReadiness> = view.workers.iter().filter(|w| w.live).collect();
         let message = match live.first() {
+            _ if starts_its_own => {
+                "No worker is waiting for this work. ORBIT starts a worker for each step from \
+                 the team's worker setup."
+                    .to_owned()
+            }
             None => "No worker is online. Launch one from Workers.".to_owned(),
             Some(closest) => {
                 let mut why = Vec::new();
+                why.extend(closest.not_served.clone());
                 if !closest.missing_guarantees.is_empty() {
                     why.push(format!(
                         "does not guarantee {}",
@@ -612,7 +680,8 @@ pub async fn get_readiness(
                 )
             }
         };
-        view.problems.push(problem("no_worker", true, message));
+        view.problems
+            .push(problem("no_worker", !starts_its_own, message));
     }
     if view
         .host
@@ -631,6 +700,65 @@ pub async fn get_readiness(
     }
     view.ready = !view.problems.iter().any(|problem| problem.blocking);
     Ok(Json(view))
+}
+
+/// Worker setups and what each hands its harness, read once for all their workers.
+#[derive(Default)]
+struct Setups {
+    profiles: HashMap<Uuid, Option<WorkerProfile>>,
+    hands_out: HashMap<Uuid, Vec<CodeHostKind>>,
+}
+
+impl Setups {
+    async fn profile(
+        &mut self,
+        state: &AppState,
+        org: Uuid,
+        id: Uuid,
+    ) -> Result<Option<WorkerProfile>, ApiError> {
+        if let Some(profile) = self.profiles.get(&id) {
+            return Ok(profile.clone());
+        }
+        let profile = match state.store.get_worker_profile(org, id).await {
+            Ok(profile) => Some(profile),
+            Err(StoreError::NotFound(_)) => None,
+            Err(error) => return Err(error.into()),
+        };
+        self.profiles.insert(id, profile.clone());
+        Ok(profile)
+    }
+
+    async fn hands_out(
+        &mut self,
+        state: &AppState,
+        profile: &WorkerProfile,
+    ) -> Result<Vec<CodeHostKind>, ApiError> {
+        if let Some(hosts) = self.hands_out.get(&profile.id) {
+            return Ok(hosts.clone());
+        }
+        let hosts = super::worker_api::profile_hands_out(state, Some(profile)).await?;
+        self.hands_out.insert(profile.id, hosts.clone());
+        Ok(hosts)
+    }
+}
+
+/// Why the claim gives the workers of a setup nothing of this agent's work.
+fn setup_refusal(
+    profile: &WorkerProfile,
+    agent: Option<&orbit_store::Agent>,
+) -> Option<&'static str> {
+    if !profile.enabled {
+        return Some("belongs to a worker setup that is turned off");
+    }
+    let agents = super::worker_api::profile_agent_ids(profile);
+    let serves = !super::worker_api::profile_serves_no_agent(profile)
+        && agent.is_none_or(|agent| {
+            (agents.is_empty() || agents.contains(&agent.id))
+                && (agent.visibility == "org"
+                    || (agent.owner_team_id.is_some()
+                        && agent.owner_team_id == profile.owner_team_id))
+        });
+    (!serves).then_some("belongs to a worker setup that does not serve the team's first agent")
 }
 
 /// What the code host says the credential may do on the source's repository or

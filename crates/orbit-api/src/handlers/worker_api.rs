@@ -189,7 +189,7 @@ pub struct ClaimRequest {
 /// The code hosts for which the control plane would itself hand a harness of this
 /// profile's workers a credential: the profile gives `gh` or `glab` a token, or one of
 /// its environment mappings sets a variable those tools read (#703).
-async fn profile_hands_out(
+pub(super) async fn profile_hands_out(
     state: &AppState,
     profile: Option<&WorkerProfile>,
 ) -> Result<Vec<orbit_domain::work::CodeHostKind>, ApiError> {
@@ -461,13 +461,13 @@ fn cli_host(
 /// A profile scoped to selected agents with none on its list serves no agent. The claim
 /// filter reads an empty list as "any agent", so such a profile claims nothing at all.
 /// Saving one is refused; this covers rows stored before that.
-fn profile_serves_no_agent(profile: &WorkerProfile) -> bool {
+pub(super) fn profile_serves_no_agent(profile: &WorkerProfile) -> bool {
     profile.agent_scope == "selected" && profile.agent_ids.is_empty()
 }
 
 /// Agent IDs a worker profile may claim. `all` stays dynamic (empty filter), so agents
 /// created after the profile are included automatically.
-fn profile_agent_ids(profile: &WorkerProfile) -> Vec<Uuid> {
+pub(super) fn profile_agent_ids(profile: &WorkerProfile) -> Vec<Uuid> {
     if profile.agent_scope == "selected" {
         profile.agent_ids.clone()
     } else {

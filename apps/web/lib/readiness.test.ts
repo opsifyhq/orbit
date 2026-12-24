@@ -100,6 +100,10 @@ test("profiles, permissions and decisions have words, and unknown values stay vi
 
 test("a worker that may not take the work says why and what to change", () => {
   assert.equal(workerReason({ ...worker, eligible: true }, "github"), "");
+  assert.equal(
+    workerReason({ ...worker, notServed: "does not run the opencode harness" }, "github"),
+    "It does not run the opencode harness.",
+  );
   assert.match(workerReason({ ...worker, profileHandsOutToken: true }, "gitlab"), /gives the agent a GitLab token/);
   const found = workerReason(
     {
@@ -167,6 +171,11 @@ test("problems are shown without internal names where the card has the detail", 
   assert.doesNotMatch(problemText(waiting, { ...view, workers: [worker] }), /broker_only_writes/);
   assert.match(problemText(waiting, { ...view, workers: [worker] }), /Each worker below/);
   // With nobody online the API's sentence stands.
+  // Without a completion policy the page lists no workers, so the message carries the reason.
+  assert.equal(problemText(waiting, { ...view, profile: null, workers: [worker] }), waiting.message);
+  const own = { code: "no_worker", blocking: false, message: "ORBIT starts a worker for each step." };
+  assert.equal(problemText(own, { ...view, workers: [worker] }), own.message);
+
   const nobody = { code: "no_worker", blocking: true, message: "No worker is online. Launch one from Workers." };
   assert.equal(problemText(nobody, view), nobody.message);
   assert.equal(problemText(nobody, { ...view, workers: [{ ...worker, live: false }] }), nobody.message);

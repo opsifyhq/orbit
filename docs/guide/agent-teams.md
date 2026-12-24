@@ -455,7 +455,11 @@ looks again every minute and when you choose **Check again**.
 | Profile | **Issue read** for a read-only policy: the agent is offered reads only. **Supervised change** otherwise: writes go through the broker, under policy and approvals, and each is recorded. |
 | Required checks | Each check and the tool it starts on the worker. |
 | What the first agent may do | What the broker would decide for reading the issue, pushing and opening a change request. |
-| Workers | Each worker, whether it may take the work, and what to change when it may not. |
+| Workers | Each worker, whether it may take the work, and what to change when it may not. A worker for another harness, one whose setup is turned off or does not serve the team's first agent, and one started for a single run do not count. |
+
+A team with `autoLaunch` starts a worker for each step from its worker setup, so it needs
+no worker online. It does need a worker launcher, and a setup that is turned on and runs
+the harness of the first step.
 
 Work under a completion policy is taken only by a worker that keeps the code host's
 credential out of the agent's reach. A worker says so itself, after looking for a
