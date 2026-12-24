@@ -130,7 +130,7 @@ clients in `services/worker/src/{github,gitlab,x,s3}.rs`, `crates/orbit-kubernet
   "name": "GitLab",
   "version": "0.1.0",
   "auth": ["oauth2", "api_token"],
-  "webhooks": true,
+  "webhooks": false,
   "capabilities": [
     { "id": "issues.list", "effect": "read" },
     { "id": "issues.create", "effect": "write" },

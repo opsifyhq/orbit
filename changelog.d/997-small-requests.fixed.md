@@ -6,3 +6,5 @@
   created and could then not be saved (#997).
 - An export fails when the name of a connection, agent, setup or variable set cannot be read.
   The file was written without that reference, and nobody was told (#997).
+- The Connections page no longer says that GitLab and Telegram have webhooks: ORBIT receives
+  none (#997).
