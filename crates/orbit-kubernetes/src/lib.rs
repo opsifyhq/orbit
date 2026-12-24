@@ -1864,4 +1864,69 @@ users:
             .iter()
             .all(|(line, _)| line.starts_with("GET /api/v1/namespaces/demo/pods")));
     }
+    #[tokio::test]
+    async fn one_readiness_opening_survives_takeover_without_a_resource_change() {
+        use crate::observation::DeploymentReader;
+        use orbit_contracts::intake::{testing::ReferenceAdmission, turn, SourceReader, Turn};
+        use std::sync::atomic::{AtomicI64, Ordering};
+        use uuid::Uuid;
+        static TICK: AtomicI64 = AtomicI64::new(0);
+        fn now() -> i64 {
+            TICK.load(Ordering::SeqCst)
+        }
+        let (server, client) = MockApiServer::start(|_| {
+            let at = now();
+            let bad = (30..40).contains(&at) || at >= 60;
+            let uid = if at >= 130 {"replacement"} else {"initial"};
+            (200,json!({"apiVersion":"apps/v1","kind":"Deployment",
+                "metadata":{"namespace":"demo","uid":uid,"name":"api","generation":2,"resourceVersion":if bad {"2"} else {"1"}},
+                "spec":{"replicas":2,"template":{"private":"CANARY"}},
+                "status":{"observedGeneration":2,"availableReplicas":if bad {1} else {2}}}))
+        },json!({"namespaces":["demo"],"allowedResources":["deployments"]})).await;
+        let connection = Uuid::now_v7();
+        let create = || {
+            let mut reader =
+                DeploymentReader::new(client.clone(), connection, "demo", "api", "initial")
+                    .unwrap();
+            reader.set_clock(now);
+            reader
+        };
+        let mut reader = create();
+        let admission = ReferenceAdmission::new();
+        let source = admission
+            .add_source(Uuid::now_v7(), reader.descriptor())
+            .unwrap();
+        let mut lease = admission.take_lease(source);
+        for at in (0..=100).step_by(5) {
+            TICK.store(at, Ordering::SeqCst);
+            if at == 75 {
+                let old = lease;
+                lease = admission.take_lease(source);
+                assert_eq!(
+                    turn(&mut reader, &admission, &old, 1).await.unwrap(),
+                    Turn::Fenced
+                );
+                reader = create();
+            }
+            assert!(matches!(
+                turn(&mut reader, &admission, &lease, 1).await.unwrap(),
+                Turn::Admitted(_)
+            ));
+            let picture = admission.picture(source);
+            assert_eq!(picture.work_opened, usize::from(at >= 90), "at {at}");
+            assert!(!picture.states["initial"]
+                .payload
+                .to_string()
+                .contains("CANARY"));
+        }
+        TICK.store(125, Ordering::SeqCst);
+        turn(&mut reader, &admission, &lease, 1).await.unwrap();
+        assert_eq!(admission.picture(source).gaps.len(), 1);
+        TICK.store(130, Ordering::SeqCst);
+        assert!(turn(&mut reader, &admission, &lease, 1).await.is_err());
+        assert_eq!(admission.picture(source).work_opened, 1);
+        assert!(server.requests().iter().all(
+            |(line, _)| line.starts_with("GET /apis/apps/v1/namespaces/demo/deployments/api ")
+        ));
+    }
 }

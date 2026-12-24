@@ -1295,6 +1295,97 @@ async fn a_replaced_token_goes_on_where_the_old_one_stopped() {
     );
 }
 
+#[tokio::test]
+async fn resolving_a_deployment_requires_fresh_sustained_health() {
+    use orbit_contracts::incident::{Advance, Phase, Severity};
+    let Some(db) = store().await else { return };
+    let real = Stored::new(db.clone());
+    let org = real.tenant().await;
+    let owner = db
+        .ensure_user(
+            org,
+            "owner@example.test",
+            "Owner",
+            orbit_domain::UserRole::Owner,
+        )
+        .await
+        .unwrap()
+        .id;
+    let descriptor = SourceDescriptor {
+        kind: "kubernetes.deployment.v1".into(),
+        modes: vec![IntakeMode::ScheduledRead],
+        redelivery: Redelivery::Never,
+        ..shapes::kubernetes()
+    };
+    let source = real.add_source(org, &descriptor).await;
+    let lease = real.take_lease(source).await;
+    let now = chrono::Utc::now().timestamp();
+    let sample = |after: u64, available: u32, duration: i64, age: i64| {
+        batch(
+            &lease,
+            after,
+            &after.to_string(),
+            vec![Record::State {
+                key: "deployment-uid".into(),
+                revision: Revision::Opaque {
+                    value: after.to_string(),
+                },
+                present: true,
+                attention: available < 2 && duration >= 30,
+                payload: json!({"readiness":{"generation":1,"observedGeneration":1,"desired":2,"available":available},
+                       "window":{"at":now-age,"since":now-age-duration,"degraded":available<2,"generation":1}}),
+            }],
+        )
+    };
+    let first = sample(0, 0, 30, 0);
+    let (a, b) = tokio::join!(real.admit(first.clone()), real.admit(first));
+    assert!(a.unwrap().durable() && b.unwrap().durable());
+    let ids = || {
+        sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM incidents WHERE source_id=$1 ORDER BY occurrence",
+        )
+        .bind(source)
+        .fetch_all(db.pool())
+    };
+    let id = ids().await.unwrap();
+    assert_eq!(id.len(), 1);
+    let id = id[0];
+    let advance = |expected_version, observed_sequence, phase| Advance {
+        owner,
+        expected_version,
+        observed_sequence,
+        phase,
+        severity: Severity::Warning,
+    };
+    db.advance_incident(org, id, &advance(1, 1, Phase::Investigating))
+        .await
+        .unwrap();
+    db.advance_incident(org, id, &advance(2, 1, Phase::Observing))
+        .await
+        .unwrap();
+    for (after, available, duration, age) in
+        [(1, 1, 10, 0), (2, 2, 44, 0), (3, 2, 45, 20), (4, 2, 45, 0)]
+    {
+        assert!(real
+            .admit(sample(after, available, duration, age))
+            .await
+            .unwrap()
+            .durable());
+        let result = db
+            .advance_incident(org, id, &advance(3, after as i64 + 1, Phase::Resolved))
+            .await;
+        if after == 4 {
+            assert_eq!(result.unwrap(), 4)
+        } else {
+            assert!(matches!(result, Err(StoreError::Conflict(_))))
+        }
+    }
+    assert!(real.admit(sample(5, 1, 30, 0)).await.unwrap().durable());
+    let again = ids().await.unwrap();
+    assert_eq!(again.len(), 2);
+    assert_ne!(again[1], id);
+}
+
 /// Reading starts over while an incident is observed: what was seen before does not
 /// resolve it, and neither does the next read. It is looked at again first.
 #[tokio::test]
