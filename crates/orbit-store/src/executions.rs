@@ -1136,9 +1136,9 @@ impl Store {
     }
 
     /// Claim only when the worker advertises every broker connector the execution's
-    /// agent version binds. Used by the worker API so an old worker cannot take a run
-    /// whose tools it does not implement (#566), and only when it reported every command-line
-    /// tool the execution requires (ADR 0018).
+    /// agent version binds, and only when it reported every command-line tool the execution
+    /// requires (ADR 0018). For tests: the worker API claims with
+    /// [`Self::claim_next_queued_declared`].
     #[allow(clippy::too_many_arguments)]
     pub async fn claim_next_queued_with_capabilities(
         &self,
@@ -1378,6 +1378,7 @@ impl Store {
 }
 
 impl Store {
+    /// The execution whatever its organization: the caller checks that.
     pub async fn get_execution_by_id(&self, execution_id: Uuid) -> StoreResult<ExecutionRecord> {
         sqlx::query_as::<_, ExecutionRecord>("SELECT * FROM executions WHERE id = $1")
             .bind(execution_id)

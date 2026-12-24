@@ -995,8 +995,6 @@ mod verified_email_tests {
             dev: DevAuthConfig {
                 email: String::new(),
                 display_name: String::new(),
-                org_slug: String::new(),
-                org_name: String::new(),
                 role: orbit_domain::UserRole::Viewer,
                 allow_anonymous: false,
                 dev_token: String::new(),

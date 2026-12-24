@@ -32,8 +32,6 @@ impl AuthMode {
 pub struct DevAuthConfig {
     pub email: String,
     pub display_name: String,
-    pub org_slug: String,
-    pub org_name: String,
     pub role: UserRole,
     pub allow_anonymous: bool,
     /// Convenience bearer token accepted in dev mode (`orbit-dev-token` by default).
@@ -45,8 +43,6 @@ impl std::fmt::Debug for DevAuthConfig {
         f.debug_struct("DevAuthConfig")
             .field("email", &self.email)
             .field("display_name", &self.display_name)
-            .field("org_slug", &self.org_slug)
-            .field("org_name", &self.org_name)
             .field("role", &self.role)
             .field("allow_anonymous", &self.allow_anonymous)
             .field("dev_token", &"[redacted]")
@@ -59,8 +55,6 @@ impl Default for DevAuthConfig {
         Self {
             email: "dev@orbit.local".into(),
             display_name: "ORBIT Developer".into(),
-            org_slug: "orbit-dev".into(),
-            org_name: "ORBIT Development".into(),
             role: UserRole::Owner,
             allow_anonymous: true,
             dev_token: "orbit-dev-token".into(),
@@ -159,8 +153,6 @@ impl AuthConfig {
         let dev = DevAuthConfig {
             email: env_or("ORBIT_DEV_USER_EMAIL", "dev@orbit.local"),
             display_name: env_or("ORBIT_DEV_USER_NAME", "ORBIT Developer"),
-            org_slug: env_or("ORBIT_DEV_ORG_SLUG", "orbit-dev"),
-            org_name: env_or("ORBIT_DEV_ORG_NAME", "ORBIT Development"),
             role: UserRole::from_str(&env_or("ORBIT_DEV_USER_ROLE", "owner"))
                 .map_err(SecurityError::Config)?,
             allow_anonymous: env_bool("ORBIT_DEV_AUTH_ALLOW_ANONYMOUS", true)?,

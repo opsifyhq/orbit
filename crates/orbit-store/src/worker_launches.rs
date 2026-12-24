@@ -574,27 +574,6 @@ impl Store {
 }
 
 impl Store {
-    /// Launches currently in flight. Terminal/stopped launches are history and are hidden
-    /// from the default Workers view.
-    pub async fn list_active_worker_launches(
-        &self,
-        org_id: Uuid,
-    ) -> StoreResult<Vec<WorkerLaunch>> {
-        Ok(sqlx::query_as::<_, WorkerLaunch>(
-            r#"
-            SELECT * FROM worker_launches
-            WHERE org_id = $1
-              AND archived_at IS NULL
-              AND status IN ('pending', 'starting', 'running')
-            ORDER BY created_at DESC
-            LIMIT 100
-            "#,
-        )
-        .bind(org_id)
-        .fetch_all(&self.pool)
-        .await?)
-    }
-
     /// One page of the installation-wide live launches for the background termination
     /// poller, oldest first; `after` is the creation time and id of the last one read.
     pub async fn list_active_worker_launches_installation(

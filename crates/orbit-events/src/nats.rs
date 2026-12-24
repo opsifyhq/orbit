@@ -142,10 +142,6 @@ impl NatsEventBus {
             ack_timeout: DEFAULT_PUBLISH_ACK_TIMEOUT,
         })
     }
-
-    pub fn stream_name(&self) -> &str {
-        &self.stream_name
-    }
 }
 
 #[async_trait::async_trait]

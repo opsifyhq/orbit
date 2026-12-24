@@ -4,7 +4,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use utoipa::{ToResponse, ToSchema};
 
-use orbit_domain::{DomainError, ValidationIssue};
+use orbit_domain::ValidationIssue;
 use orbit_security::SecurityError;
 use orbit_store::StoreError;
 
@@ -211,25 +211,6 @@ impl From<StoreError> for ApiError {
             other => {
                 tracing::error!(error = %other, "store error");
                 ApiError::internal("a storage error occurred")
-            }
-        }
-    }
-}
-
-impl From<DomainError> for ApiError {
-    fn from(err: DomainError) -> Self {
-        match err {
-            DomainError::Validation(report) => ApiError::validation(report.issues),
-            DomainError::NotFound(what) => ApiError::not_found(what),
-            DomainError::Conflict(message) => ApiError::conflict(message),
-            DomainError::Forbidden(message) => ApiError::forbidden(message),
-            DomainError::InvalidTransition { from, to } => {
-                ApiError::conflict(format!("invalid transition {from} -> {to}"))
-            }
-            DomainError::Invalid(message) => ApiError::bad_request(message),
-            DomainError::Internal(message) => {
-                tracing::error!(error = %message, "domain error");
-                ApiError::internal("an internal error occurred")
             }
         }
     }

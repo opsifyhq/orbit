@@ -1,3 +1,5 @@
+//! Not used yet, except [`diagnosis::Subject`]: ORBIT sends no operational report (#759).
+//!
 //! Freeze the period and audience before collecting evidence. Rendering never
 //! reopens a connection and does not imply destination acceptance.
 use crate::artifact::{Report, ReportSection};

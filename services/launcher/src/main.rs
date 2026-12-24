@@ -1464,11 +1464,7 @@ async fn launch_kubernetes(
             "kind": "Deployment",
             "metadata": { "name": name, "namespace": state.namespace, "labels": labels },
             "spec": {
-                "replicas": if request.single_execution_id.is_some() {
-                    1
-                } else {
-                    request.replicas.clamp(1, 20)
-                },
+                "replicas": request.replicas.clamp(1, 20),
                 "selector": { "matchLabels": labels },
                 "template": {
                     "metadata": { "labels": labels },

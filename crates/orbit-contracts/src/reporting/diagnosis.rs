@@ -1,3 +1,5 @@
+//! Not used yet, except [`Subject`] (#760).
+//!
 //! Deterministic read-only correlation. The incident ledger owns durable admission.
 use super::*;
 

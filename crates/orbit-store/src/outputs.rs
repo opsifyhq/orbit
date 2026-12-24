@@ -3,7 +3,7 @@
 use chrono::{Duration, Utc};
 use uuid::Uuid;
 
-use crate::models::{ExecutionRecord, Output, OutputDelivery, OutputDeliveryJob, TeamRun};
+use crate::models::{Output, OutputDelivery, OutputDeliveryJob, TeamRun};
 use crate::{Store, StoreError, StoreResult};
 
 /// Delivery attempts (including interrupted ones) before a retryable delivery is `dead`.
@@ -499,14 +499,6 @@ impl Store {
             .fetch_optional(&self.pool)
             .await?
             .ok_or_else(|| StoreError::NotFound("team run".into()))
-    }
-
-    pub async fn get_execution_by_id_any_org(&self, id: Uuid) -> StoreResult<ExecutionRecord> {
-        sqlx::query_as::<_, ExecutionRecord>("SELECT * FROM executions WHERE id = $1")
-            .bind(id)
-            .fetch_optional(&self.pool)
-            .await?
-            .ok_or_else(|| StoreError::NotFound("execution".into()))
     }
 
     /// Record the result of a claimed delivery. Conditional on the caller still holding the

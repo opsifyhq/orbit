@@ -27,7 +27,7 @@ Three facts limit the options:
   any worker on the right harness, and then fails mid-run.
 - **Workers already report capabilities, and claims already filter on them.** A worker
   sends the broker connectors it supports. It only claims an execution if the agent
-  version binds no broker connector outside that list (`claim_next_queued_with_capabilities`).
+  version binds no broker connector outside that list (`claim_next_queued_declared`).
 
 Shell tools also matter for governance:
 

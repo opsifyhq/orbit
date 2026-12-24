@@ -99,7 +99,7 @@ pub struct LicenseStatus {
     #[serde(default)]
     pub org_slug: Option<String>,
     /// Raw signed flags. Reserved flags remain here because the verifier accepts them and
-    /// existing gates still read them; use [`LicenseStatus::available_features`] for display.
+    /// existing gates still read them; use `available_features` for display.
     #[serde(default)]
     pub features: Vec<String>,
     /// Signed flags backed by shipped functionality. This is what the API/UI advertises.
@@ -154,19 +154,6 @@ impl LicenseStatus {
 
     pub fn has_feature(&self, feature: &str) -> bool {
         self.valid && self.features.iter().any(|value| value == feature)
-    }
-
-    /// Feature flags safe to present as available. Reserved flags stay in `features` so
-    /// verifier and gate behaviour do not change, but are never advertised to users.
-    pub fn available_features(&self) -> Vec<String> {
-        if !self.valid {
-            return Vec::new();
-        }
-        self.features
-            .iter()
-            .filter(|feature| !RESERVED_FEATURES.iter().any(|reserved| reserved == feature))
-            .cloned()
-            .collect()
     }
 
     pub fn limit(&self, limit: &str) -> Option<u64> {
@@ -438,10 +425,6 @@ impl LicenseHandle {
             .read()
             .map(|status| status.clone())
             .unwrap_or_else(|_| LicenseStatus::community())
-    }
-
-    pub fn source(&self) -> &LicenseSource {
-        &self.source
     }
 
     pub fn reload(&self) {

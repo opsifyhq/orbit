@@ -9,10 +9,6 @@ use serde::Serialize;
 
 use crate::SecurityError;
 
-/// Opaque handle to secret material. Handles are safe to log and return to clients;
-/// the value they point to never is.
-pub type SecretRef = String;
-
 /// Plaintext secret. `Debug` and `Display` are redacted.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretValue(String);

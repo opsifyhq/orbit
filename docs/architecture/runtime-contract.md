@@ -15,6 +15,8 @@ Adapters: `crates/orbit-harness/src/{mock,opencode,pi,claude_code,planned}.rs`, 
 
 ### Operational report evidence
 
+Planned: these are contract types with tests. No part of ORBIT makes such a report yet.
+
 A report plan freezes the required source identities, audience, freshness,
 template and half-open UTC period. Daily boundaries use local midnights.
 An ambiguous or missing midnight requires an explicit period. The renderer

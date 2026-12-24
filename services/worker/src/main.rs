@@ -51,7 +51,6 @@ pub struct WorkerConfig {
     pub heartbeat_interval: Duration,
     pub execution_driver: String,
     pub target: String,
-    pub profile_id: Option<uuid::Uuid>,
 }
 
 /// `Debug` never prints the worker token (AGENTS.md rule 4, #451).
@@ -68,7 +67,6 @@ impl std::fmt::Debug for WorkerConfig {
             .field("heartbeat_interval", &self.heartbeat_interval)
             .field("execution_driver", &self.execution_driver)
             .field("target", &self.target)
-            .field("profile_id", &self.profile_id)
             .finish()
     }
 }
@@ -119,9 +117,6 @@ impl WorkerConfig {
             execution_driver: std::env::var("ORBIT_EXECUTION_DRIVER")
                 .unwrap_or_else(|_| "process".into()),
             target: std::env::var("ORBIT_WORKER_TARGET").unwrap_or_else(|_| "local".into()),
-            profile_id: std::env::var("ORBIT_WORKER_PROFILE_ID")
-                .ok()
-                .and_then(|value| uuid::Uuid::parse_str(&value).ok()),
         })
     }
 }
@@ -372,7 +367,6 @@ mod config_redaction_tests {
             heartbeat_interval: Duration::from_secs(10),
             execution_driver: "process".into(),
             target: "local".into(),
-            profile_id: None,
         };
         let text = format!("{config:?}");
         assert!(!text.contains("orbw_plaintext-token"), "{text}");

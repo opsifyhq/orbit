@@ -501,7 +501,7 @@ async fn attempt_delivery(state: &AppState, job: &OutputDeliveryJob) -> AttemptR
         .execution_id
         .or(approval.as_ref().map(|approval| approval.execution_id))
     {
-        Some(id) => match state.store.get_execution_by_id_any_org(id).await {
+        Some(id) => match state.store.get_execution_by_id(id).await {
             Ok(execution) => Some(execution),
             Err(StoreError::NotFound(_)) => return skipped("execution was deleted"),
             Err(error) => return retry(error),

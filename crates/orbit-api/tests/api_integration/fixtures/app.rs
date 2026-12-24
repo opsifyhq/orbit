@@ -108,8 +108,6 @@ pub(crate) async fn test_app_with_license(
         dev: DevAuthConfig {
             email: user.email.clone(),
             display_name: user.display_name.clone(),
-            org_slug: org.slug.clone(),
-            org_name: org.name.clone(),
             role: UserRole::Owner,
             allow_anonymous: true,
             dev_token: "test-token".into(),
