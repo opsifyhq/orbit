@@ -84,7 +84,8 @@ impl Store {
         Ok(())
     }
 
-    /// Revoke the worker tokens of single-execution launches whose execution is terminal.
+    /// Revoke the worker tokens of single-execution launches whose execution ended at least
+    /// three minutes ago; until then the worker may repeat a report whose answer was lost.
     /// Returns the revoked token ids.
     pub async fn revoke_finished_single_execution_tokens(&self) -> StoreResult<Vec<Uuid>> {
         Ok(sqlx::query_scalar::<_, Uuid>(
@@ -96,6 +97,7 @@ impl Store {
             WHERE l.worker_token_id = t.id
               AND t.revoked_at IS NULL
               AND e.status IN ('succeeded', 'failed', 'timed_out', 'cancelled', 'rejected')
+              AND COALESCE(e.finished_at, e.updated_at) < now() - interval '3 minutes'
             RETURNING t.id
             "#,
         )

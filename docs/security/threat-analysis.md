@@ -287,7 +287,7 @@ SBOM. Images are scanned only when they are published (release tags and manual r
 
 - Worker tokens are scoped to harness kinds and optionally to a worker profile, and can
   be revoked. Tokens issued by the launcher are revoked when the launch stops or fails,
-  and a single-execution token is revoked when its execution ends.
+  and a single-execution token is revoked three minutes after its execution ended.
 - Worker heartbeats are monitored and stale heartbeat rows are pruned.
 - Execution-scoped worker endpoints are bound to the token that claimed the execution
   (`executions.worker_token_id`); other tokens get `404`. Worker heartbeat records are

@@ -201,8 +201,9 @@ The launcher adds `imagePullSecrets` to every pod it creates.
 - Docker launches pass the same values through a 0600 `--env-file` that is deleted right
   after `docker run`; nothing secret is in argv. `docker inspect` on the host still shows
   container env, so protect Docker socket access.
-- The token is revoked when the launch stops or fails, and, for single-execution
-  launches, when the execution reaches a terminal state (the API checks every 15 s).
+- The token is revoked when the launch stops or fails, and, for single-execution launches,
+  three minutes after the execution reached a terminal state (the API checks every 15 s).
+  In that time the worker can repeat a report whose answer it did not get.
 - Worker pods set `automountServiceAccountToken: false`; they have no Kubernetes API access.
 - NetworkPolicies: with `networkPolicy.enabled=true` (on in `values-prod.example.yaml`,
   needs a CNI that enforces them) only the API reaches the launcher (8090), the bundled

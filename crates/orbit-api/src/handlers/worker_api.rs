@@ -2368,8 +2368,13 @@ pub async fn complete(
     if let Some(record) = &updated {
         publish_status(&state, record).await;
     }
+    // The same report again, because the answer to the first was lost: it was taken then.
+    let repeated = updated.is_none() && {
+        let ended = state.store.get_execution_by_id(execution_id).await?;
+        ended.status == status.as_str() && ended.output == body.output && ended.error == body.error
+    };
     Ok(Json(serde_json::json!({
-        "updated": updated.is_some(),
+        "updated": updated.is_some() || repeated,
         "execution": updated,
     })))
 }

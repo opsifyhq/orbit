@@ -3084,6 +3084,17 @@ async fn single_execution_launch_tokens_are_revoked_when_execution_is_terminal()
         )
         .await
         .unwrap();
+    // The worker may still repeat a report whose answer it did not get.
+    assert!(!store
+        .revoke_finished_single_execution_tokens()
+        .await
+        .unwrap()
+        .contains(&single_record.id));
+    sqlx::query("UPDATE executions SET finished_at = now() - interval '4 minutes' WHERE id = $1")
+        .bind(execution.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
     let revoked = store
         .revoke_finished_single_execution_tokens()
         .await
@@ -3290,17 +3301,6 @@ async fn one_replica_at_a_time_updates_workers() {
     assert!(store.lead_worker_updates(old, false).await.unwrap());
 }
 
-/// A drain that nobody renews ends by itself, so a rollback leaves no idle worker.
-#[tokio::test]
-async fn a_drain_ends_when_it_is_not_renewed() {
-    let Some(store) = test_store().await else {
-        return;
-    };
-    let (org, _) = seed_org(&store).await;
-    let token = worker_token(&store, org, "drain").await;
-    assert!(!token.is_draining());
-    assert!(!store.drain_worker_token(token.id).await.unwrap());
-    assert!(store.drain_worker_token(token.id).await.unwrap());
 #[tokio::test]
 async fn the_token_list_leaves_out_revoked_tokens_unless_asked() {
     let Some(store) = test_store().await else {
@@ -3324,6 +3324,17 @@ async fn the_token_list_leaves_out_revoked_tokens_unless_asked() {
     assert_eq!(ids(true).await, [revoked.id, kept.id]);
 }
 
+/// A drain that nobody renews ends by itself, so a rollback leaves no idle worker.
+#[tokio::test]
+async fn a_drain_ends_when_it_is_not_renewed() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _) = seed_org(&store).await;
+    let token = worker_token(&store, org, "drain").await;
+    assert!(!token.is_draining());
+    assert!(!store.drain_worker_token(token.id).await.unwrap());
+    assert!(store.drain_worker_token(token.id).await.unwrap());
     let read = || async { store.get_worker_token(org, token.id).await.unwrap() };
     assert!(read().await.is_draining());
     sqlx::query(

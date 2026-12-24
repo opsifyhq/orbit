@@ -12,3 +12,7 @@
   `worker_lost` (#997).
 - A worker that restarts within seconds of taking a run ends that run as `worker_lost` at
   once. It stayed "running" until its timeout (#997).
+- The memory of a run is kept when the answer to the worker's final report is lost. The
+  repeated report was refused as if the run had another result, or, for a worker started for
+  one run, its token no longer worked. That token is now revoked three minutes after the run
+  ended (#997).

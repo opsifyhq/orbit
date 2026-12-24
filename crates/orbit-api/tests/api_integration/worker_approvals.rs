@@ -2812,6 +2812,100 @@ async fn heartbeat_with_new_boot_fails_previous_boot_team_execution() {
     assert_eq!(queue.error.as_deref(), run.error.as_deref());
 }
 
+/// A worker repeats `complete` when the answer was lost, and stores the run's memory only
+/// when it hears that its result was taken. Another result for an ended run is still refused.
+#[tokio::test]
+async fn a_repeated_completion_is_answered_like_the_first() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let token = worker_token(&app.store, app.org_id, "repeats").await;
+    let execution = queue_execution(&app, "repeat the report").await;
+    assert_eq!(
+        claim_as(&app, &token, &format!("repeats-{}", Uuid::now_v7())).await,
+        Some(execution)
+    );
+    app.store
+        .mark_execution_running(execution, None)
+        .await
+        .unwrap();
+    let done = json!({ "status": "succeeded", "output": { "text": "done", "score": 1.5 } });
+    let failed = json!({ "status": "failed", "error": { "message": "worker shutdown" } });
+    let other = json!({ "status": "succeeded", "output": { "text": "something else" } });
+    for (body, taken) in [
+        (&done, true),
+        (&done, true),
+        (&other, false),
+        (&failed, false),
+    ] {
+        let (status, answer) = send(
+            &app.router,
+            worker_request(
+                "POST",
+                &format!("/api/v1/worker/executions/{execution}/complete"),
+                &token,
+                Some(body.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["updated"], taken, "{body}");
+    }
+    let run = app
+        .store
+        .get_execution(app.org_id, execution)
+        .await
+        .unwrap();
+    assert_eq!((run.status.as_str(), run.error), ("succeeded", None));
+}
+
+/// The repeat may arrive while the first report is still being stored.
+#[tokio::test]
+async fn a_repeat_that_overtakes_the_first_completion_is_confirmed_too() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let token = worker_token(&app.store, app.org_id, "overlaps").await;
+    let execution = queue_execution(&app, "report twice at once").await;
+    assert_eq!(
+        claim_as(&app, &token, &format!("overlaps-{}", Uuid::now_v7())).await,
+        Some(execution)
+    );
+    app.store
+        .mark_execution_running(execution, None)
+        .await
+        .unwrap();
+    let mut first = app.store.pool().begin().await.unwrap();
+    sqlx::query(
+        "UPDATE executions SET status = 'succeeded', output = $2, finished_at = now() WHERE id = $1",
+    )
+    .bind(execution)
+    .bind(json!({ "text": "done" }))
+    .execute(&mut *first)
+    .await
+    .unwrap();
+    let router = app.router.clone();
+    let repeat = tokio::spawn(async move {
+        let body = json!({ "status": "succeeded", "output": { "text": "done" } });
+        send(
+            &router,
+            worker_request(
+                "POST",
+                &format!("/api/v1/worker/executions/{execution}/complete"),
+                &token,
+                Some(body),
+            ),
+        )
+        .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!repeat.is_finished(), "the repeat waits for the first");
+    first.commit().await.unwrap();
+    let (status, answer) = repeat.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["updated"], true, "{answer}");
+}
+
 /// A worker that restarts before its next heartbeat never listed the run it just took. The
 /// claim says which process took it, so the run ends at once instead of at its timeout.
 #[tokio::test]
