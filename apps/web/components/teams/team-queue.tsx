@@ -72,6 +72,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
   const items = queue.data ?? [];
   const pending = items.filter((item) => item.status === "pending" && !claimUnconfirmed(item));
   const source = team.definition.workSource;
+  const cancellable = (item: TeamQueueItem) => canCancel && (item.status === "pending" || item.status === "running");
   const released = (item: TeamQueueItem) => claimReleaseLine(item, source?.claimLabel);
 
   const [recovering, setRecovering] = useState<TeamQueueItem | null>(null);
@@ -251,7 +252,7 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                       <Play /> Run
                     </Button>
                   ) : null}
-                  {canRun.allowed && !needsDecision(item) && (item.status === "failed" || item.status === "cancelled" || item.status === "running" || claimUnconfirmed(item)) ? (
+                  {canRun.allowed && !needsDecision(item) && (item.status === "failed" || item.status === "cancelled" || claimUnconfirmed(item) || cancellable(item)) ? (
                     <DropdownMenu>
                       <DropdownMenuTrigger asChild>
                         <Button size="icon-sm" variant="ghost" aria-label={`More actions for ${item.externalKey}`}>
@@ -294,11 +295,11 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
                             </DropdownMenuItem>
                           </>
                         ) : null}
-                        {canCancel && (item.status === "running" || claimUnconfirmed(item)) ? (
+                        {cancellable(item) ? (
                           <DropdownMenuItem
                             destructive
                             disabled={Boolean(busy)}
-                            onSelect={() => void act(item.id, () => cancelTeamQueueItem(team.id, item.id), item.status === "running" ? "Item cancelled" : "Item cancelled. Labels at the source are unchanged.")}
+                            onSelect={() => void act(item.id, () => cancelTeamQueueItem(team.id, item.id), "Item cancelled")}
                           >
                             Cancel item
                           </DropdownMenuItem>

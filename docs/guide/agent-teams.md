@@ -426,8 +426,8 @@ completing is refused; recover its queue item first.
 - In the queue, **Add to queue** takes one item per line: `key` or `key|repository`.
   Items with the same key are added once. A pending item has **Run**; **Run N pending**
   starts all pending items. Failed or cancelled items offer **Retry**, **Requeue** and
-  **Runs and recovery** in their "More actions" menu, and a running item offers
-  **Cancel item**. An item held after a write to GitHub or GitLab shows **Recover**
+  **Runs and recovery** in their "More actions" menu, and a pending or running item
+  offers **Cancel item**. An item held after a write to GitHub or GitLab shows **Recover**
   instead; see [Recover a queue item](#recover-a-queue-item). **Open run** goes
   to the team run of an item.
 - Team Studio (`/agent-teams/new`, `/agent-teams/<id>/edit`) asks before you leave with
