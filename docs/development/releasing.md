@@ -92,8 +92,9 @@ git push origin vX.Y.Z
 
 The tag triggers the **CI** workflow. On a `v*` tag it:
 
-1. Runs rustfmt, clippy, tests (with a PostgreSQL service), `cargo audit`, `pnpm audit`
-   and a TruffleHog secret scan.
+1. Runs rustfmt, clippy, tests (with a PostgreSQL service), `cargo audit`, `pnpm audit`,
+   the Helm checks and a TruffleHog secret scan of the whole history. Nothing is built for
+   publishing before all of them pass.
 2. Builds and pushes `orbit-api`, `orbit-worker`, `orbit-web`, `orbit-launcher` and
    `orbit-worker-tools` to GHCR for `linux/amd64`. A tag push `vX.Y.Z` produces the image tags `X.Y.Z`, `X.Y`,
    `latest` (added by `docker/metadata-action` for a release tag) and the full commit

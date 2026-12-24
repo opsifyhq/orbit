@@ -393,7 +393,7 @@ applied on the next API start.
 | `ingress.host` | `orbit.example.com` | |
 | `ingress.ingressClassName` | `nginx` | |
 | `ingress.tls.enabled` / `.secretName` | `false` / `orbit-tls` | |
-| `ingress.annotations` | SSE-friendly nginx | keep `proxy-buffering: off` |
+| `ingress.annotations` | SSE-friendly nginx, bodies up to 4 MB | keep `proxy-buffering: off`, and `proxy-body-size` above `platform.bodyLimitBytes` |
 | `caCertificates.enabled` / `.secretName` / `.key` | `false` / `""` / `ca-bundle.crt` | private CA bundle for every workload |
 | `networkPolicy.enabled` | `false` | NetworkPolicies for workers, the database, NATS, the launcher and API egress; needs a CNI that enforces them |
 | `networkPolicy.worker.extraEgress` | `[]` | extra worker egress, e.g. a private Git or model server |

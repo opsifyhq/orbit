@@ -187,6 +187,10 @@ Never add `-- --include-ignored` to a general `cargo test` run.
 | Claude Code with a real model (`crates/orbit-harness/tests/claude_code_e2e.rs`) | Claude Code CLI (the version pinned in `versions.json`) and credentials (`ANTHROPIC_API_KEY` or the CLI's login). Set `ORBIT_CLAUDE_E2E=1`; the policy test also needs `ORBIT_HOOK_BIN` pointing at a built `orbit-worker`. `ORBIT_CLAUDE_TEST_MODEL` overrides the model | `cargo build -p orbit-worker && ORBIT_CLAUDE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker cargo test -p orbit-harness --test claude_code_e2e -- --ignored --nocapture` |
 | Live Kubernetes (`crates/orbit-kubernetes/tests/live.rs`) | A reachable cluster. `ORBIT_TEST_KUBECONFIG` holds the kubeconfig contents; the second test also needs `ORBIT_TEST_KUBECTL_CONTEXT` | `ORBIT_TEST_KUBECONFIG="$(kubectl --context "${CONTEXT:?}" config view --raw --flatten --minify)" cargo test -p orbit-kubernetes --test live client_certificate_kubeconfig_lists_namespaces -- --ignored --exact` |
 | Live X post (`services/worker/src/x.rs`) | A user-context X token with `tweet.write` and `ORBIT_X_LIVE=1`. Publishes a real tweet | `ORBIT_X_LIVE=1 ORBIT_X_USER_TOKEN=… cargo test -p orbit-worker --bin orbit-worker live_post_requires_user_context_token -- --ignored --nocapture` |
+| Stored decisions after a database restart (`crates/orbit-store/tests/decision_replay.rs`) | Docker. The script starts its own PostgreSQL container. Run it by hand before a change to decisions; CI does not | `./scripts/test-decision-restart.sh` |
+| Registry reads (`services/worker/src/registry.rs`) | A TLS registry with test images and read-only credentials: `ORBIT_TEST_REGISTRY`, `ORBIT_TEST_REPOSITORY`, `ORBIT_TEST_USER`, `ORBIT_TEST_PASSWORD`. `live_inventory_manifest` also needs an inventory row in `ORBIT_TEST_INVENTORY_ROW` | `cargo test -p orbit-worker --bin orbit-worker live_registry -- --ignored` |
+| Metric and log reads (`services/worker/src/telemetry.rs`) | A disposable Prometheus and Loki on this machine for `live_readers`, a cluster with a scoped reader for `live_revision_signals`. The `ORBIT_TEST_*` variables are read at the top of each test | `cargo test -p orbit-worker --bin orbit-worker live_readers -- --ignored` |
+| Image inventory of a namespace (`crates/orbit-kubernetes/src/inventory.rs`) | A PodList on standard input and the number of its pods in `ORBIT_EXPECT_PODS` | `ORBIT_EXPECT_PODS=<n> cargo test -p orbit-kubernetes live_projection_counts -- --ignored < pods.json` |
 
 Set `CONTEXT` to an authorized context for the read-only example. The separate
 [namespace exercise](../guide/kubernetes-connector.md) creates a namespace and a
@@ -260,17 +264,17 @@ tags:
 
 | Job | Checks |
 |---|---|
-| Rust | `./scripts/check-versions.sh`, the tag matches the chart `appVersion` (tags only), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo audit`, `cargo test --workspace` with PostgreSQL, and the NATS integration tests against a JetStream server |
+| Rust | `./scripts/check-versions.sh`, `python3 scripts/test-github-release.py`, the tag matches the chart `appVersion` (tags only), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo audit`, `cargo test --workspace` with PostgreSQL, and the NATS integration tests against a JetStream server |
 | Rust MSRV | `cargo check --workspace --all-targets --locked` on the `rust-version` declared in `Cargo.toml` (1.94) |
-| Web | `pnpm -r typecheck` (web app, API client and contracts), `pnpm docs:check`, `pnpm --filter @orbit/web test`, the API client check, `pnpm --filter @orbit/web build`, `pnpm audit --audit-level=high` |
-| Secret scan | TruffleHog, failing on verified secrets only |
+| Web | `pnpm -r typecheck` (web app, API client and contracts), `pnpm docs:check`, the tests of `scripts/check-docs.mjs` and `scripts/cleanup-packages.sh`, `pnpm --filter @orbit/web test`, the API client check, `pnpm --filter @orbit/web build`, `pnpm audit --audit-level=high` |
+| Secret scan | TruffleHog, failing on verified secrets only. On a `v*` tag it scans the whole history of the tag |
 | Helm | `helm lint`, and `helm template` for the default values, `values-prod.example.yaml`, a variant with the network policy and a fixed worker, and one with the ServiceMonitor; every render is validated with `kubeconform -strict` against Kubernetes 1.30 (and the default values without the launcher admission policies against 1.27, the chart's floor). ServiceMonitor, a CRD, is skipped |
 | Migrations | Pull requests and pushes to `main`: a migration that already exists may not be edited, renamed or deleted |
 | Image build check | Pull requests only: the api, worker, web and launcher Dockerfiles build, the OpenCode, Pi and Claude Code worker images build on that worker image through a local registry, and the worker tools image builds too (nothing is published) |
 | Image vulnerability scan | Pushes with `push_images` and release tags: Trivy blocks the release on fixable CRITICAL OS/library findings, reports HIGH findings without blocking, and uploads a CycloneDX SBOM per image. Exceptions in `.trivyignore` must name the upstream blocker and be removed after the upgrade |
 
 Container images, the Helm chart and the worker binary are published only from `v*`
-tags after the Rust, MSRV and web jobs pass, and the chart and the GitHub release only after every image was pushed and passed the
+tags after the Rust, MSRV, web, Helm and secret scan jobs pass, and the chart and the GitHub release only after every image was pushed and passed the
 Trivy scan; see [releasing.md](releasing.md).
 
 ## What to run for a change

@@ -85,9 +85,10 @@ script never enables a fixed worker that the values file disables. `TAG` default
 chart's `appVersion` and is applied to every workload, including `piWorker` and the
 launcher's tools image. `INGRESS_SCHEME` (`http` or `https`, default `http`) is the scheme
 of the CORS origin and public base URL derived from `INGRESS_HOST`; use `https` behind a
-TLS ingress. Fixed-worker tokens already in the release Secret are reused through an
-owner-only temporary values file, never on the command line; `SECRET_NAME` overrides that
-Secret's name, which otherwise follows the chart. Its companion scripts require the same
+TLS ingress. Fixed-worker tokens in the Secret that the same Helm release made are
+reused through an owner-only temporary values file, never on the command line;
+`SECRET_NAME` overrides that Secret's name, which otherwise follows the chart. A Secret of
+your own (`secrets.existingSecret`) is left alone. Its companion scripts require the same
 `REGISTRY` and default `TAG` to `appVersion` too, so set them for all three:
 
 ```bash
@@ -174,7 +175,7 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `launcher.imagePullSecret` | empty | Pull secret added to every pod the launcher creates |
 | `launcher.admissionPolicy.enabled` | `true` | ValidatingAdmissionPolicies that limit what the launcher ServiceAccount may create (names, Secret types, mounted Secrets, host access). Kubernetes 1.30+; cluster-scoped, so disable it when the installer has only namespace rights. See [kubernetes-launcher.md](kubernetes-launcher.md) |
 | `networkPolicy.enabled` | `false` | NetworkPolicies: PostgreSQL, NATS and the launcher accept only the API; worker pods accept nothing and reach only DNS, the API and addresses outside `networkPolicy.worker.egressExcept`. Needs a CNI that enforces NetworkPolicy. On in `values-prod.example.yaml`. Requires `monitoring.port` or `monitoring.token` (or `monitoring.allowWorkersOnApiPort=true`), since workers reach the API port |
-| `networkPolicy.worker.egressCidrs`, `.egressExcept`, `.extraEgress` | `0.0.0.0/0`, `::/0` minus private, CGNAT and link-local ranges; none | Worker egress. Add private Git hosts or model servers as `extraEgress` rules |
+| `networkPolicy.worker.egressCidrs`, `.egressExcept`, `.extraEgress` | `0.0.0.0/0`, `::/0` minus private, CGNAT and link-local ranges; none | Worker egress. Every `egressExcept` range must lie inside each `egressCidrs` range of the same IP version, or Kubernetes refuses the policy: change both together. Add private Git hosts or model servers as `extraEgress` rules |
 | `networkPolicy.api.extraEgress` | `[]` | API egress beyond DNS and the bundled database, NATS and launcher. Add an on-premises Exchange server used by the connection test, or another service the control plane must reach itself |
 | `mcp.enabled`, `.mode`, `.ingress`, `.allowedOrigins` | `false`, `read-only`, `false`, empty | Optional control-plane MCP server (`orbit-mcp http` from the `orbit-api` image); `ingress` routes `/mcp` to it. It forwards each client's own bearer token. See [control-plane-mcp.md](../guide/control-plane-mcp.md) |
 | `api.autoMigrate` | `true` | Apply migrations on API start-up (`ORBIT_DB_AUTO_MIGRATE`); they take an advisory lock, so several replicas are safe |

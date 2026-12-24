@@ -27,8 +27,8 @@ From the repository root, run:
 Allow several minutes for the first run, because Docker compiles the Rust services. The
 command does this:
 
-1. It creates `.env` (from `.env.example`) and an empty `.orbit-auth-export.json` if they
-   are missing. It keeps existing files as they are.
+1. It creates `.env` (from `.env.example`) if it is missing. It keeps an existing file as
+   it is.
 2. It builds the images and starts PostgreSQL, NATS and the API.
 3. It asks the API for a worker token that is limited to the mock harness and adds it to
    `.env`, readable only by you. A token you exported in the shell is used instead.
@@ -96,7 +96,7 @@ The command says what went wrong. The common cases:
 | "The demo agent "Demo: Notes Keeper" is missing. ..." | The database was not seeded, was seeded by an older release, or the demo data was removed. Reset with `down -v` and run the command again, or use the manual commands in Part 2. |
 | "The demo run did not ask for approval. Check the worker and its token. ..." | The token in `.env` is stale, usually after a reset. Remove the `ORBIT_WORKER_TOKEN` line and run the command again. |
 | "The demo agent is at its limit: ..." | Three demo runs wait already, or the agent started 60 runs this hour. Decide the waiting ones on the Approvals page, then run the command again. |
-| "Expected a regular file at .env. Move it aside and retry." | `.env` or `.orbit-auth-export.json` is a link or a folder. Move it away. |
+| "Expected a regular file at .env. Move it aside and retry." | `.env` is a link or a folder. Move it away. |
 
 ### Next steps
 
@@ -160,9 +160,8 @@ Then start the infrastructure and the three programs, from the root of the repos
 ```bash
 docker compose -f deploy/compose/compose.dev.yaml up -d
 [ -f .env ] || cp .env.example .env   # an existing .env holds your token and keys: keep it
-# .env uses db:5432 / nats:4222 for containers; for native set:
-export ORBIT_DATABASE_URL=postgres://orbit:orbit@localhost:5432/orbit
-export ORBIT_NATS_URL=nats://localhost:4222
+# Native programs read .env too. If yours has ORBIT_DATABASE_URL, ORBIT_NATS_URL or
+# ORBIT_EVENTS_DRIVER lines from an older release, remove them: they fit the containers only.
 export ORBIT_HTTP_ADDR=127.0.0.1:8080
 
 cargo run -p orbit-api-server      # terminal 1
