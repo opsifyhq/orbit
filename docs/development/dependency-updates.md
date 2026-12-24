@@ -2,14 +2,16 @@
 
 `versions.json` is the source of truth for pins that ecosystem tools cannot update:
 Rust, Node, PostgreSQL, the `setup-helm` action (`helm`), OpenCode, Pi, Claude Code, `gh`,
-`glab` and the worker tools (yq, kubectl, Helm and OpenTofu). Dependabot handles Cargo, npm,
+`glab`, the Docker CLI and kubectl of the launcher (`launcher`) and the worker tools (yq, kubectl,
+Helm and OpenTofu). Dependabot handles Cargo, npm,
 Docker and GitHub Actions through `.github/dependabot.yml`.
 
 ## Automated review
 
 The weekly **Dependency watch** workflow (`dependency-watch.yml`) runs
 `scripts/check-updates.mjs`, which checks upstream releases and npm. It only proposes
-updates within the pinned major; it never edits files. Manual runs default to dry-run.
+updates within the pinned major (the launcher's kubectl: within its minor); it never edits
+files. Manual runs default to dry-run.
 When enabled, it opens or comments on an issue labelled `dependency-update` with the
 version list and the checks that are required.
 

@@ -6,3 +6,6 @@
   scripts work in a checkout whose path has a space (#997).
 - The weekly package clean-up fails when a request to GitHub fails. It still cleans the
   other packages, and deletes nothing when it cannot read which releases to keep (#997).
+- The weekly dependency check also watches the Docker CLI and kubectl of the launcher image, and
+  `versions.json` holds their pins. It still reports the others when the Rust release list
+  cannot be read (#997).

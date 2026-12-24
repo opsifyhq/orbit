@@ -42,6 +42,16 @@ update("deploy/docker/worker-pi.Dockerfile", (text) =>
 update("deploy/docker/worker-claude.Dockerfile", (text) =>
   text.replace(/@anthropic-ai\/claude-code@[0-9.]+/, `@anthropic-ai/claude-code@${versions.claudeCode}`),
 );
+update("deploy/docker/launcher.Dockerfile", (text) => {
+  let next = replaceArg(text, "DOCKER_VERSION", versions.launcher.docker.version);
+  next = replaceArg(next, "KUBECTL_VERSION", `v${versions.launcher.kubectl.version}`);
+  for (const [slug, pin] of Object.entries(versions.launcher)) {
+    const name = slug.toUpperCase();
+    next = replaceArg(next, `${name}_SHA256`, pin.sha256);
+    next = replaceArg(next, `${name}_SHA256_ARM64`, pin.sha256Arm64);
+  }
+  return next;
+});
 update("deploy/docker/worker-tools.Dockerfile", (text) => {
   let next = text;
   for (const [slug, pin] of Object.entries(versions.workerTools)) {

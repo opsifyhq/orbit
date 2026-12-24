@@ -20,6 +20,18 @@
     "sha256": "e05114f037d4d93a80003c410473c271421808c2939163d490fc30d4107d9971",
     "sha256Arm64": "568c4b073c3d5c3740e03652e54fdd879424108571c5d4b91313ad1ca2143f93"
   },
+  "launcher": {
+    "docker": {
+      "version": "29.10.1",
+      "sha256": "061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962",
+      "sha256Arm64": "a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e"
+    },
+    "kubectl": {
+      "version": "1.35.11",
+      "sha256": "eeddea383a302f9a633a292af1d886054c7cf152fb407f827f12bfe286dc46d6",
+      "sha256Arm64": "e69973a0b8c23412f2f6bba6a91b98579a1787c4d731fb4cb5987ba273763318"
+    }
+  },
   "workerTools": {
     "yq": {
       "version": "4.54.3",
