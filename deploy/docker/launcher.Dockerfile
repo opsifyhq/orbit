@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1.7
 # Optional worker launcher: Docker socket or namespaced Kubernetes workload RBAC.
-FROM rust:1.100-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
+FROM rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS builder
 WORKDIR /app
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates ./crates
 COPY services ./services
 RUN cargo build --release --locked -p orbit-launcher
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 # TARGETARCH (set by BuildKit) picks the amd64 or arm64 releases; each has its own checksum.
 ARG TARGETARCH
 ARG DOCKER_VERSION=29.10.1
