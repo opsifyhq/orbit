@@ -93,6 +93,8 @@ async function proxy(request: NextRequest, segments: string[]): Promise<Response
     headers,
     redirect: "manual",
     cache: "no-store",
+    // A read stops when the browser leaves. A write runs to its end.
+    signal: request.method === "GET" || request.method === "HEAD" ? request.signal : undefined,
   };
 
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
@@ -103,9 +105,9 @@ async function proxy(request: NextRequest, segments: string[]): Promise<Response
   let upstream: Response;
   try {
     upstream = await fetch(target, init);
-  } catch (error) {
-    // A client abort is intentional; let Next handle it instead of masking it as a 502.
-    if (error instanceof Error && error.name === "AbortError") throw error;
+  } catch {
+    // The browser left: nobody reads this answer, and throwing would log an error each time.
+    if (request.signal.aborted) return new Response(null, { status: 499 });
     return errorResponse(
       502,
       "bad_gateway",
