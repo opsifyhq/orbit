@@ -159,9 +159,14 @@ impl Demo {
             )
             .await;
         let semaphore = Arc::new(tokio::sync::Semaphore::new(1));
-        claim_and_dispatch(&self.state, &semaphore, Duration::from_millis(10))
-            .await
-            .unwrap();
+        claim_and_dispatch(
+            &self.state,
+            &semaphore,
+            Duration::from_millis(10),
+            &self.state.shutdown,
+        )
+        .await
+        .unwrap();
         run["id"].as_str().unwrap().to_string()
     }
 

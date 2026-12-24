@@ -106,11 +106,12 @@ pub async fn claim_and_dispatch(
     state: &WorkerState,
     semaphore: &Arc<Semaphore>,
     poll_interval: Duration,
+    draining: &tokio_util::sync::CancellationToken,
 ) -> anyhow::Result<()> {
     let mut dispatched = 0usize;
     let tools = crate::tools::reported_slugs();
     loop {
-        if state.shutdown.is_cancelled() {
+        if draining.is_cancelled() {
             return Ok(());
         }
         let permit = match semaphore.clone().try_acquire_owned() {
@@ -175,7 +176,7 @@ pub async fn claim_and_dispatch(
     if dispatched == 0 {
         tokio::select! {
             _ = tokio::time::sleep(poll_interval) => {}
-            _ = state.shutdown.cancelled() => {}
+            _ = draining.cancelled() => {}
         }
     }
     Ok(())
@@ -306,7 +307,7 @@ pub async fn shutdown(state: &WorkerState, grace: Duration) {
 ///
 /// When `signal` resolves (SIGTERM/SIGINT) the execution is cancelled, the adapter gets up
 /// to `grace` to stop and report, and whatever is still unreported is then failed with
-/// `worker_shutdown` — the same behaviour as the long-running worker. The run is tracked
+/// `worker_shutdown`. The run is tracked
 /// before its context is fetched so a signal during start-up is still reported.
 pub async fn run_single_until<S>(
     state: WorkerState,

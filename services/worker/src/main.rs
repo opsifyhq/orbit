@@ -295,32 +295,66 @@ async fn main() -> anyhow::Result<()> {
         instances.spawn_reaper(state.shutdown.clone());
     }
 
-    // The signal only flips `state.shutdown`; it never drops the dispatch loop, so a claim
-    // request already in flight finishes and its execution is tracked and reported.
-    let signal_state = state.clone();
-    tokio::spawn(async move {
-        shutdown_signal().await;
-        tracing::info!("shutdown signal received; stopping claims and interrupting executions");
-        signal_state.shutdown.cancel();
-    });
-
-    while !state.shutdown.is_cancelled() {
-        if let Err(err) = runner::claim_and_dispatch(&state, &semaphore, config.poll_interval).await
-        {
-            tracing::error!(error = %err, "dispatch loop error");
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-                _ = state.shutdown.cancelled() => {}
+    // Stop taking work independently of the cancellation tree for active runs.
+    let draining = tokio_util::sync::CancellationToken::new();
+    let poll = async {
+        while !draining.is_cancelled() {
+            if let Err(err) =
+                runner::claim_and_dispatch(&state, &semaphore, config.poll_interval, &draining)
+                    .await
+            {
+                tracing::error!(error = %err, "dispatch loop error");
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    _ = draining.cancelled() => {}
+                }
             }
         }
+    };
+    tokio::pin!(poll);
+    tokio::select! {
+        biased;
+        _ = shutdown_signal() => {}
+        _ = &mut poll => unreachable!("only the signal handler stops polling"),
     }
-
-    // Interrupt in-flight executions, wait a bounded grace period for them to report,
-    // then report whatever is left as failed ("worker shutdown").
-    runner::shutdown(&state, shutdown_grace()).await;
+    draining.cancel();
+    let seconds = std::env::var("ORBIT_WORKER_DRAIN_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(8);
+    tracing::info!(seconds, "stopped claims, draining active executions");
+    let drain = async {
+        // Settle a claim already sent before inspecting the active set.
+        poll.await;
+        while !runner::active_ids(&state).is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(seconds.into()), drain)
+        .await
+        .is_err()
+    {
+        tracing::warn!("drain expired, interrupting outstanding work");
+    }
+    let grace = shutdown_grace();
+    let budget = grace.saturating_add(Duration::from_secs(2));
+    if tokio::time::timeout(budget, runner::shutdown(&state, grace))
+        .await
+        .is_err()
+    {
+        tracing::warn!("final reporting timed out, outstanding work requires reconciliation");
+    }
     heartbeat.abort();
-    if let Err(error) = state.client.offline(&state.worker_id).await {
-        tracing::warn!(%error, "failed to remove worker heartbeat");
+    let _ = heartbeat.await;
+    if !matches!(
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            state.client.offline(&state.worker_id)
+        )
+        .await,
+        Ok(Ok(_))
+    ) {
+        tracing::warn!("failed to remove worker heartbeat");
     }
     tracing::info!("ORBIT worker stopped");
     Ok(())

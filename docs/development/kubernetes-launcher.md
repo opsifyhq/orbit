@@ -228,9 +228,27 @@ single-execution Job keeps the launch id used by its claim. All replicas use the
 token; stop, relaunch and revocation cover every replica. A pod failure does not fail the
 launch while another replica is running, and a launch fails only when no replica is
 healthy. The worker licence limit sums replicas across active launches. Docker and local
-targets refuse more than one replica. Autoscaling is not built in; workers currently
-cancel in-flight runs on SIGTERM, so graceful drain and a usable per-harness queue metric
-must come first.
+targets refuse more than one replica. Autoscaling is not built in.
+
+### Terminating polling workers
+
+On SIGTERM or Ctrl-C a polling worker stops sending claims. An already sent
+claim may still return. The worker keeps heartbeating and honours explicit
+execution cancellation while active runs finish. After
+`ORBIT_WORKER_DRAIN_SECONDS` (default 8, zero for immediate interruption),
+it interrupts remaining runs and reports `worker_shutdown` for unfinished
+work. Single-execution Jobs still interrupt immediately on termination.
+
+Allow more than drain time plus `ORBIT_WORKER_SHUTDOWN_GRACE_SECONDS`
+(default 15) plus four seconds for final reporting and deregistration.
+The defaults budget 27 seconds within a 30-second Kubernetes grace period.
+Include any preStop duration and scheduling margin in
+`terminationGracePeriodSeconds`. Retain the worker credential until exit.
+A forced kill, unreachable API or lost claim response can still require
+control-plane reconciliation. Check pending effects before retrying.
+
+Run `cargo test -p orbit-worker --test drain` on Unix to exercise process
+termination against a scripted control plane.
 
 ## Custom CA certificates
 
