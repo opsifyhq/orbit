@@ -8,3 +8,5 @@
 - The page of a finished run whose history did not load says so and offers **Try again**. It
   said "No events were recorded.", and **Run again** no longer asked whether the run had
   changed something (#997).
+- A queued run no longer counts a worker whose setup is disabled or limited to other agents. The
+  notice says that the worker does not take runs of this agent (#997).

@@ -33,6 +33,8 @@ you have:
 - **The worker may not take this agent.** A worker setup limited to selected agents takes
   only those. A setup with an owning access team takes only agents that are visible to the
   whole organization or owned by that team.
+  The notice says "does not take runs of this agent" when the setup is disabled or limited to
+  other agents. It does not compare access teams: check those yourself, as in step 5.
 
 The agent's own limit on concurrent runs does not make a run wait. See the note below.
 

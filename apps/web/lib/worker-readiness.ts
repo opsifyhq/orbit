@@ -692,7 +692,12 @@ export function rerunWithoutWorkerWords(
   };
 }
 
-type QueuedRun = { harnessKind: string; placement?: string | null; requiredTools?: string[] | null };
+type QueuedRun = {
+  harnessKind: string;
+  placement?: string | null;
+  requiredTools?: string[] | null;
+  agentId?: string | null;
+};
 type QueueWorker = WorkerLike & {
   tools?: ToolReport[] | null;
   lastHeartbeatAt: string;
@@ -701,16 +706,31 @@ type QueueWorker = WorkerLike & {
 };
 
 /** The live workers that offer a queued run's harness where the run is placed. */
-export function matchingWorkers<T extends QueueWorker>(run: QueuedRun, workers: readonly T[]): T[] {
+function offeringWorkers<T extends QueueWorker>(run: QueuedRun, workers: readonly T[]): T[] {
   return workers.filter(
     (worker) =>
       worker.live && worker.harnesses.includes(run.harnessKind) && placementAllows(run.placement, worker.target),
   );
 }
 
+/** Those of them that may take the run: without the ones known to leave its agent out. */
+export function matchingWorkers<T extends QueueWorker>(
+  run: QueuedRun,
+  workers: readonly T[],
+  setups?: readonly WorkerSetupLike[],
+): T[] {
+  return offeringWorkers(run, workers).filter(
+    (worker) => !run.agentId || workerTakesAgent(worker, run.agentId, setups) !== false,
+  );
+}
+
 /** The tools a queued run is waiting for, when no matching live worker has them all. */
-export function missingToolsFor(run: QueuedRun, workers: readonly QueueWorker[]): string[] | null {
-  const matching = matchingWorkers(run, workers);
+export function missingToolsFor(
+  run: QueuedRun,
+  workers: readonly QueueWorker[],
+  setups?: readonly WorkerSetupLike[],
+): string[] | null {
+  const matching = matchingWorkers(run, workers, setups);
   if (!matching.length) return null;
   return unmetRequirement(run.requiredTools ?? [], matching)?.missing ?? null;
 }
@@ -721,6 +741,7 @@ export function queuedHint(
   workers: readonly QueueWorker[],
   loading: boolean,
   role: { canManageWorkers: boolean; roleKnown: boolean; ask: string },
+  setups?: readonly WorkerSetupLike[],
 ): string {
   const required = run.requiredTools ?? [];
   const harness = harnessLabel(run.harnessKind);
@@ -728,8 +749,8 @@ export function queuedHint(
     run.placement && run.placement !== "auto" ? ` on ${run.placement}` : ""
   }${required.length ? ` with ${joinTools(required)}` : ""}.`;
   if (loading) return `${need} Checking which workers are online.`;
-  const matching = matchingWorkers(run, workers);
-  const missing = missingToolsFor(run, workers);
+  const matching = matchingWorkers(run, workers, setups);
+  const missing = missingToolsFor(run, workers, setups);
   if (missing) {
     const who =
       matching.length === 1
@@ -761,6 +782,20 @@ export function queuedHint(
     // The same words as before a run is started, without the part about Queued: it is queued.
     const fix = role.canManageWorkers ? "" : role.roleKnown ? `Ask ${role.ask} to add a worker.` : "";
     return `${need} No workers are online. ${fix}`.trimEnd();
+  }
+  const offering = offeringWorkers(run, workers).length;
+  if (offering && !matching.length) {
+    const who =
+      offering === 1
+        ? `The online ${harness} worker does not take runs of this agent.`
+        : `None of the ${offering} online ${harness} workers takes runs of this agent.`;
+    const its = offering === 1 ? "its worker setup" : "the worker setups";
+    const fix = role.canManageWorkers
+      ? `Check ${its}, or add another worker.`
+      : role.roleKnown
+        ? `Ask ${role.ask} to check ${its}.`
+        : "";
+    return `${need} ${who} ${fix}`.trimEnd();
   }
   const online = liveWorkers
     .map((worker) => `${worker.target}: ${worker.harnesses.map((kind) => harnessLabel(kind)).join(", ")}`)

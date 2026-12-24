@@ -428,7 +428,7 @@ function ExecutionDetail() {
   // Workers are added and started by a role that can change settings; others read who to ask.
   const workerStep = readiness.nextStep(execution.harnessKind, execution.placement, execution.agentId);
   // With a matching worker online the next step is to look at it, not to add another.
-  const step = matchingWorkers(execution, workers.data ?? []).length
+  const step = matchingWorkers(execution, workers.data ?? [], readiness.setups).length
     ? { label: "Open Workers", href: "/workers" }
     : workerStep;
   const workersButton = readiness.canManageWorkers ? (
@@ -775,15 +775,21 @@ function ExecutionDetail() {
         </Callout>
       ) : execution.status === "queued" ? (
         <Callout
-          tone={missingToolsFor(execution, workers.data ?? []) ? "warning" : "info"}
-          title={missingToolsFor(execution, workers.data ?? []) ? "No worker has the tools this run needs" : "Waiting for a worker"}
+          tone={missingToolsFor(execution, workers.data ?? [], readiness.setups) ? "warning" : "info"}
+          title={missingToolsFor(execution, workers.data ?? [], readiness.setups) ? "No worker has the tools this run needs" : "Waiting for a worker"}
           action={workersButton}
         >
-          {queuedHint(execution, workers.data ?? [], workers.isLoading, {
-            canManageWorkers: readiness.canManageWorkers,
-            roleKnown: readiness.roleKnown,
-            ask: readiness.ask,
-          })}{" "}
+          {queuedHint(
+            execution,
+            workers.data ?? [],
+            workers.isLoading,
+            {
+              canManageWorkers: readiness.canManageWorkers,
+              roleKnown: readiness.roleKnown,
+              ask: readiness.ask,
+            },
+            readiness.setups,
+          )}{" "}
           {guaranteeWait(execution.requiredGuarantees, workers.data ?? [])?.need}
         </Callout>
       ) : null}
