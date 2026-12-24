@@ -259,28 +259,41 @@ async fn fail_worker_executions(
     termination: &orbit_contracts::WorkerTermination,
 ) {
     // A Kubernetes Deployment gives every pod its own worker id (the pod name), while
-    // the launch records the launch-wide id. The termination names the pod that ended.
+    // the launch records the launch-wide id. Look up both so existing runs of a replica
+    // (and launches from before per-pod ids) are found.
     let kubernetes_deployment =
         launch.target == "kubernetes" && launch.single_execution_id.is_none();
-    let worker_id = if kubernetes_deployment {
-        Some(termination.worker_name.as_str())
-    } else {
-        launch.worker_id.as_deref()
-    };
-    let Some(worker_id) = worker_id else {
+    let mut worker_ids: Vec<&str> = Vec::new();
+    if let Some(id) = launch.worker_id.as_deref() {
+        worker_ids.push(id);
+    }
+    if kubernetes_deployment && !worker_ids.contains(&termination.worker_name.as_str()) {
+        worker_ids.push(termination.worker_name.as_str());
+    }
+    let Some(worker_id) = worker_ids.first().copied() else {
         return;
     };
-    let executions = match state
-        .store
-        .active_executions_for_worker(launch.org_id, worker_id)
-        .await
-    {
-        Ok(executions) => executions,
-        Err(error) => {
-            tracing::warn!(%error, launch_id = %launch.id, "could not load executions for terminated launch");
-            return;
+    let mut executions = Vec::new();
+    let mut seen_executions = std::collections::HashSet::new();
+    for candidate in &worker_ids {
+        match state
+            .store
+            .active_executions_for_worker(launch.org_id, candidate)
+            .await
+        {
+            Ok(found) => {
+                for execution in found {
+                    if seen_executions.insert(execution.id) {
+                        executions.push(execution);
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, launch_id = %launch.id, worker_id = %candidate, "could not load executions for terminated launch");
+                return;
+            }
         }
-    };
+    }
     // A container that never started ran nothing: only runs still waiting for it end, and
     // they keep their retry. A run already running on this worker id is left to the
     // liveness reaper, since some other container must have started it.
