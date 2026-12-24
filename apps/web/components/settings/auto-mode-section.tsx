@@ -120,7 +120,10 @@ export function AutoModeSection() {
       saving={save.isPending}
       testing={test.isPending}
       testResult={testResult}
-      onTest={(next) => test.mutate(next)}
+      onTest={(next) => {
+        setTestResult(null);
+        test.mutate(next);
+      }}
       onSave={(next) => save.mutate(next)}
       onReset={() => {
         setTestResult(null);
@@ -157,6 +160,11 @@ function AutoModeEditor({
 }) {
   const [draft, setDraft] = useState<AutoModeDraft>(() => autoModeDraft(loaded));
   const [errors, setErrors] = useState<AutoModeErrors>({});
+  // A result says something about the values it was asked with, and about no others.
+  const testValues = JSON.stringify([
+    draft.protocol, draft.providerId, draft.model, draft.fallback, draft.timeoutSeconds, draft.maxOutputTokens,
+  ]);
+  const [testedValues, setTestedValues] = useState("");
   useEffect(() => {
     setDraft(autoModeDraft(loaded));
     setErrors({});
@@ -168,8 +176,9 @@ function AutoModeEditor({
     const parsed = parseAutoModeDraft(draft, purpose);
     setErrors(parsed.errors ?? {});
     if (!parsed.settings) return;
-    if (purpose === "save") onSave(parsed.settings);
-    else onTest(parsed.settings);
+    if (purpose === "save") return onSave(parsed.settings);
+    setTestedValues(testValues);
+    onTest(parsed.settings);
   };
   const selectedProvider = providers.find((provider) => provider.id === draft.providerId);
   const models = selectedProvider?.models ?? [];
@@ -272,7 +281,7 @@ function AutoModeEditor({
             ))}
           </div>
         </fieldset>
-        {testResult ? (
+        {testResult && testedValues === testValues ? (
           <Callout
             tone={testResult.ok ? "info" : "danger"}
             title={testResult.ok ? "Connection test passed" : "Connection test failed"}

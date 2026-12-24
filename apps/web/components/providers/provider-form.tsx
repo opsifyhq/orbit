@@ -105,7 +105,10 @@ export function ProviderForm({
   const accessRef = useRef<ResourceAccessHandle>(null);
   const testSaved = useTestProvider();
   const [testing, setTesting] = useState(false);
-  const [lastTest, setLastTest] = useState<TestOutcome | null>(null);
+  // A result says something about the values it was asked with, and about no others.
+  const testValues = JSON.stringify([draft.kind, draft.baseUrl.trim(), draft.credential]);
+  const [tested, setTested] = useState<{ values: string; outcome: TestOutcome } | null>(null);
+  const lastTest = tested?.values === testValues ? tested.outcome : null;
 
   // Team and private access are licensed. Without the licence the section would hold one
   // sentence, so it is not a step; the sentence sits under Connection instead.
@@ -197,7 +200,6 @@ export function ProviderForm({
       name: PROVIDER_PRESETS.some((preset) => preset.label === current.name) ? "" : current.name,
       model: "",
     }));
-    setLastTest(null);
   }
 
   function chooseHarness(kind: string) {
@@ -225,7 +227,6 @@ export function ProviderForm({
             : preset.label
           : current.name,
     }));
-    setLastTest(null);
   }
 
   /**
@@ -240,7 +241,7 @@ export function ProviderForm({
       const outcome =
         provider && !draft.credential && !baseUrlChanged ? await testSaved(provider.id) : await testDraft({ ...draft, models });
       // The result is written next to the button (a live region); a toast would say it twice.
-      setLastTest(outcome);
+      setTested({ values: testValues, outcome });
     } finally {
       setTesting(false);
     }

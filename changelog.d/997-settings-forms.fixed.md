@@ -6,3 +6,5 @@
   gone for a moment (#997).
 - **Reset** in the auto mode settings puts the stored values back. It did nothing when they
   had not changed on the server (#997).
+- The result of a connection test on a model provider and in the auto mode settings goes away
+  when you change a value it was tested with (#997).
