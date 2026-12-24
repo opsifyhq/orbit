@@ -246,7 +246,9 @@ async fn main() -> anyhow::Result<()> {
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!(%addr, "ORBIT launcher listening");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await?;
     Ok(())
 }
 
@@ -276,6 +278,28 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
     !token.is_empty()
         && sent.len() == token.len()
         && sent
+/// Resolves on SIGINT or SIGTERM. As PID 1 of its container a process gets no signal it
+/// has no handler for, so without this a stop waits out the whole grace period.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await.expect("ctrl-c handler");
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("shutdown signal received");
+}
+
             .iter()
             .zip(token)
             .fold(0u8, |acc, (a, b)| acc | (a ^ b))
