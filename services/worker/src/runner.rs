@@ -1461,27 +1461,27 @@ async fn run_execution_inner(
                 {
                     Ok(()) => {
                         let _ = post_event(
-&state,
-execution_id,
-                                &crate::client::EventRequest {
-                                    kind: "log",
-                                    level: "info",
-                                    message: &format!(
-                                        "memory stored: {} ({} bytes)",
-                                        if kind == "summary" { "run summary" } else { "recent episode" },
-                                        summary.len()
-                                    ),
-                                    data: serde_json::json!({
-                                        "source": "memory",
-                                        "event": "stored",
-                                        "kind": kind,
-                                        "bytes": summary.len(),
-                                        "strategy": if kind == "summary" { "summary" } else { "short_term" },
-                                        "preview": truncate_utf8(&summary, 180),
-                                    }),
-                                },
-                            )
-                            .await;
+                            &state,
+                            execution_id,
+                            &crate::client::EventRequest {
+                                kind: "log",
+                                level: "info",
+                                message: &format!(
+                                    "memory stored: {} ({} bytes)",
+                                    if kind == "summary" { "run summary" } else { "recent episode" },
+                                    summary.len()
+                                ),
+                                data: serde_json::json!({
+                                    "source": "memory",
+                                    "event": "stored",
+                                    "kind": kind,
+                                    "bytes": summary.len(),
+                                    "strategy": if kind == "summary" { "summary" } else { "short_term" },
+                                    "preview": truncate_utf8(&summary, 180),
+                                }),
+                            },
+                        )
+                        .await;
                     }
                     Err(error) => {
                         tracing::warn!(%error, %execution_id, "could not store execution memory");
