@@ -12,6 +12,11 @@ test("a team run can be stopped only while running and with executions:cancel", 
   }
 });
 
+test("a team run of a team the caller may only look at cannot be stopped", () => {
+  assert.equal(canStopTeamRun("running", ["executions:cancel"], false), false);
+  assert.equal(canStopTeamRun("running", ["executions:cancel"], true), true);
+});
+
 test("archive and delete are offered for ended launches with settings:write", () => {
   const write = ["settings:write"];
   assert.deepEqual(launchEndActions({ status: "running" }, write), { archive: false, remove: false });

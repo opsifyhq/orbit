@@ -50,9 +50,11 @@ export default function ConnectionPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const confirm = useConfirm();
-  // Test, edit and remove are for roles that manage connections.
+  // Test, edit and remove are for roles that manage connections. Who may use this one may
+  // test it; changing it takes more.
   const connection = useConnection(connectionId);
   const canWrite = useCan("connections:write", connection.data?.canManage);
+  const canTest = useCan("connections:write", connection.data?.canUse, "use");
   const connectors = useConnectors();
   useResourceTitle(connection.data?.name, "Connections");
 
@@ -138,17 +140,17 @@ export default function ConnectionPage() {
         }
         actions={
           <>
+            {canTest.allowed ? (
+              <Button variant="outline" onClick={() => test.mutate()} loading={test.isPending}>
+                <PlugZap /> Test
+              </Button>
+            ) : null}
             {canWrite.allowed ? (
-              <>
-                <Button variant="outline" onClick={() => test.mutate()} loading={test.isPending}>
-                  <PlugZap /> Test
-                </Button>
-                <Button asChild variant="outline">
-                  <Link href={`/connections/${data.id}/edit`}>
-                    <Pencil /> Edit
-                  </Link>
-                </Button>
-              </>
+              <Button asChild variant="outline">
+                <Link href={`/connections/${data.id}/edit`}>
+                  <Pencil /> Edit
+                </Link>
+              </Button>
             ) : null}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -173,6 +175,10 @@ export default function ConnectionPage() {
           </>
         }
       />
+
+      {canTest.notMine ? (
+        <p className="text-[13px] text-muted-foreground">{canTest.reason("test or change this connection")}</p>
+      ) : null}
 
       {data.status === "expired" || data.status === "revoked" ? (
         <Callout

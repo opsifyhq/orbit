@@ -263,6 +263,7 @@ pub(crate) async fn load_agent_detail(
         &agent.visibility,
     )?;
     let can_manage = access.can_manage(agent.owner_user_id, agent.owner_team_id);
+    let can_use = access.can_use(agent.owner_user_id, agent.owner_team_id, &agent.visibility);
     let version = state.store.get_current_version(auth.org_id, &agent).await?;
     let spec = parse_spec(&version)?;
     let triggers = state
@@ -291,6 +292,7 @@ pub(crate) async fn load_agent_detail(
         a2a_enabled: agent.a2a_enabled,
         recent_executions: executions,
         can_manage,
+        can_use,
         created_at: agent.created_at,
         updated_at: agent.updated_at,
     })

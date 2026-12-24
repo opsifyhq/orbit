@@ -171,7 +171,12 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
           overwritten. Copy anything you want to keep, then reload.
         </Callout>
       ) : null}
-      <RoleGate permission="agents:write" action="edit this skill">
+      <RoleGate
+        permission="agents:write"
+        canManage={skill.data.canUse}
+        need="use"
+        action={suggesting ? "propose a change to this skill" : "edit this skill"}
+      >
         <SkillForm
           skill={skill.data}
           submitLabel={suggesting ? "Propose change" : reviewed ? "Submit for review" : "Save changes"}

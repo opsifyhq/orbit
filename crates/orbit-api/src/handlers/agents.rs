@@ -85,7 +85,7 @@ pub async fn list_agents(
             .spec
             .as_ref()
             .and_then(|value| serde_json::from_value::<AgentSpec>(value.clone()).ok());
-        let mut summary = AgentSummary::from_parts(&row.agent, spec.as_ref());
+        let mut summary = AgentSummary::from_parts(&row.agent, spec.as_ref(), &access);
         summary.activity = activity.get(&row.agent.id).map(Into::into);
         items.push(summary);
     }

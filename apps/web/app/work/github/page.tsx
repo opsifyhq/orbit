@@ -59,7 +59,7 @@ export default function GithubGuide() {
   }, [key, ready, target, selected, run]);
 
   const options =
-    connections.data?.filter((c) => c.connectorSlug === "github" && ["active", "error"].includes(c.status)) ??
+    connections.data?.filter((c) => c.connectorSlug === "github" && c.canUse && ["active", "error"].includes(c.status)) ??
     [];
   const connection =
     options.find((c) => c.id === selected) ?? (!selected && options.length === 1 ? options[0] : undefined);

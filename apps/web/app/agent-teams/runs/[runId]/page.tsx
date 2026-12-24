@@ -37,6 +37,7 @@ import { useConfirm } from "@/components/ui/confirm";
 import { queryKeys, useAgentTeam, useAllAgents, useMe, useTeamRun } from "@/lib/queries";
 import { hasOutput, runTabName, teamResultStep } from "@/lib/run-view";
 import { ranButNotDelivered, resultCodeHost } from "@/lib/delivery-result";
+import { ownerOnlySentence } from "@/lib/role-can";
 import { canStopTeamRun } from "@/lib/run-controls";
 import { cancelTeamRun, chooseStepOutcome, rerunTeamRun, retryTeamStep } from "@/lib/teams";
 import { cn, formatDateTime, formatDuration, relativeTime } from "@/lib/utils";
@@ -211,17 +212,18 @@ export default function TeamRunPage() {
   }
 
   // Choosing a step's outcome or running it again starts work, like a new run.
-  const canRun = hasPermission(me.data?.permissions, "executions:create");
+  const canUseTeam = team.data?.canUse;
+  const canRun = hasPermission(me.data?.permissions, "executions:create") && canUseTeam !== false;
   return (
     <div className="space-y-6">
       <PageHeader
         back={{ href: "/agent-teams/runs", label: "Team runs" }}
         actions={
-          canStopTeamRun(detail.status, me.data?.permissions) ? (
+          canStopTeamRun(detail.status, me.data?.permissions, canUseTeam) ? (
             <Button variant="destructive" loading={stop.isPending} onClick={() => void confirmStop()}>
               <Square /> Stop run
             </Button>
-          ) : hasPermission(me.data?.permissions, "executions:create") &&
+          ) : canRun &&
             ["succeeded", "failed", "cancelled"].includes(detail.status) ? (
             <Button loading={rerun.isPending} onClick={() => rerun.mutate()}>
               <RotateCw /> Run again
@@ -240,6 +242,12 @@ export default function TeamRunPage() {
           </>
         }
       />
+
+      {canUseTeam === false && hasPermission(me.data?.permissions, "executions:create") ? (
+        <p className="text-[13px] text-muted-foreground">
+          {ownerOnlySentence("stop, repeat or decide runs of this agent team", "use")}
+        </p>
+      ) : null}
 
       {problem ? (
         <ActionNotice title={problem.title} onDismiss={() => setProblem(null)}>
@@ -335,7 +343,7 @@ export default function TeamRunPage() {
         finished={["succeeded", "failed", "cancelled"].includes(detail.status)}
         delivery={detail.delivery?.result}
         finishedAt={detail.finishedAt}
-        canRetry={hasPermission(me.data?.permissions, "executions:create")}
+        canRetry={canRun}
       />
 
       {workflow ? (

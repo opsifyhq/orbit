@@ -83,7 +83,8 @@ Approving creates the next version in one transaction:
 
 To propose you need `agents:write` and use access to the agent or skill; you do not need
 to manage it, so a member who works with an agent can suggest a change to its owners. The
-page of an agent or skill you cannot change has **Propose a change** in place of **Edit**.
+page of an agent or skill you may use but not change has **Propose a change** in place of
+**Edit**. If you may only look at it, there is no such button.
 An agent's name, description and labels are not part of a proposal.
 To decide you need `approvals:decide` and `agents:write`, and manage access to the agent or
 skill: the built-in Owner and Admin roles, or a custom role with both permissions. While

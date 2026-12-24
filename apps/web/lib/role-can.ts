@@ -30,12 +30,16 @@ export function whoCan(permission: string): string {
   return `${article(roles[0])}${roles.length > 2 ? ", " : " or "}${roles.slice(1, -1).join(", ")}${roles.length > 2 ? " or " : ""}${roles[roles.length - 1]}`;
 }
 
+/** What an action on one item takes: to change the item, or only to use it. */
+export type ItemNeed = "manage" | "use";
+
 /**
  * For a role that may do the action in general, but not to this item: the platform lets
  * only the item's owner, a lead of the team that owns it, an Owner or an Admin change it.
+ * The members of that team may use it as well, its viewers may not.
  */
-export function ownerOnlySentence(action: string): string {
-  return `Only the owner of this item, a lead of its team, an Owner or an Admin can ${action}.`;
+export function ownerOnlySentence(action: string, need: ItemNeed = "manage"): string {
+  return `Only the owner of this item, a lead${need === "use" ? " or member" : ""} of its team, an Owner or an Admin can ${action}.`;
 }
 
 /** "Viewers cannot create agents. Ask an Owner, Admin or Operator." */

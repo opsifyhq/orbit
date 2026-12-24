@@ -18,6 +18,13 @@ test("a guide reuses the reader of its connection, never an archived one", () =>
   assert.equal(issueReader(undefined, "githubIssueReader", "c1"), undefined);
 });
 
+test("a reader that this person may not run is not used", () => {
+  const labels = { githubIssueReader: "c1" };
+  const locked = { id: "locked", status: "active", labels, canUse: false };
+  assert.equal(issueReader([locked], "githubIssueReader", "c1"), undefined);
+  assert.equal(issueReader([locked, { ...locked, id: "own", canUse: true }], "githubIssueReader", "c1")?.id, "own");
+});
+
 test("the same start keeps its key, another one gets a new key", () => {
   let made = 0;
   const create = () => `key-${(made += 1)}`;

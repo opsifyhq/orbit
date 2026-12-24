@@ -26,4 +26,8 @@ test("an item somebody else owns names who can change it, not a role that cannot
     ownerOnlySentence("edit this agent"),
     "Only the owner of this item, a lead of its team, an Owner or an Admin can edit this agent.",
   );
+  assert.equal(
+    ownerOnlySentence("run this agent", "use"),
+    "Only the owner of this item, a lead or member of its team, an Owner or an Admin can run this agent.",
+  );
 });

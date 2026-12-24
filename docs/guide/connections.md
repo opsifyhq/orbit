@@ -106,7 +106,8 @@ binding aliases must be unique across the team.
 ## Test a connection
 
 A connection page (`/connections/<id>`) has **Test**, **Edit**, **Export as YAML** and
-**Remove connection**. A connection that an agent, agent team, worker variable set, worker
+**Remove connection**. **Test** shows to people who may use the connection, **Edit** and
+**Remove connection** to people who may change it. A connection that an agent, agent team, worker variable set, worker
 setup or responsibility still uses cannot be removed: the page names them (the API answers
 `409` with them in `details`, path `usedBy`). **Test** contacts the service with the stored credential:
 

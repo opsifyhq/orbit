@@ -3586,6 +3586,11 @@ export interface components {
              *     (`agents:write`) is checked apart from this.
              */
             canManage: boolean;
+            /**
+             * @description Whether the caller may run this agent and propose a change to it. A viewer of the team
+             *     that owns it may only look. The role's permission is checked apart from this.
+             */
+            canUse: boolean;
             /** Format: date-time */
             createdAt: string;
             /** Format: int32 */
@@ -3727,6 +3732,11 @@ export interface components {
             activity?: components["schemas"]["AgentActivityView"] | null;
             /** Format: int32 */
             autonomyLevel?: number | null;
+            /**
+             * @description Whether the caller may run this agent. A viewer of the team that owns it may only
+             *     look. The role's permission (`executions:create`) is checked apart from this.
+             */
+            canUse: boolean;
             connectorCount: number;
             /** Format: date-time */
             createdAt: string;
@@ -3786,6 +3796,15 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             visibility: string;
+        };
+        /** @description An agent team, with what the caller may do with it. */
+        AgentTeamView: components["schemas"]["AgentTeam"] & {
+            /**
+             * @description Whether the caller may run this team, and steer its runs and its queue. A viewer of
+             *     the access team that owns it may only look. The role's permission is checked apart
+             *     from this.
+             */
+            canUse: boolean;
         };
         AgentVersion: {
             /** Format: uuid */
@@ -4555,6 +4574,11 @@ export interface components {
              *     (`connections:write`) is checked apart from this.
              */
             canManage: boolean;
+            /**
+             * @description Whether the caller may test this connection and give it to an agent. A viewer of the
+             *     team that owns it may only look. The role's permission is checked apart from this.
+             */
+            canUse: boolean;
             config: unknown;
             connectorName: string;
             connectorSlug: string;
@@ -5322,6 +5346,16 @@ export interface components {
          * @enum {string}
          */
         ExecutionStatus: "queued" | "dispatched" | "running" | "awaiting_approval" | "succeeded" | "failed" | "timed_out" | "cancelled" | "rejected";
+        /** @description One execution, with what the caller may do with it. */
+        ExecutionView: components["schemas"]["ExecutionRecord"] & {
+            /**
+             * @description Whether the caller may use the agent that ran, which cancelling this execution,
+             *     following up on it and running it again all need. A viewer of the team that owns the
+             *     agent may only look. The role's permission and whether the agent can run now are
+             *     checked apart from this.
+             */
+            canUse: boolean;
+        };
         /** @enum {string} */
         FileChange: "added" | "modified" | "deleted";
         /**
@@ -6060,32 +6094,16 @@ export interface components {
          * @description The shared list envelope. `total` counts the items available to this request after
          *     access filtering; sources that cap their query report the size of that window.
          */
-        Page_AgentTeam: {
+        Page_AgentTeamView: {
             /** @description Items on this page, in the endpoint's documented order. */
-            items: {
-                a2aEnabled: boolean;
-                /** Format: date-time */
-                createdAt: string;
-                /** Format: uuid */
-                createdBy?: string | null;
-                definition: unknown;
-                description: string;
-                /** Format: uuid */
-                id: string;
-                /** Format: date-time */
-                lastPollAt?: string | null;
-                lastPollError?: string | null;
-                name: string;
-                /** Format: uuid */
-                orgId: string;
-                /** Format: uuid */
-                ownerTeamId?: string | null;
-                /** Format: uuid */
-                ownerUserId?: string | null;
-                /** Format: date-time */
-                updatedAt: string;
-                visibility: string;
-            }[];
+            items: (components["schemas"]["AgentTeam"] & {
+                /**
+                 * @description Whether the caller may run this team, and steer its runs and its queue. A viewer of
+                 *     the access team that owns it may only look. The role's permission is checked apart
+                 *     from this.
+                 */
+                canUse: boolean;
+            })[];
             /** @description Pass back as `cursor` to fetch the next page; `null` at the end of the list. */
             nextCursor?: string | null;
             /**
@@ -6227,6 +6245,11 @@ export interface components {
                  *     (`connections:write`) is checked apart from this.
                  */
                 canManage: boolean;
+                /**
+                 * @description Whether the caller may test this connection and give it to an agent. A viewer of the
+                 *     team that owns it may only look. The role's permission is checked apart from this.
+                 */
+                canUse: boolean;
                 config: unknown;
                 connectorName: string;
                 connectorSlug: string;
@@ -7779,6 +7802,12 @@ export interface components {
              *     checked apart from this.
              */
             canManage: boolean;
+            /**
+             * @description Whether the caller may give this skill to an agent and propose a change to it. A
+             *     viewer of the team that owns it may only look. The role's permission is checked
+             *     apart from this.
+             */
+            canUse: boolean;
         };
         /** @description The issue a team run works on. */
         SourceIssue: {
@@ -9422,7 +9451,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_AgentTeam"];
+                    "application/json": components["schemas"]["Page_AgentTeamView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -9480,7 +9509,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AgentTeam"];
+                    "application/json": components["schemas"]["AgentTeamView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];
@@ -12323,7 +12352,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ExecutionRecord"];
+                    "application/json": components["schemas"]["ExecutionView"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

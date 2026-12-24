@@ -15,6 +15,11 @@ test("a long list is folded and the chosen one stays in view", () => {
   assert.equal(shownWho(options, { search: "", chosen: "", all: true }).folded, 0);
 });
 
+test("what this person may not run comes after what they may", () => {
+  const mixed = [{ ...options[0], locked: true }, options[1], { ...options[2], locked: true }, options[3]];
+  assert.deepEqual(shownWho(mixed, { search: "", chosen: "", all: false }).shown.map((item) => item.id), ["1", "3", "0", "2"]);
+});
+
 test("search matches name and detail and keeps the chosen one", () => {
   assert.deepEqual(shownWho(options, { search: "mock", chosen: "", all: false }).shown.map((item) => item.id), ["9"]);
   const kept = shownWho(options, { search: "mock", chosen: "2", all: false });

@@ -69,9 +69,9 @@ export default function AgentTeamPage() {
   const confirm = useConfirm();
   // Running needs a role that can start executions. Editing and deleting a team need a
   // role that can change settings.
-  const canRun = useCan("executions:create");
-  const canManage = useCan("settings:write");
   const team = useAgentTeam(teamId);
+  const canRun = useCan("executions:create", team.data?.canUse, "use");
+  const canManage = useCan("settings:write");
   useResourceTitle(team.data?.name, "Agent teams");
   const agents = useAllAgents();
   const skills = useSkills();
@@ -204,6 +204,10 @@ export default function AgentTeamPage() {
           </>
         }
       />
+
+      {canRun.notMine ? (
+        <p className="text-[13px] text-muted-foreground">{canRun.reason("run this agent team")}</p>
+      ) : null}
 
       {deleteProblem ? (
         <ActionNotice title="The agent team was not deleted" onDismiss={() => setDeleteProblem(null)}>

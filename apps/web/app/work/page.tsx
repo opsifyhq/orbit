@@ -67,6 +67,7 @@ import { saveDefaultHarness } from "@/lib/default-harness";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
 import { errorMessage } from "@orbit/api-client";
 import { partialAgents } from "@/lib/agent-list";
+import { ownerOnlySentence } from "@/lib/role-can";
 import { requestKeyFor, type RequestKey } from "@/lib/issue-reader";
 import { cn, plural, titleCase } from "@/lib/utils";
 import { brandName, autonomyName } from "@/lib/presentation";
@@ -545,15 +546,16 @@ function WorkComposer() {
   const agentOptions = (agents.data?.items ?? []).filter(
     (agent) => agent.status === "active" || agent.status === "draft",
   );
+  // Some may be looked at only: they are listed, but cannot be chosen.
+  const listed = whoType === "agent" ? agentOptions : (teams.data ?? []);
+  const mine = listed.filter((option) => option.canUse);
+  const lockedNote =
+    listed.length > mine.length
+      ? `You may look at the greyed ${whoType === "agent" ? "agents" : "agent teams"}, not start work with them. Ask their owner, a lead of their team, an Owner or an Admin.`
+      : null;
   // One agent or team to choose from: it is chosen.
   const onlyChoice =
-    whoType === "agent"
-      ? agentOptions.length === 1 && agents.data && !agents.data.nextCursor
-        ? agentOptions[0].id
-        : ""
-      : teams.data?.length === 1
-        ? teams.data[0].id
-        : "";
+    mine.length === 1 && (whoType === "team" || (agents.data && !agents.data.nextCursor)) ? mine[0].id : "";
   useEffect(() => {
     if (restored && onlyChoice) setWho((current) => current || onlyChoice);
   }, [restored, onlyChoice]);
@@ -562,9 +564,14 @@ function WorkComposer() {
   const scheduleHarness = selectedAgent?.harness || defaultHarness || (asksHarness ? chosenHarness : "");
   const scheduleProblem = scheduled ? cronError(schedule.cron, schedule.timezone) : null;
 
+  const whoName = (whoType === "agent" ? selectedAgent?.name : selectedTeam?.name) ?? null;
+
   // ------------------------------------------------------------------ validation
   const issues: Issue[] = [];
   if (!who) issues.push({ section: "who", message: `Choose the ${whoType === "agent" ? "agent" : "team"} that does the work.` });
+  // A draft can name one whose access changed since.
+  else if ((whoType === "agent" ? selectedAgent : selectedTeam)?.canUse === false)
+    issues.push({ section: "who", message: ownerOnlySentence(`start work with ${whoName}`, "use") });
   if (!task.trim()) issues.push({ section: "what", message: "Describe the task." });
   if (scheduleProblem) issues.push({ section: "when", message: scheduleProblem });
   if (scheduled && canSchedule.notMine)
@@ -608,7 +615,6 @@ function WorkComposer() {
   }
 
   // ------------------------------------------------------------------ summaries
-  const whoName = (whoType === "agent" ? selectedAgent?.name : selectedTeam?.name) ?? null;
   const scheduleSummary = useMemo(() => describeSchedule(schedule.cron, schedule.timezone), [schedule]);
   const optionsSummary = [
     scheduled ? scheduleSummary : "Now, once",
@@ -694,15 +700,17 @@ function WorkComposer() {
               tone="warning"
               title={`You cannot add a schedule to ${selectedAgent?.name ?? "this agent"}`}
               action={
-                <Button asChild size="sm" variant="outline">
-                  <Link href={`/agents/${who}/edit#triggers`} onClick={saveWorkDraft}>
-                    Propose it
-                  </Link>
-                </Button>
+                selectedAgent?.canUse ? (
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`/agents/${who}/edit#triggers`} onClick={saveWorkDraft}>
+                      Propose it
+                    </Link>
+                  </Button>
+                ) : undefined
               }
             >
-              {canSchedule.reason("change this agent")} Choose another agent, or propose the schedule in
-              Agent Studio.
+              {canSchedule.reason("change this agent")} Choose another agent
+              {selectedAgent?.canUse ? ", or propose the schedule in Agent Studio." : "."}
             </Callout>
           ) : (
             <Callout
@@ -823,8 +831,9 @@ function WorkComposer() {
                     about: agent.description?.trim(),
                     detail: `${agent.harness ? `${brandName(agent.harness)} by default` : "Any harness"}, ${autonomyName(agent.autonomyLevel).toLowerCase()}`,
                     trailing: agent.status === "draft" ? <Badge variant="secondary">Draft</Badge> : undefined,
+                    locked: !agent.canUse,
                   }))}
-                  note={partialAgents(agents.data)}
+                  note={[lockedNote, partialAgents(agents.data)].filter(Boolean).join(" ")}
                 />
               ) : (
                 <p className="text-sm text-muted-foreground">
@@ -850,7 +859,9 @@ function WorkComposer() {
                   id: team.id,
                   name: team.name,
                   detail: `${titleCase(team.definition.mode ?? "pipeline")}, ${plural(team.definition.steps?.length ?? 0, "agent")}`,
+                  locked: !team.canUse,
                 }))}
+                note={lockedNote}
               />
             ) : (
               <p className="text-sm text-muted-foreground">

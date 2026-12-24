@@ -301,3 +301,99 @@ async fn a_new_trigger_says_what_its_creator_may_do() {
     assert_eq!(body["canPause"], true, "{body}");
     assert_eq!(body["canResume"], true, "{body}");
 }
+
+/// Someone with a viewer's role in the owning team sees an agent, an agent team, a run, a
+/// connection and a skill, but may not use them. Each of them says so, and the routes that
+/// use them agree.
+#[tokio::test]
+async fn can_use_is_the_answer_of_the_routes_that_use_it() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let people = People::new(&app, "answers-use").await;
+    let owner = people.get("owner").id;
+    let agent_id = create_demo_agent(&app.store, app.org_id, owner).await;
+    people.give(&app, "agents", agent_id).await;
+    let team_id = make_team(&app, vec![agent_id], json!({})).await;
+    people.give(&app, "agent_teams", team_id).await;
+    let connection_id = webhook_connection(&app, "Answers hook", owner).await;
+    people.give(&app, "connections", connection_id).await;
+    let skill_id = app
+        .store
+        .create_skill(
+            app.org_id,
+            "answers-skill",
+            "Answers",
+            "",
+            "text",
+            &json!({}),
+        )
+        .await
+        .unwrap()
+        .id;
+    people.give(&app, "skills", skill_id).await;
+
+    for (who, can_use) in [
+        ("owner", true),
+        ("lead", true),
+        ("member", true),
+        ("viewer", false),
+        ("admin", true),
+    ] {
+        let token = &people.get(who).token;
+        let run_id = seed_execution(&app.store, app.org_id, agent_id).await;
+        let ended_id = seed_execution(&app.store, app.org_id, agent_id).await;
+        fail_execution(app.store.pool(), ended_id).await;
+        for path in [
+            format!("agents/{agent_id}"),
+            format!("agent-teams/{team_id}"),
+            format!("executions/{run_id}"),
+            format!("skills/{skill_id}"),
+        ] {
+            let (status, body) =
+                send(&app.router, auth_get(&format!("/api/v1/{path}"), token)).await;
+            assert_eq!(status, StatusCode::OK, "{who} {path}: {body}");
+            assert_eq!(body["canUse"], can_use, "{who} {path}: {body}");
+        }
+        for (path, id) in [
+            ("agents?limit=200", agent_id),
+            ("agent-teams?limit=200", team_id),
+            ("connections?limit=200", connection_id),
+        ] {
+            let (status, body) =
+                send(&app.router, auth_get(&format!("/api/v1/{path}"), token)).await;
+            assert_eq!(status, StatusCode::OK, "{who} {path}: {body}");
+            assert_eq!(item(&body, id)["canUse"], can_use, "{who} {path}: {body}");
+        }
+
+        for (path, body) in [
+            (
+                format!("agents/{agent_id}/executions"),
+                json!({ "task": "go" }),
+            ),
+            (
+                format!("agent-teams/{team_id}/runs"),
+                json!({ "task": "go" }),
+            ),
+            (format!("executions/{run_id}/cancel"), json!({})),
+            (format!("executions/{ended_id}/rerun"), json!({})),
+            (format!("connections/{connection_id}/test"), json!({})),
+            // Refused for its content, once the caller got that far.
+            (
+                format!("skills/{skill_id}/proposals"),
+                json!({ "baseVersion": 1 }),
+            ),
+        ] {
+            let (status, body) = send(
+                &app.router,
+                auth_post(&format!("/api/v1/{path}"), token, body),
+            )
+            .await;
+            assert_eq!(
+                status != StatusCode::FORBIDDEN,
+                can_use,
+                "{who} {path}: {status} {body}"
+            );
+        }
+    }
+}

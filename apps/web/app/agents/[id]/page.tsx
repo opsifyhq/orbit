@@ -91,7 +91,9 @@ export default function AgentDetailPage() {
   // Also what the platform allows on this agent: an Operator cannot change one they do
   // not own.
   const canWrite = useCan("agents:write", agent.data?.canManage);
-  const canRun = useCan("executions:create");
+  const canRun = useCan("executions:create", agent.data?.canUse, "use");
+  // Somebody who may use the agent but not change it proposes the change instead.
+  const canPropose = canWrite.notMine && agent.data?.canUse === true;
   // Running 24/7 changes the agent for everybody, so the platform asks to manage it as well.
   const canKeepRunning = useCan("executions:create", agent.data?.canManage).allowed;
   const canStopRunning = useCan("executions:cancel", agent.data?.canManage).allowed;
@@ -398,7 +400,7 @@ export default function AgentDetailPage() {
                 Stop 24/7
               </Button>
             ) : null}
-            {!archived && (canWrite.allowed || canWrite.notMine) ? (
+            {!archived && (canWrite.allowed || canPropose) ? (
               <Button asChild variant="outline">
                 <Link href={`/agents/${data.id}/edit`}>
                   <Pencil /> {canWrite.allowed ? "Edit" : "Propose a change"}
@@ -448,6 +450,10 @@ export default function AgentDetailPage() {
           </>
         }
       />
+
+      {canRun.notMine && !archived ? (
+        <p className="text-[13px] text-muted-foreground">{canRun.reason("run this agent")}</p>
+      ) : null}
 
       <PendingChanges resource="agent" id={agentId} />
 
@@ -869,7 +875,7 @@ export default function AgentDetailPage() {
               versions={versions.data ?? []}
               loading={versions.isLoading}
               canRestore={!archived && canWrite.allowed}
-              canPropose={!archived && canWrite.notMine}
+              canPropose={!archived && canPropose}
             />
           )}
         </TabsContent>

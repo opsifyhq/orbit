@@ -5,7 +5,8 @@ while it ran, and what it returned. Use the list to find a run and the execution
 follow it live, read its output, cancel it or run it again. Agent team runs have their own
 tab, **Team runs**, and so do [schedules](#schedules). The starter is shown by name to people
 who may see people (`members:read`). You need `executions:read` to see runs, `executions:create` to run again and
-`executions:cancel` to cancel.
+`executions:cancel` to cancel. Both also take more than read access to the agent: if you may
+only look at it, the page says who can in place of the buttons.
 
 ## Find an execution
 

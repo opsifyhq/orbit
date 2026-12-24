@@ -6,20 +6,22 @@ import { Callout } from "@/components/ui/callout";
 import { Skeleton } from "@/components/ui/skeleton";
 import { hasPermission } from "@/lib/access";
 import { useMe } from "@/lib/queries";
-import { cannotSentence, ownerOnlySentence } from "@/lib/role-can";
+import { cannotSentence, ownerOnlySentence, type ItemNeed } from "@/lib/role-can";
 
 /**
  * What the signed-in person's role allows, for hiding a control or explaining why it is
  * off (#950 U7). `allowed` is false while the role is still loading, so a button a role
  * cannot use never flashes in. The platform still checks every request.
  *
- * `canManage` is the item's own answer (`canManage` on an agent, skill or connection):
- * a role that may edit agents still cannot change somebody else's. Leave it out, or
- * undefined while the item loads, for actions that are not about one item.
+ * `mine` is the item's own answer: `canManage` on an agent, skill or connection, or
+ * `canUse` for an action that only uses the item, with `need` set to "use". A role that may
+ * edit agents still cannot change somebody else's. Leave it out, or undefined while the
+ * item loads, for actions that are not about one item.
  */
 export function useCan(
   permission: string,
-  canManage?: boolean,
+  mine?: boolean,
+  need: ItemNeed = "manage",
 ): {
   allowed: boolean;
   /** The role allows it in general, but not on this item. For an agent or skill: propose the change instead. */
@@ -33,12 +35,12 @@ export function useCan(
   const role = me.data?.user.role;
   const permitted = hasPermission(me.data?.permissions, permission);
   return {
-    allowed: permitted && canManage !== false,
-    notMine: permitted && canManage === false,
+    allowed: permitted && mine !== false,
+    notMine: permitted && mine === false,
     loading: me.isLoading,
     role,
     reason: (action) =>
-      permitted && canManage === false ? ownerOnlySentence(action) : cannotSentence(role, permission, action),
+      permitted && mine === false ? ownerOnlySentence(action, need) : cannotSentence(role, permission, action),
   };
 }
 
@@ -48,22 +50,24 @@ export function useCan(
  */
 export function RoleGate({
   permission,
-  canManage,
+  canManage: mine,
+  need,
   action,
   children,
 }: {
   permission: string;
-  /** The item's own `canManage`, on a page that changes one item. */
+  /** The item's own `canManage`, on a page that changes one item, or `canUse` with `need="use"`. */
   canManage?: boolean;
+  need?: ItemNeed;
   /** What the page does, as it follows "cannot": "create agents". */
   action: string;
   children: ReactNode;
 }) {
-  const can = useCan(permission, canManage);
+  const can = useCan(permission, mine, need);
   if (can.loading) return <Skeleton className="h-64 rounded-xl" />;
   if (!can.allowed) {
     return (
-      <Callout tone="neutral" title={canManage === false ? "Not yours to change" : "Not available for your role"}>
+      <Callout tone="neutral" title={mine === false ? "Not yours to change" : "Not available for your role"}>
         {can.reason(action)}
       </Callout>
     );

@@ -52,6 +52,9 @@ one profile token for a pool, or Docker-driver child containers) are one princip
 
 Owner/admin bypass is intentional and documented in ADR 0011.
 
+`canManage`, `canUse`, `canPause` and `canResume` in an answer are what the same checks say for
+the caller. They are only on items the caller can see, and no route reads them.
+
 Organization-level objects have no owner or visibility and are checked by permission
 only (see [rbac.md](../development/rbac.md)): settings, roles, users, API tokens, the
 licence and the audit log. Lists of API tokens show every token to owners and admins and

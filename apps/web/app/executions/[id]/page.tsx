@@ -112,10 +112,10 @@ function ExecutionDetail() {
   const queryClient = useQueryClient();
   const confirm = useConfirm();
   // Cancel, run again, follow up and deciding an approval show only to a role that can.
-  const canCancel = useCan("executions:cancel");
-  const canRun = useCan("executions:create");
-  const canDecide = useCan("approvals:decide");
   const executionQuery = useExecution(executionId);
+  const canCancel = useCan("executions:cancel", executionQuery.data?.canUse, "use");
+  const canRun = useCan("executions:create", executionQuery.data?.canUse, "use");
+  const canDecide = useCan("approvals:decide");
   const eventsQuery = useExecutionEvents(executionId);
   // The stream continues where the fetched page ends instead of replaying all of it. If that
   // fetch fails, the stream of a run that is still going starts from the beginning.
@@ -568,6 +568,14 @@ function ExecutionDetail() {
           ) : null
         }
       />
+
+      {active ? (
+        canCancel.notMine ? (
+          <p className="text-[13px] text-muted-foreground">{canCancel.reason("cancel a run of this agent")}</p>
+        ) : null
+      ) : canRun.notMine && !openTeamRun && task ? (
+        <p className="text-[13px] text-muted-foreground">{canRun.reason("run this again or follow it up")}</p>
+      ) : null}
 
       {rerunLimit ? (
         <ConcurrencyNotice agentId={execution.agentId} agentName={execution.agentName} refusal={rerunLimit} />

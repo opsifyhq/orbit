@@ -18,6 +18,7 @@ import type {
   ExecutionEventRecord,
   ExecutionPage,
   ExecutionRecord,
+  ExecutionView,
   MeResponse,
   MetaResponse,
   ProviderView,
@@ -26,6 +27,7 @@ import type {
   ApprovalWithExecution,
   WorkerView,
   Skill,
+  SkillView,
   Trigger,
   WorkerProfile,
   WorkerLaunch,
@@ -439,7 +441,7 @@ export function usePagedExecutions(params: Omit<ExecutionListParams, "cursor">) 
 }
 
 export function useExecution(id: string | undefined) {
-  return useQuery<ExecutionRecord>({
+  return useQuery<ExecutionView>({
     queryKey: queryKeys.execution(id ?? ""),
     queryFn: async () =>
       unwrap(await api.GET("/api/v1/executions/{execution_id}", { params: { path: { execution_id: id! } } })),
@@ -588,8 +590,8 @@ export function useSkills() {
 }
 
 export function useSkill(id: string | undefined) {
-  // The detail also says whether this person may change the skill.
-  return useQuery<Skill & { canManage?: boolean }>({
+  // The detail also says whether this person may change or use the skill.
+  return useQuery<SkillView>({
     queryKey: queryKeys.skill(id ?? ""),
     queryFn: async () => unwrap(await api.GET("/api/v1/skills/{skill_id}", { params: { path: { skill_id: id! } } })),
     enabled: Boolean(id),

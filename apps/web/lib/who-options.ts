@@ -8,6 +8,8 @@ export interface WhoOption {
   detail: string;
   /** What it is for, in its owner's words. */
   about?: string;
+  /** This person may see it but not run it: shown last, and not to be chosen. */
+  locked?: boolean;
 }
 
 /** With more than this, there is a search field and the rest is folded. */
@@ -19,9 +21,9 @@ export function shownWho<T extends WhoOption>(
   state: { search: string; chosen: string; all: boolean },
 ): { shown: T[]; folded: number; matches: number } {
   const term = state.search.trim().toLowerCase();
-  const matching = term
-    ? options.filter((option) => `${option.name} ${option.about ?? ""} ${option.detail}`.toLowerCase().includes(term))
-    : [...options];
+  const matching = options
+    .filter((option) => !term || `${option.name} ${option.about ?? ""} ${option.detail}`.toLowerCase().includes(term))
+    .sort((a, b) => Number(a.locked ?? false) - Number(b.locked ?? false));
   const shown = state.all ? matching : matching.slice(0, WHO_LIMIT);
   const folded = matching.length - shown.length;
   const chosen = options.find((option) => option.id === state.chosen);

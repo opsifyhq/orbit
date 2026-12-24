@@ -63,9 +63,9 @@ export function TeamQueue({ team }: { team: AgentTeam }) {
   const queryClient = useQueryClient();
   const queue = useTeamQueue(team.id);
   // Everyone who can see the team reads its queue. Adding, running, retrying and
-  // cancelling items need a role that can start executions.
-  const canRun = useCan("executions:create");
-  const canCancel = useCan("executions:cancel").allowed;
+  // cancelling items need a role that can start executions, and a team this person may use.
+  const canRun = useCan("executions:create", team.canUse, "use");
+  const canCancel = useCan("executions:cancel", team.canUse, "use").allowed;
   const [text, setText] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 

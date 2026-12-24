@@ -64,7 +64,7 @@ export default function GitlabGuide() {
   }, [key, ready, target, selected, run]);
 
   const options =
-    connections.data?.filter((c) => c.connectorSlug === "gitlab" && ["active", "error"].includes(c.status)) ??
+    connections.data?.filter((c) => c.connectorSlug === "gitlab" && c.canUse && ["active", "error"].includes(c.status)) ??
     [];
   const connection =
     options.find((c) => c.id === selected) ?? (!selected && options.length === 1 ? options[0] : undefined);

@@ -68,6 +68,8 @@ export default function SkillPage() {
   const skill = useSkill(skillId);
   useResourceTitle(skill.data?.name, "Skills");
   const canWrite = useCan("agents:write", skill.data?.canManage);
+  // Somebody who may use the skill but not change it proposes the change instead.
+  const canPropose = canWrite.notMine && skill.data?.canUse === true;
   const versions = useSkillVersions(skillId);
   const usage = useSkillUsage();
   const { usersOf, isLoading: usageLoading, isKnown: usageKnown } = usage;
@@ -145,7 +147,7 @@ export default function SkillPage() {
         }
         actions={
           <>
-            {canWrite.allowed || canWrite.notMine ? (
+            {canWrite.allowed || canPropose ? (
               <Button asChild variant="outline">
                 <Link href={`/skills/${data.id}/edit`}>
                   <Pencil /> {canWrite.allowed ? "Edit" : "Propose a change"}
@@ -285,7 +287,7 @@ export default function SkillPage() {
                 versions={versions.data ?? []}
                 loading={versions.isLoading}
                 canRestore={canWrite.allowed}
-                canPropose={canWrite.notMine}
+                canPropose={canPropose}
               />
             )}
           </section>

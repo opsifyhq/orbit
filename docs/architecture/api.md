@@ -118,6 +118,12 @@ query string (path `path` or `query`) is a 422.
 
 ## Resources
 
+Some answers say what the caller may do with the item, so that a client can leave out a button
+that would be refused. `canManage` (one agent, skill or connection): change or share it.
+`canUse` (agents, agent teams and connections, one skill, one execution): run it, propose a
+change to it, test it; for an execution: cancel it, run it again or follow it up. `GET /api/v1/me`
+lists the permissions the action needs as well. These fields are hints: every route checks again.
+
 | Method & path | Purpose |
 |---|---|
 | **System** | |

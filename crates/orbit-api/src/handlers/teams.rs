@@ -15,7 +15,7 @@ use orbit_security::{AuthContext, Permission};
 use orbit_store::github_delivery::GithubDeliveryVerification;
 use orbit_store::{AgentTeam, TeamRun};
 
-use crate::dto::{TeamRunListQuery, TeamRunPage, TeamScopedRunListQuery};
+use crate::dto::{AgentTeamView, TeamRunListQuery, TeamRunPage, TeamScopedRunListQuery};
 use crate::error::ApiError;
 use crate::paging::{Page, PageQuery};
 use crate::state::AppState;
@@ -1021,29 +1021,40 @@ fn changed_keys(before: &AgentTeam, after: &AgentTeam) -> Vec<String> {
     keys
 }
 
-#[utoipa::path(get, path = "/api/v1/agent-teams", tag = "agent-teams", params(PageQuery), responses((status = 200, body = Page<orbit_store::AgentTeam>)))]
+#[utoipa::path(get, path = "/api/v1/agent-teams", tag = "agent-teams", params(PageQuery), responses((status = 200, body = Page<AgentTeamView>)))]
 pub async fn list_teams(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Query(query): Query<PageQuery>,
-) -> Result<Json<Page<AgentTeam>>, ApiError> {
+) -> Result<Json<Page<AgentTeamView>>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let teams = state
         .store
         .list_agent_teams(auth.org_id, Some(&access.store_access()))
-        .await?;
+        .await?
+        .into_iter()
+        .map(|team| AgentTeamView::for_caller(team, &access))
+        .collect();
     Ok(Json(Page::from_vec(teams, &query, 100)?))
 }
 
-#[utoipa::path(get, path = "/api/v1/agent-teams/{team_id}", tag = "agent-teams", responses((status = 200, body = orbit_store::AgentTeam)))]
+#[utoipa::path(get, path = "/api/v1/agent-teams/{team_id}", tag = "agent-teams", responses((status = 200, body = AgentTeamView)))]
 pub async fn get_team(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(team_id): Path<Uuid>,
-) -> Result<Json<AgentTeam>, ApiError> {
+) -> Result<Json<AgentTeamView>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
-    Ok(Json(require_team_view(&state, &auth, team_id).await?))
+    let team = state.store.get_agent_team(auth.org_id, team_id).await?;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    access.require_view(
+        "agent team",
+        team.owner_user_id,
+        team.owner_team_id,
+        &team.visibility,
+    )?;
+    Ok(Json(AgentTeamView::for_caller(team, &access)))
 }
 
 #[utoipa::path(delete, path = "/api/v1/agent-teams/{team_id}", tag = "agent-teams", responses((status = 204), (status = 409, description = "A responsibility that is not retired acts through the team; `details` lists them (path `usedBy`). Nothing was stopped", body = crate::error::ErrorEnvelope)))]

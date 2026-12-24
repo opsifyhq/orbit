@@ -3,9 +3,14 @@
 
 import { hasPermission } from "./access.ts";
 
-/** A team run can be stopped while it is running, by a caller who may cancel executions. */
-export function canStopTeamRun(status: string, permissions: readonly string[] | undefined): boolean {
-  return status === "running" && hasPermission(permissions, "executions:cancel");
+/** A team run can be stopped while it is running, by a caller who may cancel executions and use its team. */
+export function canStopTeamRun(
+  status: string,
+  permissions: readonly string[] | undefined,
+  /** The team's own `canUse`; undefined while it loads. */
+  canUse?: boolean,
+): boolean {
+  return status === "running" && canUse !== false && hasPermission(permissions, "executions:cancel");
 }
 
 const ENDED_LAUNCH = new Set(["stopped", "failed"]);

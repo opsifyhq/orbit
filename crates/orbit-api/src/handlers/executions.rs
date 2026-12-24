@@ -15,53 +15,67 @@ use orbit_security::{AuthContext, Permission};
 use orbit_store::executions::EventFilter;
 use orbit_store::ExecutionRecord;
 
+use crate::access::AccessScope;
 use crate::audit;
 use crate::dto::{
     CreateExecutionRequest, EventListQuery, EventStreamQuery, ExecutionEventPage,
-    ExecutionListQuery, ExecutionPage,
+    ExecutionListQuery, ExecutionPage, ExecutionView,
 };
 use crate::error::ApiError;
 use crate::handlers::{limit, parse_spec};
 use crate::state::AppState;
+
+/// An execution with the agent that ran and the caller's access. Not yet a permission.
+async fn load_execution(
+    state: &AppState,
+    auth: &AuthContext,
+    execution_id: Uuid,
+) -> Result<(ExecutionRecord, orbit_store::Agent, AccessScope), ApiError> {
+    let execution = state.store.get_execution(auth.org_id, execution_id).await?;
+    let agent = state
+        .store
+        .get_agent(auth.org_id, execution.agent_id)
+        .await?;
+    let access = AccessScope::load(state, auth).await?;
+    Ok((execution, agent, access))
+}
+
+fn check_execution_view(access: &AccessScope, agent: &orbit_store::Agent) -> Result<(), ApiError> {
+    access.require_view(
+        "execution",
+        agent.owner_user_id,
+        agent.owner_team_id,
+        &agent.visibility,
+    )
+}
+
+/// Controlling an execution (cancel) needs use rights on its agent, not just view.
+fn check_execution_use(access: &AccessScope, agent: &orbit_store::Agent) -> Result<(), ApiError> {
+    access.require_use(
+        "execution",
+        agent.owner_user_id,
+        agent.owner_team_id,
+        &agent.visibility,
+    )
+}
 
 pub(super) async fn require_execution_view(
     state: &AppState,
     auth: &AuthContext,
     execution_id: Uuid,
 ) -> Result<ExecutionRecord, ApiError> {
-    let execution = state.store.get_execution(auth.org_id, execution_id).await?;
-    let agent = state
-        .store
-        .get_agent(auth.org_id, execution.agent_id)
-        .await?;
-    let access = crate::access::AccessScope::load(state, auth).await?;
-    access.require_view(
-        "execution",
-        agent.owner_user_id,
-        agent.owner_team_id,
-        &agent.visibility,
-    )?;
+    let (execution, agent, access) = load_execution(state, auth, execution_id).await?;
+    check_execution_view(&access, &agent)?;
     Ok(execution)
 }
 
-/// Controlling an execution (cancel) needs use rights on its agent, not just view.
 pub(super) async fn require_execution_use(
     state: &AppState,
     auth: &AuthContext,
     execution_id: Uuid,
 ) -> Result<ExecutionRecord, ApiError> {
-    let execution = state.store.get_execution(auth.org_id, execution_id).await?;
-    let agent = state
-        .store
-        .get_agent(auth.org_id, execution.agent_id)
-        .await?;
-    let access = crate::access::AccessScope::load(state, auth).await?;
-    access.require_use(
-        "execution",
-        agent.owner_user_id,
-        agent.owner_team_id,
-        &agent.visibility,
-    )?;
+    let (execution, agent, access) = load_execution(state, auth, execution_id).await?;
+    check_execution_use(&access, &agent)?;
     Ok(execution)
 }
 
@@ -148,7 +162,7 @@ pub async fn list_executions(
     auth.require(Permission::ExecutionsRead)?;
     let status = status_filter(query.status.as_deref())?;
     let q = bounded_event_term(query.q.as_deref(), "q")?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let access = AccessScope::load(&state, &auth).await?;
     let store_access = access.store_access();
     let (mut items, next_cursor, total) = state
         .store
@@ -189,16 +203,20 @@ pub async fn manifests(
     ))
 }
 
-#[utoipa::path(get, path = "/api/v1/executions/{execution_id}", tag = "executions", responses((status = 200, body = ExecutionRecord)))]
+#[utoipa::path(get, path = "/api/v1/executions/{execution_id}", tag = "executions", responses((status = 200, body = ExecutionView)))]
 pub async fn get_execution(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(execution_id): Path<Uuid>,
-) -> Result<Json<ExecutionRecord>, ApiError> {
+) -> Result<Json<ExecutionView>, ApiError> {
     auth.require(Permission::ExecutionsRead)?;
-    let mut run = require_execution_view(&state, &auth, execution_id).await?;
-    hide_starter(&auth, std::slice::from_mut(&mut run));
-    Ok(Json(run))
+    let (mut execution, agent, access) = load_execution(&state, &auth, execution_id).await?;
+    check_execution_view(&access, &agent)?;
+    hide_starter(&auth, std::slice::from_mut(&mut execution));
+    Ok(Json(ExecutionView {
+        execution,
+        can_use: check_execution_use(&access, &agent).is_ok(),
+    }))
 }
 
 #[utoipa::path(get, path = "/api/v1/executions/{execution_id}/events", tag = "executions", params(EventListQuery), responses((status = 200, body = ExecutionEventPage)))]
@@ -276,7 +294,7 @@ pub async fn execute_agent(
     auth.require(Permission::ExecutionsCreate)?;
 
     let agent = state.store.get_agent(auth.org_id, agent_id).await?;
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let access = AccessScope::load(&state, &auth).await?;
     access.require_use(
         "agent",
         agent.owner_user_id,
@@ -695,7 +713,7 @@ pub async fn rerun_execution(
             "this execution is a team step and cannot be rerun on its own; re-run the team instead",
         ));
     }
-    let access = crate::access::AccessScope::load(&state, &auth).await?;
+    let access = AccessScope::load(&state, &auth).await?;
     crate::preflight::require_skills_use(
         &state,
         auth.org_id,

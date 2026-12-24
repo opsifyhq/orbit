@@ -590,7 +590,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_AgentTeam"
+                  "$ref": "#/components/schemas/Page_AgentTeamView"
                 }
               }
             }
@@ -689,7 +689,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentTeam"
+                  "$ref": "#/components/schemas/AgentTeamView"
                 }
               }
             }
@@ -6063,7 +6063,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ExecutionRecord"
+                  "$ref": "#/components/schemas/ExecutionView"
                 }
               }
             }
@@ -15671,6 +15671,7 @@
           "a2aEnabled",
           "recentExecutions",
           "canManage",
+          "canUse",
           "createdAt",
           "updatedAt"
         ],
@@ -15681,6 +15682,10 @@
           "canManage": {
             "type": "boolean",
             "description": "Whether the caller may change, pause, archive or delete this agent: its owner, a\nlead of the team that owns it, or an Owner or Admin. The role's permission\n(`agents:write`) is checked apart from this."
+          },
+          "canUse": {
+            "type": "boolean",
+            "description": "Whether the caller may run this agent and propose a change to it. A viewer of the team\nthat owns it may only look. The role's permission is checked apart from this."
           },
           "createdAt": {
             "type": "string",
@@ -16098,6 +16103,7 @@
           "connectorCount",
           "writeEffects",
           "visibility",
+          "canUse",
           "skills",
           "requiredTools",
           "createdAt",
@@ -16122,6 +16128,10 @@
             ],
             "format": "int32",
             "minimum": 0
+          },
+          "canUse": {
+            "type": "boolean",
+            "description": "Whether the caller may run this agent. A viewer of the team that owns it may only\nlook. The role's permission (`executions:create`) is checked apart from this."
           },
           "connectorCount": {
             "type": "integer",
@@ -16281,6 +16291,26 @@
             "type": "string"
           }
         }
+      },
+      "AgentTeamView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AgentTeam"
+          },
+          {
+            "type": "object",
+            "required": [
+              "canUse"
+            ],
+            "properties": {
+              "canUse": {
+                "type": "boolean",
+                "description": "Whether the caller may run this team, and steer its runs and its queue. A viewer of\nthe access team that owns it may only look. The role's permission is checked apart\nfrom this."
+              }
+            }
+          }
+        ],
+        "description": "An agent team, with what the caller may do with it."
       },
       "AgentVersion": {
         "type": "object",
@@ -18458,6 +18488,7 @@
           "hasCredential",
           "visibility",
           "canManage",
+          "canUse",
           "createdAt",
           "updatedAt"
         ],
@@ -18465,6 +18496,10 @@
           "canManage": {
             "type": "boolean",
             "description": "Whether the caller may change or delete this connection: its owner, a lead of the\nteam that owns it, or an Owner or Admin. The role's permission\n(`connections:write`) is checked apart from this."
+          },
+          "canUse": {
+            "type": "boolean",
+            "description": "Whether the caller may test this connection and give it to an agent. A viewer of the\nteam that owns it may only look. The role's permission is checked apart from this."
           },
           "config": {},
           "connectorName": {
@@ -20513,6 +20548,26 @@
           "cancelled",
           "rejected"
         ]
+      },
+      "ExecutionView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ExecutionRecord"
+          },
+          {
+            "type": "object",
+            "required": [
+              "canUse"
+            ],
+            "properties": {
+              "canUse": {
+                "type": "boolean",
+                "description": "Whether the caller may use the agent that ran, which cancelling this execution,\nfollowing up on it and running it again all need. A viewer of the team that owns the\nagent may only look. The role's permission and whether the agent can run now are\nchecked apart from this."
+              }
+            }
+          }
+        ],
+        "description": "One execution, with what the caller may do with it."
       },
       "FileChange": {
         "type": "string",
@@ -22613,7 +22668,7 @@
           }
         }
       },
-      "Page_AgentTeam": {
+      "Page_AgentTeamView": {
         "type": "object",
         "description": "The shared list envelope. `total` counts the items available to this request after\naccess filtering; sources that cap their query report the size of that window.",
         "required": [
@@ -22624,83 +22679,24 @@
           "items": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": [
-                "id",
-                "orgId",
-                "visibility",
-                "name",
-                "description",
-                "definition",
-                "a2aEnabled",
-                "createdAt",
-                "updatedAt"
-              ],
-              "properties": {
-                "a2aEnabled": {
-                  "type": "boolean"
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/AgentTeam"
                 },
-                "createdAt": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "createdBy": {
-                  "type": [
-                    "string",
-                    "null"
+                {
+                  "type": "object",
+                  "required": [
+                    "canUse"
                   ],
-                  "format": "uuid"
-                },
-                "definition": {},
-                "description": {
-                  "type": "string"
-                },
-                "id": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "lastPollAt": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "lastPollError": {
-                  "type": [
-                    "string",
-                    "null"
-                  ]
-                },
-                "name": {
-                  "type": "string"
-                },
-                "orgId": {
-                  "type": "string",
-                  "format": "uuid"
-                },
-                "ownerTeamId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid"
-                },
-                "ownerUserId": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "uuid"
-                },
-                "updatedAt": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "visibility": {
-                  "type": "string"
+                  "properties": {
+                    "canUse": {
+                      "type": "boolean",
+                      "description": "Whether the caller may run this team, and steer its runs and its queue. A viewer of\nthe access team that owns it may only look. The role's permission is checked apart\nfrom this."
+                    }
+                  }
                 }
-              }
+              ],
+              "description": "An agent team, with what the caller may do with it."
             },
             "description": "Items on this page, in the endpoint's documented order."
           },
@@ -23043,6 +23039,7 @@
                 "hasCredential",
                 "visibility",
                 "canManage",
+                "canUse",
                 "createdAt",
                 "updatedAt"
               ],
@@ -23050,6 +23047,10 @@
                 "canManage": {
                   "type": "boolean",
                   "description": "Whether the caller may change or delete this connection: its owner, a lead of the\nteam that owns it, or an Owner or Admin. The role's permission\n(`connections:write`) is checked apart from this."
+                },
+                "canUse": {
+                  "type": "boolean",
+                  "description": "Whether the caller may test this connection and give it to an agent. A viewer of the\nteam that owns it may only look. The role's permission is checked apart from this."
                 },
                 "config": {},
                 "connectorName": {
@@ -27180,12 +27181,17 @@
           {
             "type": "object",
             "required": [
-              "canManage"
+              "canManage",
+              "canUse"
             ],
             "properties": {
               "canManage": {
                 "type": "boolean",
                 "description": "Whether the caller may change or delete this skill: its owner, a lead of the team\nthat owns it, or an Owner or Admin. The role's permission (`agents:write`) is\nchecked apart from this."
+              },
+              "canUse": {
+                "type": "boolean",
+                "description": "Whether the caller may give this skill to an agent and propose a change to it. A\nviewer of the team that owns it may only look. The role's permission is checked\napart from this."
               }
             }
           }

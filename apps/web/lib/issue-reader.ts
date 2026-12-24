@@ -4,9 +4,13 @@ interface ListedAgent {
   id: string;
   status: string;
   labels?: unknown;
+  canUse?: boolean;
 }
 
-/** The reader agent a guide made for a connection, by its label. An archived one cannot run. */
+/**
+ * The reader agent a guide made for a connection, by its label. An archived one cannot run,
+ * and one that this person may only look at cannot be run by them.
+ */
 export function issueReader<T extends ListedAgent>(
   agents: readonly T[] | undefined,
   label: "githubIssueReader" | "gitlabIssueReader",
@@ -16,6 +20,7 @@ export function issueReader<T extends ListedAgent>(
   return agents?.find(
     (agent) =>
       agent.status !== "archived" &&
+      agent.canUse !== false &&
       (agent.labels as Record<string, string> | null | undefined)?.[label] === connectionId,
   );
 }

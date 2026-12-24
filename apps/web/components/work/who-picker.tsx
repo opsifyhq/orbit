@@ -55,6 +55,7 @@ export function WhoPicker({
                 )
               }
               trailing={option.trailing}
+              disabled={option.locked}
             />
           ))}
         </div>
