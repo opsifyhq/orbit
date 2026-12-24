@@ -6,12 +6,13 @@ to do. The quoted texts are the ones ORBIT shows. If a word is new, look it up i
 
 ## A run stays Queued
 
-**What you see.** The execution page shows a notice with a **Workers** button. Its title
-is one of these:
+**What you see.** The execution page shows a notice. If you can manage workers, it has a
+button for the next step: **Open Workers**, **Add a worker** or **Start its worker**. Its
+title is one of these:
 
 | Title | Text under it |
 |---|---|
-| "Waiting for a worker" | "It needs a ... worker." followed by "No workers are online. Start one in Workers." (or whom to ask, when your role cannot add workers), or "None of the N online workers can run it", or "N matching workers are online and busy; it starts when a slot frees up", or "1 matching worker was last seen 40 seconds ago" when a worker has room or does not report its limit. |
+| "Waiting for a worker" | "It needs a ... worker." followed by "No workers are online." (and whom to ask, when your role cannot add workers), or "None of the N online workers can run it", or "N matching workers are online and busy; it starts when a slot frees up", or "1 matching worker was last seen 40 seconds ago" when a worker has room or does not report its limit. |
 | "No worker has the tools this run needs" | The command-line tools the online workers lack. |
 | "No worker may take this run" | Why no online worker may take work under the team's completion policy. |
 
@@ -179,28 +180,31 @@ Who may decide, and how to require a second person, is in
 
 ## A schedule never fires
 
-**What you see.** No new executions appear for the agent. A skipped tick shows nothing on
-screen. The **Triggers** card on the agent's page shows each schedule with "Next ..." and
-the time, "Enabled" or "Disabled".
+**What you see.** No new executions appear for the agent. A skipped tick starts no run. For
+people with `audit:read` it is in the **Audit log** as `trigger.skipped`, with the reason.
+**Executions → Schedules** and the **Triggers** card on the agent's page show each schedule
+with its next run, "Paused", or "Skipped" while the agent is not Active.
 
 **Why, and what to do.** Check these in order:
 
 1. **The agent is not Active.** Schedules fire only for an Active agent. A Draft agent's
    page says "Its triggers only fire once it is active." Activate or resume the agent.
 2. **No harness.** A schedule runs on the agent's own harness or on the installation
-   default. Start work refuses to create the schedule without one: "Set a default harness
-   in Settings first: a schedule runs on the agent's harness or the default." If the
-   default is removed later, each tick is skipped silently. Set **Harness** under **Settings → General →
+   default. Start work does not create the schedule without one: "This agent has no harness
+   and no default is set." Someone who may change settings (`settings:write`) chooses it
+   there, and ORBIT keeps the choice as the default. If the default is removed later, each
+   tick is skipped with the reason `no_harness`. Set **Harness** under **Settings → General →
    Installation default harness**; see [Settings](settings.md#general).
-3. **The trigger is disabled.** After five failures in a row to start a run, ORBIT
-   disables the trigger and the card shows "Disabled". A run fails to start when, for
-   example, the schedule's owner lost access to the agent, a connection or the provider.
-   Fix the cause first. Then open the agent, choose **Edit**, change something and choose
-   **Save changes**: saving a new version turns the agent's schedules on again and resets
-   the failure count. Through the API, `PATCH /api/v1/triggers/{trigger_id}` with the body
-   `{"enabled": true}` does the same for one trigger.
+3. **The schedule is paused.** A person paused it, or ORBIT did after five failures in a
+   row to start a run. Both show as "Paused". A run fails to start when, for example, the
+   schedule's owner lost access to the agent, a connection or the provider. Fix the cause
+   first. Then choose **Resume** on **Executions → Schedules** (needs `triggers:write`), or
+   send `PATCH /api/v1/triggers/{trigger_id}` with the body `{"enabled": true}`. That also
+   resets the failure count. Saving a new version of the agent does the same, but not for a
+   schedule that a person paused.
 4. **The agent is at a limit.** A tick is skipped when the agent already runs its maximum
-   number of concurrent runs, or used up its runs per hour.
+   number of concurrent runs, used up its runs per hour, or still has the schedule's previous
+   run waiting as Queued. A license can also limit the runs per day.
 5. **The harness is not available.** A tick is skipped while the harness is disabled.
 6. **The run started but is Queued.** Then the schedule works and no worker takes the
    run. See [A run stays Queued](#a-run-stays-queued).
