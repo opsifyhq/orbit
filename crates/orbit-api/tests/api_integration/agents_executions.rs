@@ -395,6 +395,19 @@ async fn invalid_text_harnesses_and_archived_triggers_are_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/model-prices",
+            json!({
+                "version": "2026\u{0000}", "currency": "EUR",
+                "effectiveFrom": "2026-11-01T00:00:00Z",
+                "prices": [{"model": "acme/m", "basis": "metered", "inputMicrosPerMillion": 1}],
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
 
     let (status, body) = send(
         &app.router,
@@ -922,6 +935,13 @@ async fn a2a_publishes_cards_and_maps_tasks_to_executions() {
             "contextId": "ctx-1", "parts": [{ "kind": "text", "text": "hello there" }]
         }}
     });
+    let mut nul = send_body.clone();
+    nul["params"]["message"]["parts"][0]["text"] = json!("hello\u{0000}");
+    for path in ["", "/invoke"] {
+        let uri = format!("/a2a/agents/{agent_id}{path}");
+        let (status, body) = send(&app.router, post(&uri, nul.clone())).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
     let (status, sent) = send(
         &app.router,
         post(&format!("/a2a/agents/{agent_id}"), send_body.clone()),

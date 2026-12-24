@@ -897,7 +897,7 @@ pub async fn resolve_recovery(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path((team_id, item_id)): Path<(Uuid, Uuid)>,
-    Json(request): Json<ResolveRequest>,
+    crate::extract::ApiJson(request): crate::extract::ApiJson<ResolveRequest>,
 ) -> Result<Json<RecoveryView>, ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     crate::handlers::teams::require_team_use(&state, &auth, team_id).await?;
@@ -974,7 +974,7 @@ pub async fn resolve_run(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(run_id): Path<Uuid>,
-    Json(request): Json<ResolveRequest>,
+    crate::extract::ApiJson(request): crate::extract::ApiJson<ResolveRequest>,
 ) -> Result<Json<TeamRunResolution>, ApiError> {
     auth.require(Permission::ExecutionsCreate)?;
     let run = state.store.get_team_run(auth.org_id, run_id).await?;

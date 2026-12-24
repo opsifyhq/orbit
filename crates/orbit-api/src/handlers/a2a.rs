@@ -197,26 +197,26 @@ pub async fn team_card_invoke_legacy(
     team_card(state, auth, team_id, headers).await
 }
 
-#[utoipa::path(post, path = "/a2a/agents/{agent_id}", tag = "a2a", responses((status = 200)))]
+#[utoipa::path(post, path = "/a2a/agents/{agent_id}", tag = "a2a", request_body = Value, responses((status = 200)))]
 pub async fn agent_rpc(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(agent_id): Path<Uuid>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    ApiJson(body): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let version = negotiated_version(&headers)?;
     let agent = published_agent(&state, &auth, agent_id).await?;
     rpc(&state, &auth, "agent", agent.id, body, version).await
 }
 
-#[utoipa::path(post, path = "/a2a/teams/{team_id}", tag = "a2a", responses((status = 200)))]
+#[utoipa::path(post, path = "/a2a/teams/{team_id}", tag = "a2a", request_body = Value, responses((status = 200)))]
 pub async fn team_rpc(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path(team_id): Path<Uuid>,
     headers: HeaderMap,
-    Json(body): Json<Value>,
+    ApiJson(body): ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     let version = negotiated_version(&headers)?;
     let team = published_team(&state, &auth, team_id).await?;
@@ -243,24 +243,24 @@ pub async fn team_card_invoke(
     team_card(state, auth, team_id, headers).await
 }
 
-#[utoipa::path(post, path = "/a2a/agents/{agent_id}/invoke", tag = "a2a", responses((status = 200)))]
+#[utoipa::path(post, path = "/a2a/agents/{agent_id}/invoke", tag = "a2a", request_body = Value, responses((status = 200)))]
 pub async fn agent_rpc_invoke(
     state: State<AppState>,
     auth: Extension<AuthContext>,
     agent_id: Path<Uuid>,
     headers: HeaderMap,
-    body: Json<Value>,
+    body: ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     agent_rpc(state, auth, agent_id, headers, body).await
 }
 
-#[utoipa::path(post, path = "/a2a/teams/{team_id}/invoke", tag = "a2a", responses((status = 200)))]
+#[utoipa::path(post, path = "/a2a/teams/{team_id}/invoke", tag = "a2a", request_body = Value, responses((status = 200)))]
 pub async fn team_rpc_invoke(
     state: State<AppState>,
     auth: Extension<AuthContext>,
     team_id: Path<Uuid>,
     headers: HeaderMap,
-    body: Json<Value>,
+    body: ApiJson<Value>,
 ) -> Result<Response, ApiError> {
     team_rpc(state, auth, team_id, headers, body).await
 }

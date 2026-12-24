@@ -754,7 +754,7 @@ pub async fn get_approvals(
 pub async fn update_approvals(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(body): Json<ApprovalsSettings>,
+    ApiJson(body): ApiJson<ApprovalsSettings>,
 ) -> Result<Json<ApprovalsSettings>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     require_full_authority(&auth, "approval settings")?;

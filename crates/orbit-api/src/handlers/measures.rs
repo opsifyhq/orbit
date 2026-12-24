@@ -134,7 +134,7 @@ pub async fn record_verdict(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
     Path((team_id, item_id)): Path<(Uuid, Uuid)>,
-    Json(body): Json<TaskVerdictRequest>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<TaskVerdictRequest>,
 ) -> Result<(StatusCode, Json<TaskVerdictResponse>), ApiError> {
     // A verdict is a reviewer's decision, as an approval is, on the team's work: it
     // needs use access to the team, not only sight of it.
@@ -247,7 +247,7 @@ pub struct AddModelPricesRequest {
 pub async fn add_prices(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
-    Json(body): Json<AddModelPricesRequest>,
+    crate::extract::ApiJson(body): crate::extract::ApiJson<AddModelPricesRequest>,
 ) -> Result<(StatusCode, Json<ModelPricesResponse>), ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let mut issues = Vec::new();
