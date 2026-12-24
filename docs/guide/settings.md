@@ -53,7 +53,7 @@ built-in roles; the group mappings themselves are edited under
 
 **General** holds the installation defaults and links to the two dedicated policy pages.
 
-- **Default harness**: the installation default, used when nothing else names a harness:
+- **Installation default harness**: used when nothing else names a harness:
   not the run request, not the trigger and not the agent's stored harness (for example a
   scheduled run whose trigger has no harness). It is one setting for the whole installation,
   not per organization. The menu offers "No default (require an explicit choice)" and the
@@ -70,8 +70,8 @@ built-in roles; the group mappings themselves are edited under
   role with every permission). See [Tool
   policies](tool-policies.md#auto-mode-layer-5-decision-model).
 - **Self-learning** (`/settings/self-learning`): analyze completed runs and generate
-  instruction-only improvement proposals, optionally auto-applied through change review.
-  Disabled by default; see [Self-learning](self-learning.md).
+  instruction-only improvement proposals. ORBIT can apply them automatically, but only while
+  change review is off. Disabled by default; see [Self-learning](self-learning.md).
 - **Change review**: whether changes to agent configurations and skills must be proposed
   and approved ("Nothing (off)", "Changes made with API tokens", "All changes"), and
   whether a different person must approve. Everyone can read it. `settings:write`
@@ -173,5 +173,6 @@ signed-in user:
   `GET/POST /api/v1/roles`, `PATCH/DELETE /api/v1/roles/{id}`
 - `GET /api/v1/license`, `GET /api/v1/meta`
 - `GET /api/v1/audit-logs`: query `limit` (25 by default, 1 to 500), `before_id` (the
-  previous page's `nextCursor`), `action` (exact, such as `agent.deleted`) and `area` (the
-  action family before the first dot, such as `agent` or `team_run`)
+  previous page's `nextCursor`), `action` (exact, such as `agent.deleted`), `area` (the
+  action family before the first dot, such as `agent` or `team_run`), `actor` (part of the
+  email address of the person who acted), `since` and `until` (when it was recorded)
