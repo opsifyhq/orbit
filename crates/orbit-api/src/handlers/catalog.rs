@@ -796,11 +796,52 @@ const CONNECTION_URL_FIELDS: [&str; 6] = [
     "endpoint",
 ];
 
+/// Connection config fields that limit what agents reach, each a list of entries. Clients
+/// skip what is not a non-blank string, and an empty repository list means no limit, so a
+/// malformed limit is refused on save instead of being stored and ignored. Every `allowed*`
+/// list of a built-in manifest (`connectors.rs`) is listed.
+const CONNECTION_LIMIT_FIELDS: [&str; 7] = [
+    "allowedRepositories",
+    "allowedProjects",
+    "allowedGroups",
+    "allowedFolders",
+    "allowedRecipients",
+    "allowedBuckets",
+    "allowedResources",
+];
+
+fn limit_issues(config: &serde_json::Value) -> Vec<orbit_domain::ValidationIssue> {
+    let mut issues = Vec::new();
+    for field in CONNECTION_LIMIT_FIELDS {
+        let entries = match config.get(field) {
+            None | Some(serde_json::Value::Null) => continue,
+            Some(serde_json::Value::Array(entries)) => entries.as_slice(),
+            // Text, not a list: reported below like a blank entry.
+            Some(_) => &[serde_json::Value::Null],
+        };
+        for entry in entries {
+            let message = match entry.as_str().map(str::trim) {
+                None | Some("") => "the limit must be a list with one text per entry".to_string(),
+                Some(name)
+                    if field == "allowedRepositories"
+                        && !(name.matches('/').count() == 1
+                            && crate::work_sources::checkout_repository_name(name)) =>
+                {
+                    format!("repository '{name}' must be owner/repo")
+                }
+                Some(_) => continue,
+            };
+            issues.push(orbit_domain::ValidationIssue::new(field, message));
+        }
+    }
+    issues
+}
+
 /// Validate URL-typed connection config fields against the outbound policy
 /// (`ORBIT_OUTBOUND_ALLOW_PRIVATE` / `ORBIT_OUTBOUND_ALLOWED_HOSTS`, read once into
-/// `AppState::outbound`) and the Kubernetes namespace fields (`defaultNamespace`,
-/// `namespaces`), which are spliced into request paths (#391); errors are 422s on the
-/// offending field name. A kubeconfig credential's own `server` is checked when the
+/// `AppState::outbound`), the lists that limit a connection ([`limit_issues`]) and the
+/// Kubernetes namespace fields (`defaultNamespace`, `namespaces`), which are spliced into
+/// request paths (#391); errors are 422s on the offending field name. A kubeconfig credential's own `server` is checked when the
 /// Kubernetes client connects. `config_schema` is the connector's, for the allowlist-mode
 /// rule on defaults ([`implicit_endpoint_issues`]).
 pub(crate) async fn validate_connection_config(
@@ -821,6 +862,7 @@ pub(crate) async fn validate_connection_config(
             issues.push(orbit_domain::ValidationIssue::new(field, error.to_string()));
         }
     }
+    issues.extend(limit_issues(config));
     for (field, message) in orbit_kubernetes::config_issues(config) {
         issues.push(orbit_domain::ValidationIssue::new(field, message));
     }

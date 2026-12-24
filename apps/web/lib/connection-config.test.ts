@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { applyUrl, connectionSectionOfPath, setConfigField, urlFromConfig } from "./connection-config.ts";
+import {
+  applyUrl,
+  connectionSectionOfPath,
+  describeLimit,
+  formatList,
+  parseList,
+  setConfigField,
+  urlFromConfig,
+} from "./connection-config.ts";
 
 test("sets only the changed key and coerces by schema type", () => {
   const text = JSON.stringify({ url: "https://example.com", retries: 1, enabled: false }, null, 2);
@@ -45,6 +53,50 @@ test("a non-object config is rejected instead of being replaced", () => {
 test("clearing a field removes only that key", () => {
   const result = setConfigField('{"a":1,"b":2}', "a", "");
   assert.deepEqual(JSON.parse(result.configText), { b: 2 });
+});
+
+test("a list field takes entries separated by commas, or a pasted JSON list", () => {
+  assert.deepEqual(parseList("example/docs"), ["example/docs"]);
+  assert.deepEqual(parseList(" example/docs , example/app, "), ["example/docs", "example/app"]);
+  assert.deepEqual(parseList('["example/docs", " example/app "]'), ["example/docs", "example/app"]);
+  assert.deepEqual(parseList("*@customer.test"), ["*@customer.test"]);
+  assert.deepEqual(parseList(""), []);
+  assert.deepEqual(parseList("[]"), []);
+});
+
+test("text that names no entry is an error, never an empty list", () => {
+  // An empty list means "no limit" for repositories, so nothing unreadable may become one.
+  for (const text of ["[", '["example/docs"', "[1]", '[""]', ","]) assert.equal(parseList(text), null, text);
+});
+
+test("a limit typed as text replaces the stored one", () => {
+  const wide = JSON.stringify({ allowedRepositories: ["example/docs", "example/restricted"] });
+  const narrowed = setConfigField(wide, "allowedRepositories", "example/docs", { type: "array" });
+  assert.deepEqual(JSON.parse(narrowed.configText), { allowedRepositories: ["example/docs"] });
+  const unreadable = setConfigField(wide, "allowedRepositories", '["example/docs"', { type: "array" });
+  assert.equal(unreadable.configText, wide);
+  assert.match(unreadable.error ?? "", /complete list/);
+});
+
+test("a stored list is shown the way it is typed", () => {
+  for (const list of [["example/docs", "example/app"], ["*"], []]) assert.deepEqual(parseList(formatList(list)), list);
+  assert.deepEqual(parseList(formatList(["a,b", "c"])), ["a,b", "c"]);
+  assert.equal(formatList(undefined), "");
+  assert.equal(formatList("example/docs"), "example/docs");
+});
+
+test("a connection says when no repository limit applies", () => {
+  assert.deepEqual(describeLimit("github", { baseUrl: "x", allowedRepositories: ["example/docs"] }), {
+    baseUrl: "x",
+    allowedRepositories: "example/docs",
+  });
+  assert.equal(describeLimit("gitlab", { allowedProjects: ["group/a", "group/b"] }).allowedProjects, "group/a, group/b");
+  // The broker ignores a value that is not a list, so it is not shown as a limit.
+  for (const config of [{}, { allowedRepositories: [] }, { allowedRepositories: [" "] }, { allowedRepositories: "example/docs" }]) {
+    assert.match(String(describeLimit("github", config).allowedRepositories), /^Any repository$/);
+  }
+  assert.match(String(describeLimit("gitlab", {}).allowedProjects), /^Any project$/);
+  assert.deepEqual(describeLimit("s3", {}), {});
 });
 
 test("the GitLab URL field shows the API host and changes the config only when edited", () => {
@@ -95,6 +147,9 @@ test("server paths open the connection section that shows the field", () => {
     ["apiServer", "account"],
     ["namespaces", "account"],
     ["defaultNamespace", "account"],
+    ["allowedRepositories", "account"],
+    ["allowedProjects", "advanced"],
+    ["allowedGroups", "advanced"],
     ["cloneBaseUrl", "advanced"],
     ["allowedResources", "advanced"],
     ["config", "advanced"],

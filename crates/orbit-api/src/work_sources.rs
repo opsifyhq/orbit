@@ -230,7 +230,7 @@ pub fn validate_work_source(source: &WorkSourceDefinition) -> Vec<ValidationIssu
 /// subgroups (`group/subgroup/project`), each segment a plain name. The connector is
 /// not known here, so a GitHub name with more than two segments is refused only at
 /// checkout.
-fn checkout_repository_name(name: &str) -> bool {
+pub(crate) fn checkout_repository_name(name: &str) -> bool {
     let segments: Vec<&str> = name.split('/').collect();
     segments.len() >= 2
         && !name.starts_with('-')

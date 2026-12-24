@@ -64,16 +64,22 @@ To create one, choose **New connection**. Connection Studio shows one section at
 1. **Service**: pick the connector. It cannot be changed after creation.
 2. **Account**: a **Name** (shown when choosing a connection for an agent or team), a
    "GitLab URL" or "Webhook URL" where the connector needs one, the **Credential**, and
-   the connector's own fields (for GitHub, for example, `allowedRepositories` and
-   `defaultRepository`; for GitLab `allowedProjects`, `groupId` and `allowedGroups`; for
-   Kubernetes the `namespaces` and `allowedResources` allowlists, where an empty list
-   denies, see [Kubernetes connector](kubernetes-connector.md)). Group tools on GitLab may
-   only use `groupId` and `allowedGroups`.
+   the connector's own fields (for GitHub, for example, **Allowed repositories** and
+   **Default repository**; for Kubernetes the **Namespaces** allowlist, where an empty list
+   denies, see [Kubernetes connector](kubernetes-connector.md)). In a list, separate the
+   entries with commas: `acme/app, acme/docs`. For GitHub and GitLab an empty list is no
+   limit: agents can reach every repository the credential can.
 3. **Capabilities**: tick what agents may do, grouped as Read only, Change data and
    Publish or send, with **Allow all** or **Clear** per group. With nothing ticked the form
    warns "Nothing allowed yet": agents cannot use the connection.
-4. **Advanced**: the raw configuration as JSON. Never put secrets there; use the credential.
+4. **Advanced**: the raw configuration as JSON. GitLab's limits are set here:
+   `"allowedProjects": ["group/project"]`, `groupId` and `allowedGroups` (group tools may
+   only use these two). A limit that is not a list is refused. Never put secrets there; use
+   the credential.
 5. **Access control**: owner team and visibility ([access teams](access-teams.md)).
+
+The connection's page shows the limit under **Allowed repositories** or **Allowed
+projects**, and says "Any repository" or "Any project" when there is none.
 
 Credentials are write-only. The credential is stored encrypted and is never shown again.
 When you edit a connection, a stored credential shows as stored; leave the field empty to

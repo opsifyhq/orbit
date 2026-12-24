@@ -7,6 +7,48 @@ export type ConfigFieldResult = {
 };
 
 /**
+ * Read a list field as typed: entries separated by commas, or a pasted JSON list. Null when
+ * the text names no entry it can read: an empty list can mean "no limit", so only an empty
+ * field (or `[]`) may give one.
+ */
+export function parseList(text: string): string[] | null {
+  const clean = text.trim();
+  if (clean === "" || clean === "[]") return [];
+  let items: unknown = clean.split(",");
+  if (clean.startsWith("[")) {
+    try {
+      items = JSON.parse(clean);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(items) || !items.every((item) => typeof item === "string")) return null;
+  const entries = items.map((item) => item.trim()).filter(Boolean);
+  return entries.length ? entries : null;
+}
+
+/** A stored list as {@link parseList} reads it; JSON where an entry holds a comma. */
+export function formatList(value: unknown): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value === "string") return value;
+  return Array.isArray(value) && value.every((item) => typeof item === "string" && !item.includes(","))
+    ? value.join(", ")
+    : JSON.stringify(value);
+}
+
+/**
+ * The config as the connection page shows it: a code host's repository limit in words, also
+ * when there is none. A value the broker ignores (not a list of names) is not shown as a limit.
+ */
+export function describeLimit(slug: string, config: Record<string, unknown>): Record<string, unknown> {
+  if (slug !== "github" && slug !== "gitlab") return config;
+  const [key, noun] = slug === "github" ? ["allowedRepositories", "repository"] : ["allowedProjects", "project"];
+  const list = config[key];
+  const entries = Array.isArray(list) ? list.filter((item) => typeof item === "string" && item.trim()) : [];
+  return { ...config, [key]: entries.join(", ") || `Any ${noun}` };
+}
+
+/**
  * Change one key in a raw JSON config, leaving every other key as it was.
  *
  * On invalid JSON the original text is returned with an error instead of being
@@ -38,7 +80,11 @@ export function setConfigField(
     config[key] = value;
   } else if (property?.type === "boolean") {
     config[key] = raw === "true";
-  } else if (property?.type === "object" || property?.type === "array") {
+  } else if (property?.type === "array") {
+    const list = parseList(raw);
+    if (!list) return { configText, error: "This is not a complete list." };
+    config[key] = list;
+  } else if (property?.type === "object") {
     try {
       config[key] = JSON.parse(raw) as unknown;
     } catch {
@@ -98,12 +144,13 @@ export type ConnectionSection = "service" | "account" | "capabilities" | "advanc
 /**
  * The Connection Studio section an API validation path belongs to. The API names config
  * fields bare (`baseUrl`, `namespaces`); the URL and Kubernetes fields sit under Account,
- * while a clone host and resource overrides are only edited in Advanced config.
+ * while a clone host, GitLab's limits and resource overrides are only edited in Advanced
+ * config.
  */
 export function connectionSectionOfPath(path: string): ConnectionSection {
   const key = path.replace(/^config\./, "").split(/[.[]/)[0];
   if (key === "connectorSlug" || key === "connector") return "service";
   if (key === "scopes" || key === "capabilities") return "capabilities";
-  if (key === "config" || key === "cloneBaseUrl" || key === "allowedResources") return "advanced";
+  if (["config", "cloneBaseUrl", "allowedProjects", "allowedGroups", "allowedResources"].includes(key)) return "advanced";
   return "account";
 }

@@ -30,7 +30,14 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import { applyUrl, connectionSectionOfPath, setConfigField, urlFromConfig } from "@/lib/connection-config";
+import {
+  applyUrl,
+  connectionSectionOfPath,
+  formatList,
+  parseList,
+  setConfigField,
+  urlFromConfig,
+} from "@/lib/connection-config";
 import {
   CREDENTIAL_HELP,
   EFFECT_GROUPS,
@@ -59,42 +66,6 @@ const KUBERNETES_CONFIG_KEYS = new Set([
   "allowedResources",
   "caCert",
 ]);
-
-/** Array/object config values need a local draft; parsing every keystroke rejects "[". */
-function ConfigArrayInput({
-  id,
-  value,
-  onCommit,
-  placeholder,
-}: {
-  id?: string;
-  value: string;
-  onCommit: (raw: string) => void;
-  placeholder?: string;
-}) {
-  const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-  return (
-    <Input
-      id={id}
-      value={draft}
-      placeholder={placeholder}
-      spellCheck={false}
-      onChange={(event) => setDraft(event.target.value)}
-      onBlur={() => onCommit(draft)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter") onCommit(draft);
-      }}
-    />
-  );
-}
-
-function splitNamespaces(value: string): string[] {
-  return value
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
 
 type SectionId = "service" | "account" | "capabilities" | "advanced" | "sharing";
 
@@ -206,6 +177,9 @@ export function ConnectionForm({
   const [scopes, setScopes] = useState<string[]>(connection?.scopes ?? []);
   const [configText, setConfigText] = useState(JSON.stringify(startConfig, null, 2));
   const [configError, setConfigError] = useState<string | null>(null);
+  // List fields as typed. Text that reads as a list goes into configText at once; other text
+  // blocks Save until it is corrected, so an older list is never saved in its place.
+  const [listText, setListText] = useState<Record<string, string>>({});
   const [url, setUrl] = useState(urlFromConfig(firstSlug, startConfig));
   // What the URL field was filled with: Save writes it into the config only once it changed.
   const [startUrl, setStartUrl] = useState(url);
@@ -239,20 +213,8 @@ export function ConnectionForm({
     ? allowedKubernetesResources(parsedConfig?.allowedResources, scopes, connection?.scopes ?? [])
     : [];
   const kubernetesAuthMode = isKubernetes ? String(parsedConfig?.authMode ?? "service_account") : "";
-  const [namespaceText, setNamespaceText] = useState(() =>
-    Array.isArray(parsedConfig?.namespaces) ? (parsedConfig.namespaces as string[]).join(", ") : "",
-  );
-  // Seed the comma-separated draft when the selected connection/type changes. The raw
-  // config remains the source of truth; this only makes typing a list comfortable.
-  useEffect(() => {
-    if (!isKubernetes) return;
-    setNamespaceText(
-      Array.isArray(parsedConfig?.namespaces) ? (parsedConfig.namespaces as string[]).join(", ") : "",
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [connectorSlug, connection?.id]);
 
-  useUnsavedChanges({ connectorSlug, name, credential, scopes, configText, url, namespaceText, accessDirty });
+  useUnsavedChanges({ connectorSlug, name, credential, scopes, configText, url, listText, accessDirty });
 
   // The credential field holds a token or a kubeconfig depending on the mode. Switching mode
   // (in the select or in Advanced config) drops what was entered for the other one.
@@ -289,6 +251,7 @@ export function ConnectionForm({
     setScopes([]);
     const config = defaultConfig(slug);
     setConfigText(JSON.stringify(config, null, 2));
+    setListText({});
     setConfigError(null);
     setUrl(urlFromConfig(slug, config));
     setStartUrl(urlFromConfig(slug, config));
@@ -308,6 +271,14 @@ export function ConnectionForm({
     if (value === undefined || value === null) return "";
     return typeof value === "object" ? JSON.stringify(value) : String(value);
   };
+  function setListField(key: string, text: string) {
+    setListText((current) => ({ ...current, [key]: text }));
+    const result = setConfigField(configText, key, text, { type: "array" });
+    if (!result.error) setConfigText(result.configText);
+  }
+  const listValue = (key: string) => listText[key] ?? formatList(parsedConfig?.[key]);
+  const listError = (key: string) =>
+    parseList(listText[key] ?? "") ? undefined : "This is not a complete list.";
   const toggleScope = (id: string, checked: boolean) =>
     setScopes((current) => (checked ? [...new Set([...current, id])] : current.filter((scope) => scope !== id)));
 
@@ -342,6 +313,12 @@ export function ConnectionForm({
   const storedCredential = editing && Boolean(connection?.hasCredential) && (!isKubernetes || storedAuthMode === authModeOf(parsedConfig));
   if (credentialIssue) issues.push({ section: "account", message: credentialIssue });
   if (configError) issues.push({ section: "account", message: configError });
+  for (const key of Object.keys(listText)) {
+    const error = listError(key);
+    if (error) {
+      issues.push({ section: "account", message: `${schema.properties?.[key]?.title ?? humanizeIdentifier(key)}: ${error}` });
+    }
+  }
   const [showIssues, setShowIssues] = useState(false);
   // What the API refused stays listed until the form changes or the next save.
   const [refused, setRefused] = useState<Issue[]>([]);
@@ -353,7 +330,7 @@ export function ConnectionForm({
     go(placed[0].section);
     // Keyed on the server answer alone: only a new one re-opens a section.
   }, [serverIssues]);
-  useEffect(() => setRefused([]), [connectorSlug, name, credential, scopes, configText, url, namespaceText]);
+  useEffect(() => setRefused([]), [connectorSlug, name, credential, scopes, configText, url, listText]);
   const shownIssues = [...issues, ...refused];
   const issueCount = (id: SectionId) => (showIssues ? shownIssues.filter((issue) => issue.section === id).length : 0);
 
@@ -400,7 +377,6 @@ export function ConnectionForm({
     const commitAccess = async (id?: string) => (await accessRef.current?.save(id)) ?? true;
     const config = usesUrl ? applyUrl(connectorSlug, parsedConfig ?? {}, url, startUrl) : { ...(parsedConfig ?? {}) };
     if (isKubernetes) {
-      config.namespaces = splitNamespaces(namespaceText);
       // Derived from the selected capabilities on every save, unless Advanced config holds
       // a deliberate override (a list the loaded capabilities would not derive).
       config.allowedResources = effectiveResources;
@@ -680,13 +656,14 @@ export function ConnectionForm({
                 <Field
                   label="Namespaces"
                   htmlFor="connection-namespaces"
+                  error={showIssues ? listError("namespaces") : undefined}
                   hint="Comma-separated. Empty allows only the default namespace; * follows the kubeconfig/RBAC."
                 >
                   <Input
                     id="connection-namespaces"
-                    value={namespaceText}
+                    value={listValue("namespaces")}
                     placeholder="For example: orbit, monitoring"
-                    onChange={(event) => setNamespaceText(event.target.value)}
+                    onChange={(event) => setListField("namespaces", event.target.value)}
                   />
                 </Field>
                 <Field
@@ -749,8 +726,11 @@ export function ConnectionForm({
                     htmlFor={`connection-config-${key}`}
                     label={property.title || humanizeIdentifier(key)}
                     optional={!schema.required?.includes(key)}
+                    error={showIssues && property.type === "array" ? listError(key) : undefined}
                     hint={
-                      property.description ??
+                      (property.type === "array"
+                        ? `Separate entries with commas. ${property.description ?? ""}`
+                        : property.description) ??
                       (key === "baseUrl" && connectorSlug === "github"
                         ? "The API address. Change it for GitHub Enterprise Server (https://github.example.com/api/v3) or a proxy."
                         : undefined)
@@ -765,12 +745,12 @@ export function ConnectionForm({
                         <option value="false">No</option>
                         <option value="true">Yes</option>
                       </Select>
-                    ) : property.type === "array" || property.type === "object" ? (
-                      <ConfigArrayInput
+                    ) : property.type === "array" ? (
+                      <Input
                         id={`connection-config-${key}`}
-                        value={schemaValue(key)}
-                        placeholder={property.default !== undefined ? String(property.default) : undefined}
-                        onCommit={(raw) => setSchemaField(key, raw)}
+                        value={listValue(key)}
+                        spellCheck={false}
+                        onChange={(event) => setListField(key, event.target.value)}
                       />
                     ) : (
                       <Input
@@ -872,6 +852,7 @@ export function ConnectionForm({
                 value={configText}
                 onChange={(event) => {
                   setConfigText(event.target.value);
+                  setListText({});
                   setConfigError(null);
                 }}
               />
