@@ -85,8 +85,17 @@ without credentials ([Export and import](portable-export-import.md)).
 To give an agent a connection, open Agent Studio, go to **Connectors and skills**, tick the
 connector, choose the **Connection**, and tick the **Allowed capabilities**. A binding
 without a connection is refused when you save. Capabilities that are not ticked are denied.
+The same connector can be bound more than once on one agent with **Add another
+connection**; every binding of that connector then needs a unique **Tool alias** (1–24
+lowercase letters, digits or underscores, starting with a letter). The alias is part of
+the tool name: `kubernetes_prod_pods_list` instead of `kubernetes_pods_list`. A single
+binding without an alias keeps the unaliased name. Tool policies that match by tool name
+use the aliased name.
+
 Agent teams can also attach connections for all their steps
-([Agent teams](agent-teams.md)).
+([Agent teams](agent-teams.md)). In a native team, helper agents use their own bindings
+only when the team enables **Give helper agents their own connectors**; the helpers'
+binding aliases must be unique across the team.
 
 ## Test a connection
 

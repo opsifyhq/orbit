@@ -813,6 +813,7 @@ async fn build_context(
     let mut subagent_models = Vec::new();
     let mut subagents = Vec::new();
     let mut subagent_instructions = std::collections::HashMap::new();
+    let mut subagent_specs: Vec<(Uuid, String, AgentSpec)> = Vec::new();
     for (agent_id, name, subagent_override) in team_subagents(execution) {
         let agent = state
             .store
@@ -839,6 +840,7 @@ async fn build_context(
         })?;
         crate::preflight::require_supported_limits(&sub_spec)?;
         subagent_instructions.insert(agent_id, crate::team_runs::subagent_instructions(&sub_spec));
+        subagent_specs.push((agent_id, name.clone(), sub_spec.clone()));
         if let Some(override_model) = &subagent_override {
             override_model.apply(&mut sub_spec.model);
         }
@@ -859,6 +861,173 @@ async fn build_context(
             agent_id,
             model: resolved,
         });
+    }
+    let team_snapshot = execution.input.get("team");
+    let native_team = team_snapshot
+        .and_then(|team| team.get("mode"))
+        .and_then(serde_json::Value::as_str)
+        == Some("native");
+    let native_connections = native_team
+        && team_snapshot
+            .and_then(|team| team.get("nativeSubagentConnections"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+    let shared_connection_ids = team_ids(execution, "connectionIds");
+    let primary_bindings = spec.connectors.clone();
+    let mut subagent_allowed_prefixes: std::collections::HashMap<Uuid, Vec<String>> =
+        std::collections::HashMap::new();
+    let mut primary_allowed_prefixes: Option<Vec<String>> = None;
+    if native_team {
+        if !native_connections {
+            if let Some((_, name, _)) = subagent_specs
+                .iter()
+                .find(|(_, _, sub_spec)| !sub_spec.connectors.is_empty())
+            {
+                return Err(ApiError::validation(vec![
+                    orbit_domain::ValidationIssue::new(
+                        "nativeSubagentConnections",
+                        format!(
+                            "helper agent '{name}' binds connectors; enable nativeSubagentConnections to give native helpers their own connectors, or remove those bindings"
+                        ),
+                    ),
+                ]));
+            }
+        } else {
+            let shared_prefixes: Vec<String> = primary_bindings
+                .iter()
+                .filter(|binding| {
+                    binding
+                        .connection_id
+                        .is_some_and(|id| shared_connection_ids.contains(&id))
+                })
+                .map(|binding| binding.tool_prefix())
+                .collect();
+            let shared_connectors: std::collections::BTreeSet<&str> = primary_bindings
+                .iter()
+                .filter(|binding| {
+                    binding
+                        .connection_id
+                        .is_some_and(|id| shared_connection_ids.contains(&id))
+                })
+                .map(|binding| binding.connector.as_str())
+                .collect();
+            let mut connector_counts: std::collections::BTreeMap<&str, usize> =
+                std::collections::BTreeMap::new();
+            for binding in &primary_bindings {
+                *connector_counts
+                    .entry(binding.connector.as_str())
+                    .or_default() += 1;
+            }
+            for (_, _, sub_spec) in &subagent_specs {
+                for binding in &sub_spec.connectors {
+                    *connector_counts
+                        .entry(binding.connector.as_str())
+                        .or_default() += 1;
+                }
+            }
+            let mut prefixes = std::collections::BTreeMap::new();
+            for binding in &primary_bindings {
+                prefixes.insert(binding.tool_prefix(), "primary agent".to_string());
+                if binding.alias.is_none()
+                    && connector_counts
+                        .get(binding.connector.as_str())
+                        .copied()
+                        .unwrap_or(0)
+                        > 1
+                {
+                    return Err(ApiError::validation(vec![
+                        orbit_domain::ValidationIssue::new(
+                            "nativeSubagentConnections",
+                            format!(
+                                "connector '{}' is bound by more than one agent in this native team; give every binding of that connector a unique alias",
+                                binding.connector
+                            ),
+                        ),
+                    ]));
+                }
+            }
+            for (_, name, sub_spec) in &subagent_specs {
+                for binding in &sub_spec.connectors {
+                    if binding.alias.is_none()
+                        && connector_counts
+                            .get(binding.connector.as_str())
+                            .copied()
+                            .unwrap_or(0)
+                            > 1
+                    {
+                        return Err(ApiError::validation(vec![
+                            orbit_domain::ValidationIssue::new(
+                                "nativeSubagentConnections",
+                                format!(
+                                    "connector '{}' is bound by more than one agent in this native team; give every binding of that connector a unique alias (agent '{name}')",
+                                    binding.connector
+                                ),
+                            ),
+                        ]));
+                    }
+                    let prefix = binding.tool_prefix();
+                    if let Some(other) = prefixes.insert(prefix.clone(), name.clone()) {
+                        return Err(ApiError::validation(vec![
+                            orbit_domain::ValidationIssue::new(
+                                "nativeSubagentConnections",
+                                format!(
+                                    "agent '{name}' binds connector '{}' with the same tool prefix as {other}; give every binding of that connector a unique alias",
+                                    binding.connector
+                                ),
+                            ),
+                        ]));
+                    }
+                    if shared_connectors.contains(binding.connector.as_str()) {
+                        return Err(ApiError::validation(vec![
+                            orbit_domain::ValidationIssue::new(
+                                "nativeSubagentConnections",
+                                format!(
+                                    "team connection uses connector '{}' that agent '{name}' also binds; bind it on the agents with aliases or remove it from the team",
+                                    binding.connector
+                                ),
+                            ),
+                        ]));
+                    }
+                }
+            }
+            for (agent_id, name, sub_spec) in &subagent_specs {
+                let mut allowed: Vec<String> = sub_spec
+                    .connectors
+                    .iter()
+                    .map(|binding| binding.tool_prefix())
+                    .collect();
+                for binding in &sub_spec.connectors {
+                    if let Some(connection_id) = binding.connection_id {
+                        let row = state
+                            .store
+                            .get_connection_with_connector(org_id, connection_id)
+                            .await?;
+                        require_principal_can_use_connection(access.as_ref(), &row.connection)
+                            .map_err(|error| {
+                                ApiError::forbidden(format!(
+                                    "the run's principal cannot use connection '{}' for helper agent '{name}': {}",
+                                    row.connection.name, error.message
+                                ))
+                            })?;
+                    }
+                }
+                allowed.extend(shared_prefixes.iter().cloned());
+                allowed.sort();
+                allowed.dedup();
+                subagent_allowed_prefixes.insert(*agent_id, allowed);
+            }
+            let mut allowed_primary: Vec<String> = primary_bindings
+                .iter()
+                .map(|binding| binding.tool_prefix())
+                .collect();
+            allowed_primary.sort();
+            allowed_primary.dedup();
+            primary_allowed_prefixes = Some(allowed_primary);
+            for (_, _, sub_spec) in &subagent_specs {
+                spec.connectors.extend(sub_spec.connectors.iter().cloned());
+            }
+            limit_to_connections(state, org_id, &mut spec).await?;
+        }
     }
     let grants = resolve_grants(&state.store, org_id, &spec).await;
     let mut slugs = spec.skills.clone();
@@ -922,7 +1091,12 @@ async fn build_context(
         check_plan,
         bound_check_plan,
         delivery_attempt,
-        execution: with_subagent_instructions(execution, &subagent_instructions),
+        execution: with_subagent_instructions(
+            execution,
+            &subagent_instructions,
+            &subagent_allowed_prefixes,
+            primary_allowed_prefixes.as_deref(),
+        ),
         spec,
         model,
         subagent_models,
@@ -1202,24 +1376,35 @@ fn team_ids(execution: &ExecutionRecord, key: &str) -> Vec<Uuid> {
 fn with_subagent_instructions(
     execution: &ExecutionRecord,
     instructions: &std::collections::HashMap<Uuid, String>,
+    allowed_prefixes: &std::collections::HashMap<Uuid, Vec<String>>,
+    primary_prefixes: Option<&[String]>,
 ) -> ExecutionRecord {
     let mut execution = execution.clone();
-    if let Some(subagents) = execution
+    if let Some(team) = execution
         .input
         .get_mut("team")
-        .and_then(|team| team.get_mut("subagents"))
-        .and_then(|value| value.as_array_mut())
+        .and_then(|team| team.as_object_mut())
     {
-        for subagent in subagents {
-            let id = subagent
-                .get("agentId")
-                .and_then(|value| value.as_str())
-                .and_then(|value| value.parse::<Uuid>().ok());
-            if let (Some(text), Some(object)) = (
-                id.and_then(|id| instructions.get(&id)),
-                subagent.as_object_mut(),
-            ) {
-                object.insert("instructions".into(), serde_json::json!(text));
+        if let Some(prefixes) = primary_prefixes {
+            team.insert("primaryToolPrefixes".into(), serde_json::json!(prefixes));
+        }
+        if let Some(subagents) = team
+            .get_mut("subagents")
+            .and_then(|value| value.as_array_mut())
+        {
+            for subagent in subagents {
+                let id = subagent
+                    .get("agentId")
+                    .and_then(|value| value.as_str())
+                    .and_then(|value| value.parse::<Uuid>().ok());
+                if let Some(object) = subagent.as_object_mut() {
+                    if let Some(text) = id.and_then(|id| instructions.get(&id)) {
+                        object.insert("instructions".into(), serde_json::json!(text));
+                    }
+                    if let Some(prefixes) = id.and_then(|id| allowed_prefixes.get(&id)) {
+                        object.insert("allowedToolPrefixes".into(), serde_json::json!(prefixes));
+                    }
+                }
             }
         }
     }
@@ -1227,6 +1412,43 @@ fn with_subagent_instructions(
 }
 
 type SubagentRef = (Uuid, String, Option<crate::team_runs::TeamModelOverride>);
+
+/// Connections bound by native helper agents when the team opted in to per-subagent
+/// connectors, so the worker may lease their credentials for this execution.
+async fn native_subagent_connection_ids(
+    state: &AppState,
+    org_id: Uuid,
+    execution: &ExecutionRecord,
+) -> Result<Vec<Uuid>, ApiError> {
+    let Some(team) = execution.input.get("team") else {
+        return Ok(Vec::new());
+    };
+    if team.get("mode").and_then(serde_json::Value::as_str) != Some("native")
+        || !team
+            .get("nativeSubagentConnections")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+    {
+        return Ok(Vec::new());
+    }
+    let mut ids = Vec::new();
+    for (agent_id, _name, _) in team_subagents(execution) {
+        let Ok(agent) = state.store.get_agent(org_id, agent_id).await else {
+            continue;
+        };
+        let Ok(version) = state.store.get_current_version(org_id, &agent).await else {
+            continue;
+        };
+        if let Ok(spec) = serde_json::from_value::<AgentSpec>(version.spec) {
+            ids.extend(
+                spec.connectors
+                    .iter()
+                    .filter_map(|binding| binding.connection_id),
+            );
+        }
+    }
+    Ok(ids)
+}
 
 fn team_subagents(execution: &ExecutionRecord) -> Vec<SubagentRef> {
     execution
@@ -1335,6 +1557,16 @@ pub(super) async fn merge_connections(
         else {
             continue;
         };
+        // One binding per connector type was the rule before aliased bindings. Keep a
+        // team-wide connection from duplicating an agent's existing binding; a native
+        // team that wants both is refused by validation instead of silently skipping.
+        if spec
+            .connectors
+            .iter()
+            .any(|binding| binding.connector == row.connector_slug)
+        {
+            continue;
+        }
         let mut capabilities = row.connection.scopes.clone();
         if capabilities.is_empty() {
             if let Ok(Some(connector)) = state
@@ -1355,6 +1587,7 @@ pub(super) async fn merge_connections(
         spec.connectors.push(orbit_domain::ConnectorBinding {
             connector: row.connector_slug,
             connection_id: Some(connection_id),
+            alias: None,
             capabilities,
         });
     }
@@ -2404,11 +2637,14 @@ pub async fn connection(
     // A run from a work contract is handed credentials only for the connections its
     // contract names (#739), like the bindings in its context.
     crate::work_runs::narrow_to_contract(&state, &execution, &mut spec).await?;
+    let native_connections =
+        native_subagent_connection_ids(&state, auth.org_id, &execution).await?;
     if !spec
         .connectors
         .iter()
         .any(|binding| binding.connection_id == Some(connection_id))
         && !team_ids(&execution, "connectionIds").contains(&connection_id)
+        && !native_connections.contains(&connection_id)
     {
         return Err(ApiError::forbidden(
             "connection is not bound to this execution",

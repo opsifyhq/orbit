@@ -417,6 +417,7 @@ pub(crate) async fn build_document(
                 "skills": definition.skills,
                 "harness": definition.harness,
                 "connections": connections,
+                "nativeSubagentConnections": definition.native_subagent_connections,
                 "envMappings": env_mappings,
                 "triggers": definition.triggers,
                 "timeoutSeconds": definition.timeout_seconds,

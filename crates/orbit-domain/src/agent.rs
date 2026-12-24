@@ -160,10 +160,47 @@ pub struct ConnectorBinding {
     #[schema(rename = "connectionId")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_id: Option<Uuid>,
+    /// Optional short name used in tool names when several bindings use the same
+    /// connector (`kubernetes_prod_pods_list`). Required on every binding of a connector
+    /// type that this agent binds more than once, and for distinct agents of a native
+    /// team that share a connector type.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
     /// Explicit capability allowlist (`issues.list`, `messages.send`, …).
     /// Empty means "manifest default read capabilities only" (never write).
     #[serde(default)]
     pub capabilities: Vec<String>,
+}
+
+/// The alias rules for a connector binding: a lowercase tool-name segment.
+pub fn is_valid_connector_alias(value: &str) -> bool {
+    if value.is_empty() || value.len() > 24 {
+        return false;
+    }
+    let mut chars = value.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_lowercase() => {}
+        _ => return false,
+    }
+    value
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+impl ConnectorBinding {
+    /// The tool-name prefix for this binding: `connector` for a legacy unaliased
+    /// binding, `connector_alias` when an alias is set.
+    pub fn tool_prefix(&self) -> String {
+        match self
+            .alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+        {
+            Some(alias) => format!("{}_{alias}", self.connector),
+            None => self.connector.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,6 +215,8 @@ enum ConnectorBindingRepr {
             skip_serializing_if = "Option::is_none"
         )]
         connection_id: Option<Uuid>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alias: Option<String>,
         #[serde(default)]
         capabilities: Vec<String>,
     },
@@ -189,15 +228,18 @@ impl From<ConnectorBindingRepr> for ConnectorBinding {
             ConnectorBindingRepr::Shorthand(connector) => Self {
                 connector,
                 connection_id: None,
+                alias: None,
                 capabilities: Vec::new(),
             },
             ConnectorBindingRepr::Full {
                 connector,
                 connection_id,
+                alias,
                 capabilities,
             } => Self {
                 connector,
                 connection_id,
+                alias,
                 capabilities,
             },
         }
@@ -209,6 +251,7 @@ impl From<ConnectorBinding> for ConnectorBindingRepr {
         ConnectorBindingRepr::Full {
             connector: value.connector,
             connection_id: value.connection_id,
+            alias: value.alias,
             capabilities: value.capabilities,
         }
     }
@@ -522,7 +565,16 @@ impl AgentSpec {
         }
 
         // Connectors
-        let mut seen = std::collections::BTreeSet::new();
+        let mut connector_counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for binding in &self.connectors {
+            *connector_counts
+                .entry(binding.connector.as_str())
+                .or_default() += 1;
+        }
+        let mut seen_connections: std::collections::BTreeSet<(String, Uuid)> =
+            std::collections::BTreeSet::new();
+        let mut seen_aliases: std::collections::BTreeSet<(String, String)> =
+            std::collections::BTreeSet::new();
         for (idx, binding) in self.connectors.iter().enumerate() {
             if binding.connection_id.is_none() {
                 report.push(
@@ -536,10 +588,49 @@ impl AgentSpec {
                     "connector must be a valid slug",
                 );
             }
-            if !seen.insert(binding.connector.clone()) {
+            if let Some(connection_id) = binding.connection_id {
+                if !seen_connections.insert((binding.connector.clone(), connection_id)) {
+                    report.push(
+                        format!("spec.connectors[{idx}].connectionId"),
+                        "duplicate connector binding for this connection",
+                    );
+                }
+            }
+            let alias = binding
+                .alias
+                .as_deref()
+                .map(str::trim)
+                .filter(|a| !a.is_empty());
+            if binding.alias.is_some() && alias.is_none() {
                 report.push(
-                    format!("spec.connectors[{idx}].connector"),
-                    "duplicate connector binding",
+                    format!("spec.connectors[{idx}].alias"),
+                    "alias cannot be blank",
+                );
+            }
+            if let Some(alias) = alias {
+                if !is_valid_connector_alias(alias) {
+                    report.push(
+                        format!("spec.connectors[{idx}].alias"),
+                        "alias must start with a lowercase letter and contain only lowercase letters, digits or underscores (at most 24 characters)",
+                    );
+                }
+                if !seen_aliases.insert((binding.connector.clone(), alias.to_string())) {
+                    report.push(
+                        format!("spec.connectors[{idx}].alias"),
+                        "duplicate connector alias",
+                    );
+                }
+            }
+            if connector_counts
+                .get(binding.connector.as_str())
+                .copied()
+                .unwrap_or(0)
+                > 1
+                && alias.is_none()
+            {
+                report.push(
+                    format!("spec.connectors[{idx}].alias"),
+                    "a connector bound more than once needs a unique alias on every binding (for example 'prod' or 'staging')",
                 );
             }
             for (cidx, capability) in binding.capabilities.iter().enumerate() {
@@ -855,6 +946,7 @@ spec:
         spec.connectors.push(ConnectorBinding {
             connector: "github".into(),
             connection_id: None,
+            alias: None,
             capabilities: vec!["issues.list".into()],
         });
         let report = spec.validate();
@@ -879,6 +971,84 @@ spec:
 
         spec.connectors[0].connection_id = Some(Uuid::now_v7());
         assert!(spec.validate().is_valid(), "{:?}", spec.validate());
+    }
+
+    #[test]
+    fn aliased_bindings_allow_one_connector_type_more_than_once() {
+        let mut spec = minimal_spec();
+        let first = Uuid::now_v7();
+        let second = Uuid::now_v7();
+        spec.connectors = vec![
+            ConnectorBinding {
+                connector: "kubernetes".into(),
+                connection_id: Some(first),
+                alias: None,
+                capabilities: vec!["pods.list".into()],
+            },
+            ConnectorBinding {
+                connector: "kubernetes".into(),
+                connection_id: Some(second),
+                alias: None,
+                capabilities: vec!["pods.list".into()],
+            },
+        ];
+        let report = spec.validate();
+        assert!(report
+            .issues
+            .iter()
+            .any(|issue| issue.path == "spec.connectors[0].alias"));
+        assert!(report
+            .issues
+            .iter()
+            .any(|issue| issue.path == "spec.connectors[1].alias"));
+
+        spec.connectors[0].alias = Some("prod".into());
+        spec.connectors[1].alias = Some("staging".into());
+        assert!(spec.validate().is_valid(), "{:?}", spec.validate());
+        assert_eq!(spec.connectors[0].tool_prefix(), "kubernetes_prod");
+        assert_eq!(spec.connectors[1].tool_prefix(), "kubernetes_staging");
+
+        // Duplicate aliases, duplicate connections and invalid aliases are refused.
+        spec.connectors[1].alias = Some("prod".into());
+        assert!(spec
+            .validate()
+            .issues
+            .iter()
+            .any(|issue| issue.path == "spec.connectors[1].alias"
+                && issue.message == "duplicate connector alias"));
+        spec.connectors[1].alias = Some("Prod-2".into());
+        assert!(spec
+            .validate()
+            .issues
+            .iter()
+            .any(|issue| issue.path == "spec.connectors[1].alias"));
+        spec.connectors[1].alias = Some("staging".into());
+        spec.connectors[1].connection_id = Some(first);
+        assert!(spec
+            .validate()
+            .issues
+            .iter()
+            .any(|issue| issue.path == "spec.connectors[1].connectionId"));
+    }
+
+    #[test]
+    fn connector_alias_roundtrips_and_keeps_absent_alias_out_of_json() {
+        let binding: ConnectorBinding = serde_json::from_value(serde_json::json!({
+            "connector": "kubernetes",
+            "connectionId": Uuid::now_v7(),
+            "alias": "prod",
+            "capabilities": ["pods.list"]
+        }))
+        .unwrap();
+        let value = serde_json::to_value(&binding).unwrap();
+        assert_eq!(value["alias"], "prod");
+        let bare: ConnectorBinding = serde_json::from_value(serde_json::json!({
+            "connector": "github",
+            "connectionId": Uuid::now_v7(),
+            "capabilities": []
+        }))
+        .unwrap();
+        assert!(serde_json::to_value(&bare).unwrap().get("alias").is_none());
     }
 
     #[test]

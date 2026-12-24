@@ -50,6 +50,7 @@ export type AgentTeam = Omit<components["schemas"]["AgentTeam"], "definition"> &
     skills?: string[];
     harness?: string | null;
     connectionIds?: string[];
+    nativeSubagentConnections?: boolean;
     envMappingIds?: string[];
     triggers?: Array<{ type: "schedule"; cron: string; timezone?: string; task?: string }>;
     timeoutSeconds?: number | null;

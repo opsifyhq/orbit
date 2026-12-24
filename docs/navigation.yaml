@@ -284,3 +284,5 @@ sections:
         title: 0031 Connection limits
       - path: decisions/0032-runs-without-a-worker.md
         title: 0032 Runs without a worker
+      - path: decisions/0033-native-subagent-connector-bindings.md
+        title: 0033 Native helper connectors

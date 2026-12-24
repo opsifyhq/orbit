@@ -916,6 +916,15 @@ What is enforced for native tools today:
     (`.opencode/tool[s]/orbit.*`, `orbit_*.*`) that OpenCode would name `orbit_...`.
     Workspace plugins (`.opencode/plugins/`) can register tools of any name and run code
     when OpenCode loads them; ORBIT does not inspect them.
+  - OpenCode per-agent connector scope (#982, ADR 0033): in a native team with
+    `nativeSubagentConnections`, OpenCode permissions restrict ORBIT MCP tools by name.
+    The primary's `opencode.json` carries `permissions` deny entries for connector tool
+    actions outside its own bindings; each materialized subagent's `permissions` list
+    allows its own tools and denies every other connector tool in the execution. Actions
+    are OpenCode's `<server>_<tool>` names (`orbit_<tool>`), exact names rather than
+    wildcards so one alias cannot shadow another. OpenCode v2.4.3 loads these rules
+    (`opencode debug agents`); the V2 permission documentation defines matching and
+    last-match-wins ordering.
 - OpenCode's `execute` tool (code mode) runs model-written JavaScript in a confined
   runtime: no file system, process or timers, and of the modules tried only `crypto`
   loads. The `execute` call itself is not put to `/policy` and has no effect of its

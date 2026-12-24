@@ -858,6 +858,10 @@
                   "name": {
                     "type": "string"
                   },
+                  "nativeSubagentConnections": {
+                    "type": "boolean",
+                    "description": "Native teams only: give each helper agent its own connector bindings. Off by\ndefault so helpers whose connectors were ignored before do not gain tools."
+                  },
                   "repositories": {
                     "type": "array",
                     "items": {
@@ -18395,6 +18399,13 @@
           "connector"
         ],
         "properties": {
+          "alias": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional short name used in tool names when several bindings use the same\nconnector (`kubernetes_prod_pods_list`). Required on every binding of a connector\ntype that this agent binds more than once, and for distinct agents of a native\nteam that share a connector type."
+          },
           "capabilities": {
             "type": "array",
             "items": {
@@ -18852,6 +18863,10 @@
           },
           "name": {
             "type": "string"
+          },
+          "nativeSubagentConnections": {
+            "type": "boolean",
+            "description": "Native teams only: give each helper agent its own connector bindings. Off by\ndefault so helpers whose connectors were ignored before do not gain tools."
           },
           "repositories": {
             "type": "array",
