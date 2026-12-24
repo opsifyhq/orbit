@@ -60,14 +60,14 @@ test("a stored schedule or alias the API accepts loads; saving keeps the API's r
   const schedule = (cron: string) => {
     agent.spec.triggers = [{ type: "schedule", cron }];
   };
-  for (const cron of ["@daily", "@Hourly", "0 9 * * 1-5"]) {
+  for (const cron of ["@daily", "@Hourly", "@midnight", "0 9 * * 1-5"]) {
     schedule(cron);
     assert.ok(agentSpecSchema.safeParse(agent.spec).success, cron);
     assert.deepEqual(pathsOf(agent), [], cron);
   }
-  // Saved before the API required five fields: it loads, to be repaired. `@midnight` is a
-  // nickname the browser's parser knows and the API does not.
-  for (const cron of ["0 0 9 * * 1-5", "@midnight"]) {
+  // Saved before the API required five fields: it loads, to be repaired. `@reboot` is no
+  // time, and the API refuses it.
+  for (const cron of ["0 0 9 * * 1-5", "@reboot"]) {
     schedule(cron);
     assert.ok(agentSpecSchema.safeParse(agent.spec).success, cron);
     assert.deepEqual(pathsOf(agent), ["spec.triggers[0].cron"], cron);

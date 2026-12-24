@@ -22,7 +22,7 @@ const CONNECTOR_ALIAS = /^[a-z][a-z0-9_]{0,23}$/;
 /** The shape the API takes for a new schedule: five fields, or a nickname its parser knows. */
 export function hasCronShape(cron: string): boolean {
   const value = cron.trim();
-  return value.split(/\s+/).length === 5 || /^@(yearly|annually|monthly|weekly|daily|hourly)$/i.test(value);
+  return value.split(/\s+/).length === 5 || /^@(yearly|annually|monthly|weekly|daily|midnight|hourly)$/i.test(value);
 }
 
 const connectorBindingSchema = z.object({
