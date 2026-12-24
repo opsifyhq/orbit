@@ -227,8 +227,6 @@ pub async fn create_trigger(
         .await;
         trigger
     };
-    // Read again: the owner was set after the insert.
-    let trigger = state.store.get_trigger(auth.org_id, trigger.id).await?;
     Ok((
         StatusCode::CREATED,
         Json(trigger_view(&state, &auth, trigger).await?),

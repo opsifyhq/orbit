@@ -178,13 +178,21 @@ async fn a_trigger_says_who_may_pause_and_who_may_resume_it() {
     let cron = json!({ "cron": "0 5 * * *" });
     let of_agent = app
         .store
-        .create_trigger(app.org_id, agent_id, "schedule", None, cron.clone(), true)
+        .create_trigger(
+            app.org_id,
+            None,
+            agent_id,
+            "schedule",
+            None,
+            cron.clone(),
+            true,
+        )
         .await
         .unwrap()
         .id;
     let of_team = app
         .store
-        .create_team_trigger(app.org_id, team_id, "schedule", cron, true)
+        .create_team_trigger(app.org_id, None, team_id, "schedule", cron, true)
         .await
         .unwrap()
         .id;

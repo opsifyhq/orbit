@@ -1447,7 +1447,7 @@
           "agent-teams"
         ],
         "summary": "Resolve the item's held attempt. The code host is read inside this call.",
-        "description": "`reconciled` needs the attempt's change request to be there with the authorized\ncommit, its issue link and its checks; the item then closes as succeeded and the\nissue gets the done label and the comment. Not available where ORBIT cannot verify\na delivery yet (GitLab). `absence` needs no open or merged change request and no\nbranch (closed ones are recorded); the hold lifts and new work is allowed.\n`closed` records that an operator dealt with the attempt outside ORBIT: what could\nbe read is stored as it was, nothing is verified, nothing is written to the code\nhost, and the item is not started again. It needs manage access to the team. One\nresolution per attempt; only a verified `absence` may follow a `closed`. It starts\nno run.",
+        "description": "`reconciled` needs the attempt's change request to be there with the authorized\ncommit, its issue link and its checks; the item then closes as succeeded and the\nissue gets the done label and the comment. Not available where ORBIT cannot verify\na delivery (GitLab without the qualified project profile). `absence` needs no open or merged change request and no\nbranch (closed ones are recorded); the hold lifts and new work is allowed.\n`closed` records that an operator dealt with the attempt outside ORBIT: what could\nbe read is stored as it was, nothing is verified, nothing is written to the code\nhost, and the item is not started again. It needs manage access to the team. One\nresolution per attempt; only a verified `absence` may follow a `closed`. It starts\nno run.",
         "operationId": "resolve_recovery",
         "parameters": [
           {
@@ -4271,7 +4271,7 @@
             "$ref": "#/components/responses/ErrorResponse"
           },
           "404": {
-            "description": "The approval has no GitHub change proposal",
+            "description": "The approval has no Git change proposal",
             "content": {
               "application/json": {
                 "schema": {
@@ -5448,6 +5448,46 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Page_ConnectorView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboard/counters": {
+      "get": {
+        "tags": [
+          "dashboard"
+        ],
+        "operationId": "dashboard_counters",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardCounters"
                 }
               }
             }
@@ -16587,7 +16627,7 @@
               "string",
               "null"
             ],
-            "description": "For a GitHub change approval this is the confirmation `reviewed <object ID>`."
+            "description": "For a Git change approval this is the confirmation `reviewed <object ID>`."
           },
           "createdAt": {
             "type": "string",
@@ -16639,7 +16679,7 @@
               "string",
               "null"
             ],
-            "description": "The reviewer's own words on a GitHub change approval (#659)."
+            "description": "The reviewer's own words on a Git change approval (#659)."
           },
           "status": {
             "type": "string"
@@ -16654,7 +16694,7 @@
               "string",
               "null"
             ],
-            "description": "For a GitHub change approval: the confirmation `reviewed <object ID>`."
+            "description": "For a Git change approval (GitHub or GitLab): the confirmation `reviewed <object ID>`."
           },
           "note": {
             "type": [
@@ -16885,7 +16925,7 @@
                   "string",
                   "null"
                 ],
-                "description": "For a GitHub change approval this is the confirmation `reviewed <object ID>`."
+                "description": "For a Git change approval this is the confirmation `reviewed <object ID>`."
               },
               "createdAt": {
                 "type": "string",
@@ -16937,7 +16977,7 @@
                   "string",
                   "null"
                 ],
-                "description": "The reviewer's own words on a GitHub change approval (#659)."
+                "description": "The reviewer's own words on a Git change approval (#659)."
               },
               "status": {
                 "type": "string"
@@ -18565,7 +18605,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Explicit capability allowlist (`issues.list`, `messages.send`, …).\nEmpty means \"manifest default read capabilities only\" (never write)."
+            "description": "Explicit capability allowlist (`issues.list`, `messages.send`, …).\nEmpty grants nothing: the agent gets no tool of this connection."
           },
           "connectionId": {
             "type": [
@@ -19420,6 +19460,39 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "DashboardCounters": {
+        "type": "object",
+        "description": "The numbers of [`DashboardSummary`] that every page shows, without the rest.",
+        "required": [
+          "runningExecutions",
+          "queuedExecutions",
+          "waitingExecutions",
+          "pendingApprovals",
+          "pendingChanges"
+        ],
+        "properties": {
+          "pendingApprovals": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pendingChanges": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "queuedExecutions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runningExecutions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "waitingExecutions": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
@@ -21534,7 +21607,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Raw signed flags. Reserved flags remain here because the verifier accepts them and\nexisting gates still read them; use [`LicenseStatus::available_features`] for display."
+            "description": "Raw signed flags. Reserved flags remain here because the verifier accepts them and\nexisting gates still read them; use `available_features` for display."
           },
           "grace": {
             "type": "boolean",
@@ -27428,7 +27501,7 @@
           },
           "roles": {
             "$ref": "#/components/schemas/TeamRoleCounts",
-            "description": "Member counts by team role. Decimal role names avoid colliding with reserved words."
+            "description": "Member counts by team role."
           }
         }
       },
@@ -29911,7 +29984,7 @@
           },
           "eligible": {
             "type": "boolean",
-            "description": "Live, and nothing below is missing."
+            "description": "Live, served by the queue, and nothing below is missing."
           },
           "isolation": {
             "type": "array",
@@ -29936,6 +30009,13 @@
               "type": "string"
             },
             "description": "Check runtimes the worker did not report."
+          },
+          "notServed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the queue gives the worker none of this work, whatever it declares: another\nharness, its setup, or a worker started for one run. Follows the worker's name."
           },
           "profile": {
             "type": [
