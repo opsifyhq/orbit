@@ -6,3 +6,4 @@
   the schedule off for good (#997).
 - Saving an agent or team whose schedule was switched off by failures no longer starts the
   run it missed at once. The schedule continues with its next time (#997).
+- The last run of a schedule stays visible when it was more than 30 days ago (#997).

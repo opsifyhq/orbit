@@ -581,9 +581,10 @@ impl Store {
     }
 }
 
-/// How long a settled schedule occurrence is kept. Nothing reads one once it is
-/// settled. Its key only prevents the same trigger and instant from being claimed
-/// twice, and a claim always moves the trigger's `next_run_at` past the present.
+/// How long a settled schedule occurrence is kept. Its key prevents the same trigger and
+/// instant from being claimed twice, which cannot happen this late: a claim always moves
+/// the trigger's `next_run_at` past the present. Only the newest start of a trigger is
+/// still read, as its last run (`list_triggers`), and is kept.
 pub const SCHEDULE_OCCURRENCE_RETENTION_DAYS: i64 = 30;
 /// Rows per delete, and deletes per retention pass.
 const SCHEDULE_OCCURRENCE_PRUNE_BATCH: i64 = 5_000;
@@ -648,6 +649,7 @@ impl Store {
 
     /// Delete up to `limit` settled schedule occurrences that finished before `cutoff`.
     /// A pending occurrence is never deleted, whatever its age: it is work not done yet.
+    /// Neither is the last run of a trigger that still exists.
     pub async fn prune_schedule_occurrences_before(
         &self,
         cutoff: DateTime<Utc>,
@@ -655,8 +657,14 @@ impl Store {
     ) -> StoreResult<u64> {
         let result = sqlx::query(
             "WITH doomed AS (
-                SELECT trigger_id, scheduled_at FROM schedule_occurrences
+                SELECT trigger_id, scheduled_at FROM schedule_occurrences s
                 WHERE outcome IS NOT NULL AND finished_at < $1
+                  AND NOT (outcome = 'started'
+                           AND EXISTS (SELECT 1 FROM triggers t WHERE t.id = s.trigger_id)
+                           AND NOT EXISTS (SELECT 1 FROM schedule_occurrences n
+                                           WHERE n.trigger_id = s.trigger_id
+                                             AND n.outcome = 'started'
+                                             AND n.scheduled_at > s.scheduled_at))
                 LIMIT $2
                 FOR UPDATE SKIP LOCKED
             )

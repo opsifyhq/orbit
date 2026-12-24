@@ -13531,6 +13531,51 @@ async fn old_settled_schedule_occurrences_are_pruned() {
             (at("2000-03-01T00:00:00Z"), Some("skipped".into())),
         ]
     );
+
+    // #997: the newest start of a schedule is its "last run" and stays, for as long as the
+    // schedule itself does.
+    let agent = store
+        .create_agent(org, None, &definition("Rare Schedule"))
+        .await
+        .unwrap()
+        .0;
+    let trigger = store
+        .create_trigger(
+            org,
+            agent.id,
+            "schedule",
+            None,
+            schedule_config("0 0 1 */3 *", None),
+            true,
+        )
+        .await
+        .unwrap();
+    for (of, day) in [
+        (trigger.id, "2000-01-04"),
+        (trigger.id, "2000-01-05"),
+        (uuid::Uuid::now_v7(), "2000-01-06"),
+    ] {
+        sqlx::query(
+            "INSERT INTO schedule_occurrences
+                 (org_id, trigger_id, scheduled_at, agent_id, outcome, run_id, finished_at)
+             VALUES ($1, $2, $3::timestamptz, $4, 'started', $5, $3::timestamptz)",
+        )
+        .bind(org)
+        .bind(of)
+        .bind(at(&format!("{day}T00:00:00Z")))
+        .bind(agent.id)
+        .bind(uuid::Uuid::now_v7())
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let pruned = store.prune_schedule_occurrences_before(cutoff, 10).await;
+    assert_eq!(pruned.unwrap(), 2);
+    let listed = store
+        .list_triggers(org, Some(agent.id), None)
+        .await
+        .unwrap();
+    assert_eq!(listed[0].last_run_at, Some(at("2000-01-05T00:00:00Z")));
 }
 
 /// The database digests an artifact's content as the API does, also for text that is
