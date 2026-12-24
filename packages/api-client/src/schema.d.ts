@@ -357,7 +357,7 @@ export interface paths {
          * @description `reconciled` needs the attempt's change request to be there with the authorized
          *     commit, its issue link and its checks; the item then closes as succeeded and the
          *     issue gets the done label and the comment. Not available where ORBIT cannot verify
-         *     a delivery yet (GitLab). `absence` needs no open or merged change request and no
+         *     a delivery (GitLab without the qualified project profile). `absence` needs no open or merged change request and no
          *     branch (closed ones are recorded); the hold lifts and new work is allowed.
          *     `closed` records that an operator dealt with the attempt outside ORBIT: what could
          *     be read is stored as it was, nothing is verified, nothing is written to the code
@@ -3888,7 +3888,7 @@ export interface components {
              *     when it got no usable answer and may have been applied.
              */
             callOutcome?: string | null;
-            /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
+            /** @description For a Git change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
             createdAt: string;
@@ -3910,12 +3910,12 @@ export interface components {
             /** Format: uuid */
             orgId: string;
             requestedAction: unknown;
-            /** @description The reviewer's own words on a GitHub change approval (#659). */
+            /** @description The reviewer's own words on a Git change approval (#659). */
             reviewNote?: string | null;
             status: string;
         };
         ApprovalDecisionRequest: {
-            /** @description For a GitHub change approval: the confirmation `reviewed <object ID>`. */
+            /** @description For a Git change approval (GitHub or GitLab): the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** @description The reviewer's own words, kept with the decision. At most 2000 characters. */
             note?: string | null;
@@ -3990,7 +3990,7 @@ export interface components {
              *     when it got no usable answer and may have been applied.
              */
             callOutcome?: string | null;
-            /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
+            /** @description For a Git change approval this is the confirmation `reviewed <object ID>`. */
             comment?: string | null;
             /** Format: date-time */
             createdAt: string;
@@ -4012,7 +4012,7 @@ export interface components {
             /** Format: uuid */
             orgId: string;
             requestedAction: unknown;
-            /** @description The reviewer's own words on a GitHub change approval (#659). */
+            /** @description The reviewer's own words on a Git change approval (#659). */
             reviewNote?: string | null;
             status: string;
         } & {
@@ -4575,7 +4575,7 @@ export interface components {
             alias?: string | null;
             /**
              * @description Explicit capability allowlist (`issues.list`, `messages.send`, …).
-             *     Empty means "manifest default read capabilities only" (never write).
+             *     Empty grants nothing: the agent gets no tool of this connection.
              */
             capabilities?: string[];
             /**
@@ -5629,7 +5629,7 @@ export interface components {
             expiresAt?: string | null;
             /**
              * @description Raw signed flags. Reserved flags remain here because the verifier accepts them and
-             *     existing gates still read them; use [`LicenseStatus::available_features`] for display.
+             *     existing gates still read them; use `available_features` for display.
              */
             features?: string[];
             /** @description True while inside the post-expiry grace window. */
@@ -6130,7 +6130,7 @@ export interface components {
                  *     when it got no usable answer and may have been applied.
                  */
                 callOutcome?: string | null;
-                /** @description For a GitHub change approval this is the confirmation `reviewed <object ID>`. */
+                /** @description For a Git change approval this is the confirmation `reviewed <object ID>`. */
                 comment?: string | null;
                 /** Format: date-time */
                 createdAt: string;
@@ -6152,7 +6152,7 @@ export interface components {
                 /** Format: uuid */
                 orgId: string;
                 requestedAction: unknown;
-                /** @description The reviewer's own words on a GitHub change approval (#659). */
+                /** @description The reviewer's own words on a Git change approval (#659). */
                 reviewNote?: string | null;
                 status: string;
             } & {
@@ -7950,7 +7950,7 @@ export interface components {
             orgVisibleCount: number;
             /** @description Visible resources relevant to this team, grouped by resource type. */
             resources: components["schemas"]["TeamResourceCounts"];
-            /** @description Member counts by team role. Decimal role names avoid colliding with reserved words. */
+            /** @description Member counts by team role. */
             roles: components["schemas"]["TeamRoleCounts"];
         };
         /**
@@ -11312,7 +11312,7 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
-            /** @description The approval has no GitHub change proposal */
+            /** @description The approval has no Git change proposal */
             404: {
                 headers: {
                     [name: string]: unknown;
