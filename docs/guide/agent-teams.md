@@ -29,7 +29,9 @@ No for a team that does general work.
   A GitLab `boardId` is refused while the source is enabled: see
   [GitLab work sources](#gitlab-work-sources).
   `autoRun` starts claimed items as the team's owner, so the team needs an owner who can
-  use its agents and connections.
+  use its agents and connections. While the license's daily limit or an agent's hourly
+  quota is reached, or no harness is available, the items stay in the queue, the work
+  source shows why and each later poll tries again.
   An item whose claim at the work source is not confirmed cannot start. The queue says
   why and offers **Check again**, **Confirm claim** and **Cancel item**.
   Cancelling an item that has not run takes the claim label off the issue again when

@@ -1859,7 +1859,8 @@ impl StartedBy {
 /// The claim (`pending|failed -> running`) is a single conditional UPDATE, so concurrent
 /// callers (double click, manual run vs auto-run, two replicas) cannot both start a run.
 /// Anything that fails after the claim cancels the run it created (and its queued
-/// execution) and puts the item back into `failed`, which is retryable.
+/// execution) and puts the item back into `failed`, which is retryable, or into `pending`
+/// when it only came too early ([`start_must_wait`]).
 pub(crate) async fn start_queue_item(
     state: &AppState,
     auth: &AuthContext,
@@ -1916,7 +1917,7 @@ pub(crate) async fn start_queue_item(
     // Items stored before enqueue validated their repository (#384), or written by hand,
     // are checked again before the team's credentials are used for them.
     if let Err(error) = crate::team_runs::validate_queue_repositories(&definition, &payload, true) {
-        release_failed_claim(state, auth, &item, None, &error.message).await;
+        release_failed_claim(state, &item, None, &error).await;
         return Err(error);
     }
     let mut input = serde_json::json!({
@@ -2032,7 +2033,7 @@ pub(crate) async fn start_queue_item(
             }
             return Err(error);
         }
-        release_failed_claim(state, auth, &item, None, &error.message).await;
+        release_failed_claim(state, &item, None, &error).await;
         return Err(error);
     }
     let run = match state
@@ -2056,7 +2057,7 @@ pub(crate) async fn start_queue_item(
         }
         Err(error) => {
             let error = ApiError::from(error);
-            release_failed_claim(state, auth, &item, None, &error.message).await;
+            release_failed_claim(state, &item, None, &error).await;
             return Err(error);
         }
     };
@@ -2067,7 +2068,7 @@ pub(crate) async fn start_queue_item(
             Ok(crate::team_runs::TeamRunDetail { run, steps })
         }
         Err(error) => {
-            release_failed_claim(state, auth, &item, Some(&run), &error.message).await;
+            release_failed_claim(state, &item, Some(&run), &error).await;
             Err(error)
         }
     }
@@ -2102,42 +2103,71 @@ async fn start_claimed_run(
     Ok(())
 }
 
+/// Whether a queue item's start failed for a reason that has nothing to do with the item
+/// and holds for the team's other items as well.
+pub(crate) fn start_must_wait(error: &ApiError) -> bool {
+    error.delay().is_some()
+        || (error.is_transient() && error.code != crate::error::UPSTREAM_UNAVAILABLE)
+}
+
 /// Undo a failed start: cancel the run and its not-yet-running execution so nothing
-/// executes for an item that is reported as failed, then mark the item retryable.
+/// executes for an item that is not started, then give the item back. It waits again as
+/// `pending` when the start only came too early and nothing ran, else it is `failed`.
 async fn release_failed_claim(
     state: &AppState,
-    auth: &AuthContext,
     item: &TeamQueueItem,
     run: Option<&orbit_store::TeamRun>,
-    message: &str,
+    error: &ApiError,
 ) {
+    let message = error.message.as_str();
+    let waits = start_must_wait(error);
     if let Some(run) = run {
-        // Every execution of the run, of a pipeline or of a workflow: queued ones are
-        // cancelled outright, started ones are asked to stop.
+        let gone = waits && matches!(state.store.delete_stepless_team_run(run.id).await, Ok(true));
+        if !gone {
+            cancel_aborted_run(state, run, message).await;
+        }
+    }
+    if waits {
         match state
             .store
-            .request_team_run_cancel(run.org_id, run.id)
+            .release_unstarted_team_queue_item(item, run.map(|run| run.id), message)
             .await
         {
-            Ok(cancelled) => crate::team_runs::announce_cancel(state, run.org_id, &cancelled).await,
+            Ok(true) => return,
+            Ok(false) => {}
             Err(error) => {
-                tracing::warn!(%error, run_id = %run.id, "failed to cancel executions of aborted team run")
+                tracing::warn!(%error, queue_item = %item.id, "failed to give a queue item back");
             }
-        }
-        if let Err(error) = state
-            .store
-            .finish_team_run(run.id, "cancelled", None, Some(message))
-            .await
-        {
-            tracing::warn!(%error, run_id = %run.id, "failed to cancel aborted team run");
         }
     }
     if let Err(error) = state
         .store
-        .fail_claimed_team_queue_item(auth.org_id, item.id, message)
+        .fail_claimed_team_queue_item(item.org_id, item.id, message)
         .await
     {
         tracing::warn!(%error, queue_item = %item.id, "failed to release queue item claim");
+    }
+}
+
+async fn cancel_aborted_run(state: &AppState, run: &orbit_store::TeamRun, message: &str) {
+    // Every execution of the run, of a pipeline or of a workflow: queued ones are
+    // cancelled outright, started ones are asked to stop.
+    match state
+        .store
+        .request_team_run_cancel(run.org_id, run.id)
+        .await
+    {
+        Ok(cancelled) => crate::team_runs::announce_cancel(state, run.org_id, &cancelled).await,
+        Err(error) => {
+            tracing::warn!(%error, run_id = %run.id, "failed to cancel executions of aborted team run")
+        }
+    }
+    if let Err(error) = state
+        .store
+        .finish_team_run(run.id, "cancelled", None, Some(message))
+        .await
+    {
+        tracing::warn!(%error, run_id = %run.id, "failed to cancel aborted team run");
     }
 }
 

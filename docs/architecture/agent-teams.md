@@ -202,7 +202,10 @@ team, its agents and connections, and the run records the owner as its requester
 without an owner (or with a disabled owner) does not auto-run; its items stay `pending` and
 `lastPollError` says why, until an owner is set or the items are started by hand. When the
 preflight refuses a claimed item, the item becomes `failed` with the reason (retryable once
-the access is fixed). Later steps of an `autoLaunch` team launch as the run's requester, or
+the access is fixed). A start that only comes too early is not a refusal: when the license's
+daily limit or an agent's hourly quota is reached, no harness is available or the storage
+fails, the item returns to `pending` without spending an attempt, the poll starts no other
+item and `lastPollError` says why. Later steps of an `autoLaunch` team launch as the run's requester, or
 as the team owner when the requester no longer exists.
 
 A claim the source refuses withdraws the item. `lastPollAt` / `lastPollError` are

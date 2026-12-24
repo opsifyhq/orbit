@@ -12,3 +12,6 @@
 - A team run whose start was cut off by a restart of the API is finished after two minutes.
   Before, it stayed `running` for ever and every later tick of the team's schedule was
   skipped as busy (#997).
+- Queue items stay `pending` while the license's daily limit or an agent's hourly quota is
+  reached, the harness is not available or the storage fails, and the team shows why. Before,
+  every poll turned waiting items into `failed` ones that a person had to retry (#997).

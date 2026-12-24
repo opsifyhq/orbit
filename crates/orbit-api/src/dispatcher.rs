@@ -572,14 +572,21 @@ async fn auto_run_until(
             break;
         }
         // `start_queue_item` claims the item atomically and, on failure, records the error
-        // and returns the item to a retryable state itself. It enforces executions/day via
-        // `start_step`, so dispatcher auto-run cannot bypass the license limit.
+        // on it: `pending` when it only came too early, else `failed`, which a person has to
+        // retry. It enforces executions/day via `start_step`, so dispatcher auto-run cannot
+        // bypass the license limit.
         if let Err(error) = start_queue_item(state, &auth, team, &item).await {
             tracing::warn!(
                 error = %error,
                 queue_item = %item.id,
                 "failed to auto-run queue item"
             );
+            // The team's other items would be held back by the same: they wait for a later
+            // poll.
+            if crate::team_runs::start_must_wait(&error) {
+                return refuse_auto_run(state, team, &format!("auto-run waits: {}", error.message))
+                    .await;
+            }
             continue;
         }
         started += 1;

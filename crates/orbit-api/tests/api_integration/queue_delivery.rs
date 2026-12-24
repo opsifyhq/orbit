@@ -3307,6 +3307,102 @@ async fn auto_run_refusals_are_recorded_on_the_item_or_the_team() {
         .contains("needs a team owner"));
 }
 
+/// #997: a reached limit or a storage failure is no fault of the issue. The items wait as
+/// they were, and the team shows why; before, each poll turned them into failed ones.
+#[tokio::test]
+async fn auto_run_leaves_items_waiting_while_nothing_can_start() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let pool = app.store.pool();
+    let mut limited = app.state.clone();
+    limited.license = LicenseHandle::from_status(licensed(&[], json!({ "executionsPerDay": 0 })));
+    for (state, reason) in [(&limited, "license limit"), (&app.state, "storage error")] {
+        let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+        app.store
+            .assign_resource_owner(app.org_id, "agent_teams", team_id, owner.id)
+            .await
+            .unwrap();
+        for number in 1..=3 {
+            queue_item(&app, team_id, &format!("acme/waits#{number}"), 3).await;
+        }
+        sqlx::query("UPDATE team_queue_items SET claim_held = true WHERE team_id = $1")
+            .bind(team_id)
+            .execute(pool)
+            .await
+            .unwrap();
+        // The step is written after its execution, so this start leaves a queued run.
+        let failing = format!("fail_steps_{}", team_id.simple());
+        if reason == "storage error" {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "CREATE FUNCTION {failing}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+                   IF (SELECT team_id FROM team_runs WHERE id = NEW.run_id) = '{team_id}' THEN \
+                     RAISE EXCEPTION 'too many connections' USING ERRCODE = '53300'; \
+                   END IF; RETURN NEW; END $$; \
+                 CREATE TRIGGER {failing} BEFORE INSERT ON team_steps \
+                   FOR EACH ROW EXECUTE FUNCTION {failing}();"
+            )))
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        let team = app.store.get_agent_team(app.org_id, team_id).await.unwrap();
+        orbit_api::dispatcher::auto_run_pending(state, &team, &auto_run_source())
+            .await
+            .unwrap();
+        if reason == "storage error" {
+            sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                "DROP TRIGGER {failing} ON team_steps; DROP FUNCTION {failing}();"
+            )))
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        let items = app
+            .store
+            .list_team_queue(app.org_id, team_id, 10, None)
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 3);
+        for item in &items {
+            assert_eq!(item.status, "pending", "{reason}: {:?}", item.error);
+            assert_eq!(item.attempts, 0, "{reason}");
+            assert!(item.team_run_id.is_none() && item.claim_held, "{reason}");
+        }
+        assert_eq!(
+            items.iter().filter(|item| item.error.is_some()).count(),
+            1,
+            "{reason}: the poll stops at the first one"
+        );
+        let team = app.store.get_agent_team(app.org_id, team_id).await.unwrap();
+        let shown = team.last_poll_error.as_deref().unwrap_or_default();
+        assert!(shown.contains(reason), "{shown}");
+        let live: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM team_runs WHERE team_id = $1 AND status = 'running') \
+             + (SELECT count(*) FROM executions e JOIN team_runs r ON r.id = e.team_run_id \
+                WHERE r.team_id = $1 AND e.status <> 'cancelled')",
+        )
+        .bind(team_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(live, 0, "{reason}: nothing of the start is left running");
+        // The next poll starts them.
+        orbit_api::dispatcher::auto_run_pending(&app.state, &team, &auto_run_source())
+            .await
+            .unwrap();
+        for item in &items {
+            let item = app
+                .store
+                .get_team_queue_item(app.org_id, item.id)
+                .await
+                .unwrap();
+            assert_eq!(item.status, "running", "{reason}: {:?}", item.error);
+        }
+    }
+}
+
 /// The app's state with a launcher that says every worker runs, and a worker setup.
 async fn launching_state(app: &TestApp) -> (AppState, Uuid) {
     let mock = axum::Router::new().route(

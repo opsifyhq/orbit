@@ -819,6 +819,37 @@ impl Store {
         Ok(result.rows_affected() == 1)
     }
 
+    /// A claimed item whose start has to wait although nothing about it is wrong: back to
+    /// `pending` as it was before the claim, with the reason and without spending an
+    /// attempt. `run` is the run made for it, which the caller took away or cancelled.
+    /// `false` when anything of that run was started, or the claim is no longer held.
+    pub async fn release_unstarted_team_queue_item(
+        &self,
+        item: &TeamQueueItem,
+        run: Option<Uuid>,
+        error: &str,
+    ) -> StoreResult<bool> {
+        let result = sqlx::query(
+            r#"
+            UPDATE team_queue_items
+            SET status = 'pending', error = $4, team_run_id = NULL, claim_held = $5,
+                updated_at = now()
+            WHERE org_id = $1 AND id = $2 AND status = 'running'
+              AND (team_run_id IS NULL OR team_run_id = $3)
+              AND NOT EXISTS (SELECT 1 FROM executions e WHERE e.team_run_id = $3
+                              AND (e.status <> 'cancelled' OR e.started_at IS NOT NULL))
+            "#,
+        )
+        .bind(item.org_id)
+        .bind(item.id)
+        .bind(run)
+        .bind(error)
+        .bind(item.claim_held)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Items claimed (`running`) that never got a run attached, e.g. the process died
     /// between the claim and run creation. Returns them to `pending`.
     pub async fn release_stale_team_queue_claims(
