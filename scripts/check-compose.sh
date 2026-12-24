@@ -59,7 +59,9 @@ render --env-file .env.example | jq -e '
   .services as $s |
   $s.api.environment.ORBIT_DEV_USER_NAME == "ORBIT Developer" and
   $s.api.environment.ORBIT_OIDC_ISSUER == null and
-  $s.web.environment.ORBIT_WEB_DEV_TOKEN == $s.api.environment.ORBIT_DEV_TOKEN
+  $s.web.environment.ORBIT_WEB_DEV_TOKEN == $s.api.environment.ORBIT_DEV_TOKEN and
+  ($s.launcher.environment | has("ORBIT_OPENCODE_AUTH_EXPORT") or has("ORBIT_PI_AGENT_DIR") | not) and
+  [$s.launcher.volumes[].target] == ["/var/run/docker.sock"]
 ' >/dev/null || fail "The stack rendered with .env.example is not as expected."
 # Single sign-on needs a web app without the development token.
 echo 'ORBIT_WEB_DEV_TOKEN=' > "$settings"

@@ -138,9 +138,8 @@ services:
       ORBIT_WORKER_TOOLS: ${ORBIT_WORKER_TOOLS:-}
       # Build with: docker build -f deploy/docker/worker-tools.Dockerfile -t orbit-worker-tools:dev .
       ORBIT_LAUNCHER_TOOLS_IMAGE: ${ORBIT_LAUNCHER_TOOLS_IMAGE:-orbit-worker-tools:dev}
-      ORBIT_OPENCODE_AUTH_EXPORT: /auth/auth-export.json
+      # Paths on the host: the Docker daemon mounts them into the workers it starts.
       ORBIT_OPENCODE_AUTH_HOST_PATH: ${ORBIT_OPENCODE_AUTH_HOST_PATH:-}
-      ORBIT_PI_AGENT_DIR: /auth/pi-agent
       ORBIT_PI_AGENT_HOST_DIR: ${ORBIT_PI_AGENT_HOST_DIR:-}
       # Prefer local builds (orbit-worker:dev, orbit-worker-opencode:dev, orbit-worker-pi:dev)
       # over pulling published images; an empty target strips the prefix.
@@ -153,8 +152,6 @@ services:
       - "${DOCKER_GID:-0}"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      # Must exist as a file before `docker compose up`; otherwise Docker creates a directory.
-      - ../../.orbit-auth-export.json:/auth/auth-export.json:ro
     restart: unless-stopped
 
   web:

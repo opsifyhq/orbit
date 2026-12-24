@@ -49,14 +49,12 @@ def port(service, internal):
 def main():
     os.chdir(ROOT)
     os.umask(0o077)
-    for name in (".env", ".orbit-auth-export.json"):
-        path = Path(name)
-        if path.is_symlink() or (path.exists() and not path.is_file()):
-            raise SystemExit(f"Expected a regular file at {name}. Move it aside and retry.")
-        if not path.exists():
-            with path.open("xb") as file:
-                if name == ".env":
-                    file.write(Path(".env.example").read_bytes())
+    path = Path(".env")
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise SystemExit("Expected a regular file at .env. Move it aside and retry.")
+    if not path.exists():
+        with path.open("xb") as file:
+            file.write(Path(".env.example").read_bytes())
 
     with open(".env", "a+") as settings:
         fcntl.flock(settings, fcntl.LOCK_EX | fcntl.LOCK_NB)

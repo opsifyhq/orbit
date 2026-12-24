@@ -14,3 +14,7 @@
   **Upgrade:** check these lines in your `.env`, because Compose ignored them before. If
   you changed `ORBIT_DEV_TOKEN`, remove the line `ORBIT_WEB_DEV_TOKEN` or give it the same
   value.
+- In the Compose stack an OpenCode worker without `ORBIT_OPENCODE_AUTH_HOST_PATH` starts
+  without a sign-in file. The launcher asked Docker for a path that exists only inside its
+  own container, which Docker Desktop refuses. The quick start and `make compose-up` no
+  longer create an empty `.orbit-auth-export.json` (#997).
