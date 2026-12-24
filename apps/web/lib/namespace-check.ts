@@ -1,7 +1,7 @@
 import type { ConnectionView } from "./types.ts";
 
 const required = ["deployments.get", "pods.list", "events.list"];
-const reads = new Set([...required, "pods.get", "pods.logs"]);
+const reads = new Set([...required, "pods.get", "pods.revision_signals", "workloads.inventory", "deployments.inventory"]);
 const resources = new Set(["deployments", "pods", "events", "pods/log"]);
 const label = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
@@ -31,5 +31,8 @@ export function namespaceCheck(connection: Pick<ConnectionView, "config" | "scop
     problems.push("Use a separate reader with only Deployment, pod and event reads. Remove unrelated grants from that reader.");
   const missing = required.filter((s) => !connection.scopes.includes(s) || !allowed?.includes(s.split(".")[0]!));
   if (missing.length) problems.push("Missing read access for " + missing.join(", ") + ".");
-  return { namespaces, problems, logs: connection.scopes.includes("pods.logs") && !!allowed?.includes("pods/log") };
+  const signals = connection.scopes.includes("pods.revision_signals");
+  const logAccess = !!allowed?.includes("pods/log");
+  if (signals !== logAccess) problems.push("Pair revision signals with pods/log access, or remove both.");
+  return { namespaces, problems, logs: signals && logAccess };
 }

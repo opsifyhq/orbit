@@ -55,7 +55,7 @@ export default function NamespaceCheckPage() {
                 <ul className="list-disc space-y-1 pl-4">{check.problems.map((p) => <li key={p}>{p}</li>)}</ul>
               </Callout> : scoped && deploymentName(name) ? <Callout tone="info" title="Declared read scopes match">
                 <p className="break-all">{namespace}/{name}</p>
-                <p>{check.logs ? "Pod log access is declared. Logs can contain sensitive data." : "Pod logs are excluded."}</p>
+                <p>{check.logs ? "Revision-bound log signals are declared. The reader needs access to sensitive pod logs." : "Pod logs are excluded."}</p>
                 <p>Live access, workload identity and worker isolation are unverified. Automatic assessment is unavailable. No run has started.</p>
               </Callout> : null}
             </div>
