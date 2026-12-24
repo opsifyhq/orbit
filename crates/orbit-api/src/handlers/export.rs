@@ -114,71 +114,68 @@ impl<'a> Names<'a> {
         }
     }
 
-    /// `<connector>/<name>` for a connection id, when it still exists.
-    async fn connection(&self, id: Uuid) -> Option<Reference> {
+    /// The reference for a resource that was looked up: `None` when it no longer exists.
+    async fn reference(
+        &self,
+        table: &str,
+        id: Uuid,
+        name: orbit_store::StoreResult<String>,
+    ) -> Result<Option<Reference>, ApiError> {
+        let name = match name {
+            Ok(name) => name,
+            Err(orbit_store::StoreError::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Some(if self.visible(table, id).await {
+            Reference::Named(name)
+        } else {
+            Reference::Hidden(id)
+        }))
+    }
+
+    /// `<connector>/<name>` for a connection id.
+    async fn connection(&self, id: Uuid) -> Result<Option<Reference>, ApiError> {
         let row = self
             .state
             .store
             .get_connection_with_connector(self.org_id, id)
-            .await
-            .ok()?;
-        if !self.visible("connections", id).await {
-            return Some(Reference::Hidden(id));
-        }
-        Some(Reference::Named(format!(
-            "{}/{}",
-            row.connector_slug, row.connection.name
-        )))
+            .await;
+        let name = row.map(|row| format!("{}/{}", row.connector_slug, row.connection.name));
+        self.reference("connections", id, name).await
     }
 
-    async fn agent(&self, id: Uuid) -> Option<Reference> {
-        let agent = self.state.store.get_agent(self.org_id, id).await.ok()?;
-        if !self.visible("agents", id).await {
-            return Some(Reference::Hidden(id));
-        }
-        Some(Reference::Named(agent.name))
+    async fn agent(&self, id: Uuid) -> Result<Option<Reference>, ApiError> {
+        let agent = self.state.store.get_agent(self.org_id, id).await;
+        self.reference("agents", id, agent.map(|agent| agent.name))
+            .await
     }
 
-    async fn env_mapping(&self, id: Uuid) -> Option<Reference> {
-        let mapping = self
-            .state
-            .store
-            .get_env_mapping(self.org_id, id)
+    async fn env_mapping(&self, id: Uuid) -> Result<Option<Reference>, ApiError> {
+        let mapping = self.state.store.get_env_mapping(self.org_id, id).await;
+        self.reference("env_mappings", id, mapping.map(|mapping| mapping.name))
             .await
-            .ok()?;
-        if !self.visible("env_mappings", id).await {
-            return Some(Reference::Hidden(id));
-        }
-        Some(Reference::Named(mapping.name))
     }
 
-    async fn worker_profile(&self, id: Uuid) -> Option<Reference> {
-        let profile = self
-            .state
-            .store
-            .get_worker_profile(self.org_id, id)
+    async fn worker_profile(&self, id: Uuid) -> Result<Option<Reference>, ApiError> {
+        let profile = self.state.store.get_worker_profile(self.org_id, id).await;
+        self.reference("worker_profiles", id, profile.map(|profile| profile.name))
             .await
-            .ok()?;
-        if !self.visible("worker_profiles", id).await {
-            return Some(Reference::Hidden(id));
-        }
-        Some(Reference::Named(profile.name))
     }
 
     /// Replace `connectionId` with a portable `connection: <connector>/<name>` in a
     /// JSON object (agent binding, work source, repository entry). Unknown ids are
     /// dropped; a connection the caller cannot view keeps its `connectionId` only.
-    async fn connection_field(&self, value: &mut Value) {
+    async fn connection_field(&self, value: &mut Value) -> Result<(), ApiError> {
         let Some(object) = value.as_object_mut() else {
-            return;
+            return Ok(());
         };
         let Some(raw) = object.remove("connectionId") else {
-            return;
+            return Ok(());
         };
         let Some(id) = raw.as_str().and_then(|id| id.parse::<Uuid>().ok()) else {
-            return;
+            return Ok(());
         };
-        match self.connection(id).await {
+        match self.connection(id).await? {
             Some(Reference::Named(reference)) => {
                 object.insert("connection".into(), Value::String(reference));
             }
@@ -187,6 +184,7 @@ impl<'a> Names<'a> {
             }
             None => {}
         }
+        Ok(())
     }
 }
 
@@ -222,7 +220,7 @@ pub(crate) async fn build_document(
             // `secretRef`, harness config secrets) is removed by `redact`.
             if let Some(bindings) = spec.get_mut("connectors").and_then(Value::as_array_mut) {
                 for binding in bindings {
-                    names.connection_field(binding).await;
+                    names.connection_field(binding).await?;
                 }
             }
             let mut doc = PortableDocument::new(PortableKind::Agent, agent.name, redacted(spec));
@@ -288,13 +286,13 @@ pub(crate) async fn build_document(
             let profile = store.get_worker_profile(org_id, id).await?;
             let mut agents = Vec::new();
             for agent_id in &profile.agent_ids {
-                if let Some(reference) = names.agent(*agent_id).await {
+                if let Some(reference) = names.agent(*agent_id).await? {
                     agents.push(reference.portable());
                 }
             }
             let mut env_mappings = Vec::new();
             for mapping in store.list_worker_profile_env_mappings(profile.id).await? {
-                if let Some(reference) = names.env_mapping(mapping.id).await {
+                if let Some(reference) = names.env_mapping(mapping.id).await? {
                     env_mappings.push(reference.portable());
                 }
             }
@@ -339,25 +337,25 @@ pub(crate) async fn build_document(
             let worker_profile = match definition.worker_profile_id {
                 Some(profile_id) => names
                     .worker_profile(profile_id)
-                    .await
+                    .await?
                     .map(Reference::portable),
                 None => None,
             };
             let mut connections = Vec::new();
             for connection_id in &definition.connection_ids {
-                if let Some(reference) = names.connection(*connection_id).await {
+                if let Some(reference) = names.connection(*connection_id).await? {
                     connections.push(reference.portable());
                 }
             }
             let mut env_mappings = Vec::new();
             for mapping_id in &definition.env_mapping_ids {
-                if let Some(reference) = names.env_mapping(*mapping_id).await {
+                if let Some(reference) = names.env_mapping(*mapping_id).await? {
                     env_mappings.push(reference.portable());
                 }
             }
             let mut steps = Vec::new();
             for step in &definition.steps {
-                if let Some(reference) = names.agent(step.agent_id).await {
+                if let Some(reference) = names.agent(step.agent_id).await? {
                     let mut entry = json!({ "agent": reference.portable() });
                     if let Some(model) = &step.model {
                         entry["model"] = serde_json::to_value(model).map_err(internal)?;
@@ -370,12 +368,12 @@ pub(crate) async fn build_document(
                 None => None,
             };
             if let Some(source) = work_source.as_mut() {
-                names.connection_field(source).await;
+                names.connection_field(source).await?;
             }
             let mut repositories = Vec::new();
             for repository in &definition.repositories {
                 let mut value = serde_json::to_value(repository).map_err(internal)?;
-                names.connection_field(&mut value).await;
+                names.connection_field(&mut value).await?;
                 if value.get("connectionId").is_none() {
                     if let Some(object) = value.as_object_mut() {
                         object.retain(|_, v| !v.is_null());
@@ -395,7 +393,7 @@ pub(crate) async fn build_document(
                     {
                         if let Some(object) = node.as_object_mut() {
                             object.remove("agentId");
-                            if let Some(reference) = names.agent(source.agent_id).await {
+                            if let Some(reference) = names.agent(source.agent_id).await? {
                                 object.insert("agent".into(), json!(reference.portable()));
                             }
                         }
@@ -439,7 +437,7 @@ pub(crate) async fn build_document(
                 .ok_or_else(|| ApiError::conflict("team triggers are exported with their team"))?;
             let agent = names
                 .agent(agent_id)
-                .await
+                .await?
                 .ok_or_else(|| ApiError::not_found("agent of trigger"))?
                 .portable();
             let webhook = trigger.kind == "webhook";
@@ -462,7 +460,7 @@ pub(crate) async fn build_document(
         PortableKind::ToolPolicy => {
             let policy = store.get_tool_policy(org_id, id).await?;
             let agent = match policy.agent_id {
-                Some(agent_id) => names.agent(agent_id).await.map(Reference::portable),
+                Some(agent_id) => names.agent(agent_id).await?.map(Reference::portable),
                 None => None,
             };
             let mut doc = PortableDocument::new(

@@ -4,3 +4,5 @@
   refused with a message. It ended in a storage error (500) (#997).
 - Importing a `SKILL.md` with a name of more than 120 characters is refused. The skill was
   created and could then not be saved (#997).
+- An export fails when the name of a connection, agent, setup or variable set cannot be read.
+  The file was written without that reference, and nobody was told (#997).
