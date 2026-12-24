@@ -366,24 +366,7 @@ pub async fn execute_agent(
     };
     let placement = placement.as_str();
 
-    let idempotency_key = headers
-        .get("idempotency-key")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string)
-        .or(body.idempotency_key.clone())
-        .filter(|key| !key.trim().is_empty());
-    // A longer key was dropped silently before, so a retry created a second execution.
-    if idempotency_key
-        .as_ref()
-        .is_some_and(|key| key.len() > MAX_IDEMPOTENCY_KEY_BYTES)
-    {
-        return Err(ApiError::validation(vec![
-            orbit_domain::ValidationIssue::new(
-                "idempotencyKey",
-                format!("an idempotency key is at most {MAX_IDEMPOTENCY_KEY_BYTES} bytes"),
-            ),
-        ]));
-    }
+    let idempotency_key = super::idempotency_key(&headers, body.idempotency_key.clone())?;
 
     // Keys the platform generates for its own executions share the per-organization
     // namespace. A caller must not be able to claim one, which would both replay another
@@ -533,9 +516,6 @@ pub async fn execute_agent(
 
     Ok((StatusCode::ACCEPTED, Json(execution)))
 }
-
-/// The longest idempotency key a client may send.
-const MAX_IDEMPOTENCY_KEY_BYTES: usize = 200;
 
 /// Prefixes of idempotency keys the platform generates (team steps, scheduled triggers,
 /// continuous runtimes, reruns and work runs).

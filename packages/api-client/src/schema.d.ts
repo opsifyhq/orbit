@@ -4809,7 +4809,10 @@ export interface components {
             harness?: string | null;
             /** @description Legacy alias of `harness`; `harness` wins when both are sent. */
             harnessOverride?: string | null;
-            /** @description Client-generated key for this run. The `Idempotency-Key` header takes precedence. */
+            /**
+             * @description Client-generated key for this run, at most 200 bytes (a longer key is a 422). The
+             *     `Idempotency-Key` header takes precedence.
+             */
             idempotencyKey?: string | null;
             payload?: unknown;
             /** @description Optional run-specific task. Falls back to the team instruction. */
@@ -10073,7 +10076,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Client-generated key for this run. Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409. */
+                /** @description Client-generated key for this run, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409. */
                 "Idempotency-Key"?: string | null;
             };
             path: {

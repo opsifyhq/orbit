@@ -32,8 +32,9 @@ an overview.
   `ORBIT_TRUSTED_PROXIES`, the right-most `X-Forwarded-For` hop that is not a trusted
   proxy. IPv6 clients are counted per /64.
 - Idempotent execution creation: send an `Idempotency-Key` header or an `idempotencyKey`
-  body field. Keys are scoped to the organization; a repeated key returns the execution
-  that was already created, but only for the same agent (otherwise 409). Keys starting
+  body field, at most 200 bytes (a longer key is a 422). Keys are scoped to the
+  organization; a repeated key returns the execution that was already created, but only for
+  the same agent (otherwise 409). A team run's start takes a key in the same way. Keys starting
   with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved for executions ORBIT
   creates itself and are rejected (422).
 - Every growing collection uses the same envelope: `?limit=100&cursor=<opaque>` returns

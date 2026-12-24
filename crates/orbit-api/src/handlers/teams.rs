@@ -131,7 +131,8 @@ pub struct CreateTeamRunRequest {
     /// Legacy alias of `harness`; `harness` wins when both are sent.
     #[serde(default)]
     pub harness_override: Option<String>,
-    /// Client-generated key for this run. The `Idempotency-Key` header takes precedence.
+    /// Client-generated key for this run, at most 200 bytes (a longer key is a 422). The
+    /// `Idempotency-Key` header takes precedence.
     #[serde(default)]
     pub idempotency_key: Option<String>,
 }
@@ -1693,7 +1694,7 @@ async fn rerun_checked(
     path = "/api/v1/agent-teams/{team_id}/runs",
     tag = "agent-teams",
     request_body = CreateTeamRunRequest,
-    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this run. Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409.")),
+    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this run, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409.")),
     responses(
         (status = 201, body = TeamRunDetail, description = "The run was started"),
         (status = 200, body = TeamRunDetail, description = "A run with this idempotency key already exists and is returned")
@@ -1748,12 +1749,7 @@ pub async fn create_run(
     if !issues.is_empty() {
         return Err(ApiError::validation(issues));
     }
-    let idempotency_key = headers
-        .get("idempotency-key")
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string)
-        .or(body.idempotency_key.clone())
-        .filter(|key| !key.trim().is_empty() && key.len() <= 200);
+    let idempotency_key = super::idempotency_key(&headers, body.idempotency_key.clone())?;
     // Keys of that form name the run of a piece of work (ADR 0026) and are the
     // platform's to give.
     if idempotency_key

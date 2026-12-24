@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use orbit_domain::ValidationIssue;
 use orbit_security::{AuthContext, Permission};
 use orbit_store::{Agent, AgentTeam, ExecutionRecord, TeamRun};
 
@@ -453,7 +454,15 @@ async fn send(
             "parts": message.get("parts").cloned().unwrap_or(Value::Null),
         }
     });
-    let idempotency_key = format!("a2a:{kind}:{resource_id}:{message_id}");
+    let prefix = format!("a2a:{kind}:{resource_id}:");
+    let longest = super::MAX_IDEMPOTENCY_KEY_BYTES - prefix.len();
+    if message_id.len() > longest {
+        return Err(ApiError::validation(vec![ValidationIssue::new(
+            "messageId",
+            format!("a message id is at most {longest} bytes"),
+        )]));
+    }
+    let idempotency_key = format!("{prefix}{message_id}");
     let session_ref = if kind == "agent" {
         state
             .store

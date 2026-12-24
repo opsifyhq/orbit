@@ -3055,34 +3055,61 @@ async fn an_overlong_idempotency_key_is_refused() {
     let Some(app) = test_app(true).await else {
         return;
     };
-    let path = format!("/api/v1/agents/{}/executions", app.agent_id);
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
     let key = "k".repeat(201);
-    let (status, body) = send(
-        &app.router,
-        post(&path, json!({ "task": "run", "idempotencyKey": key })),
-    )
-    .await;
-    assert_envelope(
-        status,
-        &body,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "validation_error",
-    );
-    assert_eq!(body["error"]["details"][0]["path"], "idempotencyKey");
-    let request = Request::builder()
-        .method("POST")
-        .uri(&path)
-        .header("content-type", "application/json")
-        .header("idempotency-key", &key)
-        .body(Body::from(json!({ "task": "run" }).to_string()))
-        .unwrap();
-    let (status, body) = send(&app.router, request).await;
-    assert_envelope(
-        status,
-        &body,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        "validation_error",
-    );
+    for path in [
+        format!("/api/v1/agents/{}/executions", app.agent_id),
+        format!("/api/v1/agent-teams/{team}/runs"),
+    ] {
+        for request in [
+            post(&path, json!({ "task": "run", "idempotencyKey": key })),
+            post_with_headers(
+                &path,
+                json!({ "task": "run" }),
+                &[("idempotency-key", &key)],
+            ),
+        ] {
+            let (status, body) = send(&app.router, request).await;
+            assert_envelope(
+                status,
+                &body,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "validation_error",
+            );
+            assert_eq!(body["error"]["details"][0]["path"], "idempotencyKey");
+        }
+    }
+    // An A2A message id becomes part of such a key. It is refused under its own name.
+    for (publish, path) in [
+        (
+            format!("/api/v1/agents/{}/a2a", app.agent_id),
+            format!("/a2a/agents/{}", app.agent_id),
+        ),
+        (
+            format!("/api/v1/agent-teams/{team}/a2a"),
+            format!("/a2a/teams/{team}"),
+        ),
+    ] {
+        let (status, body) = send(&app.router, post(&publish, json!({ "enabled": true }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = send(
+            &app.router,
+            post(
+                &path,
+                json!({
+                    "jsonrpc": "2.0", "id": 1, "method": "message/send",
+                    "params": { "message": {
+                        "messageId": "m".repeat(190), "role": "user",
+                        "parts": [{ "kind": "text", "text": "hello" }]
+                    }}
+                }),
+            ),
+        )
+        .await;
+        let message = body["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("messageId"), "{body}");
+    }
+    assert_eq!(execution_count(app.store.pool(), app.agent_id).await, 0);
 }
 
 /// The Overview, the menu and the executions list count the same runs: running, queued and

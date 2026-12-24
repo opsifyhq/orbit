@@ -89,6 +89,36 @@ macro_rules! partial_body {
 }
 pub(crate) use partial_body;
 
+/// The longest idempotency key a client may send.
+pub(crate) const MAX_IDEMPOTENCY_KEY_BYTES: usize = 200;
+
+/// The key a client gave its request: the `Idempotency-Key` header, else the body's field.
+/// A key that is too long is refused. Dropped silently, it would let a retry start a
+/// second run.
+pub(crate) fn idempotency_key(
+    headers: &axum::http::HeaderMap,
+    body: Option<String>,
+) -> Result<Option<String>, ApiError> {
+    let key = headers
+        .get("idempotency-key")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .or(body)
+        .filter(|key| !key.trim().is_empty());
+    if key
+        .as_ref()
+        .is_some_and(|key| key.len() > MAX_IDEMPOTENCY_KEY_BYTES)
+    {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new(
+                "idempotencyKey",
+                format!("an idempotency key is at most {MAX_IDEMPOTENCY_KEY_BYTES} bytes"),
+            ),
+        ]));
+    }
+    Ok(key)
+}
+
 pub(crate) fn parse_spec(version: &AgentVersion) -> Result<AgentSpec, ApiError> {
     serde_json::from_value(version.spec.clone()).map_err(|err| {
         tracing::error!(error = %err, agent_version = %version.id, "stored agent spec is invalid");
