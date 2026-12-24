@@ -759,6 +759,8 @@ async function limits(page, width) {
   const other = page.getByLabel(/^Default repository/);
   await page.goto(web + "/connections/new?connector=github#account");
   await page.getByLabel("Name", { exact: true }).fill("Limited " + width);
+  // The API looks an address up when it saves. The stand-in's needs no name server.
+  await page.locator("#connection-config-baseUrl").fill("http://127.0.0.1:" + github.address().port);
   await repositories.fill("sample/docs");
   await other.fill("sample/docs");
   await page.goto(web + "/connections/new?connector=github#capabilities");
