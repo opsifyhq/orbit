@@ -114,26 +114,6 @@ async fn require_profile_manage(
     Ok(profile)
 }
 
-/// Variables the worker launcher sets for every worker it starts (or for some launches).
-/// A profile may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a profile would
-/// send the worker, with its token, to another host or identity. The launcher refuses the
-/// same names (`RESERVED_WORKER_ENV` in `services/launcher`); keep the two lists equal.
-const RESERVED_WORKER_ENV: [&str; 13] = [
-    "ORBIT_API_URL",
-    "ORBIT_WORKER_TOKEN",
-    "ORBIT_WORKER_ID",
-    "ORBIT_WORKER_PROFILE_ID",
-    "ORBIT_WORKER_HARNESSES",
-    "ORBIT_WORKER_TARGET",
-    "ORBIT_EXECUTION_DRIVER",
-    "ORBIT_SINGLE_EXECUTION_ID",
-    orbit_contracts::MAX_APPROVAL_WAIT_ENV,
-    orbit_contracts::APPROVAL_WAIT_ENV,
-    "ORBIT_WORKSPACE_ROOT",
-    "ORBIT_TOOLS_VOLUME",
-    "HOME",
-];
-
 /// Merge the requested `env` onto what is stored. Strings replace, `null` keeps the stored
 /// value, names that are not sent are dropped. A value for a name the launcher sets is
 /// refused; one stored before that rule is kept by `null`, so the profile stays editable
@@ -167,7 +147,9 @@ pub(crate) fn merge_profile_env(
             continue;
         }
         match value {
-            serde_json::Value::String(_) if RESERVED_WORKER_ENV.contains(&name.as_str()) => {
+            serde_json::Value::String(_)
+                if orbit_contracts::RESERVED_WORKER_ENV.contains(&name.as_str()) =>
+            {
                 issues.push(ValidationIssue::new(
                     field,
                     "is set by the worker launcher and cannot be set by a worker setup",

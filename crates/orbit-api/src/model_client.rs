@@ -196,7 +196,13 @@ pub(crate) fn usage_tokens(value: &Value) -> i64 {
 /// Remove NUL, truncate long strings, and redact credential-looking object keys before
 /// user-provided composer/optimizer data reaches a one-shot model.
 pub fn sanitize_for_model(value: &Value) -> Value {
-    fn walk(value: &Value, depth: usize) -> Value {
+    sanitize(value, &[], 8_000)
+}
+
+/// [`sanitize_for_model`], which also redacts keys that contain one of `also` and keeps at
+/// most `max_chars` of a string.
+pub(crate) fn sanitize(value: &Value, also: &[&str], max_chars: usize) -> Value {
+    fn walk(value: &Value, also: &[&str], max_chars: usize, depth: usize) -> Value {
         if depth > 12 {
             return Value::String("[truncated]".into());
         }
@@ -218,26 +224,36 @@ pub fn sanitize_for_model(value: &Value) -> Value {
                             "private_key",
                         ]
                         .iter()
+                        .chain(also)
                         .any(|needle| normalized.contains(needle));
                         let sanitized = if sensitive {
                             Value::String("[redacted]".into())
                         } else {
-                            walk(value, depth + 1)
+                            walk(value, also, max_chars, depth + 1)
                         };
                         (key.clone(), sanitized)
                     })
                     .collect(),
             ),
-            Value::Array(items) => {
-                Value::Array(items.iter().map(|item| walk(item, depth + 1)).collect())
-            }
-            Value::String(text) => {
-                Value::String(text.replace('\0', " ").chars().take(8_000).collect())
-            }
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| walk(item, also, max_chars, depth + 1))
+                    .collect(),
+            ),
+            Value::String(text) => Value::String(truncate(&text.replace('\0', " "), max_chars)),
             other => other.clone(),
         }
     }
-    walk(value, 0)
+    walk(value, also, max_chars, 0)
+}
+
+pub(crate) fn truncate(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        value.to_string()
+    } else {
+        value.chars().take(max_chars).collect::<String>() + "…[truncated]"
+    }
 }
 
 pub fn extract_json_text(text: &str) -> Result<Value, String> {

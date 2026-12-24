@@ -576,27 +576,6 @@ fn docker_secret_env(
     Ok(env)
 }
 
-/// Variables the launcher sets for a worker, on either target and for some launches only.
-/// A profile may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a profile would
-/// send the worker, with its token, to another host or identity. `ORBIT_LOG_FORMAT` is
-/// not here: Kubernetes workers get it only from profile env, and it changes log format.
-/// The API refuses the same names when a profile is saved (`merge_profile_env`).
-const RESERVED_WORKER_ENV: [&str; 13] = [
-    "ORBIT_API_URL",
-    "ORBIT_WORKER_TOKEN",
-    "ORBIT_WORKER_ID",
-    "ORBIT_WORKER_PROFILE_ID",
-    "ORBIT_WORKER_HARNESSES",
-    "ORBIT_WORKER_TARGET",
-    "ORBIT_EXECUTION_DRIVER",
-    "ORBIT_SINGLE_EXECUTION_ID",
-    orbit_contracts::MAX_APPROVAL_WAIT_ENV,
-    orbit_contracts::APPROVAL_WAIT_ENV,
-    "ORBIT_WORKSPACE_ROOT",
-    "ORBIT_TOOLS_VOLUME",
-    "HOME",
-];
-
 fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
@@ -632,7 +611,7 @@ fn profile_env(
     for key in env.keys() {
         anyhow::ensure!(valid_env_name(key), "invalid worker setup env name '{key}'");
         anyhow::ensure!(
-            !RESERVED_WORKER_ENV.contains(&key.as_str()),
+            !orbit_contracts::RESERVED_WORKER_ENV.contains(&key.as_str()),
             "worker setup env may not set {key}: the launcher sets it for the worker"
         );
         anyhow::ensure!(

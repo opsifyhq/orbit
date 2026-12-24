@@ -358,6 +358,53 @@ pub struct ExternalIssue {
     pub repository_id: Option<u64>,
 }
 
+fn text_of<'a>(item: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+    item.get(name).and_then(serde_json::Value::as_str)
+}
+
+fn labels_of<'a>(
+    item: &'a serde_json::Value,
+    name: impl Fn(&'a serde_json::Value) -> Option<&'a str>,
+) -> Vec<String> {
+    let labels = item.get("labels").and_then(serde_json::Value::as_array);
+    labels
+        .into_iter()
+        .flatten()
+        .filter_map(name)
+        .map(str::to_string)
+        .collect()
+}
+
+/// An issue as GitHub's API returns it, in a listing or alone.
+fn github_issue(item: &serde_json::Value, repository: &str, number: u64) -> ExternalIssue {
+    ExternalIssue {
+        key: format!("{repository}#{number}"),
+        repository: Some(repository.to_string()),
+        project: None,
+        number,
+        title: text_of(item, "title").unwrap_or_default().to_string(),
+        labels: labels_of(item, |label| text_of(label, "name")),
+        url: text_of(item, "html_url").map(str::to_string),
+        closed: text_of(item, "state") == Some("closed"),
+        repository_id: None,
+    }
+}
+
+/// An issue as GitLab's API returns it, in a listing or alone.
+fn gitlab_issue(item: &serde_json::Value, project: &str, iid: u64) -> ExternalIssue {
+    ExternalIssue {
+        key: format!("{project}#{iid}"),
+        repository: Some(project.to_string()),
+        project: Some(project.to_string()),
+        number: iid,
+        title: text_of(item, "title").unwrap_or_default().to_string(),
+        labels: labels_of(item, serde_json::Value::as_str),
+        url: text_of(item, "web_url").map(str::to_string),
+        closed: text_of(item, "state") == Some("closed"),
+        repository_id: item.get("project_id").and_then(serde_json::Value::as_u64),
+    }
+}
+
 /// The provider received the request and refused it (a 4xx answer): nothing was
 /// changed. Any other failure of a write leaves its outcome unknown (#661).
 #[derive(Debug)]
@@ -788,38 +835,7 @@ pub async fn github_issue_page(
         if item.get("pull_request").is_some() {
             continue;
         }
-        result.issues.push(ExternalIssue {
-            key,
-            repository: Some(repository.to_string()),
-            project: None,
-            number,
-            title: item
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            labels: item
-                .get("labels")
-                .and_then(serde_json::Value::as_array)
-                .map(|labels| {
-                    labels
-                        .iter()
-                        .filter_map(|label| {
-                            label
-                                .get("name")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_string)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            url: item
-                .get("html_url")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string),
-            closed: false,
-            repository_id: None,
-        });
+        result.issues.push(github_issue(&item, repository, number));
     }
     Ok(result)
 }
@@ -900,37 +916,9 @@ pub async fn gitlab_issue_page(
             result.unidentified += 1;
             continue;
         };
-        let project = Some(project);
-        let key = format!("{}#{iid}", project.as_deref().unwrap_or_default());
-        result.records.push(key.clone());
-        result.issues.push(ExternalIssue {
-            key,
-            repository: project.clone(),
-            project,
-            number: iid,
-            title: item
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            labels: item
-                .get("labels")
-                .and_then(serde_json::Value::as_array)
-                .map(|labels| {
-                    labels
-                        .iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .map(str::to_string)
-                        .collect()
-                })
-                .unwrap_or_default(),
-            url: item
-                .get("web_url")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string),
-            closed: false,
-            repository_id: item.get("project_id").and_then(serde_json::Value::as_u64),
-        });
+        let issue = gitlab_issue(&item, &project, iid);
+        result.records.push(issue.key.clone());
+        result.issues.push(issue);
     }
     Ok(result)
 }
@@ -948,41 +936,7 @@ pub async fn get_github_issue(
         base_url.trim_end_matches('/')
     );
     let item = http_json(client, reqwest::Method::GET, &url, token, None, "github").await?;
-    Ok(ExternalIssue {
-        key: format!("{repository}#{number}"),
-        repository: Some(repository.to_string()),
-        project: None,
-        number,
-        title: item
-            .get("title")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        labels: item
-            .get("labels")
-            .and_then(serde_json::Value::as_array)
-            .map(|labels| {
-                labels
-                    .iter()
-                    .filter_map(|label| {
-                        label
-                            .get("name")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::to_string)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        url: item
-            .get("html_url")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
-        closed: item
-            .get("state")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|state| state == "closed"),
-        repository_id: None,
-    })
+    Ok(github_issue(&item, repository, number))
 }
 
 /// A GitLab project as the instance knows it now: its id, which survives a rename or
@@ -1022,37 +976,7 @@ pub async fn get_gitlab_issue(
         encode_gitlab_segment(project)
     );
     let item = http_json(client, reqwest::Method::GET, &url, token, None, "gitlab").await?;
-    Ok(ExternalIssue {
-        key: format!("{project}#{iid}"),
-        repository: Some(project.to_string()),
-        project: Some(project.to_string()),
-        number: iid,
-        title: item
-            .get("title")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_string(),
-        labels: item
-            .get("labels")
-            .and_then(serde_json::Value::as_array)
-            .map(|labels| {
-                labels
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
-        url: item
-            .get("web_url")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
-        closed: item
-            .get("state")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|state| state == "closed"),
-        repository_id: item.get("project_id").and_then(serde_json::Value::as_u64),
-    })
+    Ok(gitlab_issue(&item, project, iid))
 }
 
 /// GitHub's database id of a repository. It survives a rename and a transfer, and a

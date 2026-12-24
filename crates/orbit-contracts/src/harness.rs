@@ -372,6 +372,27 @@ pub fn max_approval_wait_seconds() -> u64 {
 /// Environment variable (worker and launcher) that sets how long one request stays open.
 pub const APPROVAL_WAIT_ENV: &str = "ORBIT_APPROVAL_WAIT_SECONDS";
 
+/// Variables the launcher sets for a worker, on either target and for some launches only.
+/// A worker setup may not set them: `ORBIT_API_URL` or `ORBIT_WORKER_ID` from a setup would
+/// send the worker, with its token, to another host or identity. The API refuses them when
+/// a setup is saved and the launcher when it launches. `ORBIT_LOG_FORMAT` is not here:
+/// Kubernetes workers get it only from the setup, and it changes the log format.
+pub const RESERVED_WORKER_ENV: [&str; 13] = [
+    "ORBIT_API_URL",
+    "ORBIT_WORKER_TOKEN",
+    "ORBIT_WORKER_ID",
+    "ORBIT_WORKER_PROFILE_ID",
+    "ORBIT_WORKER_HARNESSES",
+    "ORBIT_WORKER_TARGET",
+    "ORBIT_EXECUTION_DRIVER",
+    "ORBIT_SINGLE_EXECUTION_ID",
+    MAX_APPROVAL_WAIT_ENV,
+    APPROVAL_WAIT_ENV,
+    "ORBIT_WORKSPACE_ROOT",
+    "ORBIT_TOOLS_VOLUME",
+    "HOME",
+];
+
 /// Default time one approval request stays open before it expires.
 pub const DEFAULT_APPROVAL_WAIT_SECONDS: u64 = 900;
 

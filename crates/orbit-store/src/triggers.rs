@@ -21,6 +21,34 @@ pub fn schedule_next_run(
         .flatten()
 }
 
+/// The kind, config and next run a spec trigger is stored with. A manual run is no trigger.
+/// Nothing fires webhook or event triggers yet: only the scheduler starts runs.
+fn stored_trigger(
+    spec: &TriggerSpec,
+    now: DateTime<Utc>,
+) -> Option<(&'static str, serde_json::Value, Option<DateTime<Utc>>)> {
+    Some(match spec {
+        TriggerSpec::Schedule {
+            cron,
+            timezone,
+            task,
+        } => {
+            let mut config = json!({ "cron": cron, "timezone": timezone });
+            // The task travels in the trigger config, where the scheduler reads it.
+            if let Some(task) = task.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                config["task"] = json!(task);
+            }
+            let next_run_at = schedule_next_run(&config, now);
+            ("schedule", config, next_run_at)
+        }
+        TriggerSpec::Webhook { secret_ref } => {
+            ("webhook", json!({ "secretRef": secret_ref }), None)
+        }
+        TriggerSpec::Event { subject } => ("event", json!({ "subject": subject }), None),
+        TriggerSpec::Manual => return None,
+    })
+}
+
 /// Reconcile the spec-managed triggers for an agent with the ones declared in its spec.
 ///
 /// Called inside the agent creation/version transaction. Only rows with `managed = true`
@@ -47,31 +75,8 @@ pub(crate) async fn sync_agent_triggers(
 
     let now = Utc::now();
     for spec in triggers {
-        let (kind, config) = match spec {
-            TriggerSpec::Schedule {
-                cron,
-                timezone,
-                task,
-            } => (
-                "schedule",
-                // The task travels in the trigger config, where the scheduler reads it.
-                match task
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|task| !task.is_empty())
-                {
-                    Some(task) => json!({ "cron": cron, "timezone": timezone, "task": task }),
-                    None => json!({ "cron": cron, "timezone": timezone }),
-                },
-            ),
-            TriggerSpec::Webhook { secret_ref } => ("webhook", json!({ "secretRef": secret_ref })),
-            TriggerSpec::Event { subject } => ("event", json!({ "subject": subject })),
-            TriggerSpec::Manual => continue,
-        };
-        let next_run_at = if kind == "schedule" {
-            schedule_next_run(&config, now)
-        } else {
-            None
+        let Some((kind, config, next_run_at)) = stored_trigger(spec, now) else {
+            continue;
         };
 
         if let Some(pos) = existing
@@ -146,32 +151,8 @@ pub(crate) async fn sync_team_triggers_tx(
 
     let now = Utc::now();
     for spec in triggers {
-        let (kind, config) = match spec {
-            TriggerSpec::Schedule {
-                cron,
-                timezone,
-                task,
-            } => (
-                "schedule",
-                match task
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|task| !task.is_empty())
-                {
-                    Some(task) => json!({ "cron": cron, "timezone": timezone, "task": task }),
-                    None => json!({ "cron": cron, "timezone": timezone }),
-                },
-            ),
-            // Stored as for an agent. Nothing fires webhook or event triggers yet, for a
-            // team or an agent: only the scheduler starts runs.
-            TriggerSpec::Webhook { secret_ref } => ("webhook", json!({ "secretRef": secret_ref })),
-            TriggerSpec::Event { subject } => ("event", json!({ "subject": subject })),
-            TriggerSpec::Manual => continue,
-        };
-        let next_run_at = if kind == "schedule" {
-            schedule_next_run(&config, now)
-        } else {
-            None
+        let Some((kind, config, next_run_at)) = stored_trigger(spec, now) else {
+            continue;
         };
 
         if let Some(pos) = existing

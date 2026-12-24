@@ -24,12 +24,52 @@ fn build_or_default(builder: reqwest::ClientBuilder) -> reqwest::Client {
 
 /// Same as [`client_with_custom_ca`] but returns the builder so callers can add policy.
 pub fn client_builder_with_custom_ca(timeout: Duration) -> reqwest::ClientBuilder {
-    let paths: Vec<(&'static str, String)> =
-        ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"]
-            .into_iter()
-            .filter_map(|var| std::env::var(var).ok().map(|path| (var, path)))
-            .collect();
-    client_builder_with_ca_files(timeout, &paths)
+    client_builder_with_ca_files(timeout, &ca_bundle_files())
+}
+
+/// The bundle files the environment names, each with its variable (for the log).
+fn ca_bundle_files() -> Vec<(&'static str, String)> {
+    ["SSL_CERT_FILE", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS"]
+        .into_iter()
+        .filter_map(|var| std::env::var(var).ok().map(|path| (var, path)))
+        .collect()
+}
+
+/// The certificates of the CA bundles the environment names, one PEM block each, for a
+/// client that is not `reqwest`.
+pub fn custom_ca_certificates() -> Vec<Vec<u8>> {
+    certificates_of(&ca_bundle_files())
+}
+
+fn certificates_of(paths: &[(&str, String)]) -> Vec<Vec<u8>> {
+    let bundles = read_bundles(paths);
+    let blocks = bundles.iter().flat_map(|(var, path, pem)| {
+        let blocks = certificate_blocks(pem);
+        if blocks.is_empty() {
+            tracing::warn!(path, variable = var, "CA bundle holds no certificate");
+        }
+        blocks
+    });
+    blocks.collect()
+}
+
+/// Read each bundle once. One that cannot be read is logged and left out.
+fn read_bundles<'a>(paths: &'a [(&'a str, String)]) -> Vec<(&'a str, &'a str, Vec<u8>)> {
+    let mut seen = BTreeSet::new();
+    let mut bundles = Vec::new();
+    for (var, path) in paths {
+        let path = path.trim();
+        if path.is_empty() || !seen.insert(path) {
+            continue;
+        }
+        match std::fs::read(path) {
+            Ok(pem) => bundles.push((*var, path, pem)),
+            Err(error) => {
+                tracing::warn!(%error, path, variable = var, "failed to read CA bundle");
+            }
+        }
+    }
+    bundles
 }
 
 /// [`client_builder_with_custom_ca`] with the bundle files given, each named by the
@@ -41,23 +81,9 @@ pub fn client_builder_with_ca_files(
     paths: &[(&str, String)],
 ) -> reqwest::ClientBuilder {
     let mut builder = reqwest::Client::builder().timeout(timeout);
-    let mut seen = BTreeSet::new();
     let mut added = 0usize;
 
-    for (var, path) in paths {
-        let var = *var;
-        let path = path.trim();
-        if path.is_empty() || !seen.insert(path.to_string()) {
-            continue;
-        }
-        let pem = match std::fs::read(path) {
-            Ok(pem) => pem,
-            Err(error) => {
-                tracing::warn!(%error, path, variable = var, "failed to read CA bundle");
-                continue;
-            }
-        };
-
+    for (var, path, pem) in read_bundles(paths) {
         match reqwest::Certificate::from_pem_bundle(&pem) {
             Ok(certificates) => {
                 for certificate in certificates {
@@ -898,6 +924,27 @@ mod tests {
             .await
             .unwrap_err();
         assert!(describe_request_error(&error).contains("not_listed"));
+    }
+
+    #[test]
+    fn a_bundle_that_cannot_be_read_does_not_hide_the_others() {
+        let dir = std::env::temp_dir().join(format!("orbit-ca-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let block =
+            |text: &str| format!("-----BEGIN CERTIFICATE-----\n{text}\n-----END CERTIFICATE-----");
+        let named = |name: &str| dir.join(name).to_str().unwrap().to_string();
+        std::fs::write(
+            named("two.pem"),
+            format!("{}\n# note\n{}\n", block("A"), block("B")),
+        )
+        .unwrap();
+        let found = certificates_of(&[
+            ("SSL_CERT_FILE", named("missing.pem")),
+            ("REQUESTS_CA_BUNDLE", named("two.pem")),
+            ("NODE_EXTRA_CA_CERTS", named("two.pem")),
+        ]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, [block("A").into_bytes(), block("B").into_bytes()]);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use orbit_store::team_queue::TeamQueueItem;
 use orbit_store::AgentTeam;
 
 use crate::state::AppState;
+use crate::team_outcomes::WorkSourceConnector;
 use crate::team_runs::parse_definition;
 use crate::work_sources::{self, WorkSourceDefinition};
 
@@ -192,6 +193,17 @@ async fn poll_team(
     result
 }
 
+async fn connector_of(
+    state: &AppState,
+    team: &AgentTeam,
+    source: &WorkSourceDefinition,
+) -> anyhow::Result<WorkSourceConnector> {
+    let connection_id = source
+        .connection_id
+        .ok_or_else(|| anyhow::anyhow!("work source has no connection"))?;
+    crate::team_outcomes::connector_for_team(state, team, source, connection_id).await
+}
+
 async fn dispatch_team_locked(
     state: &AppState,
     team: &AgentTeam,
@@ -202,7 +214,7 @@ async fn dispatch_team_locked(
     if let Some(reason) = work_sources::unsupported_selection(source) {
         anyhow::bail!("The work source is not polled: {reason}.");
     }
-    let connector = WorkSourceConnection::new(state, team, source).await?;
+    let connector = connector_of(state, team, source).await?;
     let started = std::time::Instant::now();
     // First give up the claims of cancelled items (#700) and settle claims an earlier
     // poll left open (#661), then look for new work.
@@ -314,7 +326,7 @@ async fn dispatch_team_locked(
             // Claiming writes labels with the connection's credential: stay inside its
             // allowlist, the rule the worker applies to checkouts (#384).
             if let Some(target) = repository.as_deref() {
-                if !work_sources::connection_allows_target(&connector.config, target) {
+                if !work_sources::connection_allows_target(&connector.connection_config, target) {
                     last_error = Some(format!(
                         "{target} is not in the work source connection's allowedRepositories/allowedProjects"
                     ));
@@ -795,7 +807,7 @@ enum Release {
 async fn try_release(
     state: &AppState,
     source: &WorkSourceDefinition,
-    connector: &WorkSourceConnection,
+    connector: &WorkSourceConnector,
     item: &TeamQueueItem,
 ) -> anyhow::Result<Release> {
     use orbit_contracts::source_claim::{check_release, release_plan, ReleaseCheck};
@@ -818,7 +830,7 @@ async fn try_release(
     let (Some(target), Some(number)) = (target, number) else {
         return kept("the item does not name its issue");
     };
-    if !work_sources::connection_allows_target(&connector.config, &target) {
+    if !work_sources::connection_allows_target(&connector.connection_config, &target) {
         return kept("the repository is no longer in the connection's allowlist");
     }
     let token = connector.token.as_deref();
@@ -959,7 +971,7 @@ async fn release_claim(state: &AppState, team: &AgentTeam, item: &TeamQueueItem)
         record_release(state, item, Ok(Release::Kept(reason.into()))).await;
         return;
     };
-    let ended = match WorkSourceConnection::new(state, team, &source).await {
+    let ended = match connector_of(state, team, &source).await {
         Ok(connector) => try_release(state, &source, &connector, item).await,
         Err(error) => Err(error),
     };
@@ -971,7 +983,7 @@ async fn reconcile_releases(
     state: &AppState,
     team: &AgentTeam,
     source: &WorkSourceDefinition,
-    connector: &WorkSourceConnection,
+    connector: &WorkSourceConnector,
     deadline: std::time::Instant,
 ) -> anyhow::Result<()> {
     for item in state
@@ -998,7 +1010,7 @@ async fn reconcile_claims(
     state: &AppState,
     team: &AgentTeam,
     source: &WorkSourceDefinition,
-    connector: &WorkSourceConnection,
+    connector: &WorkSourceConnector,
     deadline: std::time::Instant,
 ) -> anyhow::Result<std::collections::HashSet<String>> {
     let mut withdrawn = std::collections::HashSet::new();
@@ -1041,7 +1053,7 @@ async fn reconcile_claims(
             continue;
         }
         // The same allowlist the first claim was held to.
-        if !work_sources::connection_allows_target(&connector.config, &target) {
+        if !work_sources::connection_allows_target(&connector.connection_config, &target) {
             state
                 .store
                 .mark_source_claim_ambiguous(
@@ -1167,74 +1179,6 @@ async fn start_queue_item(
         crate::team_runs::StartedBy::Automatic,
     )
     .await
-}
-
-struct WorkSourceConnection {
-    connection_id: Uuid,
-    config: Value,
-    base_url: String,
-    token: Option<String>,
-    client: reqwest::Client,
-}
-
-impl WorkSourceConnection {
-    async fn new(
-        state: &AppState,
-        team: &AgentTeam,
-        source: &WorkSourceDefinition,
-    ) -> anyhow::Result<Self> {
-        let connection_id = source
-            .connection_id
-            .ok_or_else(|| anyhow::anyhow!("work source has no connection"))?;
-        let connection =
-            crate::work_sources::work_source_connection(state, team, connection_id).await?;
-        // A credential the connection names but the secret store no longer has stops
-        // the poll: sent without it, a request reads as an anonymous caller's.
-        let token = match &connection.credential_ref {
-            Some(reference) => Some(
-                state
-                    .store
-                    .get_secret_value(reference)
-                    .await?
-                    .ok_or_else(|| {
-                        anyhow::anyhow!("the work source connection's credential is missing")
-                    })?
-                    .expose()
-                    .to_string(),
-            ),
-            None => None,
-        };
-        let base_url = match source.provider.as_str() {
-            "github" => connection
-                .config
-                .get("baseUrl")
-                .and_then(Value::as_str)
-                .unwrap_or("https://api.github.com")
-                .trim_end_matches('/')
-                .to_string(),
-            "gitlab" => connection
-                .config
-                .get("baseUrl")
-                .and_then(Value::as_str)
-                .unwrap_or("https://gitlab.com/api/v4")
-                .trim_end_matches('/')
-                .to_string(),
-            other => anyhow::bail!("unsupported work source provider '{other}'"),
-        };
-        orbit_security::check_outbound_url(&base_url, &state.outbound)
-            .await
-            .map_err(|error| anyhow::anyhow!("work source baseUrl refused: {error}"))?;
-        Ok(Self {
-            connection_id,
-            config: connection.config.clone(),
-            base_url,
-            token,
-            client: orbit_security::guarded_client_with_policy(
-                std::time::Duration::from_secs(20),
-                state.outbound.clone(),
-            ),
-        })
-    }
 }
 
 async fn claim_github(

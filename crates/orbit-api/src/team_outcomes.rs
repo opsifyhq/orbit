@@ -16,6 +16,7 @@ use crate::work_sources::{self, WorkSourceDefinition};
 
 pub(crate) struct WorkSourceConnector {
     source: WorkSourceDefinition,
+    pub(crate) connection_id: uuid::Uuid,
     /// The connection's config, for its `allowedRepositories` / `allowedProjects` (#384).
     pub(crate) connection_config: Value,
     pub(crate) base_url: String,
@@ -616,7 +617,7 @@ pub(crate) async fn connector_for_team(
         crate::work_sources::work_source_connection(state, team, connection_id).await?;
     // A credential the connection names but the secret store no longer has stops every
     // host call made through this connector: sent without it, a request reads as an
-    // anonymous caller's (the dispatcher's poll follows the same rule).
+    // anonymous caller's.
     let token = match &connection.credential_ref {
         Some(reference) => Some(
             state
@@ -637,6 +638,7 @@ pub(crate) async fn connector_for_team(
         .map_err(|error| anyhow::anyhow!("work source baseUrl refused: {error}"))?;
     Ok(WorkSourceConnector {
         source: source.clone(),
+        connection_id,
         connection_config: connection.config.clone(),
         base_url,
         token,
