@@ -15,8 +15,9 @@ No for a team that does general work.
 
 - An ordered list of agents. The first agent is the primary agent; in the run page it is
   marked "Primary". Each step can have an optional model override, and the team can have
-  a team-level model override. A step has no instructions of its own: each agent's own
-  instructions define its role, and the team's shared instructions go to every step.
+  a team-level model override. Outside a [workflow](#workflows), a step has no
+  instructions of its own: each agent's own instructions define its role, and the team's
+  shared instructions go to every step.
 - Shared instructions (the goal), skills, connections and worker variable sets
 - `harness` for the team's steps, `timeoutSeconds` per step (when empty, each step uses its
   agent's own timeout, but at least one hour), and an optional `workerProfileId` with
@@ -77,7 +78,7 @@ edited.
 ## Workflows
 
 A workflow is a team whose agents are arranged as a graph instead of a line. Choose
-**Workflow** in Team Studio's Agents section.
+**Steps you draw** in Team Studio's **Agents** section.
 
 - A **step** runs one agent as a normal execution. It has a name, an agent, optional
   instructions for this step only, and optional **outcomes**. The same agent can be used

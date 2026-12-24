@@ -100,7 +100,6 @@ contain an execution loop; a worker runs it through a harness adapter.
 | `spec.autonomy` | `level` 1–4 (default 2, Recommend), `approvalMode` and `maxExecutionsPerHour` (1–10000) |
 | `spec.resources` | Execution timeout (`timeoutSeconds`, default 300 = 5 minutes; Agent Studio edits it in minutes) and concurrency. Worker CPU/memory live on the worker setup. `network` (egress mode and allowed hosts) accepts only deployment defaults (see below) |
 | `spec.memory` | `enabled`, `strategy` (`none`, `short_term` or `summary`; required when memory is enabled), `retentionDays` (1–3650), `maxEntries` (1–50, default 8) and `maxContextBytes` (512–65,536, default 16,000). See [Memory](#memory) |
-| `spec.skills` | SKILL.md bundles materialized into the workspace |
 
 ### Upgrading agents with an output token cap
 

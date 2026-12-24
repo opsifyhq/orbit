@@ -71,7 +71,7 @@ To create one, choose **New connection**. Connection Studio shows one section at
    limit: agents can reach every repository the credential can.
 3. **Capabilities**: tick what agents may do, grouped as Read only, Change data and
    Publish or send, with **Allow all** or **Clear** per group. With nothing ticked the form
-   warns "Nothing allowed yet": agents cannot use the connection.
+   shows "Nothing allowed yet", and a new connection cannot be saved: allow at least one.
 4. **Advanced**: the raw configuration as JSON. GitLab's limits are set here:
    `"allowedProjects": ["group/project"]`, `groupId` and `allowedGroups` (group tools may
    only use these two). A limit that is not a list is refused. Never put secrets there; use

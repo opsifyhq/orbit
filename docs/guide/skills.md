@@ -21,7 +21,8 @@ the agent they are there.
    run then waits for a worker that has them.
 6. Choose **Create skill**.
 
-To bring in an existing skill, choose **Import SKILL.md** on the Skills page.
+To bring in an existing skill, choose **Import** on the Skills page and pick the
+`SKILL.md` file.
 
 ## Give a skill to an agent
 

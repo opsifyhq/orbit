@@ -18,11 +18,11 @@ import never carries access settings, the importer becomes the owner like for an
 | Model provider | `Provider` | YAML | API key is not included |
 | Worker setup | `WorkerProfile` | YAML | Environment variable *names* only |
 | Agent team | `AgentTeam` | YAML | Agents, worker setup and connections by name |
-| Trigger | `Trigger` | YAML | API only (no page lists triggers on their own) |
+| Trigger | `Trigger` | YAML | API only |
 | Tool policy | `ToolPolicy` | YAML | API only |
 
 In the web app, **Export as YAML** is in the menu of the agent page, the skill page, the
-connection page, the agent team page, the provider card on **Model providers**, and the
+connection page, the agent team page, the provider's page, and the
 worker setup card on **Workers**. **Import** is in the header of Agents, Skills,
 Connections, Model providers, Agent teams and Workers. The import dialog validates the file
 first and shows what would be created or updated, conflicts and missing references before
@@ -371,6 +371,6 @@ because of conflicts or validation, and `import.failed` if applying stopped midw
 - Access settings (visibility, owner team) of exported resources.
 - Credentials of any kind, by design.
 - OpenCode-style agent/skill Markdown is a separate importer
-  (`POST /api/v1/import/opencode`; the "Import agent .md" and "Import SKILL.md" buttons on
-  Agents and Skills). SKILL.md files with `name` frontmatter also work with
+  (`POST /api/v1/import/opencode`; for an agent also **Import → OpenCode agent** on
+  Agents). SKILL.md files with `name` frontmatter also work with
   `POST /api/v1/import`.

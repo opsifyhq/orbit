@@ -10,9 +10,13 @@ connector/broker tools; the CLIs are an opt-in escape hatch.
 
 Tokens are injected only when the flag is enabled **and** a GitLab/GitHub connection that
 has a stored credential reaches the run: either a connection attached to the Agent Team,
-or one bound on the agent itself (so single-agent runs get tokens too). The token is then visible to any shell/tool in that execution
-and bypasses broker capability allowlists, approvals and audit. Use a dedicated
-least-privilege token and a separate worker setup.
+or one bound on the agent itself (so single-agent runs get tokens too). The token is then
+visible to any shell/tool in that execution and bypasses broker capability allowlists,
+approvals and audit. Use a dedicated least-privilege token and a separate worker setup.
+
+A connection whose allowed actions only read gives no token, because the CLI could write with
+it ([ADR 0031](../decisions/0031-connection-limits.md)). `gh` or `glab` then is not logged in.
+Allow an action that writes on the connection, or use the connector tools.
 
 ## Work under a completion policy
 
