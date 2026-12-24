@@ -9,9 +9,10 @@ import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { suggestName } from "@/lib/env-mapping-meta";
 import { brandName } from "@/lib/presentation";
+import type { InlineMapping } from "@/lib/worker-form";
 
 import { PickList } from "./shared";
-import type { InlineMapping, WorkerFormApi } from "./worker-form";
+import type { WorkerFormApi } from "./worker-form";
 
 type Connection = { id: string; name: string; connectorSlug: string; hasCredential?: boolean };
 type ReusableMapping = { id: string; name: string; description?: string | null };

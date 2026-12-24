@@ -1,7 +1,7 @@
 import { brandName } from "@/lib/presentation";
+import type { WorkerFormValues } from "@/lib/worker-form";
 
 import { targetLabel } from "./shared";
-import type { WorkerFormValues } from "./worker-form";
 
 export type SectionId =
   | "runtime"

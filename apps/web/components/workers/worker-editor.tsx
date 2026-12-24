@@ -62,14 +62,8 @@ import { BasicsFields, ImageFields, VersionFields } from "./runtime-section";
 import { AgentScopeFields } from "./scope-section";
 import { FormGroup, isActive } from "./shared";
 import { fieldForServerIssue, FIELD_SECTION, type ProfileField } from "@/lib/worker-profile-validation";
-import {
-  DEFAULT_WORKER_FORM,
-  buildProfileBody,
-  restartFieldsChanged,
-  useWorkerForm,
-  validateWorkerForm,
-  valuesFromProfile,
-} from "./worker-form";
+import { DEFAULT_WORKER_FORM, buildProfileBody, restartFieldsChanged, valuesFromProfile } from "@/lib/worker-form";
+import { useWorkerForm, validateWorkerForm } from "./worker-form";
 
 /** What to open the editor on. `profile: null` creates a new profile. */
 export type EditorTarget = {
@@ -178,7 +172,8 @@ export function WorkerEditor({
   const activeProfileLaunches = launches.filter(
     (item) => editing && item.profileId === editing.id && isActive(item),
   );
-  const needsRelaunch = Boolean(editing) && activeProfileLaunches.length > 0 && restartFieldsChanged(editing, values);
+  const needsRelaunch =
+    activeProfileLaunches.length > 0 && restartFieldsChanged(editing, values, storedEnvMappingIds);
 
   // One section is on screen at a time. The URL hash remembers which, so a reload or a
   // shared link opens the same section. Opening the editor adds one history entry, so the
