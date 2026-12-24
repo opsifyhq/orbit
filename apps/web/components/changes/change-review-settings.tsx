@@ -7,6 +7,7 @@ import { LearnMore } from "@/components/settings/shared";
 import { Card } from "@/components/ui/card";
 import { CheckboxField } from "@/components/ui/checkbox";
 import { Field } from "@/components/ui/field";
+import { LoadError } from "@/components/ui/load-error";
 import { Section } from "@/components/ui/section";
 import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -42,9 +43,6 @@ export function ChangeReviewSettings() {
     onError: (error) => toast.error(errorMessage(error)),
   });
 
-  const mode = review.data?.mode ?? "off";
-  const different = review.data?.requireDifferentReviewer ?? true;
-
   return (
     <Section
       title="Change review"
@@ -56,18 +54,23 @@ export function ChangeReviewSettings() {
         </>
       }
     >
-      {review.isLoading ? (
-        <Skeleton className="h-32 rounded-xl" />
+      {/* Never a guess: one click on a default would store it. */}
+      {!review.data ? (
+        review.isError ? (
+          <LoadError title="The change review setting could not be loaded" query={review} />
+        ) : (
+          <Skeleton className="h-32 rounded-xl" />
+        )
       ) : (
         <Card className="space-y-4 p-4">
-          <Field label="Require review for" htmlFor="change-review-mode" hint={MODE_HINT[mode]}>
+          <Field label="Require review for" htmlFor="change-review-mode" hint={MODE_HINT[review.data.mode]}>
             <Select
               id="change-review-mode"
               className="sm:max-w-sm"
-              value={mode}
+              value={review.data.mode}
               disabled={!canManage || save.isPending}
               onChange={(event) =>
-                save.mutate({ mode: event.target.value, requireDifferentReviewer: different })
+                save.mutate({ mode: event.target.value, requireDifferentReviewer: review.data.requireDifferentReviewer })
               }
             >
               <option value="off">Nothing (off)</option>
@@ -78,9 +81,9 @@ export function ChangeReviewSettings() {
           <CheckboxField
             title="A different person must approve"
             description="The author of a change cannot approve it. A change made with a token counts as its owner's."
-            checked={different}
+            checked={review.data.requireDifferentReviewer}
             disabled={!canManage || save.isPending}
-            onChange={(event) => save.mutate({ mode, requireDifferentReviewer: event.target.checked })}
+            onChange={(event) => save.mutate({ mode: review.data.mode, requireDifferentReviewer: event.target.checked })}
           />
           {!canManage ? (
             <p className="text-[13px] text-muted-foreground">Only owners change this.</p>

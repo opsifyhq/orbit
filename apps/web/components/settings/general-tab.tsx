@@ -9,8 +9,10 @@ import { DemoDataSection } from "@/components/settings/demo-data-section";
 import { LearnMore } from "@/components/settings/shared";
 import { Card } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
+import { LoadError } from "@/components/ui/load-error";
 import { Section } from "@/components/ui/section";
 import { Select } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
 import { useSaveDefaultHarness } from "@/lib/default-harness";
 import { request } from "@/lib/http";
 import { useHarnesses, useMe } from "@/lib/queries";
@@ -106,31 +108,39 @@ function DefaultHarnessSection() {
         </>
       }
     >
-      <Card className="p-4">
-        <Field label="Harness" htmlFor="default-harness" hint="Saved as soon as you choose.">
-          <Select
-            id="default-harness"
-            className="sm:max-w-sm"
-            value={stored ?? ""}
-            disabled={settings.isLoading || save.isPending}
-            onChange={(event) => save.mutate(event.target.value)}
-          >
-            <option value="">No default (require an explicit choice)</option>
-            {runnable.map((harness) => (
-              <option key={harness.kind} value={harness.kind}>
-                {harness.name}
-                {harness.kind === "mock" ? " (for testing, no model is called)" : ""}
-              </option>
-            ))}
-            {/* A stored default that can no longer run stays visible, so the select tells the truth. */}
-            {storedCannotRun && stored ? (
-              <option value={stored} disabled>
-                {storedHarness?.name ?? stored} (cannot run)
-              </option>
-            ) : null}
-          </Select>
-        </Field>
-      </Card>
+      {!settings.data ? (
+        settings.isError ? (
+          <LoadError title="The default harness could not be loaded" query={settings} />
+        ) : (
+          <Skeleton className="h-28 rounded-xl" />
+        )
+      ) : (
+        <Card className="p-4">
+          <Field label="Harness" htmlFor="default-harness" hint="Saved as soon as you choose.">
+            <Select
+              id="default-harness"
+              className="sm:max-w-sm"
+              value={stored ?? ""}
+              disabled={save.isPending}
+              onChange={(event) => save.mutate(event.target.value)}
+            >
+              <option value="">No default (require an explicit choice)</option>
+              {runnable.map((harness) => (
+                <option key={harness.kind} value={harness.kind}>
+                  {harness.name}
+                  {harness.kind === "mock" ? " (for testing, no model is called)" : ""}
+                </option>
+              ))}
+              {/* A stored default that can no longer run stays visible, so the select tells the truth. */}
+              {storedCannotRun && stored ? (
+                <option value={stored} disabled>
+                  {storedHarness?.name ?? stored} (cannot run)
+                </option>
+              ) : null}
+            </Select>
+          </Field>
+        </Card>
+      )}
     </Section>
   );
 }
