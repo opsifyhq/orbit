@@ -21,7 +21,10 @@ export function useRestoreFocus() {
     () => ({
       // Fires before the dialog moves focus inside itself, so this is still the opener.
       remember: () => {
-        opener.current = document.activeElement;
+        const active = document.activeElement;
+        // A menu item is gone by the time the dialog closes; its menu's button is not.
+        const menu = active?.closest('[role="menu"]');
+        opener.current = menu ? document.getElementById(menu.getAttribute("aria-labelledby") ?? "") : active;
       },
       restore: (event: Event) => {
         const target = opener.current;
