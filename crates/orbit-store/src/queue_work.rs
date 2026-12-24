@@ -160,9 +160,8 @@ impl Store {
         .await?)
     }
 
-    /// Bring the record of one queue item in step with the item, admitting it when an
-    /// open item has none. One transaction: nobody sees the record between two moves.
-    /// An item that ended before it had a record gets none.
+    /// Bring the record of one queue item in step with the item, admitting it when the
+    /// item has none. One transaction: nobody sees the record between two moves.
     pub async fn project_queue_work(&self, item_id: Uuid) -> StoreResult<QueueProjection> {
         let mut done = QueueProjection::default();
         let mut tx = self.pool.begin().await?;

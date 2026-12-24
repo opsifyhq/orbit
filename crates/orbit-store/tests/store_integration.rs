@@ -13292,15 +13292,34 @@ async fn the_ledger_follows_a_team_queue_without_writing_it() {
     follow().await;
     stands(removed, "settled", Some("cancelled")).await;
 
-    // An item that ended before it was ever seen gets no record.
-    let unseen = enqueue("acme/app#5", "acme/app").await;
-    let fifth = started(unseen).await;
-    assert!(store
-        .close_team_queue_item_by_run(fifth, "succeeded", None)
-        .await
-        .unwrap());
-    follow().await;
-    assert!(record(unseen).await.is_none());
+    // An item that came and ended between two passes still gets its record (ADR 0026); one
+    // that ended more than an hour ago is history and gets none.
+    for (key, ended, recorded) in [
+        ("acme/app#5", "58 minutes", true),
+        ("acme/app#7", "61 minutes", false),
+    ] {
+        let unseen = enqueue(key, "acme/app").await;
+        let run = started(unseen).await;
+        assert!(store
+            .close_team_queue_item_by_run(run, "succeeded", None)
+            .await
+            .unwrap());
+        sqlx::query("UPDATE team_queue_items SET updated_at = now() - $2::interval WHERE id = $1")
+            .bind(unseen)
+            .bind(ended)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        follow().await;
+        if recorded {
+            assert_eq!(
+                stands(unseen, "settled", Some("completed")).await,
+                vec![(Some(run), some("succeeded"))]
+            );
+        } else {
+            assert!(record(unseen).await.is_none());
+        }
+    }
 
     // Two replicas that see a new item at once make one record.
     let raced = enqueue("acme/app#6", "acme/app").await;
