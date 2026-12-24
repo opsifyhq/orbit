@@ -60,7 +60,7 @@ export default function NotFound() {
         </button>
       ) : null}
 
-      <ul className="mt-8 grid w-full gap-3 sm:grid-cols-2">
+      <ul className="mt-8 grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
         {DESTINATIONS.map(({ href, label, description, icon: Icon }) => (
           <li key={href}>
             <Link

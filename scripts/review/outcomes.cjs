@@ -122,6 +122,8 @@ async function main() {
       ORBIT_DEV_USER_EMAIL: role + "@example.test",
       ORBIT_EVENTS_DRIVER: "memory",
       ORBIT_SEED_DEMO: "false",
+      // Every page load asks for /meta, and the handbook alone is a hundred pages.
+      ORBIT_ANON_RATE_LIMIT_PER_MINUTE: "10000",
     });
     // One after the other: the first one migrates.
     await until(() => fetch(api + "/api/v1/agents").then((r) => r.ok).catch(() => false), role + " API");
@@ -213,8 +215,7 @@ async function main() {
       assert.ok(wide <= 0, label + " scrolls sideways by " + wide);
       await owner.evaluate(axe);
       const found = await owner.evaluate(async () =>
-        // The account button's name is a finding of its own in #989.
-        (await window.axe.run({ rules: { "label-content-name-mismatch": { enabled: false } } })).violations
+        (await window.axe.run({ rules: { "label-content-name-mismatch": { enabled: true } } })).violations
           .filter(({ impact }) => ["serious", "critical"].includes(impact))
           .map(({ id, nodes }) => id + ": " + nodes.map((node) => node.target.join(" ")).join(", ")),
       );
@@ -391,8 +392,39 @@ async function main() {
   const next = await asked(queued);
   await sees(owner, "Paused: waiting for approval");
   await never(owner, "Waiting for a worker");
-  await created("approvals/" + next.id + "/reject", {});
+
+  // Decided with the keyboard only: the note has the focus, and closing gives it back.
+  const focused = () => owner.evaluate(() => document.activeElement.tagName + " " + document.activeElement.textContent.trim());
+  const tabTo = async (name) => {
+    for (let i = 0; i < 80; i++) {
+      await owner.keyboard.press("Tab");
+      if ((await focused()) === "BUTTON " + name) return;
+    }
+    throw Error("Tab does not reach " + name);
+  };
+  await owner.goto("/approvals");
+  await sees(owner, "Careful writer");
+  for (const name of ["Approve", "Reject"]) {
+    await tabTo(name);
+    for (const close of ["Escape", "Cancel"]) {
+      await owner.keyboard.press("Enter");
+      await dialog.waitFor();
+      assert.match(await focused(), /^TEXTAREA/, name);
+      if (close === "Cancel") await tabTo(close);
+      await owner.keyboard.press(close === "Cancel" ? "Enter" : close);
+      await dialog.waitFor({ state: "detached" });
+      await until(async () => (await focused()) === "BUTTON " + name, "the focus back on " + name + " after " + close, 10);
+    }
+  }
+  await owner.keyboard.press("Enter");
+  await owner.keyboard.type("Not this one");
+  await tabTo("Reject");
+  await owner.keyboard.press("Enter");
   await ended(queued);
+  const { body: told } = await request("approvals?status=decided&executionId=" + queued);
+  assert.deepEqual([told.items[0].id, told.items[0].status], [next.id, "rejected"]);
+  assert.match(JSON.stringify(told.items[0]), /Not this one/);
+  console.log("PASS a request is decided with the keyboard only, and its button has the focus again");
   await until(async () => (await request("team-runs/" + teamRun)).body.run.status === "succeeded", "the team run");
 
   // A schedule leads to the run it started; pausing says what goes on.
@@ -449,7 +481,37 @@ async function main() {
   await fits("/agent-teams/" + team.id, "Can change data");
   await fits("/agent-teams/runs/" + teamRun, "Careful writer");
   await fits("/executions/" + orphan, "Waiting for a worker");
+  await fits("/nowhere", "This page does not exist");
+  await fits("/documentation/guide/start-work", "Choose who does the work");
   console.log("PASS no sideways scroll and no serious axe finding from 320 to 1440 px");
+
+  // Every handbook page on a phone: wide code and tables scroll in their own frame, which a
+  // keyboard can reach.
+  const slugs = (await request("docs")).body.categories.flatMap(({ pages }) => pages.map(({ slug }) => slug));
+  assert.ok(slugs.length > 90, "only " + slugs.length + " handbook pages");
+  const wrong = [];
+  let frames = 0;
+  const reader = async () => {
+    const page = await open("viewer");
+    for (let slug = slugs.pop(); slug; slug = slugs.pop()) {
+      await page.goto("/documentation" + (slug === "index" ? "" : "/" + slug));
+      await page.locator("article h1").first().waitFor();
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 860 });
+        const seen = await page.evaluate(() => {
+          const wide = [...document.querySelectorAll("article pre, article div:has(> table)")].filter((item) => item.scrollWidth > item.clientWidth);
+          const stuck = wide.filter((item) => item.tabIndex !== 0 || !["auto", "scroll"].includes(getComputedStyle(item).overflowX));
+          return { over: document.documentElement.scrollWidth - innerWidth, wide: wide.length, stuck: stuck.length };
+        });
+        frames += seen.wide;
+        if (seen.over > 0 || seen.stuck) wrong.push([slug, width, seen]);
+      }
+    }
+  };
+  await Promise.all([reader(), reader(), reader(), reader()]);
+  assert.deepEqual(wrong, []);
+  assert.ok(frames > 0, "no handbook page has a wide block");
+  console.log("PASS every handbook page fits a phone, and a keyboard reaches what scrolls in it");
   await browser.close();
 }
 main()
