@@ -163,9 +163,10 @@ An agent runs when someone starts it, or on a schedule. Only these two start run
   **Active**. Expressions have the standard five fields (minute to weekday) or are a
   nickname such as `@daily`; a seconds or year field is refused. A schedule saved with
   one before this rule keeps running, but at most once a minute, and saving the agent is
-  refused until it has five fields. A schedule on a Draft, Paused or Archived agent is skipped. A schedule also
-  skips a tick when the agent is at its concurrent-run limit. After five consecutive
-  failures to start a run the trigger is disabled.
+  refused until it has five fields. A schedule on a Draft, Paused or Archived agent is
+  skipped. A schedule also skips a tick when no run can start then, for example because the
+  agent is at its concurrent-run limit. After five consecutive failures to start a run the
+  trigger is disabled.
 
 If a schedule does not run, see
 [A schedule never fires](troubleshooting.md#a-schedule-never-fires).
@@ -297,9 +298,9 @@ editing". Reload, then make your change again.
 The harness is the execution environment, not the agent's identity. For a run, ORBIT picks
 the harness in this order: the `harness` sent with the request (`harnessOverride` is an
 older name for the same field), then the harness stored on an older agent version, then the
-installation default harness (one setting for the whole installation). The default is set at **Settings → General → Default
-harness** ([settings](settings.md#general)). If none of these exists, the run is refused with a
-validation error on `harness`.
+installation default harness (one setting for the whole installation). The default is set at
+**Settings → General → Installation default harness** ([settings](settings.md#general)). If
+none of these exists, the run is refused with a validation error on `harness`.
 
 Placement (`auto`, `local`, `docker`, `kubernetes`) says which kind of worker may take the
 run. `POST /api/v1/agents/{id}/executions` accepts `placement` for that run only;

@@ -91,7 +91,7 @@ reports in at the same moment wins.
 |---|---|---|
 | Worker lost | `dispatched`, `running` or `awaiting_approval`, claimed at least 15 seconds ago (`COALESCE(started_at, created_at)`), and with no heartbeat in the last 90 seconds. A `dispatched` run whose worker has never sent a heartbeat is still starting (a launched container or Job pulls its image first) and is excluded from this rule entirely, left to the next rule | `failed` with `worker_lost`; open approvals on the execution become `expired` |
 | Worker restarted | A worker heartbeat arrives with a newer `bootId` (by `startedAt`, else the UUID v7 timestamp) than the still-active executions it owned; a late heartbeat from an older boot changes nothing | those executions become `failed` with `worker_lost`; their approvals expire |
-| Execution lease expired | `dispatched`, `running` or `awaiting_approval` with `execution_lease_until` older than 90 seconds, while the worker's own heartbeat is fresh (the harness is hung, not the worker) | `failed` with `harness_unresponsive`; the team step, run and queue item also become terminal with no automatic rerun |
+| Execution lease expired | `dispatched`, `running` or `awaiting_approval` with `execution_lease_until` in the past (each heartbeat of the worker that names the run sets it 90 seconds ahead), while the worker's own heartbeat is fresh (the harness is hung, not the worker) | `failed` with `harness_unresponsive`; the team step, run and queue item also become terminal with no automatic rerun |
 | Never started | `dispatched` and nothing has happened on it (claim, cancel request or event; a lease renewal does not count) for 600 seconds, or for 60 seconds after a cancel request | `failed` with `worker_did_not_start`, or `cancelled` |
 | Timed out | `running` for longer than `timeout_seconds` plus a grace period | `timed_out` |
 
@@ -135,9 +135,11 @@ database or the event bus directly.
   Recovery reconciles by trigger ID and scheduled time before checking concurrency,
   then commits the terminal outcome and failure accounting together. Disabled, removed
   or retargeted triggers skip unstarted claims. Unclaimed intervals during downtime
-  still collapse to one due occurrence. A run creates an execution and publishes `orbit.execution.requested`. A firing is
-  skipped when the agent is not `active` or already runs its maximum number of concurrent
-  executions. Failures increment `consecutive_failures`; a trigger is auto-disabled after
+  still collapse to one due occurrence. A run creates an execution and publishes `orbit.execution.requested`. A firing
+  is skipped when no run can start at that moment: the agent is not `active`, the schedule's
+  previous run is still queued (for a team: a run of it is still going), a concurrency, hourly
+  or license limit is reached, or no harness is set or available. The audit log has the reason
+  (`trigger.skipped`). Failures increment `consecutive_failures`; a trigger is auto-disabled after
   `max_failures`. On shutdown the loop finishes the batch it already claimed within a short
   grace window instead of dropping those fires.
 - **Team run advance** (every 2s) advances team runs after a step finishes.

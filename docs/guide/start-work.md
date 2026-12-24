@@ -96,12 +96,13 @@ does, and opens the agent page. Nothing runs until the schedule next fires. To c
 remove the schedule later, edit the agent's Triggers in Agent Studio. To see every schedule,
 or pause one, open **Executions → Schedules** ([Schedules](executions.md#schedules)).
 
-A schedule fires only while the agent is **Active**, and skips a tick when the agent is
-already at its concurrent-run limit. After five consecutive failures to start a run, ORBIT
-disables the trigger. A schedule runs on the agent's own harness or the installation
-default harness. When there is neither, an Owner chooses one under **Who does the work?**
+A schedule fires only while the agent is **Active**, and skips a tick when no run can start
+then, for example because the agent is already at its concurrent-run limit. After five
+consecutive failures to start a run, ORBIT disables the trigger. A schedule runs on the
+agent's own harness or the installation default harness. When there is neither, an Owner chooses one under **Who does the work?**
 and that becomes the default. For anyone else Start work refuses to create the schedule;
-ask an Owner to set **Settings → General → Default harness** ([Settings](settings.md)).
+ask an Owner to set **Settings → General → Installation default harness**
+([Settings](settings.md)).
 If a schedule does not run, see
 [A schedule never fires](troubleshooting.md#a-schedule-never-fires).
 
