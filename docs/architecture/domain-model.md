@@ -32,7 +32,8 @@ agent        1─* agent_memory
 
 ## Tables
 
-Every table is scoped by `org_id` unless it is global infrastructure.
+Every table is scoped by `org_id` unless it is global infrastructure. The migrations are the
+complete list.
 
 | Table | Entity |
 |---|---|
@@ -55,6 +56,19 @@ Every table is scoped by `org_id` unless it is global infrastructure.
 | `custom_roles` | organization-defined permission sets stored by name in `users.role` |
 | `access_teams`, `team_members` | access teams (ownership and visibility groups), not Agent Teams |
 | `api_tokens`, `audit_logs`, `platform_settings` | user tokens, audit trail, platform configuration |
+| `skill_versions`, `change_proposals`, `change_review_policies` | skill history, proposed changes to agents and skills, and when a change needs a review |
+| `approval_review_evidence` | what a reviewer is shown of a proposed Git change |
+| `schedule_occurrences` | each claimed time of a schedule, with its original target and outcome |
+| `dispatch_manifests`, `execution_checks` | what a dispatch gave the worker, and the result of each check |
+| `github_write_receipts`, `github_delivery_verifications`, `bound_write_receipts`, `bound_delivery_verifications` | writes by the tool broker to a code host, and the comparison with the remote state (`bound_*`: version 2, [ADR 0020](../decisions/0020-shared-delivery-contracts.md)) |
+| `team_issue_sync`, `team_run_resolutions` | reporting a team run on its source issue; how a held queue item was resolved |
+| `task_verdicts`, `task_remote_states`, `model_prices` | records for the [task measures](task-measures.md) |
+| `responsibilities`, `responsibility_versions`, `responsibility_occurrences` | owned responsibilities ([ADR 0025](../decisions/0025-owned-responsibilities.md)) |
+| `work_items`, `work_attempts`, `work_transitions`, `work_decisions` | the work ledger ([ADR 0026](../decisions/0026-work-ledger.md)) and whether an attempt met its contract |
+| `artifacts`, `artifact_contents`, `artifact_revocations`, `artifact_expirations`, `report_acceptances` | what a run made, with its content, and who accepted a report |
+| `intake_sources`, `intake_records`, `intake_openings`, `intake_deliveries`, `intake_gaps`, `intake_rejections` | what sources outside ORBIT reported |
+| `incidents`, `incident_transitions` | incident history of an intake source |
+| `self_learning_analyses`, `self_learning_proposals` | analyzed runs and the [proposals](../guide/self-learning.md) made from them |
 
 Shareable resources (agents, skills, connections, providers, worker profiles, triggers,
 tool policies, Agent Teams and environment mappings) also carry `owner_user_id`, `owner_team_id` and
@@ -66,8 +80,8 @@ Migrations live in `crates/orbit-store/migrations` and are append-only.
 ## Entities
 
 ### Organization
-Tenant boundary. `mode = personal | enterprise`. A personal organization is created
-automatically for each user in self-hosted deployments. All queries are scoped by
+Tenant boundary. `mode = personal | enterprise`. The first start creates one organization
+(`personal`); every user belongs to it. All queries are scoped by
 `org_id`; enterprise RBAC builds on `users.role` (a built-in or custom role) and access
 teams. The legacy `policies` table plays no part in it.
 
@@ -213,8 +227,11 @@ trigger may also carry a `task`: the text given to the agent each time it fires.
 one the run gets a generic "perform your configured task" prompt. Triggers can be disabled
 without being deleted, and a trigger auto-disables after `max_failures` consecutive
 failures. A trigger also stores an optional `harness_kind` and the shareable-resource
-ownership columns. A due schedule is skipped when the agent is not `active`, its
-`maxConcurrentExecutions` is reached, or its own previous run is still queued.
+ownership columns. A due schedule
+is skipped when no run can start at that moment: the agent is not `active`, the schedule's
+previous run is still queued (for a team: a run of it is still going), a concurrency, hourly
+or license limit is reached, or no harness is set or available. The audit log has the reason
+(`trigger.skipped`).
 
 `resources.maxConcurrentExecutions` (manual runs, reruns and schedules) and
 `autonomy.maxExecutionsPerHour` (every start, team steps and 24/7 runtime ticks included)
