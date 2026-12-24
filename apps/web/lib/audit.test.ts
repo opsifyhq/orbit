@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
@@ -91,6 +92,26 @@ test("empty metadata shows nothing; other metadata is pretty JSON", () => {
   assert.equal(auditMetadataText({}), undefined);
   assert.equal(auditMetadataText(null), undefined);
   assert.equal(auditMetadataText({ fields: ["name"] }), '{\n  "fields": [\n    "name"\n  ]\n}');
+});
+
+test("every kind of action the platform records can be filtered on", () => {
+  // The calls that record an action, up to the end of the statement. Capability ids
+  // ("mail.search") look like actions, so only these calls count.
+  const call = /\b(?:audit::record|append_audit_log|insert_audit_log|audit_item|audit_system|audit_denied_run)\(([^;]*);/g;
+  const families = new Set<string>();
+  for (const source of ["orbit-api", "orbit-store"]) {
+    const folder = new URL(`../../../crates/${source}/src/`, import.meta.url);
+    for (const file of readdirSync(folder, { recursive: true, encoding: "utf8" })) {
+      if (!file.endsWith(".rs")) continue;
+      for (const [, args] of readFileSync(new URL(file, folder), "utf8").matchAll(call)) {
+        const family = /"([a-z0-9_]+)\.[a-z0-9_.]+"/.exec(args)?.[1];
+        if (family) families.add(family);
+      }
+    }
+  }
+  assert.ok(families.size > 20, `found only ${families.size}`);
+  const areas = new Set(AUDIT_AREAS.map((area) => area.value));
+  assert.deepEqual([...families].filter((family) => !areas.has(family)).sort(), []);
 });
 
 test("area values are action families the API accepts", () => {
