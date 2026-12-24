@@ -200,6 +200,7 @@ pub async fn create(
         .store
         .create_tool_policy(
             auth.org_id,
+            Some(auth.user_id),
             body.agent_id,
             &rule.name,
             rule.priority,
@@ -209,10 +210,6 @@ pub async fn create(
             rule.reason.as_deref(),
             rule.impact.as_deref(),
         )
-        .await?;
-    state
-        .store
-        .assign_resource_owner(auth.org_id, "tool_policies", record.id, auth.user_id)
         .await?;
     audit::record(
         &state,

@@ -952,6 +952,7 @@ async fn github_proposals_require_review_and_single_use() {
     store
         .create_tool_policy(
             org,
+            None,
             Some(agent.id),
             "stop",
             1,
@@ -1323,6 +1324,7 @@ async fn git_review_shows_the_diff_checks_and_the_actual_decision() {
     store
         .create_tool_policy(
             org,
+            None,
             Some(agent.id),
             "stop",
             1,
@@ -2231,6 +2233,7 @@ async fn dispatch_manifests_pin_skills_and_policy_without_private_content() {
             store
                 .create_tool_policy(
                     org,
+                    None,
                     Some(agent.id),
                     "sentinel-rule",
                     1,
@@ -3436,6 +3439,7 @@ async fn worker_launch_list_pages_over_the_visible_launches() {
             .store
             .create_worker_profile(
                 app.org_id,
+                None,
                 &format!("{slug} worker {suffix}"),
                 "mock",
                 "local",
@@ -3572,6 +3576,7 @@ async fn worker_launches_follow_profile_visibility() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             "Bob private worker",
             "mock",
             "local",
@@ -4317,6 +4322,7 @@ async fn worker_context_injects_gh_token_from_agent_connection() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             "gh worker",
             "mock",
             "local",
@@ -4476,6 +4482,7 @@ async fn cli_context(app: &TestApp, connections: &[(&str, Value, &str)]) -> (Sta
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             &format!("cli worker {}", Uuid::now_v7()),
             "mock",
             "local",
@@ -4649,6 +4656,7 @@ async fn an_ownerless_teams_step_acts_for_the_agents_owner() {
         .store
         .create_env_mapping(
             app.org_id,
+            None,
             &format!("step-private-{}", Uuid::now_v7().simple()),
             "",
             &json!([{ "envVar": "TOKEN", "secretKey": secret_ref }]),
@@ -4815,6 +4823,7 @@ async fn a_triggered_run_gets_credentials_for_the_triggers_owner() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             &format!("trigger worker {}", Uuid::now_v7()),
             "mock",
             "local",
@@ -4989,6 +4998,7 @@ async fn a_connection_limits_what_its_agents_get() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             &format!("limited worker {}", Uuid::now_v7()),
             "mock",
             "local",
@@ -5209,6 +5219,7 @@ async fn worker_credentials_follow_the_principals_access_and_the_runs_end() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             &format!("lease worker {}", Uuid::now_v7()),
             "mock",
             "local",
@@ -5531,6 +5542,7 @@ async fn archiving_a_live_worker_launch_is_a_conflict() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             "Archive API",
             "pi",
             "docker",
@@ -6220,6 +6232,7 @@ async fn a_selected_scope_with_no_agents_serves_no_agent() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             &format!("legacy none {}", Uuid::now_v7()),
             "mock",
             "local",
@@ -8141,6 +8154,7 @@ async fn gitlab_proposals_are_bound_to_the_project_and_attempt_and_used_once() {
     let stop = store
         .create_tool_policy(
             org,
+            None,
             Some(agent.id),
             "stop",
             1,
@@ -8429,6 +8443,7 @@ async fn live_launch_for_worker(
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             "Terminated worker",
             "mock",
             target,

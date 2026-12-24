@@ -819,6 +819,7 @@ async fn secrets_are_encrypted_and_org_scoped_entities_work() {
     let provider = store
         .create_provider(
             org,
+            None,
             "Gateway",
             "openai_compatible",
             &serde_json::json!({ "baseUrl": "http://localhost:8000/v1", "model": "qwen" }),
@@ -840,6 +841,7 @@ async fn secrets_are_encrypted_and_org_scoped_entities_work() {
     let harness_provider = store
         .create_provider(
             org,
+            None,
             "Opencode Go",
             "harness_managed",
             &serde_json::json!({
@@ -880,6 +882,8 @@ async fn secrets_are_encrypted_and_org_scoped_entities_work() {
         )
         .await
         .unwrap();
+    // Written with the row: a connection without an owner is out of its maker's hands.
+    assert_eq!(connection.owner_user_id, Some(user));
     let rows = store.list_connections(org, None).await.unwrap();
     assert!(rows
         .iter()
@@ -1663,6 +1667,7 @@ async fn skills_profiles_and_agent_scoped_claims() {
     let profile = store
         .create_worker_profile(
             org,
+            None,
             "Scoped Pi",
             "pi",
             "docker",
@@ -1713,6 +1718,7 @@ async fn tool_policies_are_scoped_and_ordered() {
         .create_tool_policy(
             org,
             None,
+            None,
             "deny destructive shell",
             10,
             true,
@@ -1726,6 +1732,7 @@ async fn tool_policies_are_scoped_and_ordered() {
     let agent_rule = store
         .create_tool_policy(
             org,
+            None,
             Some(agent.id),
             "ask for writes",
             20,
@@ -2441,6 +2448,7 @@ async fn env_mappings_and_outputs_round_trip() {
     let mapping = store
         .create_env_mapping(
             org,
+            None,
             "Shared tokens",
             "reusable",
             &serde_json::json!([
@@ -2517,6 +2525,39 @@ async fn access_teams_and_ownership_defaults() {
 
     store.remove_team_member(team.id, user).await.unwrap();
     store.delete_access_team(org, team.id).await.unwrap();
+}
+
+/// A person gets their role and teams together with the account, or there is no account: a
+/// half made one would refuse the next attempt.
+#[tokio::test]
+async fn a_person_is_created_with_their_teams_or_not_at_all() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, owner) = seed_org(&store).await;
+    let team = store
+        .create_access_team(org, "Ops", "ops", Some(owner))
+        .await
+        .unwrap();
+    let create = |teams: Vec<(uuid::Uuid, &'static str)>| {
+        let store = store.clone();
+        async move {
+            store
+                .create_user_in_teams(org, "new@test.local", "New", "release-manager", &teams)
+                .await
+        }
+    };
+    let missing = uuid::Uuid::now_v7();
+    assert!(create(vec![(team.id, "lead"), (missing, "member")])
+        .await
+        .is_err());
+    let found = store.get_user_by_email(org, "new@test.local").await;
+    assert!(found.unwrap().is_none());
+
+    let user = create(vec![(team.id, "lead")]).await.unwrap();
+    assert_eq!(user.role, "release-manager");
+    let roles = store.list_user_team_roles(org, user.id).await.unwrap();
+    assert!(roles.contains(&(team.id, "lead".to_string())), "{roles:?}");
 }
 
 #[tokio::test]
@@ -2980,6 +3021,7 @@ async fn single_execution_launch_tokens_are_revoked_when_execution_is_terminal()
     let profile = store
         .create_worker_profile(
             org,
+            None,
             "Launch Token Profile",
             "mock",
             "docker",
@@ -3117,6 +3159,7 @@ async fn launch_profile_fixture(store: &Store, org: uuid::Uuid, name: &str) -> W
     store
         .create_worker_profile(
             org,
+            None,
             name,
             "pi",
             "docker",
@@ -5902,6 +5945,7 @@ async fn unparseable_tool_policies_are_enforced_as_deny() {
         .create_tool_policy(
             org,
             None,
+            None,
             "bad-matcher",
             0,
             true,
@@ -7189,6 +7233,7 @@ async fn provider_rename_updates_current_agent_and_team_references() {
     let provider = store
         .create_provider(
             org,
+            None,
             "Rename Gateway",
             "openai_compatible",
             &serde_json::json!({ "baseUrl": "http://localhost:8000/v1", "model": "qwen" }),
@@ -7279,6 +7324,7 @@ async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
     let provider = store
         .create_provider(
             org,
+            None,
             "Aliased Gateway",
             "openai_compatible",
             &serde_json::json!({ "baseUrl": "http://localhost:8000/v1", "model": "qwen" }),
@@ -7290,6 +7336,7 @@ async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
     let mapping = store
         .create_env_mapping(
             org,
+            None,
             "Gateway key",
             "",
             &serde_json::json!([{ "envVar": "GATEWAY_KEY", "secretRef": reference }]),
@@ -7299,6 +7346,7 @@ async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
     let profile = store
         .create_worker_profile(
             org,
+            None,
             "Gateway worker",
             "mock",
             "local",
@@ -8011,6 +8059,7 @@ async fn provider_test_result_is_kept_until_the_tested_target_changes() {
     let provider = store
         .create_provider(
             org,
+            None,
             "Tested Gateway",
             "openai_compatible",
             &config,

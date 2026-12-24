@@ -123,6 +123,7 @@ pub(crate) async fn provider_fixture() -> Option<ProviderFixture> {
         .store
         .create_provider(
             app.org_id,
+            None,
             &provider_name,
             "openai_compatible",
             &json!({ "baseUrl": "http://127.0.0.1:9/v1", "model": "m" }),
@@ -452,6 +453,7 @@ pub(crate) async fn d2_profile(app: &TestApp, name: &str) -> Uuid {
     app.store
         .create_worker_profile(
             app.org_id,
+            None,
             name,
             "mock",
             "local",

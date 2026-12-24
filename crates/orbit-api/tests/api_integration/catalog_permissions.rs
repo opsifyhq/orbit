@@ -692,6 +692,7 @@ async fn private_resources_are_hidden_from_other_users() {
         .store
         .create_provider(
             app.org_id,
+            None,
             "Alice provider",
             "openai_compatible",
             &json!({ "baseUrl": "http://127.0.0.1:9/v1" }),
@@ -704,6 +705,7 @@ async fn private_resources_are_hidden_from_other_users() {
         .store
         .create_provider(
             app.org_id,
+            None,
             "Bob provider",
             "openai_compatible",
             &json!({ "baseUrl": "http://127.0.0.1:9/v1" }),
@@ -742,6 +744,7 @@ async fn private_resources_are_hidden_from_other_users() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             "Alice worker",
             "mock",
             "local",
@@ -768,6 +771,7 @@ async fn private_resources_are_hidden_from_other_users() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             "Bob worker",
             "mock",
             "local",
@@ -805,6 +809,7 @@ async fn private_resources_are_hidden_from_other_users() {
         .create_tool_policy(
             app.org_id,
             None,
+            None,
             "Alice policy",
             100,
             true,
@@ -819,6 +824,7 @@ async fn private_resources_are_hidden_from_other_users() {
         .store
         .create_tool_policy(
             app.org_id,
+            None,
             None,
             "Bob policy",
             100,
@@ -2046,6 +2052,7 @@ async fn env_mapping_edit_requires_manage_access() {
         .store
         .create_env_mapping(
             app.org_id,
+            None,
             "private env",
             "",
             &json!([{ "envVar": "TOKEN", "secretKey": "missing" }]),
@@ -2168,6 +2175,7 @@ async fn agent_specs_require_use_of_referenced_connections_and_providers() {
         .store
         .create_provider(
             app.org_id,
+            None,
             "pf-alice-provider",
             "openai_compatible",
             &json!({ "baseUrl": "http://127.0.0.1:9/v1" }),
@@ -2505,6 +2513,7 @@ async fn export_checks_the_read_permission_of_the_resource_kind() {
         .store
         .create_provider(
             app.org_id,
+            None,
             "pf-export-provider",
             "openai_compatible",
             &json!({ "baseUrl": "http://127.0.0.1:9/v1" }),
@@ -3212,6 +3221,7 @@ async fn provider_probe_requires_manage_and_refuses_metadata_addresses() {
         .store
         .create_provider(
             app.org_id,
+            None,
             "Metadata probe",
             "openai_compatible",
             &json!({ "baseUrl": "http://169.254.169.254/v1", "model": "m" }),
@@ -4318,6 +4328,7 @@ async fn env_mappings_hold_references_only() {
         .store
         .create_env_mapping(
             app.org_id,
+            None,
             &format!("legacy-{}", Uuid::now_v7()),
             "",
             &json!([{ "envVar": "X", "secretKey": "k", "value": "sk-canary-legacy" }]),
@@ -4656,6 +4667,7 @@ async fn settings_write_holder_cannot_attach_other_teams_mappings_or_profiles() 
         .store
         .create_env_mapping(
             app.org_id,
+            None,
             "team a env",
             "",
             &json!([{ "envVar": "TOKEN", "secretKey": "x" }]),
@@ -4710,7 +4722,8 @@ async fn settings_write_holder_cannot_attach_other_teams_mappings_or_profiles() 
     assert_eq!(status, StatusCode::NOT_FOUND);
 
     // Agent teams: step agents, worker profile and env mappings must be visible.
-    let hidden_agent = create_demo_agent(&app.store, app.org_id, fx.mallory.id).await;
+    let other = owner_user(&app).await;
+    let hidden_agent = create_demo_agent(&app.store, app.org_id, other.id).await;
     app.store
         .set_resource_visibility(app.org_id, "agents", hidden_agent, "team", Some(fx.team_a))
         .await
@@ -5063,6 +5076,7 @@ async fn team_env_mappings_are_checked_for_the_run_principal() {
         .store
         .create_env_mapping(
             app.org_id,
+            None,
             &format!("private-{}", Uuid::now_v7().simple()),
             "",
             &json!([{ "envVar": "TOKEN", "secretKey": secret_ref }]),
@@ -6236,6 +6250,7 @@ async fn in_use_env_mappings_refuse_delete() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             &profile_name,
             "mock",
             "local",
@@ -6345,7 +6360,13 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
         .id;
     let mapping = app
         .store
-        .create_env_mapping(app.org_id, &format!("lead-map-{suffix}"), "", &json!([]))
+        .create_env_mapping(
+            app.org_id,
+            None,
+            &format!("lead-map-{suffix}"),
+            "",
+            &json!([]),
+        )
         .await
         .unwrap()
         .id;
@@ -6365,6 +6386,7 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("lead-provider-{suffix}"),
             "openai_compatible",
             &json!({ "baseUrl": "http://localhost:9999/v1", "model": "m" }),
@@ -6378,6 +6400,7 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             &format!("lead-profile-{suffix}"),
             "mock",
             "local",
@@ -7190,6 +7213,7 @@ async fn harness_managed_provider_resolves_to_the_harness_provider_id() {
         .store
         .create_provider(
             f.app.org_id,
+            None,
             &name,
             "harness_managed",
             &json!({ "harness": "opencode", "provider": key, "model": "free-model" }),
@@ -7315,6 +7339,7 @@ async fn private_harness_managed_provider_is_no_match_for_other_users() {
         .store
         .create_provider(
             f.app.org_id,
+            None,
             &format!("Owner's {key}"),
             "harness_managed",
             &json!({ "harness": "opencode", "provider": key }),
@@ -8603,6 +8628,7 @@ async fn a_probe_does_not_revert_an_edit_made_while_it_ran() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("racing-probe-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": format!("http://{address}/v1"), "model": "m1" }),
@@ -8682,6 +8708,7 @@ async fn launching_a_worker_profile_needs_manage_on_it() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             &format!("alice's worker {}", Uuid::now_v7()),
             "mock",
             "local",
@@ -8769,6 +8796,7 @@ async fn a_provider_with_a_missing_credential_is_not_probed() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("missing-key-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": format!("http://{address}/v1") }),
@@ -8826,6 +8854,7 @@ async fn an_invalid_patch_to_a_hidden_worker_profile_is_not_found() {
         .store
         .create_worker_profile(
             app.org_id,
+            None,
             &format!("hidden worker {}", Uuid::now_v7()),
             "mock",
             "local",
@@ -9581,6 +9610,7 @@ async fn a_provider_update_keeps_a_stored_credential_header() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("gateway-{}", Uuid::now_v7().simple()),
             "openai_compatible",
             &config(json!({ "Ocp-Apim-Subscription-Key": "0123abcd" })),

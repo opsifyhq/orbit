@@ -1567,6 +1567,7 @@ async fn an_update_import_keeps_a_stored_gateway_header() {
     env.store
         .create_provider(
             org.id,
+            None,
             "gateway",
             "openai_compatible",
             &config("0123abcd"),

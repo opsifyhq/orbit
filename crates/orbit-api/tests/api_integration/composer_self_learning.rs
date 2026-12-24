@@ -77,6 +77,7 @@ async fn composer_does_not_call_a_provider_the_caller_cannot_use() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("composer-private-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": format!("http://{addr}/v1") }),
@@ -131,6 +132,7 @@ async fn self_learning_settings_refuse_a_provider_the_caller_cannot_use() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("learning-private-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": "http://provider.example.test/v1" }),
@@ -300,6 +302,7 @@ async fn composer_model_json_is_untrusted_and_invalid_json_falls_back() {
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("composer-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": format!("http://{addr}/v1") }),
@@ -455,6 +458,7 @@ async fn call_model_after(
         .store
         .create_provider(
             app.org_id,
+            None,
             &format!("broken-key-{}", Uuid::now_v7()),
             "openai_compatible",
             &json!({ "baseUrl": format!("http://{addr}/v1") }),
@@ -553,6 +557,7 @@ async fn replicas_analyze_a_run_once() {
         .store
         .create_provider(
             app.org_id,
+            None,
             "self-learning",
             "openai_compatible",
             &json!({ "baseUrl": format!("http://{addr}/v1") }),

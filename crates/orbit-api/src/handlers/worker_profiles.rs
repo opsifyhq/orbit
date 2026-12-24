@@ -877,6 +877,7 @@ pub async fn create_profile(
         .store
         .create_worker_profile(
             auth.org_id,
+            Some(auth.user_id),
             body.name.trim(),
             harness.as_str(),
             &body.target,
@@ -909,10 +910,6 @@ pub async fn create_profile(
     state
         .store
         .set_worker_profile_env_mappings(auth.org_id, profile.id, &body.env_mapping_ids)
-        .await?;
-    state
-        .store
-        .assign_resource_owner(auth.org_id, "worker_profiles", profile.id, auth.user_id)
         .await?;
     audit::record(
         &state,

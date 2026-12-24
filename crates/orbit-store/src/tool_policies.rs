@@ -12,6 +12,7 @@ impl Store {
     pub async fn create_tool_policy(
         &self,
         org_id: Uuid,
+        owner: Option<Uuid>,
         agent_id: Option<Uuid>,
         name: &str,
         priority: i32,
@@ -24,8 +25,9 @@ impl Store {
         sqlx::query_as::<_, ToolPolicy>(
             r#"
             INSERT INTO tool_policies
-                (id, org_id, agent_id, name, priority, enabled, action, matcher, reason, impact)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                (id, org_id, agent_id, name, priority, enabled, action, matcher, reason, impact,
+                 owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             RETURNING *
             "#,
         )
@@ -39,6 +41,7 @@ impl Store {
         .bind(matcher)
         .bind(reason)
         .bind(impact)
+        .bind(owner)
         .fetch_one(&self.pool)
         .await
         .map_err(|error| StoreError::of_named(error, "tool policy", name))

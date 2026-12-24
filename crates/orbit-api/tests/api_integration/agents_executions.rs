@@ -102,6 +102,7 @@ async fn platform_models_on_claude_code_block_saves_and_runs_but_preserve_reads(
     app.store
         .create_provider(
             app.org_id,
+            None,
             "cc-platform",
             "openai_compatible",
             &json!({ "baseUrl": "http://127.0.0.1:9/v1", "model": "m" }),
@@ -1556,6 +1557,7 @@ async fn github_preview_distinguishes_broker_and_cli_for_agent_and_team() {
             .store
             .create_worker_profile(
                 app.org_id,
+                None,
                 &format!("preview-{enabled}"),
                 "mock",
                 "local",

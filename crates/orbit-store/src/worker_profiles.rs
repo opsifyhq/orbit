@@ -50,6 +50,7 @@ impl Store {
     pub async fn create_worker_profile(
         &self,
         org_id: Uuid,
+        owner: Option<Uuid>,
         name: &str,
         harness_kind: &str,
         target: &str,
@@ -74,8 +75,9 @@ impl Store {
             r#"
             INSERT INTO worker_profiles (id, org_id, name, harness_kind, target, execution_driver,
                 image, image_tag, agent_scope, agent_ids, provider, model, auth_secret_name, env, env_mappings, resources,
-                allow_web_search, allow_web_fetch, allow_glab, allow_gh, native_tool_permissions)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+                allow_web_search, allow_web_fetch, allow_glab, allow_gh, native_tool_permissions,
+                owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
             RETURNING *
             "#,
         )
@@ -100,6 +102,7 @@ impl Store {
         .bind(allow_glab)
         .bind(allow_gh)
         .bind(native_tool_permissions)
+        .bind(owner)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| {

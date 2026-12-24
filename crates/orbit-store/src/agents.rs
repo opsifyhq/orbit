@@ -27,8 +27,8 @@ impl Store {
 
         let agent = sqlx::query_as::<_, Agent>(
             r#"
-            INSERT INTO agents (id, org_id, slug, name, description, status, current_version, labels, created_by)
-            VALUES ($1, $2, $3, $4, $5, 'draft', 1, $6, $7)
+            INSERT INTO agents (id, org_id, slug, name, description, status, current_version, labels, created_by, owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, 'draft', 1, $6, $7, $7)
             RETURNING *
             "#,
         )

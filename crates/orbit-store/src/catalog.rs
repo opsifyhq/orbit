@@ -82,9 +82,11 @@ impl Store {
 
     // ------------------------------------------------------------------- providers
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_provider(
         &self,
         org_id: Uuid,
+        owner: Option<Uuid>,
         name: &str,
         kind: &str,
         config: &Value,
@@ -93,8 +95,8 @@ impl Store {
     ) -> StoreResult<Provider> {
         sqlx::query_as::<_, Provider>(
             r#"
-            INSERT INTO providers (id, org_id, name, kind, config, secret_ref, enabled)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            INSERT INTO providers (id, org_id, name, kind, config, secret_ref, enabled, owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING *
             "#,
         )
@@ -105,6 +107,7 @@ impl Store {
         .bind(config)
         .bind(secret_ref)
         .bind(enabled)
+        .bind(owner)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| {
@@ -452,8 +455,8 @@ impl Store {
     ) -> StoreResult<Connection> {
         sqlx::query_as::<_, Connection>(
             r#"
-            INSERT INTO connections (id, org_id, connector_id, name, config, scopes, credential_ref, created_by)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            INSERT INTO connections (id, org_id, connector_id, name, config, scopes, credential_ref, created_by, owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
             RETURNING *
             "#,
         )

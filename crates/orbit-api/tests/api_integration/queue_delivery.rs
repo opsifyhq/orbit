@@ -10680,6 +10680,7 @@ async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
     let by_name = store
         .create_env_mapping(
             org,
+            None,
             "cli token",
             "",
             &json!([{"envVar": "GH_TOKEN", "value": "anything"}]),
@@ -10711,6 +10712,7 @@ async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
     let by_connection = store
         .create_env_mapping(
             org,
+            None,
             "deploy key",
             "",
             &json!([{"envVar": "DEPLOY_KEY", "connectionId": other}]),
@@ -10720,6 +10722,7 @@ async fn a_policy_run_is_refused_a_code_host_credential_in_its_environment() {
     let by_value = store
         .create_env_mapping(
             org,
+            None,
             "pasted key",
             "",
             &json!([{"envVar": "PASTED_KEY", "value": OTHER}]),
@@ -15704,6 +15707,7 @@ async fn cli_profile(app: &TestApp, name: &str, glab: bool, gh: bool, mappings: 
     app.store
         .create_worker_profile(
             app.org_id,
+            None,
             name,
             "mock",
             "local",

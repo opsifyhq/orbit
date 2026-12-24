@@ -39,14 +39,15 @@ impl Store {
     pub async fn create_env_mapping(
         &self,
         org_id: Uuid,
+        owner: Option<Uuid>,
         name: &str,
         description: &str,
         mappings: &serde_json::Value,
     ) -> StoreResult<EnvMapping> {
         sqlx::query_as::<_, EnvMapping>(
             r#"
-            INSERT INTO env_mappings (id, org_id, name, description, mappings)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO env_mappings (id, org_id, name, description, mappings, owner_user_id)
+            VALUES ($1, $2, $3, $4, $5, $6)
             RETURNING *
             "#,
         )
@@ -55,6 +56,7 @@ impl Store {
         .bind(name)
         .bind(description)
         .bind(mappings)
+        .bind(owner)
         .fetch_one(&self.pool)
         .await
         .map_err(|error| StoreError::of_named(error, "env mapping", name))
