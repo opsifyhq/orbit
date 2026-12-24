@@ -2,3 +2,5 @@
   The test said that the base URL was missing and marked the connection as failed (#997).
 - A NUL character in a price list, a verdict, a recovery decision or an A2A message is
   refused with a message. It ended in a storage error (500) (#997).
+- Importing a `SKILL.md` with a name of more than 120 characters is refused. The skill was
+  created and could then not be saved (#997).

@@ -217,6 +217,13 @@ pub async fn import_markdown(
             };
             let description = field(&frontmatter, "description").unwrap_or("");
             refuse_nul(&[("name", &name), ("description", description)])?;
+            crate::handlers::skills::validate_skill(
+                &slug,
+                &name,
+                &instructions,
+                &serde_json::json!({}),
+                &[],
+            )?;
             let skill = state
                 .store
                 .create_skill(

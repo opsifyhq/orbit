@@ -374,6 +374,34 @@ async fn markdown_imports_refuse_nul_from_frontmatter_escapes() {
     }
 }
 
+/// An imported skill follows the rules of a saved one, so it can be saved again.
+#[tokio::test]
+async fn an_imported_skill_has_a_name_that_can_be_saved() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let name = "n".repeat(121);
+    let (status, body) = send(
+        &app.router,
+        post(
+            "/api/v1/import/opencode",
+            json!({
+                "kind": "skill",
+                "filename": "SKILL.md",
+                "content": format!("---\nname: {name}\n---\nDo the work.\n"),
+            }),
+        ),
+    )
+    .await;
+    assert_envelope(
+        status,
+        &body,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "validation_error",
+    );
+    assert_eq!(body["error"]["details"][0]["path"], "name", "{body}");
+}
+
 /// #438: NUL characters, unknown worker-token harnesses and triggers on archived agents
 /// are refused with 4xx instead of a 500 or a resource that can never work.
 #[tokio::test]
