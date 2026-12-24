@@ -1,4 +1,0 @@
-- An error message stays on screen until you close it.
-- An address ORBIT may not connect to is explained in plain words, without a setting name. The handbook names the settings.
-- The Harnesses page says first which harnesses are ready here; technical details open on request.
-- A follow-up run always links to the run it continues, also when the harness starts a new session. The API takes `continues` when starting an execution and keeps it as `input.continues`.

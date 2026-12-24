@@ -8,6 +8,869 @@ Release process: [docs/development/releasing.md](docs/development/releasing.md).
 
 ## [Unreleased]
 
+## [0.46.0] - 2026-12-24
+
+### Added
+
+- A long-lived Kubernetes worker setup can run a fixed number of worker pods
+  (`replicas`, 1–20; Workers editor field). Each pod gets its own worker id from its
+  pod name, all replicas share the launch token, one unhealthy pod no longer fails healthy
+  replicas, and the `workers` licence limit counts every replica. Docker/local setups and
+  single-execution Jobs stay at one worker. Autoscaling is not included (#947).
+- The demo shows an approval without a model key or an account (#950). The seeded agent
+  "Demo: Notes Keeper" reads demo notes through the worker's tool broker, asks to add
+  one and waits in **Approvals**; approving writes the note, rejecting ends the run with
+  nothing written. The mock connector is now served by the broker (notes in the worker's
+  memory), the mock harness has a scripted `notes` run, and `./scripts/start-local.py`
+  ends on the waiting approval. The GitLab and Telegram demo agents, which could not run
+  on a fresh installation, are no longer seeded. Demo data is marked and can be removed
+  in one step under **Settings → General** (`DELETE /api/v1/settings/demo`). See
+  [Try it with the demo](docs/guide/approvals.md#try-it-with-the-demo). **Upgrade:**
+  update workers together with the API: a worker from before this release does not
+  claim runs of an agent bound to a mock connection. An installation that was seeded
+  before keeps its three old demo agents: they are not replaced and the new button does
+  not remove them, so delete them under **Agents**. A local quick-start stack gets the
+  new demo after a reset (`down -v`).
+- **Executions → Schedules** lists every schedule with its next run, and can pause and resume
+  one. Saving an agent or team no longer resumes a schedule a person paused (#966).
+- Executions filter by text, period and **Queued** (`q`, `since`, `until` and `waiting` on
+  `GET /api/v1/executions`). The audit log filters by person and period (`actor`, `since`,
+  `until`) (#966).
+- A run shows who started it and which agent version it used. Audit entries name the agent,
+  action and connection and link to the run (#966).
+- A notification can announce a waiting approval (event `approval_requested`, **Waits for
+  approval**). Deciding stays in ORBIT (#966).
+- The time one approval request stays open can be set with `ORBIT_APPROVAL_WAIT_SECONDS`
+  (Helm `approvalWaitSeconds`, default 900). `ORBIT_MAX_APPROVAL_WAIT_SECONDS` still caps the
+  total per run (#966).
+- The approval card shows the task, who or what started the run and the agent version (#966).
+- A run says "An action was not done" when an action it asked for was refused, rejected or not
+  answered in time (`actionNotDone`). Runs that ended before the upgrade do not show it (#966).
+- The setup steps on the Overview lead to a run on a real harness: worker, model, agent, run.
+  They name a worker setup that exists already, are finished by a run that succeeded and not
+  by a simulated or queued one, link back from every page they open, and can be hidden (#977).
+- Guided setup asks for the model the agent runs on, and the Overview names the agents that
+  need attention (#977).
+- `GET /api/v1/dashboard` says whether a real and a simulated run have succeeded, and an
+  agent's last run says whether it waits for approval (#977).
+- Native OpenCode agent teams can give each helper agent its own connector bindings
+  (`nativeSubagentConnections` on the team). Bindings of a connector used by more than one
+  agent need a unique `alias`; tool names carry it (`kubernetes_prod_pods_list`), the broker
+  serves multiple bindings of one connector type, and the primary and helper agents only
+  see their own tools plus shared team connections. Off by default; helper connectors that
+  were ignored before are now refused until the team opts in (#982, ADR 0033).
+
+### Changed
+
+- An agent, a skill and a connection tell the caller whether they may change it
+  (`canManage` on `GET /api/v1/agents/{id}`, `GET /api/v1/skills/{id}` and the connection
+  list), and the web app no longer offers Edit, Pause, Archive, Delete, memory changes,
+  version restore or A2A publishing on an item the platform would refuse (#950 U7). Who
+  may change what is unchanged.
+- A run that waits for a person says so to every role that can read it
+  (`waitingForApproval` on the executions list, on one execution and on the Overview's
+  recent runs). People who cannot decide approvals now see "Waiting for approval" in the
+  list too. The flag says nothing about the action (#950).
+- Each worker in `GET /api/v1/workers` says which agents' runs it takes (`agentScope`:
+  `all`, `selected` or `none`), also for a worker whose worker setup the caller cannot
+  see. It names no agent (#950).
+- The Repository field in Start work and in the team Run dialog appears only when the
+  agent, or a member of the team, has a GitHub or GitLab connection, or when the field
+  already holds a value. "Read a GitHub issue" and "Read a GitLab issue" appear only when
+  a connection of that kind exists (#950).
+- A run that no online worker can take no longer keeps its agent from starting another. At most 10 such runs may wait per agent, a schedule does not add to its own waiting run, and when a worker comes online the agent still runs only as many at a time as its limit allows ([ADR 0032](docs/decisions/0032-runs-without-a-worker.md)).
+- An error message stays on screen until you close it.
+- An address ORBIT may not connect to is explained in plain words, without a setting name. The handbook names the settings.
+- The Harnesses page says first which harnesses are ready here; technical details open on request.
+- A follow-up run always links to the run it continues, also when the harness starts a new session. The API takes `continues` when starting an execution and keeps it as `input.continues`.
+- The menu has seven entries instead of seventeen: Overview, Executions, Review, Agents,
+  Connections, Settings and Documentation. The other pages are tabs of these, at the same
+  addresses. **Review** holds Approvals and Changes with one count, and shows only to people
+  who can decide. **Settings** holds Workers (with Harnesses and Worker variables), Access,
+  the settings themselves and the audit log, and carries a mark when no worker is online.
+  It opens on Workers for people who manage them and on General for everyone else.
+  Search still finds every page by its own name (#966).
+- Sign-in and License and installation are pages of their own (`/settings/sign-in`,
+  `/settings/installation`). Old `/settings#…` links lead there (#966).
+- The page of an agent or skill lists the proposed changes that wait for review, so people
+  without Review find them there (#966).
+- The Overview has one setup checklist instead of two: worker, model, agent, first run. **Add a
+  worker** opens the dialog directly. The list goes away when all is in place and comes back
+  when no worker is online (#966).
+- Guided setup offers a schedule when the description says how often, and leaves those words
+  out of the name (#966).
+- A waiting run on the mock harness says that it will be simulated (#966).
+- Start work asks who and what on one screen, with search. When, where and what follows are
+  under **More options**, which shows the current choices (#966).
+- `runningExecutions` in `GET /api/v1/dashboard/summary` counts only runs at work. Queued and
+  waiting runs are in the new `queuedExecutions` and `waitingExecutions`. The Overview and the
+  menu show them apart, and each Overview number opens the list of the same runs (#966).
+- Pausing an agent says what stops and what goes on, and a paused agent no longer says "Ready
+  to run" (#966).
+- The harness is asked once. Adding a worker also makes its harness the default when there is
+  none or only the mock one, with a checkbox to not do so. Start work and the Run dialog pick
+  the only harness, agent or team there is, and ask for a harness on the form itself when a
+  choice is left (#977).
+- "Create and show the command" shows the command at once and says when the worker connects.
+  A worker setup that exists already is offered instead of a second one (#977).
+- A queued run and a new agent say what they need once, with one main button. On a phone,
+  Approve and Reject stay in reach. Capability groups are named "Change data" and "Publish or
+  send"; what needs approval has not changed (#977).
+- Messages of the API and the launcher say "worker setup" instead of "worker profile".
+  Addresses, fields and settings keep their names (#977).
+- The launcher reports worker status in namespaces where it may read Deployments by name
+  but not list workloads, instead of leaving every worker at `starting`. See
+  [Without permission to list](docs/development/kubernetes-launcher.md#without-permission-to-list).
+- The per-launch worker Secret is immutable. The launcher never updated it.
+- The launcher image builds for `linux/arm64` with native `kubectl` and Docker CLI
+  binaries. Published images remain `linux/amd64`.
+- The deployment helpers no longer default to one maintainer cluster.
+  `scripts/build-images.sh`, `scripts/push-images.sh` and `make images`/`push` need
+  `REGISTRY`, and their `TAG` defaults to the chart `appVersion` instead of `0.1.0`.
+  `scripts/deploy.sh` and `make deploy` need `KUBE_CONTEXT`, plus `REGISTRY` and
+  `INGRESS_HOST` with the default `values.yaml`; they stop before contacting the cluster
+  when one is missing. **Upgrade:** set these variables explicitly where you relied on the
+  old defaults.
+- `scripts/deploy.sh` takes `INGRESS_SCHEME` (`http` or `https`, default `http`) for the
+  CORS origin and public base URL it derives from `INGRESS_HOST`, reads the release Secret
+  under the chart's name for any `RELEASE` (`SECRET_NAME` overrides it) and sets
+  `launcher.tools.tag` with the other image tags.
+- An API token's last use is recorded at most once a minute, as a worker token's
+  already was, instead of with a database write on every request.
+- Migration `0127_worker_token_indexes.sql` indexes live worker tokens and the
+  launch of each token. The pass that revokes the tokens of finished
+  single-execution workers no longer reads every token and launch every 15 seconds.
+- Migration `0129_audit_and_schedule_indexes.sql` indexes audit entries by action and
+  settled schedule occurrences by finish time, for the audit action counts and the
+  occurrence prune. Finding the runs of a team queue item uses its index, and task
+  measures read only the runs and audit entries of tasks active in the window.
+- The Kubernetes list tools show agents their `limit` (page size, 1 to 500) and
+  `continue` (the token returned by the previous page) arguments.
+
+### Removed
+
+- The fixed worker Deployment no longer sets `ORBIT_OIDC_ISSUER` and `ORBIT_OIDC_AUDIENCE`,
+  and the host worker scripts no longer export `ORBIT_DATABASE_URL`, `ORBIT_NATS_URL` or
+  the development `ORBIT_MASTER_KEY`. The worker never read them; it talks only to the API.
+
+### Fixed
+
+- Self-learning counts what a run did (#820). Calls with different arguments are no longer
+  duplicates on OpenCode and Claude Code, a granted approval is no longer a detour, failed
+  Claude Code calls are counted, and a call to an ORBIT tool counts once.
+- Self-learning proposes less and does not repeat itself (#820): the minimum tool calls and
+  tokens are a floor instead of a reason to propose, a large run alone is no reason either,
+  advice that was applied or rejected is not proposed again, and an open proposal expires
+  when its agent or skill moves on. The advice no longer quotes one run's counts.
+- Self-learning considers an agent's own skills, and only the skills a run opened (#820).
+- The timeline marks a failed Claude Code tool call as an error (#820).
+- Two API replicas that start on a fresh database at once no longer both seed the demo
+  data (#950).
+- "Remove demo data" is offered only to a role with all three permissions the platform
+  asks for (#950).
+- The worker commands warn when an `https` address on this machine is rewritten to
+  `host.docker.internal`, where its certificate does not match (#950).
+- The line "A … worker is online" no longer counts a worker whose worker setup is limited
+  to other agents (#950).
+- When ORBIT starts a worker for a run that may run anywhere, it does so where the launcher
+  can start workers. On Kubernetes it tried Docker, so the worker never started and the run
+  kept waiting (#950).
+- ORBIT can set up a worker for a second agent on the same harness. The setup's name was
+  already taken, so the run kept waiting (#950).
+- A worker launch no longer turns to Stopped when its status is read while the launcher is
+  still creating the worker. The worker then ran on without a launch to stop it by. Stopping
+  a launch at that moment now removes the worker too (#950).
+- **Add a worker** and the seeded worker setup start from where the launcher can start
+  workers, so on Compose that is Docker and no longer Kubernetes. The API reads it from
+  `ORBIT_LAUNCHER_TARGET` and reports it as `launcherTarget` in `GET /api/v1/meta`. When a
+  worker cannot start, the dialog says why in one sentence (#950).
+- A stopped worker shows as offline at once, and no longer as live and started by hand for a
+  minute. A team's readiness no longer counts it as a worker that can take the work (#950).
+- Closing search returns focus to where it was. The Overview figures and the team rows in
+  Executions work with a keyboard and a screen reader, and filter counts have enough
+  contrast (#966).
+- Access, agent team, change, skill, Auto mode, Self-learning and documentation pages have
+  their own browser title. Search finds Your account, API tokens and Schedules (#966).
+- People, Access teams, API tokens, the audit log and the team queue offer **Try again** when
+  they cannot be loaded (#950).
+- The browser tab no longer keeps the name of the previous section after you leave the page of
+  an agent, run or connection for another part of the app (#966).
+- The connection page, the agent form and the handbook no longer say that ORBIT refuses what a
+  connection does not list. A connection's capabilities say what it is meant for; the agent's
+  own capabilities, autonomy level and approvals are what is enforced (#966).
+- Your own proposed change no longer counts as waiting for you when a different reviewer is
+  required, and its page says why you cannot approve it (#966).
+- An error message leaves with the page it was about, and a form that marks what to fix no
+  longer raises a lasting message over it (#977).
+- The Agents list says "Waiting for approval" for a run that waits, and counts its agent under
+  "Needs attention" (#977).
+- Schedules accept only standard five-field cron expressions (or nicknames such as
+  `@daily`); a six- or seven-field expression with seconds, such as `* * * * * *`, was
+  accepted through the API and import and then started a run on every scheduler tick.
+  **Upgrade:** a trigger, team or responsibility already saved with a seconds field
+  keeps running, but at most once a minute; edit it to five fields (saving a team or
+  an agent that still has one is refused until then).
+- An agent whose stored definition has a legacy `harness` without `config` opens again
+  in the web app; it used to show "This agent's configuration cannot be shown".
+- Connector manifests name OAuth 2 authentication `oauth2`, as clients send it; it was
+  serialized as `o_auth2` and a manifest that said `oauth2` did not parse. The old
+  spelling is still read.
+- Worker profile CPU and memory sizes follow the Kubernetes quantity grammar: `512k`,
+  `1.5Gi`, `1Pi` and `1e3` are accepted, `512K` (which Kubernetes refuses) is not, and a
+  CPU size below a millicore rounds up to `1m` instead of becoming `0`, which Docker
+  reads as no limit. **Upgrade:** save a worker profile again with a valid size if it
+  stores one that is no longer accepted, such as `512K`.
+- A schedule trigger's task (20,000) and a harness provider name (120) are limited in
+  characters, as the messages and the web form say, not in bytes, so non-ASCII text
+  the form accepts is no longer refused by the API.
+- A skill imported without a slug gets one derived the same way everywhere, at most 48
+  characters long; a long skill name produced a slug that the import then refused.
+- Claude Code cannot take an ORBIT (platform) provider, but an agent with platform
+  model management ran on it anyway with the Claude Code CLI's default model, without
+  saying so. Such a run is now refused with a validation error on
+  `spec.model.management`, and so is saving an agent that pins Claude Code as its
+  harness with a platform model. Agents that pin no harness still save.
+  **Upgrade:** agents that pin Claude Code with an ORBIT provider model now fail when
+  they run and when they are saved, and runs of any agent with an ORBIT provider model
+  on Claude Code fail, until the model is set to harness management (or the run uses
+  OpenCode or Pi). Such agents still load and list.
+- Writing a responsibility version refuses a cadence with a seconds or year field, as
+  triggers and teams do; versions already stored with one keep running, at most once a
+  minute.
+- Exports and import reports keep flags whose names look like credentials, such as a
+  provider's `skip_special_tokens: false`, and the token ids of known request parameters
+  such as `stop_token_ids`; other values under such names, numbers included
+  (`"password": 12345678`), are removed, and provider validation refuses them in a
+  config. Importing an update keeps the stored value of each key an export removes, and
+  only of those.
+- The web pods restart when the chart-created platform Secret changes, so a new
+  `auth.dev.token` reaches the web proxy as it does the API.
+- The fake services in `deploy/compose/compose.fakes.yaml` join the workers network, so
+  `http://fakes:8080/...` resolves from the mock worker and launched workers, where the
+  tool broker runs, not only from the API.
+- `make compose-up` creates an empty `.orbit-auth-export.json` before Compose mounts it,
+  instead of letting Docker create a root-owned directory there.
+- `make k8s-up` also builds the worker tools and Claude Code worker images, which profiles
+  that add tools or run Claude Code refer to.
+- `scripts/smoke-k8s.sh` fails on an HTTP error status, a failing `/healthz` included.
+- The chart README no longer documents the nonexistent `worker.schedulerEnabled`, and says
+  that node placement settings need `launcher.enabled=false` and that ORBIT does not read
+  the `vault.*` settings.
+- A Docker worker profile can no longer save, import or bootstrap a CPU limit below
+  `10m` (0.01 CPU), which Docker refuses as `--cpus`; the launcher fails such a launch
+  with the reason, and `ORBIT_DISPATCH_CPUS` below `0.01` keeps the default. A profile on
+  another target keeps the limit, and its Docker and Compose snippets leave it out with a
+  note. **Upgrade:** a stored `docker` profile with a CPU limit below `10m` cannot be
+  saved again, even for another change, until the limit is raised. See
+  [worker profiles](docs/guide/worker-profiles.md).
+- With team isolation off, a lead of the owning access team now finds the team's private
+  worker profiles' launches and its agents' change proposals in their lists, totals and
+  the pending proposal count, as they could already open them by id.
+- Pull requests created through a GitHub Enterprise Server connection are confirmed:
+  the receipt carries the link, the completion comment links it, and a run with a
+  rejected approval is no longer failed as "no pull request was confirmed". Links are
+  checked against the instance of the connection.
+- A connection's **Used by** list names the responsibilities that use it (without a
+  link, as they have no page) and counts them in its summary; they were left out or
+  linked to the Workers page.
+- The audit log labels provider and connection tests ("Model provider tested",
+  "Connection checked"), and the connection form shows a missing name under its field.
+- A portable import's dry run reports a team skill that neither the installation nor
+  the bundle provides as an unresolved reference again, instead of the import failing
+  on it when applied.
+- Saving an SMTP output with a new password, or switching an output to SMTP, no longer
+  fails with "smtpCredential: unknown field".
+- Saving a team refuses an unknown harness name, and starting a team run refuses an
+  unknown or unavailable harness, instead of storing a run that then fails. A portable
+  import's dry run reports an unknown team harness.
+- A brief database outage while a worker loads a run's tool policies hands the run back
+  to the queue instead of failing it for good, and a connection credential that cannot
+  be read fails the run's context instead of starting it without GH_TOKEN or
+  GITLAB_TOKEN.
+- A portable import whose documents contain a NUL character (for example the YAML
+  escape `"\0"` in a skill) is refused with a validation error, by the dry run as well,
+  instead of failing with a storage error part-way through the import.
+- `GH_HOST` for a worker's `gh` CLI follows the shared code host rules: a connection on
+  `https://api.github.com` gives `github.com` (it gave `api.github.com`), and a GitHub
+  Enterprise base written with `:443` no longer keeps the port.
+- `GET /api/v1/settings/oidc` returns the settings in effect when no OIDC settings are
+  stored, instead of empty values: the `ORBIT_OIDC_*` configuration when OIDC is set up
+  in the environment, otherwise the defaults (scopes `openid profile email`,
+  auto-provisioning on, claims `groups` and `email`).
+- An agent's memory list treats an empty `?kind=` as no filter (it returned nothing),
+  and an agent's execution list checks `?status=` like the organisation-wide list: an
+  unknown status is a 400 instead of an empty page.
+- `PATCH /api/v1/triggers/{id}` refuses fields other than `enabled` with a 422, instead
+  of answering 200 and recording an audited change that changed nothing.
+- Rotating a provider or connection credential in an update that is then refused keeps
+  the old key working and leaves no orphaned secret, and renaming a provider or
+  connection to a name already in use is a 409 instead of a 500.
+- The self-learning proposal list applies its limit after hiding proposals on
+  resources the caller cannot see (a page could come back short or empty), and the
+  self-learning, memory and change proposal lists answer an out-of-range `limit` with a
+  400 instead of clamping it.
+- `GITLAB_HOST` for a worker's `glab` CLI follows the shared code host rules: a GitLab
+  base written with `:443` or an upper-case host gives the same URL as the plain one.
+- A JSON request without a JSON content type answers 415 with the code
+  `unsupported_media_type` (it said `bad_request`), and other rejected bodies keep the
+  code of their status.
+- A skill PATCH applies the name rule of create: a blank name or one longer than the
+  limit is a 422 instead of being stored.
+- Rotating a connection's or provider's credential points environment mappings and
+  worker profile mappings that alias its secret at the new one, instead of leaving
+  them on a deleted secret that fails their runs. Rotations of one credential take
+  turns, so overlapping ones leave the mappings on the secret the connection or
+  provider holds at the end and delete every secret they replaced.
+- Testing a provider stores the models it found only while the provider still has the
+  endpoint and credential that were tested, and writes nothing else, so an edit saved
+  during the test is no longer reverted.
+- The worker launch list pages in the database over the launches the caller may see:
+  launches past the newest hundred are reachable, a team member sees their team's
+  launches however many others exist, and `total` counts the visible launches.
+- The self-learning and auto mode settings answer a storage failure while loading their
+  provider as a storage error, not as a 422 "provider not found".
+- An execution idempotency key longer than 200 bytes is refused (422) instead of being
+  ignored, which let a retry start a second execution.
+- Starting a team run checks the harness its steps will use, including a
+  `harnessOverride` in the run payload: an unknown one is refused before the run is
+  stored, and a usable one is no longer refused because the team's own harness is
+  disabled.
+- The OpenCode Markdown import refuses a NUL character decoded from a frontmatter
+  escape in the name, description or model with 422 instead of a storage error.
+- A first save of the OIDC settings that sends only some fields keeps the defaults the
+  settings page shows for the rest; it used to store `autoProvision: false` and empty
+  scopes and claims, turning auto-provisioning off at the next sign-in.
+- The `settings.oidc.update` audit record also names the email claim, scopes and
+  redirect URI, and counts the group and team mappings instead of listing them, as its
+  documentation says.
+- A bulk restore preview counts the seats its earlier rows would take, so with one
+  agent seat left it no longer reports every archived agent as restorable; a real bulk
+  restore reads each agent's status under the licence lock.
+- Bulk lifecycle audit records list the ids they changed or permanently deleted.
+- An empty connection rename is refused with 422 instead of being ignored, and a worker
+  token needs a non-empty name.
+- Renaming a worker profile or an access team onto a name or slug already taken answers
+  409 instead of a 500 storage error.
+- The OpenAPI document keeps a handler's own description of an error status (such as
+  when a delete is refused with 409) instead of replacing it with the generic error
+  response; the error envelope stays its body.
+- Reading an agent's continuous runtime needs sight of the agent, like its executions,
+  instead of manage access; starting, stopping and restarting it still need manage.
+- Starting a continuous runtime with `intervalSeconds` outside 5 to 86400 answers 422
+  instead of silently clamping the value.
+- The OpenAPI document declares the execution event stream's `afterSeq`, the tool
+  policy list's `limit` and `cursor`, partial PATCH bodies for worker profiles, tool
+  policies and access teams, and a nullable `expectedUpdatedAt` on the agent team
+  PATCH.
+- Deleting a skill, tool policy, worker profile or access team records its name in the
+  audit log.
+- A worker profile env name the launcher would refuse (it must start with a letter or
+  `_` and contain only letters, digits and `_`) is refused with 422 when the profile is
+  saved, instead of failing every launch.
+- Auto mode asks an OpenAI-compatible decision model for the JSON answer
+  (`decision`, `risk`, `reason`) that ORBIT accepts. Before, the request asked for
+  one word, so a model that followed it was always treated as invalid and the
+  fallback applied.
+- GitHub work sources without a credential send a `User-Agent` when they list
+  issues, comment and change labels. GitHub refused these requests before.
+- A GitHub issue whose labels differ in case from the work source's labels (for
+  example `Ready` and `ready`) is claimed instead of being marked unclear when an
+  interrupted claim is checked again.
+- The composer and self-learning model calls stop with "provider credential could
+  not be read" when a provider's stored key cannot be decrypted, and with "provider
+  credential is missing" when the key is no longer in the secret store, instead of
+  calling the provider without a key.
+- The Exchange connector's catalog description names sending, replying,
+  forwarding, marking and moving mail, which it offers besides searching and
+  reading.
+- Self-learning writes the `self_learning.proposal_created` and
+  `self_learning.proposal_applied` audit entries for skill proposals too, as it
+  already did for agents, so an instruction change applied to a skill without
+  review appears in the audit log.
+- Saving a team refuses repositories that would share a workspace directory (the
+  same path, compared without case, or one path inside another) and names both.
+  Workers refuse such a checkout, so the problem showed only when a run started.
+- Saving a team accepts a repository with an empty or missing workspace path, which
+  the team form sends when the path field is left blank. It uses the default
+  directory, as workers already did, instead of being refused as an unsafe path.
+- Saving a team refuses a repository workspace path that starts with `\` or
+  contains `:`, which workers refuse at checkout, so the problem no longer shows
+  only when a run starts.
+- Saving a team refuses a repository name that workers do not check out, such as
+  `acme/`, `acme//app` or a name with spaces or `?`. A name is `owner/repo`, or a
+  GitLab project path with subgroups, made of letters, digits, `-`, `_` and `.`.
+- A schedule occurrence whose start keeps failing with a temporary storage error no
+  longer holds back the other due schedules: the scheduler steps past it for the
+  rest of the tick and retries it on the next one. Before, every other due schedule
+  waited behind it, tick after tick. A second such occurrence in the same tick still
+  ends the tick.
+- The execution preflight checks that the identity may use the agent before it
+  checks whether the agent is archived. Re-running an execution of an archived
+  agent the caller may see but not use answers 403 instead of 400, and a background
+  start for an owner who lost the agent is refused as not found.
+- A work source whose connection names a credential that is no longer in the secret
+  store is not polled, and the team shows "the work source connection's credential
+  is missing". Before, GitHub and GitLab were asked without a credential. The
+  overlap check when a team is saved no longer asks without it either.
+- The Exchange connector keeps the case of EWS folder ids in `allowedFolders` and in
+  `mail.search` and `mail.move`; only well-known names such as `Inbox` match in any case.
+  It used to lower-case every folder, so an id never matched its folder. A folder in a
+  search is now XML-escaped as it already was for a move.
+- When the API applies the JetStream size cap and duplicate window to an existing stream,
+  it keeps the stream's other settings, such as replicas and retention age. It used to
+  reset them to the defaults.
+- A worker launch fails with an error naming the variable when the profile's stored env
+  is not a map of names to strings, which releases before #203 could store. The launcher
+  used to drop all of that profile's env without a word. **Upgrade:** a profile saved
+  before #203 with such env now fails to launch; save it again with string values (an
+  update no longer keeps a stored value that is not a string).
+- The OpenCode adapter writes a platform provider's headers under `options.headers` in
+  `opencode.json`. They used to be written as top-level provider options, which OpenCode
+  does not send as headers, and a header named like an option (`baseURL`) replaced that
+  option.
+- The Exchange connector reads text with `&`, `<` or a character reference whole. A
+  subject such as `Q & A` used to read back as `A`, a body was cut at the first such
+  character, and `mail.reply` and `mail.forward` sent the cut text. S3 listings had the
+  same fault: a key `orbit/a&b.txt` was listed as `b.txt`.
+- `mail.get` (and so `mail.forward`) reads a message that has attachments but no body
+  text. It used to fail with "EWS returned no message".
+- `mail.search`, `mail.attachments.get` and the connection test report an error that EWS
+  returns with HTTP 200 (`ResponseClass="Error"`), such as a configured folder that no
+  longer exists. A search used to return no messages and an attachment that was gone an
+  empty file.
+- `mail.get` reports To and Cc recipients apart (`to` and a new `cc` field); Sender,
+  ReplyTo and Bcc addresses are no longer listed under `to`. A reply to all goes to the
+  sender and the To recipients, with the Cc recipients on Cc.
+- The Exchange connector looks up configured folder ids in `allowedFolders` with
+  GetFolder as it does well-known names, and compares the ids EWS returns. A message was
+  refused when EWS reported its folder in another id form than the one configured.
+- The worker bootstrap's Compose snippet sets `cpus` and `mem_limit` in the form Docker
+  reads (`0.5`, bytes), as the `docker run` command already did. It used to print the
+  Kubernetes quantities (`500m`, `256Mi`), which Compose refuses.
+- The Kubernetes connector's list tools ask for at most 500 items per request and read
+  the arguments `limit` (1 to 500) and `continue` (the token the API server returns in
+  `metadata.continue`); the tool schemas agents see do not list them yet. An answer larger than 8 MiB is refused with a hint to narrow the
+  query instead of being read whole. An error page that is not JSON is reported by its
+  HTTP status, for a tool and for the connection test; it used to read as "invalid
+  Kubernetes response".
+- A Claude Code run reports every block of a stream message: text before a tool call and
+  every tool call of a message, and every tool result of a message, each with the id of
+  its call (`toolUseId`). Only the last tool call or result of a message used to be
+  reported, and its text was dropped from the events.
+- When run input is too large for the prompt, a shortened value's marker counts the bytes
+  left out of the original value. A value shortened twice used to report only the bytes
+  removed the second time, and shortening kept re-reading the whole input up to 64 times
+  when it could not get any shorter.
+- The mock harness applies `stepDelayMs` (the pause before each of its three steps, 50 ms
+  when unset). The setting was accepted and validated but never read. The seeded demo
+  agents set 120 ms, so their mock runs take about a fifth of a second longer.
+- Archiving a finished run no longer sends its outputs a second time after the
+  first delivery record was pruned.
+- A team run cancelled while its next step was starting no longer leaves that
+  step's execution queued for a worker; the step creator stops it again, as
+  #393 intended.
+- GitLab issues of teams without a delivery policy get only the label changes an
+  outcome needs: a retry no longer removes and adds the same ready labels, and a
+  completed or failed outcome removes a done, failed or ready label an earlier
+  attempt left.
+- The completion comment on a GitLab issue of a team without a delivery policy no
+  longer repeats URLs from the agent's output. Like the GitHub comment, it links
+  only change requests ORBIT verified, and ORBIT verifies none for such GitLab
+  runs, so the comment is fixed text.
+- A team without a delivery policy posts its completion comment once, also while the
+  code host refuses label updates. Before, every retry of the outcome posted it
+  again. The labels the outcome takes off are written before the comment, and
+  migration `0128_team_run_outcome_comment.sql` records the posted comment on the
+  run, so a retry writes only the labels.
+- The team-run loop no longer stops for up to 20 seconds at each run whose outcome
+  another caller is applying. It moves on and applies the outcome on a later pass
+  if it is still open. Only an operator's cancel still waits.
+- Settled schedule occurrences are deleted after 30 days. Every scheduled firing
+  added one, and none was ever removed.
+- Renaming a provider also updates the workflow nodes of Agent Teams that name it.
+  Before, those nodes kept the old name and their runs failed.
+- An environment mapping that an Agent Team or worker profile uses can no longer be
+  deleted; the delete returns `409` and lists them. A provider can no longer be
+  deleted while an environment mapping or worker profile names its stored
+  credential.
+- Pausing or retiring a responsibility while one of its occurrences is being
+  dispatched no longer starts that occurrence's work. It is recorded as skipped.
+- The connection usage list (`GET /api/v1/connections/usage`) and the connection
+  delete check name the responsibilities that act through a connection.
+- An agent can no longer be deleted permanently while one of its executions is
+  queued, running or awaiting approval.
+- Two owners deactivating or demoting each other at the same time can no longer
+  leave the organization without an active owner, and the last active owner can no
+  longer be given another role.
+- An intake source whose stored descriptor this release cannot read can be paused
+  again.
+- Team leads with team isolation off find their team's private resources in lists,
+  as they already could open them by id ([ADR 0011](docs/decisions/0011-multi-team-access-model.md)).
+  This includes change proposals on those agents and skills, and the dashboard's
+  count of pending changes.
+- OIDC role sync no longer takes the Owner role from the organization's last active
+  owner. That login keeps the Owner role and the API logs a warning once per user.
+  Requests of that owner no longer lock the owners' rows.
+- The execution page shows every event of a run with more than 500 events: it reads the
+  history page by page, and the live stream resumes after the last loaded event instead of
+  replaying the whole run on every connect.
+- People whose role or API token holds the `*` permission see every control the API allows
+  them (settings, tokens, stop, retry, archive and delete).
+- Auto mode and self-learning settings are read-only for people without `settings:write`.
+  The self-learning form shows load errors instead of a skeleton, checks its numbers
+  against the API's limits next to each field, and asks for a model once an analysis
+  provider is chosen. The auto mode form checks its numbers the same way and asks for a
+  provider and model before an enabled save or a connection test.
+- Approving a self-learning proposal refreshes the agent or skill, its versions, change
+  proposals and the dashboard, and only the clicked proposal shows a spinner.
+- Connection, environment and output pages say "not found" only when the object is
+  missing, "no access" for a 403, and offer Retry when loading failed.
+- Adding items to a team's queue counts only new items and says how many were already
+  queued.
+- Starting a team run sends an idempotency key, so a double click or a retried request
+  starts one run.
+- An API error without a response body keeps its status, so an expired session goes to
+  sign-in and pages can tell "no access" from "not found".
+- A published agent or team shows its Agent Card path after a reload.
+- Deleting agent memory asks with a destructive confirmation, and "Clear all" no longer
+  states a count taken from a capped list.
+- The worker bootstrap dialog no longer asks for a database, NATS or master key, which
+  workers do not use.
+- Agent Studio no longer offers an ORBIT provider for an agent whose stored harness cannot
+  use one (Claude Code), and warns when an agent's ORBIT-managed model would be refused on
+  its harness or the installation default.
+- A worker profile stored with "Selected agents" and no agent opens with the problem
+  shown at the agent list, so it can be fixed before saving.
+- Saving a GitLab or webhook connection no longer rewrites its URL fields when the URL was
+  not changed. A GitLab connection with a separate clone host keeps it, one without
+  `cloneBaseUrl` does not gain one, and a rename no longer asks for the credential again.
+- Clearing a model provider's context window or max output now removes it instead of
+  keeping the stored value. An Anthropic provider saved without a base URL no longer
+  gains the default one on edit, so a rename does not ask for the API key again.
+- The provider form shows what the API refused next to the field it names, including
+  the base URL, model, limits and the harness provider name, instead of only in a list.
+- Agent Studio requires a model when ORBIT manages it, as the API does, and no longer
+  offers "Provider default" there. A missing provider or model shows next to its field.
+- Emptying the Agent Studio timeout to type a new value no longer saves a one-second
+  timeout. An empty box means the 5-minute default, and an out-of-range value says so.
+- Agent Studio stops at 50 constraints and 20 triggers and checks an event subject's
+  characters and length, with the error next to the field, instead of failing on save.
+- Team Studio checks the timeout and the work source's max items, max attempts and poll
+  interval against the API's ranges, and an emptied box is an error next to it instead
+  of a 0. Ready labels can be typed with commas and spaces again.
+- Team and connection forms show what the API refused in the section that holds the
+  field, as the agent, skill, output and provider forms do, instead of only in a toast.
+- Saving an agent team that someone else changed while it was open is refused instead of
+  overwriting their change.
+- Jumping from one model provider, connection, output or environment edit page to
+  another through the command palette starts a fresh editor instead of carrying over
+  the previous form.
+- A new output starts on specific agents, and "Every agent" is offered only to owners and
+  admins, who are the only roles the API lets manage an organization-wide output.
+- Replacing an output's stored SMTP or S3 credential requires both parts. Typing only
+  one of them no longer sends an incomplete credential.
+- Cancelling a run, deciding its approval or watching it finish no longer rereads its
+  whole event history page by page. The live stream continues the history instead.
+- Approving or rejecting a self-learning proposal also refreshes the open change proposal
+  it created.
+- The Start work page no longer says teams cannot run on a schedule. It points to the
+  team's triggers in Team Studio.
+- A team with two repositories that would share a workspace directory (such as
+  `acme/web` and `partner/web` without a `path`, or one path inside another) fails
+  its checkout with a clear message instead of using the first clone for both.
+- A long-running harness instance is replaced when the credential of its model or of
+  a subagent model is rotated, instead of keeping the old one until it restarts.
+- Audit rows of a tool call name the connection of the binding that served it. With
+  GitHub and GitLab both bound, a GitLab call was recorded under the GitHub
+  connection because both serve capabilities of the same name.
+- A reviewed GitHub pull request is confirmed when GitHub spells the repository in
+  another case than the connection does, instead of being reported as an unconfirmed
+  identity after it was created.
+- A reviewed GitHub or GitLab push of a repository whose default branch is not `main`
+  can be reviewed when the run names no branch: the change is compared with the
+  remote's default branch instead of a `main` the shallow checkout does not have.
+- A GitHub pull request without a `base` and a GitLab merge request without a
+  `targetBranch` target the branch the run's checkout of that repository was cloned
+  from (a team repository's own `branch`, the run's branch when the run has no
+  repository list, else the remote's default branch) instead of `main`. The worker
+  writes that branch into the call, so the reviewer, the write receipt and the code
+  host all see it. A repository the run has not checked out still gets `main`.
+- A reviewed push of a team repository without a `branch` of its own is compared with
+  the remote's default branch, from which the repository was cloned, instead of the
+  team's `branch`, which the shallow clone does not have and which made the review
+  evidence incomplete.
+- The Start work issue lookup works with GitHub Enterprise connections. It required
+  the issue's web address to be on `github.com` and refused every issue of another
+  instance.
+- A native tool call that auto mode denies is recorded once in the run's events and
+  the audit log, not twice.
+- Agent memory is read and stored when the task or the run's summary contains a NUL
+  character; the worker replaces it as in every other request, instead of the API
+  refusing the request.
+- The worker reads GitHub, GitLab and X answers up to 8 MiB. A larger answer is
+  reported as too large instead of being read whole into memory or, when it could
+  not be parsed, passed on as an empty response.
+- A run cancelled before its single-execution worker (a docker driver container or a
+  Kubernetes Job) started it ends `cancelled` without an "execution runner failed"
+  error event, now that the API refuses the context of such a run. The docker driver
+  also stops reporting a runner failure for a run that ended or was asked to stop
+  before its container exited unsuccessfully.
+
+### Security
+
+- Self-learning's auto-apply mode no longer passes by change review (#820). It applies a
+  change only while the change review policy is off; under **Changes made with API tokens**
+  or **All changes** the proposal waits for a person. An applied change names
+  `self-learning@orbit.local` as its approver, no longer the person who started the run or
+  an Owner. Turning auto-apply on, or changing its resources, provider or model, needs
+  every permission (an Owner). **Upgrade:** with auto-apply and change review both on,
+  proposals now wait in **Review → Changes**.
+- A connection's capabilities are now a limit: an agent can use one only when both its own list and the connection allow it. **Check before you upgrade:** an agent that asked for more than its connection lists loses that capability. The connection page names those agents. A connection without a list keeps working as before, and one that only reads no longer gives its credential to `gh` or `glab` ([ADR 0031](docs/decisions/0031-connection-limits.md)).
+- In native agent teams with `nativeSubagentConnections`, OpenCode receives exact
+  permission rules per agent: the primary agent is denied connector tools outside its own
+  bindings, and each helper denies every other connector tool in the execution. Connection
+  credential leases are limited to the resolved set of agent bindings and shared team
+  connections (#982).
+- A limit typed in Connection Studio is always stored, or Save stops and names the field.
+  **Allowed repositories** (GitHub), **Allowed folders** and **Allowed recipients**
+  (Exchange) and **Allowed buckets** (S3) accepted only a JSON list. Text such as
+  `owner/repo` was dropped as soon as another field changed: a new GitHub connection was
+  saved without a limit, and an edited one kept its older, wider list. Entries are now
+  separated by commas, and a JSON list still works. On Kubernetes, a change to
+  `namespaces` in **Advanced** is no longer undone by Save. The API refuses an `allowed*`
+  limit that is not a list of entries, and a GitHub entry that is not `owner/repo`; it used
+  to store them, and text in place of a list was no limit at all. The connection page says
+  when a GitHub or GitLab connection has no limit. **Upgrade:** open each GitHub connection
+  and check **Allowed repositories**; existing connections are not changed.
+- A tool policy with a blank `commandRegex` is refused, and a deny or
+  require-approval rule stored with one now restricts instead of matching nothing.
+- Exports and import reports redact keys such as `accessTokens`, `refreshTokens` or
+  `apiTokens` again; only exact token budget names such as `maxTokens` are kept.
+- Provider configs refuse credential headers (such as `api-key`, `x-goog-api-key`,
+  `Proxy-Authorization`, `Cookie`, `X-Auth-Token`, and names ending in `key` or `auth`
+  such as `Ocp-Apim-Subscription-Key`, `X-Functions-Key` or `Helicone-Auth`, but not
+  idempotency or cache keys such as `Idempotency-Key`), request parameters that hold a
+  credential (such as `api_key`, a nested `access_token` or `"password": 12345678`;
+  flags and token parameters such as `stop_token_ids` pass), header and parameter
+  values that look like keys, and a `baseUrl` with `user:key@`, a query string, a
+  fragment or no host, so a key is no longer stored in plain text and returned by the
+  API. A provider already saved with such a header keeps it: saving or importing the
+  config with the header unchanged is accepted, a new or changed one is refused.
+  **Upgrade:** a provider saved with such a request parameter or base URL fails
+  validation the next time its config is saved or imported. ORBIT sends a provider's
+  credential only as `Authorization: Bearer` (`x-api-key` for Anthropic), so move the
+  key into the credential when the endpoint accepts that; a gateway that needs it under
+  another header name keeps its stored header for now.
+- Creating, updating or importing a tool policy refuses unknown matcher keys, so a
+  misspelled key such as `comandRegex` no longer saves a rule that matches every call.
+- An allow tool policy with `pathGlob` covers a call only when every path in it
+  matches (working directories and paths under other path keys such as
+  `notebook_path` included); a path outside the glob could ride along with one inside.
+- The OpenCode and Pi workers in `deploy/compose/compose.harnesses.yaml` join only the
+  workers network, like the mock worker, instead of the network with PostgreSQL, NATS and
+  the Docker-socket launcher.
+- `scripts/deploy.sh` passes reused fixed-worker tokens in an owner-only temporary values
+  file instead of on the `helm` command line, where any local user could read them in the
+  process list, and leaves the launcher token to the chart's own lookup.
+- A stored agent spec that no longer reads fails a request or a team step with "stored
+  agent configuration is invalid"; the parser's description of the stored document is
+  logged instead of returned in the error and kept in the run's error.
+- A step of a team with no owner, in a run nobody requested by name, is now checked at its start as the step agent's owner, the identity its worker context is served for, instead of starting under platform authority and being refused later.
+- An A2A task id reaches only runs of the agent or team it names: `tasks/get`,
+  `tasks/resubscribe` and `tasks/cancel` with another resource's run answer not found,
+  and A2A calls need the permission that reads the run through the REST API.
+- An API token that holds only part of its owner's role can no longer create a token
+  with the `*` scope, which would have held the whole role.
+- A disabled worker profile's token no longer receives the profile's environment
+  secrets from `GET /api/v1/worker/env`.
+- Drafting with a model in the composer, and choosing the provider for self-learning or
+  auto mode, need use rights on the provider: a provider the caller cannot see reads as
+  not found and is not called.
+- A disabled provider no longer hands its credential to a run whose agent names it under
+  harness model management.
+- Workers get a connection's credential (the broker's connection lease and the GH_TOKEN
+  or GITLAB_TOKEN of a run's context) only while the run's principal may still use the
+  connection, and no credentials at all once the run has ended or was asked to stop.
+  The principal is the identity the run's start was checked for: the requester, or for
+  background runs the work contract's owner, the team's owner, the trigger's owner or
+  the agent's owner. A step of a team that has no owner acts for the agent's owner
+  instead of with platform authority.
+- Cancelling a team queue item needs `executions:cancel`, like cancelling the team run
+  it stops.
+- Rerunning a team run and verifying its delivery check the caller's use of the team
+  first: a run of a team the caller cannot see is not found, instead of answering
+  whether it is active (or using up a recorded recovery resolution).
+- Validation errors of PATCH requests (outputs, worker profiles, roles, access teams,
+  environment mappings and agent teams) and of the OIDC settings name the kind of a
+  wrongly typed value instead of echoing the value, which may be a credential put in
+  the wrong field.
+- Enabling or disabling a worker profile and rotating, issuing (bootstrap) or revoking
+  worker tokens are now recorded in the audit log.
+- A worker profile with `agentScope: selected` and no agents on its list no longer
+  serves every agent: saving or importing one is refused, and a profile stored that way
+  claims nothing new (runs its token claimed before the upgrade still report and
+  finish; a run claimed before claims were bound to a token does not).
+  **Upgrade:** give such a profile the agents it should serve, or set it to all agents;
+  a run claimed before token binding by such a profile is refused and then ended by the
+  reaper.
+- Changing or deleting a trigger follows the agent or team it runs: someone who cannot
+  see that agent or team gets 404 (it was 403), except that a trigger's owner may still
+  disable or delete it (not enable it). Whoever manages an agent or team may enable,
+  disable or delete its spec-managed triggers, which have no owner of their own; a
+  trigger a user owns fires as that user, so turning it on needs manage rights on the
+  trigger itself, while the agent's or team's manager may still disable or delete it.
+- An Exchange connection's `ewsUrl` and an S3 connection's `endpoint` are checked
+  against the outbound network policy when saved, and editing either needs the
+  credential again in the same save, like the other connection URLs.
+- The auto mode status card lists recent decisions only on executions the caller may
+  view, unless the caller may read the audit log. It looks past decisions on hidden
+  executions (up to 250) for the newest ten the caller may view.
+- Turning auto mode on, changing which model decides while it is on, reviewing fewer
+  changes or dropping the different-reviewer rule of change review need every
+  permission (an Owner), like the other approval settings, not just `settings:write`.
+- Launching a worker from a profile by hand
+  (`POST /api/v1/worker-profiles/{profile_id}/launch`) needs manage rights on the
+  profile, as the access matrix says, not only sight of it.
+- Changing an SMTP output's host, port or transport security needs `smtpCredential`
+  again in the same save, so the stored username and password are not sent to a new
+  server.
+- A provider or connection whose credential reference points at a secret that is gone
+  is no longer called without it: testing it is refused (409), a worker's connection
+  lease is refused (409), the auto mode test reports the missing credential, and an
+  auto mode decision takes the fail-closed fallback.
+- Auto mode and self-learning settings of the wrong type are refused without echoing
+  the refused value, which may be a credential pasted into the wrong field.
+- Recovery refresh and resolution errors no longer return the text of a failed code
+  host or storage read; storage errors keep their status, anything else is logged and
+  answered generically.
+- The execution event stream's `error` event carries the error envelope's message, not
+  the storage error's text.
+- Running an archived agent, patching a worker profile, and renaming or deleting an
+  access team check access first: a caller who cannot see the agent, profile or team
+  gets 404 instead of an answer that reveals its state (archived, a validation error,
+  or 403 for a team they are not in).
+- An A2A endpoint answers `tasks/get`, `tasks/cancel` and `tasks/resubscribe` only for
+  runs of its own agent or team; another resource's task id is not found there.
+- The worker list follows worker token visibility: a worker of a profile the caller
+  cannot see (or of no profile, for anyone but an Owner or Admin) is listed without its
+  reported `hostname`, token, profile or credential findings. Its worker id, which
+  defaults to `worker-` plus the host name, is still shown.
+- Recording a task verdict needs use access to the agent team, not only sight of it.
+- Testing a stored provider or connection, which sends its stored credential upstream,
+  writes a `provider.tested` or `connection.tested` audit record (name, outcome; no
+  credential or upstream text).
+- A worker profile's `glab` and `gh` tokens go only where the CLI is told to send them:
+  a GitLab clone base the code host rules refuse falls back to the API base for
+  `GITLAB_HOST`, and when no base a GitLab or GitHub connection sets gives a host, the
+  run's context is refused with a message naming the connection instead of handing out
+  a token the CLI would send to gitlab.com or github.com.
+  **Upgrade:** a GitLab or GitHub connection whose base URLs are all refused (for
+  example a host with an underscore, credentials in the URL, a query or a fragment)
+  now stops runs of profiles that allow the CLI with 409; give the connection a base
+  URL the code host rules accept, or turn the CLI off in the worker profile.
+- A first save of the OIDC settings merges onto the `ORBIT_OIDC_*` configuration, not
+  the built-in defaults: saving only some fields no longer turns
+  `ORBIT_OIDC_AUTO_PROVISION=false` (or another environment value) back to its default
+  at the next start, and changing a trust field from its environment value needs every
+  permission.
+  **Upgrade:** the first save stores every `ORBIT_OIDC_*` value in effect, group and team
+  mappings included; after it, later changes to those environment variables no longer
+  apply to the stored fields, so change them under **Settings → Sign-in** instead.
+- SMTP outputs connect to the addresses the outbound policy checked. Before, the
+  host was checked and then looked up again when connecting, so a name that
+  changed its answer in between (DNS rebinding) could reach an address the policy
+  refuses. The certificate is still checked against the configured host name.
+- A worker profile can no longer set the variables the worker launcher sets for its
+  workers, such as `ORBIT_API_URL`, `ORBIT_WORKER_TOKEN` and `ORBIT_WORKER_ID`. On
+  Kubernetes a profile value used to replace the launcher's, so a profile could send a
+  launched worker and its token to another host. The API refuses these names when a
+  profile is saved, the launcher refuses them at launch, and in a worker pod the
+  launcher's entries now follow the profile's. **Upgrade:** a stored profile that sets
+  one of these names (also `HOME` or `ORBIT_WORKSPACE_ROOT`) fails to launch, with an
+  error naming the variable, until the variable is removed from it. Such a profile can
+  still be edited: an edit that keeps its env (the web form sends every stored name)
+  keeps the variable, and saving the env without it removes it. A new value for one of
+  these names is refused.
+- The OpenCode and Pi adapters refuse a session to resume that is not a session id
+  (letters, digits, `-` and `_`, starting with a letter or digit), as the Claude Code
+  adapter already did. The caller of the API supplies it, and the CLI read a value such
+  as `--auto` as a flag of its own, which turned on OpenCode's auto-approval at an
+  autonomy level that must not have it.
+- The Exchange connector checks the EWS address against the outbound policy it was
+  given, not one read from the environment again, and an NTLM call pins curl to the
+  addresses that passed the check, so a second DNS answer cannot move it to another
+  host.
+- `orbit-license-cli keygen` no longer replaces an existing key file, and it creates the
+  file readable by its owner only from the start. It used to truncate an existing signing
+  key and create the new file world-readable before narrowing its mode.
+- The worker launcher compares its bearer token in constant time and refuses to start
+  when `ORBIT_LAUNCHER_TOKEN` is empty. With an empty token it used to accept any request
+  that sent an empty bearer. **Upgrade:** set a non-empty `ORBIT_LAUNCHER_TOKEN` on the
+  launcher and the API.
+- Boolean auth settings (`ORBIT_OIDC_REQUIRE_VERIFIED_EMAIL`, `ORBIT_ALLOW_API_TOKENS`,
+  `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS` and the other OIDC switches) are read in any case,
+  and also accept `on`/`off`. A value such as `True` used to read as `false`, which
+  switched verified-email checking off. **Upgrade:** the API refuses to start, naming
+  the variable, when one of them holds anything else, and also when one is set but
+  empty: a blank value used to read as `false` (so `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS=`
+  required the dev token and `ORBIT_ALLOW_API_TOKENS=` turned API tokens off). Set such
+  a variable to `false` or remove it to use its default.
+- The outbound address policy judges a NAT64 (`64:ff9b::/96`) or 6to4 (`2002::/16`)
+  address as the IPv4 address it carries, as it already did for IPv4-mapped addresses.
+  `64:ff9b::7f00:1` (loopback) or the metadata address in such a form used to pass.
+- The Exchange connector's `mail.get`, `mail.reply`, `mail.forward`, `mail.mark_read` and
+  `mail.move` act only on a message in one of the connection's `allowedFolders`. Before,
+  only `mail.search` and the move target were checked, so an item id learned elsewhere
+  reached any message in the mailbox. `mail.attachments.get` takes only an attachment id
+  and is not yet bound to a folder.
+- Debug output of a newly issued API or worker token, and of a launcher request, no longer
+  prints the token or the worker-profile env values.
+- A Docker worker launch fails, naming `resources.limits.cpu` or `resources.limits.memory`,
+  when the profile's stored limit does not parse, and the bootstrap snippet returns a
+  validation error for it. Both used to leave out `--cpus` or `--memory`, so the worker
+  ran without that limit. **Upgrade:** a profile with such a stored limit fails to launch
+  on Docker until it is saved with a valid quantity.
+- The OpenCode, Pi and Claude Code adapters refuse a value that starts with `-` where it
+  follows a flag as an argument of its own: the OpenCode agent and model, the Pi model,
+  thinking level and skills, and the Claude Code model and allowed tools. An agent's
+  harness settings could hold `--auto` as its OpenCode agent, which the CLI read as its
+  own flag and so turned on auto-approval at an autonomy level that must not have it.
+  Saving such settings now reports the field.
+- The Exchange connector refuses an attachment over `maxAttachmentBytes` by the size EWS
+  reports before it downloads or decodes it (`mail.forward` checks every attachment
+  first), and it reads at most about that much of an attachment answer and at most
+  32 MiB of any other answer. It used to read and decode the whole answer first.
+- An NTLM call runs curl with `-q` (no `~/.curlrc`), without a proxy, and with only
+  `PATH` and the CA bundle variables in its environment. A curlrc or a proxy variable
+  such as `HTTPS_PROXY` could send the call around the addresses the outbound policy
+  checked. **Upgrade:** NTLM connections no longer go through a proxy set in the
+  environment.
+- The OpenCode adapter writes a repository's own `AGENTS.md` under a heading that marks
+  it as untrusted repository guidance that does not override ORBIT's instructions, and
+  writes that heading once when it rewrites the file in the same workspace. ORBIT's
+  section no longer names a fixed list of GitHub tools; the tools come from the bindings.
+- `GET /api/v1/triggers` lists a trigger only to a user who can also see the
+  agent or Agent Team it runs. The schedule triggers of a private agent,
+  including their task text, were listed to every organization member with
+  `agents:read`, as were API-created triggers of a private team.
+- The dashboard's count of enabled triggers includes only triggers of agents and
+  Agent Teams the caller can see.
+- A work source connection whose stored credential is missing is no longer used
+  without it. Outcome label and comment updates, label reads, the GitLab project
+  check before a queue item starts, and the readiness probe now stop with "the work
+  source connection's credential is missing" instead of calling the code host
+  anonymously.
+- A GitHub `repo.push` that policy allowed without a review no longer pushes a team
+  repository checked out through another connection (a GitLab project or another
+  GitHub connection) with that connection's credential. The push is refused before
+  anything is recorded or sent.
+- The MCP bridge (`orbit-worker mcp-broker`) and the Claude Code policy hook no longer
+  send their loopback requests to the tool broker through an `HTTP(S)_PROXY` set in
+  the harness environment, which exposed the execution's broker token and the tool
+  arguments to the proxy.
+- SMTP outputs no longer show Bcc recipients in the visible `To` header, and Cc
+  recipients appear once.
+
 ## [0.45.0] - 2026-12-18
 
 ### Added
