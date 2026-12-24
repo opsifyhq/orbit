@@ -24,7 +24,6 @@ export function useHashTab<T extends string>(
     window.addEventListener("hashchange", read);
     return () => window.removeEventListener("hashchange", read);
     // The tab list and aliases are constants at every call site.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const select = useCallback(

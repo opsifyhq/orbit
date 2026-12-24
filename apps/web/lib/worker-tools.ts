@@ -137,7 +137,7 @@ export function isHarnessImage(image: string, harness: string): boolean {
 
 /**
  * Tools that skills of the agents a worker profile is limited to require but the profile
- * does not add. The installation's OpenCode and Pi images count as having the
+ * does not add. The installation's OpenCode, Pi and Claude Code images count as having the
  * core tools; for any other image nothing is assumed (`imageKnown` is false), since only
  * a running worker can say what its image contains.
  */

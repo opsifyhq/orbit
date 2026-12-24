@@ -148,7 +148,7 @@ function Connections() {
   const all = useMemo(() => connections.data ?? [], [connections.data]);
   const { visible, counts } = useMemo(
     () => listConnections(all, live, scopeLabel),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `live` is rebuilt from these each render
+    // `live` is rebuilt from these each render
     [all, scopeLabel, query, params.status, params.team, params.access, params.sort],
   );
   const perConnector = useMemo(() => {
@@ -411,7 +411,7 @@ function Connections() {
             <EmptyState
               icon={<Cable />}
               title={query.trim() ? `No connections match “${query.trim()}”` : "No connections in this view"}
-              description={`${describeFilters(live, teamName)} Reset the filters to see all ${all.length} connections.`}
+              description={`${describeFilters(live, teamName)} Reset the filters to see ${all.length === 1 ? "the one connection" : `all ${all.length} connections`}.`}
               action={
                 <Button variant="outline" onClick={resetFilters}>
                   <RotateCcw /> Reset filters
@@ -618,8 +618,7 @@ function Catalogue({
   );
 }
 
-/** A connector an agent can use today: it has agent tools and is not the test double. */
-// The mock connector is the demo's local target (#950 U9): agents can call it.
+/** A connector an agent can use today, also the mock one: it is the demo's local target (#950 U9). */
 const isReady = (connector: ConnectorView) => Boolean(connector.agentTools);
 
 /** Services agents can use come first; the rest sit under their own, quieter heading. */

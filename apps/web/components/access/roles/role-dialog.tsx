@@ -32,7 +32,7 @@ function expand(permissions: readonly string[]): string[] {
 }
 
 /**
- * Create or edit a custom role. Permissions are grouped so sixteen checkboxes read as
+ * Create or edit a custom role. Permissions are grouped so the checkboxes read as
  * three choices, and the ones the signed-in person does not hold are disabled: the API
  * refuses to let anyone grant what they do not have.
  */

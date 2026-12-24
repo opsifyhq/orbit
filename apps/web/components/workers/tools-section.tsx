@@ -139,8 +139,8 @@ export function ToolPaletteFields({ form }: { form: WorkerFormApi }) {
         </Callout>
       ) : null}
       <p className="text-[13px] text-muted-foreground">
-        Launched workers get these from the tools image, read-only at /opt/orbit/bin. The OpenCode and Pi images
-        already include {CORE_TOOLS}. Workers you start yourself need the tools in their own image.
+        Launched workers get these from the tools image, read-only at /opt/orbit/bin. The OpenCode, Pi and
+        Claude Code images already include {CORE_TOOLS}. Workers you start yourself need the tools in their own image.
       </p>
     </div>
   );

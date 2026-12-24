@@ -147,7 +147,6 @@ export function WorkerEditor({
         attachMappingId && !attached.includes(attachMappingId) ? [...attached, attachMappingId] : attached,
     });
     // form.set merges with a functional update, so it is safe to leave out; the data is the trigger.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editing, profileEnvMappings.data, attachMappingId]);
 
   // Saving while an attached-mapping read failed would send a form with no ids and
@@ -244,7 +243,6 @@ export function WorkerEditor({
       window.removeEventListener("popstate", sync);
     };
     // Registered once for the life of the editor.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   /** Close through history so the editor's entry does not linger behind the list. */

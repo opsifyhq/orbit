@@ -91,7 +91,6 @@ export function GitReview({
   useEffect(() => {
     onConfirm(confirmed);
     // The parent's callback identity changes every render; the value is what matters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirmed]);
 
   if (query.isLoading) return <Skeleton className="h-40 rounded-lg" />;

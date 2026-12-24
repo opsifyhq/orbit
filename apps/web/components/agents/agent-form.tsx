@@ -1324,7 +1324,7 @@ export function AgentForm({
                                 label="Connection"
                                 htmlFor={`conn-${connector.slug}-${bindingIndex}`}
                                 error={connectionError}
-                                hint="The saved credentials this agent uses for live reads."
+                                hint="The saved credentials this agent uses for its tool calls."
                               >
                                 <Select
                                   id={`conn-${connector.slug}-${bindingIndex}`}
@@ -1348,7 +1348,7 @@ export function AgentForm({
                                 </Select>
                                 {matching.length === 0 && !unseen ? (
                                   <p className="mt-1.5 text-[13px] text-warning">
-                                    No {connector.name} connection yet. Add one under Connectors.
+                                    No {connector.name} connection yet. Add one under Connections.
                                   </p>
                                 ) : null}
                               </Field>
@@ -1935,7 +1935,7 @@ export function AgentForm({
 /**
  * Schedules saved here carry no harness of their own: they run on the agent's legacy
  * harness or the installation default. Without either a scheduled run is skipped, so say
- * so where the schedule is made. Start work stores a harness on the schedule instead.
+ * so where the schedule is made.
  */
 function ScheduleHarnessNote({ legacyHarness }: { legacyHarness: string | null }) {
   const { defaultHarness, known } = useDefaultHarness();
@@ -1947,15 +1947,13 @@ function ScheduleHarnessNote({ legacyHarness }: { legacyHarness: string | null }
     return (
       <p className="text-[13px] text-muted-foreground">
         Schedules run on {HARNESS_NAMES[harness] ?? harness}
-        {legacyHarness ? " (this agent's legacy default)" : ", the installation default harness"}. To pick
-        another harness for a schedule, add it from Start work.
+        {legacyHarness ? " (this agent's legacy default)" : ", the installation default harness"}.
       </p>
     );
   return (
     <Callout tone="warning" title="These schedules will not run yet">
       No installation default harness is set, so a schedule saved here has no harness to run on.{" "}
-      {canChangeSettings.allowed || canChangeSettings.loading ? "Set one in Settings," : "Ask an Owner to set one in Settings,"}{" "}
-      or add the schedule from Start work, where you choose its harness.
+      {canChangeSettings.allowed || canChangeSettings.loading ? "Set one in Settings." : "Ask an Owner to set one in Settings."}
     </Callout>
   );
 }

@@ -9,7 +9,7 @@ export const TEAM_ROLES = [
   {
     value: "lead",
     label: "Manager",
-    hint: "Uses the team's resources, changes their access and manages membership.",
+    hint: "Uses and manages the team's resources and its membership. Changing who can see them also needs a role that can change settings.",
   },
   {
     value: "member",

@@ -534,7 +534,7 @@ function AddResourcesDialog({
         <DialogHeader>
           <DialogTitle>Add resources to {teamName}</DialogTitle>
           <DialogDescription>
-            {teamName} becomes the owner: its managers can change their access, and with Team
+            {teamName} becomes the owner: its managers can change them, and with Team
             visibility only its members see them. Resources you cannot manage are left unchanged.
           </DialogDescription>
         </DialogHeader>

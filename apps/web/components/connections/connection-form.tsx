@@ -226,7 +226,6 @@ export function ConnectionForm({
     previousAuthMode.current = kubernetesAuthMode;
     setCredential("");
     setKubeconfigName("");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kubernetesAuthMode, parsedConfig === null]);
 
   function setKubernetesConfig(patch: Record<string, unknown>) {

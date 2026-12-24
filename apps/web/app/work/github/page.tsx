@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
 import { hasPermission } from "@/lib/access";
 import { cannotSentence, whoCan } from "@/lib/role-can";
+import { plural } from "@/lib/utils";
 
 export default function GithubGuide() {
   const me = useMe();
@@ -291,7 +292,7 @@ export default function GithubGuide() {
             <>
               <h2 className="font-semibold">{result.title}</h2>
               <p>
-                {result.state} · {result.comments} comments
+                {result.state} · {plural(result.comments, "comment")}
               </p>
               <a
                 href={"https://github.com/" + result.repository + "/issues/" + result.number}

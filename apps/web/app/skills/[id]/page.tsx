@@ -40,7 +40,7 @@ import { deleteSkill } from "@/lib/skills";
 import { useSkillUsage, type SkillUser } from "@/lib/skill-usage";
 import { deleteFailureMessage, deleteQuestion, stillUsedMessage } from "@/lib/delete-impact";
 import { SelfLearningProposals } from "@/components/self-learning-proposals";
-import { cn, formatDateTime, relativeTime, titleCase } from "@/lib/utils";
+import { cn, formatDateTime, plural, relativeTime, titleCase } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
 const USER_ICON: Record<SkillUser["kind"], React.ReactNode> = {
@@ -254,7 +254,7 @@ export default function SkillPage() {
                           <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1 truncate font-mono text-xs">{file.path}</span>
                           <span className="tabular shrink-0 text-xs text-muted-foreground">
-                            {file.content.split("\n").length} lines
+                            {plural(file.content.split("\n").length, "line")}
                           </span>
                         </button>
                         {open ? (

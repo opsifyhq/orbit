@@ -96,7 +96,6 @@ export function AddWorkerDialog({
     setMissing(false);
     setError(null);
     setNotStarted(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   const offered = harnesses.data

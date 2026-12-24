@@ -100,8 +100,9 @@ const config: Config = {
           to: { opacity: "1" },
         },
         "dialog-in": {
-          from: { opacity: "0", transform: "translate(-50%, calc(-50% + 6px)) scale(0.985)" },
-          to: { opacity: "1", transform: "translate(-50%, -50%) scale(1)" },
+          // The dialog is centred with `translate`, so `transform` holds the movement only.
+          from: { opacity: "0", transform: "translateY(6px) scale(0.985)" },
+          to: { opacity: "1", transform: "translateY(0) scale(1)" },
         },
         "sheet-in": {
           from: { transform: "translateY(100%)" },

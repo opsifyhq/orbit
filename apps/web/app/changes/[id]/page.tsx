@@ -217,7 +217,8 @@ export default function ChangeProposalPage() {
             </Card>
           ) : pending ? (
             <Callout tone="neutral" title="Waiting for a reviewer">
-              Someone with permission to decide approvals, other than the author, approves or rejects it.
+              Someone with permission to decide approvals
+              {review.data?.requireDifferentReviewer === false ? "" : ", other than the author,"} approves or rejects it.
             </Callout>
           ) : null}
 

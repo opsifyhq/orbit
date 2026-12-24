@@ -116,7 +116,7 @@ function Skills() {
   const all = useMemo(() => skills.data ?? [], [skills.data]);
   const { visible, counts } = useMemo(
     () => listSkills(all, live, usersOf, isKnown),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `live` is rebuilt from these each render
+    // `live` is rebuilt from these each render
     [all, query, params.usage, params.team, params.access, params.sort, usersOf, isKnown],
   );
   // Filtering by usage before usage is known would list skills under the wrong heading.
@@ -413,7 +413,7 @@ function Skills() {
         <EmptyState
           icon={<BookOpen />}
           title={query.trim() ? `No skills match “${query.trim()}”` : "No skills in this view"}
-          description={`${describeFilters(live, teamName)} Reset the filters to see all ${all.length} skills.`}
+          description={`${describeFilters(live, teamName)} Reset the filters to see ${all.length === 1 ? "the one skill" : `all ${all.length} skills`}.`}
           action={
             <Button variant="outline" onClick={resetFilters}>
               <RotateCcw /> Reset filters
