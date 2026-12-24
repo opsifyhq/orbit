@@ -153,6 +153,9 @@ function WorkComposer() {
   // or any other page. It is cleared once the work has started.
   const [restored, setRestored] = useState(false);
   const started = useRef(false);
+  // The request key of the last start and what it was for. It is kept with the draft: after
+  // a reload before the answer, the same form gets the run that exists, not a second one.
+  const request = useRef<{ key: string; of: string } | null>(null);
   useEffect(() => {
     const raw = sessionStorage.getItem(WORK_DRAFT_KEY);
     let draftTeam = false;
@@ -170,6 +173,8 @@ function WorkComposer() {
         if (typeof draft.name === "string") setName(draft.name);
         if (typeof draft.task === "string") setTask(draft.task);
         if (typeof draft.repository === "string") setRepository(draft.repository);
+        const sent = draft.request as { key?: unknown; of?: unknown } | undefined;
+        if (typeof sent?.key === "string" && typeof sent.of === "string") request.current = { key: sent.key, of: sent.of };
       } catch {
         // A malformed draft must not block starting work.
         sessionStorage.removeItem(WORK_DRAFT_KEY);
@@ -207,7 +212,7 @@ function WorkComposer() {
     }
     sessionStorage.setItem(
       WORK_DRAFT_KEY,
-      JSON.stringify({ when, schedule, where, harness, whoType, who, name, task, repository }),
+      JSON.stringify({ when, schedule, where, harness, whoType, who, name, task, repository, request: request.current }),
     );
   }, [restored, when, schedule, where, harness, whoType, who, name, task, repository]);
 
@@ -221,7 +226,7 @@ function WorkComposer() {
   function saveWorkDraft() {
     sessionStorage.setItem(
       WORK_DRAFT_KEY,
-      JSON.stringify({ when, schedule, where, harness, whoType, who, name, task, repository }),
+      JSON.stringify({ when, schedule, where, harness, whoType, who, name, task, repository, request: request.current }),
     );
   }
 
@@ -283,11 +288,13 @@ function WorkComposer() {
   }
   // A start that failed for a reason the person has to act on stays on the page.
   const [failure, setFailure] = useState<string | null>(null);
-  // Identifies this attempt to start work; renewed whenever what is being started changes.
-  const runKey = useRef(randomId());
-  useEffect(() => {
-    runKey.current = randomId();
-  }, [who, task, name, repository, harness, where]);
+  /** The key of this start: the last one again, until what is being started changes. */
+  function requestKey(): string {
+    const of = JSON.stringify([who, task, name, repository, harness, where]);
+    if (request.current?.of !== of) request.current = { key: randomId(), of };
+    saveWorkDraft();
+    return request.current.key;
+  }
   useEffect(() => {
     setLimit(null);
   }, [who]);
@@ -378,6 +385,7 @@ function WorkComposer() {
         await createSchedule();
         return;
       }
+      const key = requestKey();
       if (whoType === "agent") {
         const result = unwrap(
           await api.POST("/api/v1/agents/{agent_id}/executions", {
@@ -389,10 +397,10 @@ function WorkComposer() {
               // "Anywhere" leaves the agent's own placement in charge.
               placement: where === "auto" ? undefined : where,
               name: name.trim() || undefined,
-              idempotencyKey: runKey.current,
+              idempotencyKey: key,
             },
             // Same key on a retry or a double click: the API returns the first run.
-            headers: { "idempotency-key": runKey.current },
+            headers: { "idempotency-key": key },
           }),
         );
         clearWorkDraft();
@@ -452,7 +460,7 @@ function WorkComposer() {
           repository.trim() || undefined,
           false,
           harness || undefined,
-          runKey.current,
+          key,
         );
         clearWorkDraft();
         toast.success("Team run started");

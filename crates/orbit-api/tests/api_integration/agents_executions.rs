@@ -1701,6 +1701,41 @@ async fn idempotent_replay_is_scoped_to_the_target_agent() {
     assert_eq!(status, StatusCode::ACCEPTED, "{again}");
     assert_eq!(again["id"], first["id"], "same agent, same key: replay");
 
+    // #989: Start work sends the same form again after a reload. The run it gets back may
+    // hold the agent's only slot, or have ended.
+    let first_id = Uuid::parse_str(first["id"].as_str().unwrap()).unwrap();
+    app.store
+        .claim_execution(first_id, "test-worker")
+        .await
+        .unwrap();
+    app.store
+        .mark_execution_running(first_id, None)
+        .await
+        .unwrap();
+    let another = format!("client-{}", Uuid::now_v7());
+    let (status, body) = send(&app.router, request(&another)).await;
+    assert_ne!(
+        status,
+        StatusCode::ACCEPTED,
+        "the agent is at its limit: {body}"
+    );
+    let (status, again) = send(&app.router, request(&key)).await;
+    assert_eq!((status, &again["id"]), (StatusCode::ACCEPTED, &first["id"]));
+    app.store
+        .finish_execution(
+            first_id,
+            orbit_domain::ExecutionStatus::Succeeded,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    let (status, again) = send(&app.router, request(&key)).await;
+    assert_eq!((status, &again["id"]), (StatusCode::ACCEPTED, &first["id"]));
+    assert_eq!(again["status"], "succeeded");
+
     let other = create_demo_agent(&app.store, app.org_id, owner_user(&app).await.id).await;
     let (status, body) = send(
         &app.router,

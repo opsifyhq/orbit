@@ -363,6 +363,30 @@ async function main() {
   await ended(queued);
   await until(async () => (await request("team-runs/" + teamRun)).body.run.status === "succeeded", "the team run");
 
+  // Start work, its answer lost to a reload: the same form again opens the run that exists.
+  const total = async () => (await request("executions?limit=1")).body.total;
+  const had = await total();
+  let sent = 0;
+  await owner.goto("/work");
+  await owner.route("**/api/v1/agents/*/executions", async (route) => {
+    if (route.request().method() !== "POST" || sent++ > 0) return route.continue();
+    await route.fetch();
+    // The page never hears back; the reload below ends the request.
+  });
+  const TASK = "Say nothing " + script([], "Done once.");
+  await main(owner).getByRole("radio", { name: /Issue writer/ }).click();
+  await main(owner).locator("#work-task").fill(TASK);
+  await main(owner).getByRole("button", { name: "Start work" }).click();
+  await until(async () => (await total()) === had + 1, "the first start");
+  await owner.reload();
+  await until(async () => (await main(owner).locator("#work-task").inputValue()) === TASK, "the draft");
+  await main(owner).getByRole("button", { name: "Start work" }).click();
+  await owner.waitForURL("**/executions/*");
+  await sees(owner, "Done once.");
+  assert.deepEqual([sent, await total()], [2, had + 1]);
+  await owner.unroute("**/api/v1/agents/*/executions");
+  console.log("PASS one start is one run, also after a reload before the answer");
+
   // Killed, it says nothing any more: it counts as online for a minute, and is not busy.
   worker.kill("SIGKILL");
   const orphan = await begin(writer, "Correct issue 42 " + script([comment()]));

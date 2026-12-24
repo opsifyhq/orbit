@@ -144,8 +144,11 @@ placement.
 
 Choose **Start work**. For an agent, ORBIT creates an execution and opens its live
 timeline ([Executions](executions.md)). Pressing the button twice, or retrying after a
-network error, returns the first run because the page sends an idempotency key. For an
-agent team, ORBIT starts a team run and opens its page.
+network error, returns the first run because the page sends an idempotency key. The page
+keeps that key with your draft, so when you reload before ORBIT has answered and send the
+same form again, the run that already exists opens. Changing who does it, the task, the
+name, the repository, the harness or the place starts another run. For an agent team,
+ORBIT starts a team run and opens its page.
 
 If the agent or the task is missing, the page shows "Fix before starting" there. A choice
 under **More options** that stops the work is named above it, with a button that opens it. If ORBIT refuses the start, "The work was not started" stays at the top of the
