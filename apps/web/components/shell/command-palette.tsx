@@ -29,6 +29,7 @@ import { PAGE_ICONS } from "@/components/shell/nav";
 import { hasPermission } from "@/lib/access";
 import { api } from "@/lib/api";
 import { listOutputs } from "@/lib/outputs";
+import { partialAgents } from "@/lib/agent-list";
 import { useAllAgents, useMe, unwrap } from "@/lib/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { listAgentTeams } from "@/lib/teams";
@@ -392,6 +393,11 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
                   );
                 })
               )}
+              {query.trim() && partialAgents(agents.data) ? (
+                <p role="presentation" className="px-2.5 py-2 text-xs text-muted-foreground">
+                  {partialAgents(agents.data)} The Agents page searches all of them.
+                </p>
+              ) : null}
             </div>
           </DialogPrimitive.Content>
         </DialogPortal>

@@ -26,6 +26,7 @@ import {
 import { Status } from "@/components/ui/status";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/api-error";
+import { partialAgents } from "@/lib/agent-list";
 import { launchWorkerProfile, stopWorkerLaunch } from "@/lib/launcher";
 import {
   queryKeys,
@@ -569,7 +570,7 @@ export function WorkerEditor({
               title="Agents"
               description="Which agents this worker may claim. It can only claim agents that are visible to the organization or owned by this setup's team; who can see the setup does not change that."
             >
-              <AgentScopeFields form={form} agents={agents.data?.items ?? []} />
+              <AgentScopeFields form={form} agents={agents.data?.items ?? []} partial={partialAgents(agents.data)} />
             </FormGroup>,
           )}
 

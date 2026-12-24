@@ -32,6 +32,7 @@ import {
   type OutputState,
 } from "@/lib/output-meta";
 import type { OutputView } from "@/lib/outputs";
+import { partialAgents } from "@/lib/agent-list";
 import { useAgentTeams, useAllAgents, useOutputs } from "@/lib/queries";
 import { relativeTime } from "@/lib/utils";
 
@@ -93,9 +94,10 @@ export default function OutputsPage() {
           ? [output.agentId]
           : [];
       if (!ids.length) return "Every agent";
-      return ids.map((id) => agentNames.get(id) ?? "An agent you cannot see").join(", ");
+      const other = agents.isSuccess && !partialAgents(agents.data) ? "An agent you cannot see" : "Another agent";
+      return ids.map((id) => agentNames.get(id) ?? other).join(", ");
     };
-  }, [agents.data, teams.data]);
+  }, [agents.data, agents.isSuccess, teams.data]);
 
   const targetAccess = useMemo(() => {
     const agentMap = new Map((agents.data?.items ?? []).map((agent) => [agent.id, agent]));

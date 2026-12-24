@@ -276,6 +276,10 @@ function Skills() {
           Which agents and teams use each skill is unknown until it loads, so In use and Not
           used cannot be shown.
         </Callout>
+      ) : usage.partial ? (
+        <Callout tone="info" title="Not every agent was checked">
+          {usage.partial} Others may use a skill too, so In use and Not used cannot be shown.
+        </Callout>
       ) : null}
 
       {selectedIds.length && canSelect ? (
@@ -314,7 +318,7 @@ function Skills() {
         }}
       />
 
-      {skills.isLoading || (usageFilterPending && !usage.isError) ? (
+      {skills.isLoading || (usageFilterPending && usage.isLoading) ? (
         <ListSkeleton />
       ) : skills.isError ? (
         <Callout

@@ -34,6 +34,7 @@ import {
 import { hasPermission } from "@/lib/access";
 import { explainOutputIssue, outputFieldOfPath, type OutputProblem } from "@/lib/output-errors";
 import type { OutputInput, OutputView } from "@/lib/outputs";
+import { partialAgents } from "@/lib/agent-list";
 import { useAgentTeams, useAllAgents, useMe } from "@/lib/queries";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { titleCase } from "@/lib/utils";
@@ -218,6 +219,7 @@ export function OutputForm({
   useUnsavedChanges(draft);
   const set = <K extends keyof Draft>(key: K, value: Draft[K]) => setDraft((current) => ({ ...current, [key]: value }));
 
+  const partial = partialAgents(agents.data);
   const agentList = (agents.data?.items ?? []).filter((agent) => agent.status !== "archived" || draft.agentIds.includes(agent.id));
   const teamList = teams.data ?? [];
   const agentNames = draft.agentIds
@@ -925,6 +927,7 @@ export function OutputForm({
                       ))}
                     </div>
                   )}
+                  {partial ? <p className="text-[13px] text-muted-foreground">{partial}</p> : null}
                 </div>
               ) : null}
               {draft.scope === "team" ? (

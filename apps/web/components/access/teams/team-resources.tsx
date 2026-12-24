@@ -44,6 +44,7 @@ import {
   type TeamAccessSummary,
   type TeamResourceItem,
 } from "@/lib/access-teams";
+import { partialAgents } from "@/lib/agent-list";
 import { request } from "@/lib/http";
 import { humanizeIdentifier } from "@/lib/presentation";
 import { fetchAllAgents, useAllAgents } from "@/lib/queries";
@@ -443,12 +444,14 @@ const ADDABLE_TYPES = [
 
 type Shareable = { id: string; name: string; ownerTeamId?: string | null; visibility: string };
 
-/** The agent list API pages at 100; the others accept 500. */
-async function listShareable(path: string): Promise<Shareable[]> {
+/** What can be picked; `note` says when it is not everything. */
+async function listShareable(path: string): Promise<{ items: Shareable[]; note: string | null }> {
   if (path !== "agents") {
-    return request<{ items: Shareable[] }>(`/api/v1/${path}?limit=500`).then((page) => page.items);
+    const page = await request<{ items: Shareable[] }>(`/api/v1/${path}?limit=500`);
+    return { items: page.items, note: null };
   }
-  return (await fetchAllAgents()).items;
+  const page = await fetchAllAgents();
+  return { items: page.items, note: partialAgents(page) };
 }
 
 type BulkResult = { updated: string[]; failed: Array<{ id: string; message: string }> };
@@ -480,7 +483,7 @@ function AddResourcesDialog({
     queryFn: () => listShareable(path),
   });
 
-  const candidates = (list.data ?? []).filter((item) => item.ownerTeamId !== teamId);
+  const candidates = (list.data?.items ?? []).filter((item) => item.ownerTeamId !== teamId);
   const needle = query.trim().toLowerCase();
   const visible = needle ? candidates.filter((item) => item.name.toLowerCase().includes(needle)) : candidates;
   const chosen = visible.filter((item) => selected.has(item.id));
@@ -589,12 +592,13 @@ function AddResourcesDialog({
               {visible.length === 0 ? (
                 <li className="px-3 py-3 text-[13px] text-muted-foreground">
                   {candidates.length === 0
-                    ? `Every ${ADDABLE_TYPES.find((entry) => entry.value === type)?.label.toLowerCase() ?? "resource"} you can see is already owned by ${teamName}.`
+                    ? `All ${ADDABLE_TYPES.find((entry) => entry.value === type)?.label.toLowerCase() ?? "resources"} ${list.data?.note ? "listed here" : "you can see"} are already owned by ${teamName}.`
                     : `Nothing matches “${query}”.`}
                 </li>
               ) : null}
             </ul>
           )}
+          {list.data?.note ? <p className="text-[13px] text-muted-foreground">{list.data.note}</p> : null}
           <Field
             label="Visibility"
             htmlFor="add-resources-visibility"

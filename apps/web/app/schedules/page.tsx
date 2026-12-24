@@ -49,7 +49,9 @@ export default function SchedulesPage() {
   const teamById = useMemo(() => new Map((teams.data ?? []).map((team) => [team.id, team])), [teams.data]);
   const rows = useMemo(
     () =>
-      scheduleRows(triggers.data ?? [], (id) => agentById.get(id)?.status).map((row) => {
+      scheduleRows(triggers.data ?? [], (id) =>
+        agents.isPending ? undefined : (agentById.get(id)?.status ?? null),
+      ).map((row) => {
         const { trigger } = row;
         const team = Boolean(trigger.agentTeamId);
         const name = team ? teamById.get(trigger.agentTeamId ?? "")?.name : agentById.get(trigger.agentId ?? "")?.name;
@@ -57,11 +59,11 @@ export default function SchedulesPage() {
           ...row,
           config: scheduleConfig(trigger.config),
           last: lastRun(trigger),
-          name: name ?? (team ? "Agent team" : "Agent"),
+          name: name ?? (team ? "Agent team" : agents.isPending ? "Agent" : "Another agent"),
           href: team ? `/agent-teams/${trigger.agentTeamId}` : `/agents/${trigger.agentId}`,
         };
       }),
-    [triggers.data, agentById, teamById],
+    [triggers.data, agents.isPending, agentById, teamById],
   );
   const term = search.trim().toLowerCase();
   const shown = term ? rows.filter((row) => `${row.name} ${row.config.task}`.toLowerCase().includes(term)) : rows;

@@ -34,8 +34,9 @@ import {
   outputState,
 } from "@/lib/output-meta";
 import { deleteOutput, testOutput, updateOutput } from "@/lib/outputs";
+import { partialAgents } from "@/lib/agent-list";
 import { useAgentTeams, useAllAgents, useOutputs } from "@/lib/queries";
-import { formatDateTime, relativeTime } from "@/lib/utils";
+import { formatDateTime, plural, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 import { useResourceTitle } from "@/components/shell/use-resource-title";
 import { ActionNotice } from "@/components/action-notice";
@@ -151,7 +152,7 @@ export default function OutputPage() {
       ))}
     </span>
   ) : agentIds.length ? (
-    "Agents you cannot see"
+    agents.isSuccess && !partialAgents(agents.data) ? "Agents you cannot see" : plural(agentIds.length, "agent")
   ) : (
     "Every agent"
   );

@@ -23,9 +23,19 @@ export interface ScheduleState {
   nextRunAt: string | null;
 }
 
-/** A schedule that is on still does nothing while its agent is not active. */
-export function scheduleState(trigger: ScheduleTrigger, agentStatus: string | undefined): ScheduleState {
+/**
+ * A schedule that is on still does nothing while its agent is not active. `undefined` is an
+ * agent still loading, `null` one that could not be read.
+ */
+export function scheduleState(trigger: ScheduleTrigger, agentStatus: string | null | undefined): ScheduleState {
   if (!trigger.enabled) return { label: "Paused", note: null, nextRunAt: null };
+  if (trigger.agentId && agentStatus === null) {
+    return {
+      label: "On",
+      note: "ORBIT could not check whether its agent is active. Nothing starts while it is not.",
+      nextRunAt: trigger.nextRunAt ?? null,
+    };
+  }
   if (trigger.agentId && agentStatus && agentStatus !== "active") {
     return { label: "Skipped", note: `The agent is ${agentStatus === "draft" ? "a draft" : agentStatus}, so nothing starts.`, nextRunAt: null };
   }
@@ -46,7 +56,7 @@ export function lastRun(trigger: ScheduleTrigger): { href: string; at: string | 
 /** Schedules only, the soonest first and the ones that will not run last. */
 export function scheduleRows<T extends ScheduleTrigger>(
   triggers: readonly T[],
-  statusOf: (agentId: string) => string | undefined,
+  statusOf: (agentId: string) => string | null | undefined,
 ): { trigger: T; state: ScheduleState }[] {
   return triggers
     .filter((trigger) => trigger.kind === "schedule")

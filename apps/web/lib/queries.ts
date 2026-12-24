@@ -172,27 +172,32 @@ export function useAgents(
   });
 }
 
-/**
- * Every agent, for views that filter and count on the client. The API caps a page
- * at 100, so this follows `nextCursor` until the whole set is loaded (bounded so a
- * very large registry cannot stall the page).
- */
-const ALL_AGENTS_MAX_PAGES = 10;
+/** The most agents one request returns. */
+const AGENTS_PAGE = 500;
 
-export async function fetchAllAgents(status?: string): Promise<AgentPage> {
+/** The agents of a query, page after page up to `pages`; `nextCursor` stays set when there are more. */
+async function fetchAgentPages(query: AgentListFilters, pages: number): Promise<AgentPage> {
   const items: AgentPage["items"] = [];
   let cursor: string | undefined;
   let total = 0;
-  for (let page = 0; page < ALL_AGENTS_MAX_PAGES; page += 1) {
+  for (let page = 0; page < pages; page += 1) {
     const result = unwrap(
-      await api.GET("/api/v1/agents", { params: { query: { limit: 100, cursor, status } } }),
+      await api.GET("/api/v1/agents", { params: { query: { ...query, limit: AGENTS_PAGE, cursor } } }),
     );
     items.push(...result.items);
     total = result.total;
     cursor = result.nextCursor ?? undefined;
     if (!cursor || result.items.length === 0 || items.length >= total) break;
   }
-  return { items, total, nextCursor: cursor ?? null } as AgentPage;
+  return { items, total, nextCursor: cursor ?? null };
+}
+
+/**
+ * Every agent, for views that choose from them or look one up. Bounded at 5,000, so a very
+ * large registry cannot stall the page: `partialAgents` says when some are missing.
+ */
+export function fetchAllAgents(status?: string): Promise<AgentPage> {
+  return fetchAgentPages({ status }, 10);
 }
 
 export function useAllAgents(options: { status?: string; enabled?: boolean } = {}) {
@@ -215,27 +220,13 @@ type AgentListFilters = {
 };
 
 /**
- * The Agents list: every agent the API returns for these filters, each with its run
- * activity. Paged like `useAllAgents` and bounded the same way.
+ * The Agents list: the agents the API returns for these filters, each with its run
+ * activity. It draws a row for each, so it stops at 1,000 and says so.
  */
 export function useAgentList(filters: AgentListFilters) {
   return useQuery<AgentPage>({
     queryKey: queryKeys.agents({ list: true, ...filters }),
-    queryFn: async () => {
-      const items: AgentPage["items"] = [];
-      let cursor: string | undefined;
-      let total = 0;
-      for (let page = 0; page < ALL_AGENTS_MAX_PAGES; page += 1) {
-        const result = unwrap(
-          await api.GET("/api/v1/agents", { params: { query: { ...filters, limit: 100, cursor } } }),
-        );
-        items.push(...result.items);
-        total = result.total;
-        cursor = result.nextCursor ?? undefined;
-        if (!cursor || result.items.length === 0 || items.length >= total) break;
-      }
-      return { items, total, nextCursor: cursor ?? null } as AgentPage;
-    },
+    queryFn: () => fetchAgentPages(filters, 2),
     // Keep the rows while a new search loads, so typing does not flash a skeleton.
     placeholderData: (previous) => previous,
     // Run activity changes on its own; keep "running now" roughly current.

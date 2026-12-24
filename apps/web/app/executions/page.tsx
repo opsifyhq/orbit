@@ -20,6 +20,7 @@ import { Select } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ExecutionListHeader, ExecutionRow } from "@/components/executions/execution-row";
 import { ExecutionStatusBadge } from "@/components/ui/status-badge";
+import { partialAgents } from "@/lib/agent-list";
 import { APPROVALS_PAGE_LIMIT, useAgentTeams, useAllAgents, useApprovals, usePagedExecutions, useTeamRunsOf } from "@/lib/queries";
 import { PERIODS, periodParam, periodSince, runFilter, runFilterOptions } from "@/lib/run-filters";
 import { plural } from "@/lib/utils";
@@ -235,6 +236,7 @@ function Executions() {
                   {agent.name}
                 </option>
               ))}
+              {partialAgents(agents.data) ? <option disabled>{partialAgents(agents.data)}</option> : null}
             </Select>
           </label>
           <label className="flex shrink-0 items-center gap-2 text-[13px] text-muted-foreground">

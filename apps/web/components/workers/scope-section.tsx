@@ -17,7 +17,7 @@ function FieldError({ id, message }: { id: string; message?: string }) {
 }
 
 /** Which agents the worker may claim. */
-export function AgentScopeFields({ form, agents }: { form: WorkerFormApi; agents: Named[] }) {
+export function AgentScopeFields({ form, agents, partial }: { form: WorkerFormApi; agents: Named[]; partial?: string | null }) {
   const { values, set } = form;
   return (
     <>
@@ -44,6 +44,7 @@ export function AgentScopeFields({ form, agents }: { form: WorkerFormApi; agents
       {values.agentScope === "selected" ? (
         <SkillPicker
           noun={AGENT_NOUN}
+          partial={partial}
           skills={agents.map((agent) => ({ slug: agent.id, name: agent.name, description: agent.description }))}
           value={values.agentIds}
           onChange={(agentIds) => set({ agentIds })}

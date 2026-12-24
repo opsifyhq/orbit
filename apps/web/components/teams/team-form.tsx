@@ -57,6 +57,7 @@ import {
   type SourceNumbers,
 } from "@/lib/team-draft";
 import type { AgentTeam, TeamRepository, WorkSource } from "@/lib/types";
+import { partialAgents } from "@/lib/agent-list";
 import { cn, plural } from "@/lib/utils";
 
 import {
@@ -378,7 +379,14 @@ export function TeamForm({
   const agentOptions = (agents.data?.items ?? []).filter((agent) => agent.status !== "archived");
   // The editor gets archived agents too, so a step that still names one says "Archived agent".
   const workflowAgents = (agents.data?.items ?? []).map((agent) => ({ ...agent, archived: agent.status === "archived" }));
-  const agentsState: AgentListState = agents.isError ? "error" : agents.isPending ? "loading" : "ready";
+  const partial = partialAgents(agents.data);
+  const agentsState: AgentListState = agents.isError
+    ? "error"
+    : agents.isPending
+      ? "loading"
+      : partial
+        ? "partial"
+        : "ready";
   const agentById = new Map((agents.data?.items ?? []).map((agent) => [agent.id, agent]));
   const primary = agentById.get(draft.steps[0]?.agentId ?? "");
   const isWorkflow = draft.mode === "workflow";
@@ -711,6 +719,7 @@ export function TeamForm({
                 />
               ))}
             </div>
+            {partial ? <p className="text-[13px] text-muted-foreground">{partial}</p> : null}
 
             {isWorkflow ? (
               <WorkflowEditor

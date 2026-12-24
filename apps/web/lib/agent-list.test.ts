@@ -6,6 +6,8 @@ import {
   describeFilters,
   hasAnyFilter,
   listQuery,
+  missingChoices,
+  partialAgents,
   readParams,
   secondaryFilterCount,
   sortAgents,
@@ -64,4 +66,13 @@ test("sortAgents sorts by name, update time or last run", () => {
   assert.deepEqual(sortAgents(agents, "updated").map((agent) => agent.name), ["gamma", "beta", "Alpha"]);
   // Never ran goes last.
   assert.deepEqual(sortAgents(agents, "last_run").map((agent) => agent.name), ["gamma", "beta", "Alpha"]);
+});
+
+test("a list that stops before the last agent says so, and calls no choice missing", () => {
+  const page = { items: [{ slug: "a1" }], total: 6200, nextCursor: "next" };
+  assert.equal(partialAgents(page), "Only the first 1 of 6200 agents are listed here.");
+  assert.equal(partialAgents({ ...page, nextCursor: null }), null);
+  assert.equal(partialAgents(undefined), null);
+  assert.deepEqual(missingChoices(["a1", "a2"], page.items), ["a2"]);
+  assert.deepEqual(missingChoices(["a1", "a2"], page.items, true), []);
 });

@@ -15,7 +15,10 @@ test("a schedule promises a next run only when there will be one", () => {
     assert.match(state.note ?? "", new RegExp(status));
   }
   // The agent list has not loaded: nothing is claimed about the agent.
-  assert.equal(scheduleState(base, undefined).label, "On");
+  assert.deepEqual(scheduleState(base, undefined), { label: "On", note: null, nextRunAt: base.nextRunAt });
+  // The agent is not in the list: its next run may not happen, and the row says so.
+  assert.match(scheduleState(base, null).note ?? "", /could not check whether its agent is active/);
+  assert.equal(scheduleState({ ...base, agentId: null, agentTeamId: "t" }, null).note, null);
 });
 
 test("the soonest comes first, other triggers are left out", () => {

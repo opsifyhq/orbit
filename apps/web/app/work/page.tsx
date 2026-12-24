@@ -65,6 +65,7 @@ import {
 import { saveDefaultHarness } from "@/lib/default-harness";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
 import { errorMessage } from "@orbit/api-client";
+import { partialAgents } from "@/lib/agent-list";
 import { cn, plural, titleCase } from "@/lib/utils";
 import { brandName, autonomyName } from "@/lib/presentation";
 import { browserTimeZone, cronError, describeSchedule } from "@/lib/schedule";
@@ -799,6 +800,7 @@ function WorkComposer() {
                     detail: `${agent.harness ? `${brandName(agent.harness)} by default` : "Any harness"}, ${autonomyName(agent.autonomyLevel).toLowerCase()}`,
                     trailing: agent.status === "draft" ? <Badge variant="secondary">Draft</Badge> : undefined,
                   }))}
+                  note={partialAgents(agents.data)}
                 />
               ) : (
                 <p className="text-sm text-muted-foreground">
