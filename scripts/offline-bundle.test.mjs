@@ -5,6 +5,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFile
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { BOM_PATH } from './offline-bom.mjs';
 import {
@@ -240,8 +241,8 @@ test('the generated site values render a profile that pulls only the bundle', as
   const registry = 'registry.site.example/orbit';
   const values = path.join(dir, '..', `${path.basename(dir)}-site.yaml`);
   writeFileSync(values, siteValues(manifest, registry));
-  const chart = new URL('../deploy/helm/orbit', import.meta.url).pathname;
-  const profile = new URL('../deploy/helm/orbit/values-offline.example.yaml', import.meta.url).pathname;
+  const chart = fileURLToPath(new URL('../deploy/helm/orbit', import.meta.url));
+  const profile = path.join(chart, 'values-offline.example.yaml');
   const rendered = execFileSync(
     'helm',
     ['template', 'orbit', chart, '-n', 'orbit', '--kube-version', '1.31.0', '-f', profile, '-f', values, '--set', 'postgresql.password=x', '--set', 'platform.seedWorkerProfile=false'],

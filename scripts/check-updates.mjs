@@ -3,8 +3,9 @@
 // Read-only by default; --json is for the scheduled workflow.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = resolve(new URL("..", import.meta.url).pathname);
+const root = fileURLToPath(new URL("..", import.meta.url));
 const versions = JSON.parse(readFileSync(resolve(root, "versions.json"), "utf8"));
 const json = process.argv.includes("--json");
 

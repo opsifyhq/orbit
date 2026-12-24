@@ -2,8 +2,9 @@
 // this covers the Rust toolchain, Node/Postgres images and the harness/release binaries.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = resolve(new URL("..", import.meta.url).pathname);
+const root = fileURLToPath(new URL("..", import.meta.url));
 const read = (path) => readFileSync(resolve(root, path), "utf8");
 const versions = JSON.parse(read("versions.json"));
 const failures = [];

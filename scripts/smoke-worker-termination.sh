@@ -138,7 +138,7 @@ echo "    execution failed: $(echo "${EXECUTION}" | field error.message)"
 echo "==> Verify the launch ended failed"
 LAUNCH_STATUS=$(api "${API_URL}/api/v1/worker-launches?includeInactive=true" | python3 -c '
 import json, sys
-items = json.load(sys.stdin)
+items = json.load(sys.stdin)["items"]
 match = [i for i in items if i["profileId"] == sys.argv[1]]
 print(match[0]["status"] if match else "missing")
 ' "${PROFILE_ID}")

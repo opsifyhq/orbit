@@ -17,8 +17,9 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const root = new URL("..", import.meta.url).pathname;
+const root = fileURLToPath(new URL("..", import.meta.url));
 const clientDir = join(root, "packages/api-client");
 const specPath = join(clientDir, "openapi.json");
 const schemaPath = join(clientDir, "src/schema.d.ts");
