@@ -17,50 +17,27 @@
 // user on one machine, and an agent with a shell could open any path that user can.
 // Nor how a real model uses the tools.
 const { chromium } = require("playwright-core");
-const { execFileSync, spawn } = require("node:child_process");
-const { mkdtempSync, mkdirSync, openSync, readFileSync, existsSync, renameSync, rmSync, writeFileSync } = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const { mkdtempSync, mkdirSync, readFileSync, existsSync, renameSync, rmSync, writeFileSync } = require("node:fs");
 const assert = require("node:assert/strict");
-const { setTimeout: sleep } = require("node:timers/promises");
 
 const api = "http://127.0.0.1:18305";
 const web = "http://127.0.0.1:13305";
-const children = [];
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const root = mkdtempSync(require("node:os").tmpdir() + "/orbit-artifacts-");
 const home = root + "/home";
 mkdirSync(home);
 const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
 
-function start(name, bin, args, env) {
-  const out = openSync(root + "/" + name + ".log", "a");
-  children.push(
-    spawn(bin, args, {
-      stdio: ["ignore", out, out],
-      env: { PATH: process.cwd() + "/scripts/review/artifacts:" + process.env.PATH, HOME: home, ...env },
-    }),
-  );
-}
-async function until(test, label, tries = 300) {
-  for (let i = 0; i < tries; i++) {
-    if (await test()) return;
-    await sleep(200);
-  }
-  throw Error("Timeout waiting for " + label);
-}
-async function request(path, sent) {
-  const r = await fetch(
-    api + "/api/v1/" + path,
-    sent === undefined
-      ? {}
-      : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(sent) },
-  );
-  return { status: r.status, body: await r.json().catch(() => null) };
-}
-async function ok(path, sent) {
-  const r = await request(path, sent);
-  assert.ok(r.status < 300, path + " HTTP " + r.status + " " + JSON.stringify(r.body));
-  return r.body;
-}
+const { children, start, until, request, created: ok } = require("./journey.cjs")({
+  api,
+  home,
+  env: {
+    PATH: process.cwd() + "/scripts/review/artifacts:" + process.env.PATH,
+    // This journey calls no code host, so its programs may not reach this machine.
+    ORBIT_OUTBOUND_ALLOWED_HOSTS: undefined,
+  },
+});
 
 async function main() {
   await until(() => {
@@ -70,7 +47,7 @@ async function main() {
       return false;
     }
   }, "postgres");
-  start("api", "target/debug/orbit-api", [], {
+  start("target/debug/orbit-api", [], {
     ORBIT_HTTP_ADDR: api.slice(7),
     ORBIT_DATABASE_URL: "postgres://postgres:fixture@127.0.0.1:" + docker("port", db, "5432").split(":").pop() + "/postgres",
     ORBIT_DEV_AUTH_ALLOW_ANONYMOUS: "true",
@@ -78,7 +55,7 @@ async function main() {
     ORBIT_SEED_DEMO: "false",
   });
   await until(() => fetch(api + "/api/v1/agents").then((r) => r.ok).catch(() => false), "API");
-  start("web", "apps/web/node_modules/.bin/next", ["start", "apps/web", "-H", "127.0.0.1", "-p", "13305"], {
+  start("apps/web/node_modules/.bin/next", ["start", "apps/web", "-H", "127.0.0.1", "-p", "13305"], {
     ORBIT_API_INTERNAL_URL: api,
   });
 
@@ -91,7 +68,7 @@ async function main() {
   ]) {
     roots[name] = root + "/workspaces-" + name;
     const { token } = await ok("worker-tokens", { name, harnesses: ["claude_code"] });
-    start(name, "target/debug/orbit-worker", [], {
+    start("target/debug/orbit-worker", [], {
       ORBIT_API_URL: api,
       ORBIT_WORKER_TOKEN: token,
       ORBIT_WORKER_ID: name,
@@ -100,7 +77,7 @@ async function main() {
       ORBIT_WORKER_POLL_MS: "150",
       ORBIT_WORKER_TARGET: target,
       ORBIT_WORKSPACE_ROOT: roots[name],
-    });
+    }, name);
   }
   await until(async () => (await request("workers")).body.items.filter((w) => w.live).length === 3, "three workers");
 
@@ -256,6 +233,6 @@ main()
   .finally(() => {
     for (const child of children.reverse()) child.kill();
     docker("stop", "-t", "1", db);
-    if (process.exitCode && process.env.KEEP_LOGS) console.error("logs kept in " + root);
+    if (process.exitCode && process.env.KEEP_LOGS) console.error("workspaces kept in " + root);
     else rmSync(root, { recursive: true, force: true });
   });

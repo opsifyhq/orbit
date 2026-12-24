@@ -22,7 +22,7 @@
 // A pass here shows that ORBIT treats both code hosts by the same rules against these
 // stand-ins. It does not show that GitHub or GitLab accepts what ORBIT sends.
 const assert = require("node:assert/strict");
-const { execFileSync, spawn } = require("node:child_process");
+const { execFileSync } = require("node:child_process");
 const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { setTimeout: sleep } = require("node:timers/promises");
@@ -35,7 +35,6 @@ const CHECK = "node-test-v1";
 // ONLY=row,row runs those rows (for looking at one; the full table is the suite).
 const ONLY = process.env.ONLY ? ["delivered", ...(process.env.ONLY.includes("run-again-unreviewed") ? ["double-start"] : []), ...process.env.ONLY.split(",")] : null;
 const OBSERVE = !!process.env.OBSERVE;
-const children = [];
 // Every process gets an empty home. A worker whose home holds a code-host login
 // takes no work under a completion policy (#703).
 const home = mkdtempSync(tmpdir() + "/orbit-journey-home-");
@@ -45,38 +44,7 @@ const sql = (query) => docker("exec", db, "psql", "-XAt", "-v", "ON_ERROR_STOP=1
 const fixtures = [hosts.github(), hosts.gitlab()];
 const twins = [hosts.github(), hosts.gitlab("gitlab-twin.example")];
 
-function start(bin, args, env) {
-  const child = spawn(bin, args, {
-    stdio: "ignore",
-    env: {
-      PATH: process.cwd() + "/scripts/review:" + process.env.PATH,
-      HOME: home,
-      ORBIT_OUTBOUND_ALLOWED_HOSTS: "127.0.0.1",
-      ...env,
-    },
-  });
-  children.push(child);
-  return child;
-}
-async function until(test, label, tries = 300) {
-  for (let i = 0; i < tries; i++) {
-    if (await test()) return;
-    await sleep(200);
-  }
-  throw Error("Timeout waiting for " + label);
-}
-async function request(path, body) {
-  const r = await fetch(
-    api + "/api/v1/" + path,
-    body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) },
-  );
-  return { status: r.status, body: await r.json().catch(() => null) };
-}
-async function created(path, body) {
-  const r = await request(path, body);
-  assert.ok(r.status < 300, path + " HTTP " + r.status + " " + JSON.stringify(r.body));
-  return r.body;
-}
+const { children, start, until, request, created } = require("./journey.cjs")({ api, home });
 const encoded = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
 
 // One code host as ORBIT sees it: a connection, an agent whose writes a person
