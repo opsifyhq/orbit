@@ -65,6 +65,9 @@ jobs:
       - name: Check version alignment
         run: ./scripts/check-versions.sh
 
+      - name: Test the validator of the release evidence
+        run: python3 scripts/test-github-release.py
+
       # A release tag must name the version that is actually in the tree; otherwise the
       # images get the tag's version while the chart still deploys the previous one.
       - name: Check the tag matches the version
@@ -239,6 +242,9 @@ jobs:
       - name: Documentation links and paths
         run: pnpm docs:check
 
+      - name: Tests of the docs check and the package clean-up
+        run: node --test scripts/check-docs.test.mjs scripts/cleanup-packages.test.mjs
+
       - name: Verify the offline delegation benchmark and scoring rules
         run: |
           node scripts/delegation-benchmark.mjs verify
@@ -280,6 +286,9 @@ jobs:
         uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
         with:
           path: ./
+          # A tag push lists no commits, and the action then scans nothing. With a head it
+          # scans the history of the tag. Empty keeps the action's own choice.
+          head: ${{ startsWith(github.ref, 'refs/tags/v') && github.sha || '' }}
           # Fail only on verified (live) secrets; unverified matches are ignored.
           extra_args: --only-verified  # the action adds --fail itself
 
@@ -572,7 +581,9 @@ jobs:
   images:
     name: Build container images
     runs-on: ubuntu-latest
-    needs: [rust, msrv, web]
+    # An image, a chart and a release cannot be taken back, so every check comes first.
+    # The later jobs wait for these through the image jobs.
+    needs: [rust, msrv, web, helm, helm-values, secrets]
     if: ${{ github.event.inputs.push_images == 'true' || startsWith(github.ref, 'refs/tags/v') }}
     permissions:
       contents: read
@@ -635,7 +646,7 @@ jobs:
   worker-image:
     name: Build base worker image
     runs-on: ubuntu-latest
-    needs: [rust, msrv, web]
+    needs: [rust, msrv, web, helm, helm-values, secrets]
     if: ${{ github.event.inputs.push_images == 'true' || startsWith(github.ref, 'refs/tags/v') }}
     permissions:
       contents: read
