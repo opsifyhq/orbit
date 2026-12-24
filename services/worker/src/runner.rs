@@ -674,53 +674,51 @@ async fn run_execution_inner(
                         payload.insert("memory".into(), serde_json::json!(memory_text));
                     }
                 }
-                let _ = state
-                    .client
-                    .event(
-                        execution_id,
-                        &crate::client::EventRequest {
-                            kind: "log",
-                            level: "info",
-                            message: &format!(
-                                "memory retrieved: {} {} ({} bytes)",
-                                entries.len(),
-                                if entries.len() == 1 {
-                                    "entry"
-                                } else {
-                                    "entries"
-                                },
-                                bytes
-                            ),
-                            data: serde_json::json!({
-                                "source": "memory",
-                                "event": "retrieved",
-                                "count": entries.len(),
-                                "bytes": bytes,
-                                "maxEntries": spec.memory.max_entries_or_default(),
-                                "maxContextBytes": spec.memory.max_context_bytes_or_default(),
-                                "entries": entries_meta,
-                            }),
-                        },
-                    )
-                    .await;
+                let _ = post_event(
+                    &state,
+                    execution_id,
+                    &crate::client::EventRequest {
+                        kind: "log",
+                        level: "info",
+                        message: &format!(
+                            "memory retrieved: {} {} ({} bytes)",
+                            entries.len(),
+                            if entries.len() == 1 {
+                                "entry"
+                            } else {
+                                "entries"
+                            },
+                            bytes
+                        ),
+                        data: serde_json::json!({
+                            "source": "memory",
+                            "event": "retrieved",
+                            "count": entries.len(),
+                            "bytes": bytes,
+                            "maxEntries": spec.memory.max_entries_or_default(),
+                            "maxContextBytes": spec.memory.max_context_bytes_or_default(),
+                            "entries": entries_meta,
+                        }),
+                    },
+                )
+                .await;
             }
             Err(error) => {
-                let _ = state
-                    .client
-                    .event(
-                        execution_id,
-                        &crate::client::EventRequest {
-                            kind: "log",
-                            level: "warn",
-                            message: "memory retrieval failed; continuing without memory",
-                            data: serde_json::json!({
-                                "source": "memory",
-                                "event": "retrieval_failed",
-                                "error": truncate_utf8(&error.to_string(), 300),
-                            }),
-                        },
-                    )
-                    .await;
+                let _ = post_event(
+                    &state,
+                    execution_id,
+                    &crate::client::EventRequest {
+                        kind: "log",
+                        level: "warn",
+                        message: "memory retrieval failed; continuing without memory",
+                        data: serde_json::json!({
+                            "source": "memory",
+                            "event": "retrieval_failed",
+                            "error": truncate_utf8(&error.to_string(), 300),
+                        }),
+                    },
+                )
+                .await;
             }
         }
     }
@@ -1251,6 +1249,11 @@ async fn run_execution_inner(
             adapter_run.await
         }
     };
+    // A connector call can outlive the harness that asked for it. What it did belongs in
+    // this run's record, before the checks look at the result and the run ends.
+    if let Some(broker) = &broker {
+        broker.settle(CALL_SETTLE_TIMEOUT).await;
+    }
     checks
         .run(
             orbit_contracts::checks::Phase::Final,
@@ -1378,10 +1381,9 @@ async fn run_execution_inner(
                     .await
                 {
                     Ok(()) => {
-                        let _ = state
-                            .client
-                            .event(
-                                execution_id,
+                        let _ = post_event(
+&state,
+execution_id,
                                 &crate::client::EventRequest {
                                     kind: "log",
                                     level: "info",
@@ -1404,23 +1406,22 @@ async fn run_execution_inner(
                     }
                     Err(error) => {
                         tracing::warn!(%error, %execution_id, "could not store execution memory");
-                        let _ = state
-                            .client
-                            .event(
-                                execution_id,
-                                &crate::client::EventRequest {
-                                    kind: "log",
-                                    level: "warn",
-                                    message: "memory storage failed",
-                                    data: serde_json::json!({
-                                        "source": "memory",
-                                        "event": "storage_failed",
-                                        "kind": kind,
-                                        "error": truncate_utf8(&error.to_string(), 300),
-                                    }),
-                                },
-                            )
-                            .await;
+                        let _ = post_event(
+                            &state,
+                            execution_id,
+                            &crate::client::EventRequest {
+                                kind: "log",
+                                level: "warn",
+                                message: "memory storage failed",
+                                data: serde_json::json!({
+                                    "source": "memory",
+                                    "event": "storage_failed",
+                                    "kind": kind,
+                                    "error": truncate_utf8(&error.to_string(), 300),
+                                }),
+                            },
+                        )
+                        .await;
                     }
                 }
             }
@@ -1444,6 +1445,8 @@ async fn run_execution_inner(
 const CANCEL_BACKSTOP: Duration = Duration::from_secs(10);
 /// Upper bound for flushing queued harness events before the final status is sent.
 const EVENT_FLUSH_TIMEOUT: Duration = Duration::from_secs(10);
+/// Upper bound for the connector calls that are still under way when the harness ended.
+const CALL_SETTLE_TIMEOUT: Duration = Duration::from_secs(10);
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// Polls the control plane for a user cancel request and cancels the execution token.
@@ -1572,15 +1575,7 @@ async fn post_event(
     execution_id: Uuid,
     request: &crate::client::EventRequest<'_>,
 ) -> anyhow::Result<()> {
-    // One id for every attempt: a retry after a lost response is recognised, not stored again.
-    let event_id = Uuid::now_v7();
-    state
-        .retry
-        .for_events()
-        .run("post event", || {
-            state.client.event_once(execution_id, request, event_id)
-        })
-        .await
+    state.client.event(state.retry, execution_id, request).await
 }
 
 fn outcome_from_error(error: HarnessError) -> ExecutionOutcome {

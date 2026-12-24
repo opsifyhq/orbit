@@ -30,6 +30,7 @@ use orbit_store::{Approval, Connection, ExecutionRecord};
 
 use crate::client::WorkerClient;
 use crate::github::{self, GitHubClientConfig};
+use crate::retry::RetryPolicy;
 #[path = "github_proposal.rs"]
 mod github_proposal;
 #[path = "github_receipt.rs"]
@@ -95,6 +96,8 @@ struct BrokerState {
     /// Actions a person rejected in this run (capability + arguments). The same
     /// action is refused without asking again.
     rejected: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Read by every connector call that is being carried out.
+    in_flight: Arc<tokio::sync::RwLock<()>>,
     /// The outcome labels of the workflow step this execution is (#610). Not empty:
     /// the broker serves `report_outcome`.
     step_outcomes: Vec<String>,
@@ -318,6 +321,20 @@ impl BrokerHandle {
                     .await
                     .is_ok()
             }
+        }
+    }
+
+    /// Wait until the connector calls under way are recorded, at most `limit`. A call that
+    /// takes longer goes on and is recorded after the run ended.
+    pub async fn settle(&self, limit: Duration) {
+        if tokio::time::timeout(limit, self.state.in_flight.write())
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                ?limit,
+                "a tool call is still under way at the end of the run"
+            );
         }
     }
 
@@ -1195,6 +1212,7 @@ async fn start_with_http(
         cancel: runtime.cancel,
         attempt: runtime.attempt,
         rejected: Default::default(),
+        in_flight: Default::default(),
         step_schema: orbit_contracts::step_result::step_output_schema(&execution.input)
             .filter(|_| !step_outcomes.is_empty()),
         step_outcomes,
@@ -1472,40 +1490,17 @@ async fn call_tool(
         }
     }
 
-    let guarded = state.binding(tool).slug == "github"
-        && matches!(tool.capability.as_str(), "repo.push" | "pulls.create");
+    // The runner waits for this before it ends the run, see `BrokerHandle::settle`.
+    let in_flight = state.in_flight.clone().read_owned().await;
+    let guarded = guarded_write(&state, tool);
     let write_id = Uuid::now_v7();
-    let broker = &state;
-    let reviewed = reviewed.as_ref();
-    let checkpoint = |message: &'static str, pull_url: Option<String>| async move {
-        let mut data =
-            json!({"writeId":write_id,"capability":tool.capability,"approvalId":approval_id});
-        if let Some(proposal) = &reviewed {
-            data["proposalDigest"] = json!(proposal.digest());
-        }
-        if let Some(url) = pull_url {
-            data["pullUrl"] = json!(url);
-        }
-        broker
-            .client
-            .event(
-                broker.execution.id,
-                &crate::client::EventRequest {
-                    kind: "tool_call",
-                    level: "info",
-                    message,
-                    data,
-                },
-            )
-            .await
-    };
     // The receipt is stored before any network I/O. A refusal stops the write.
     let receipt = if guarded {
         match github_receipt::intent(
             &state,
             tool,
             &call.arguments,
-            reviewed.and_then(|p| match p {
+            reviewed.as_ref().and_then(|p| match p {
                 orbit_contracts::proposal::Proposal::V1(p) => Some(p),
                 orbit_contracts::proposal::Proposal::V2(_) => None,
             }),
@@ -1542,9 +1537,16 @@ async fn call_tool(
     };
     if guarded
         && (!reserved
-            || checkpoint(orbit_contracts::GITHUB_WRITE_START, None)
-                .await
-                .is_err())
+            || write_marker(
+                &state,
+                tool,
+                (write_id, approval_id),
+                reviewed.as_ref(),
+                orbit_contracts::GITHUB_WRITE_START,
+                None,
+            )
+            .await
+            .is_err())
     {
         return tool_error(
             &state,
@@ -1567,7 +1569,7 @@ async fn call_tool(
             &state,
             tool,
             &call.arguments,
-            reviewed.and_then(|p| match p {
+            reviewed.as_ref().and_then(|p| match p {
                 orbit_contracts::proposal::Proposal::V2(p) => Some(p),
                 orbit_contracts::proposal::Proposal::V1(_) => None,
             }),
@@ -1607,17 +1609,99 @@ async fn call_tool(
         None
     };
 
+    // From here on the call ends with its record, not with its caller: the harness can go
+    // away while the connector works, and what was done must still be written down.
+    let call = Arc::new(ReadyCall {
+        tool: tool.clone(),
+        arguments: call.arguments,
+        decision,
+        approval_id,
+        reviewed,
+        receipt,
+        bound,
+        write_id,
+    });
+    let running = tokio::spawn({
+        let (state, call) = (state.clone(), call.clone());
+        async move {
+            let _in_flight = in_flight;
+            carry_out(&state, &call).await
+        }
+    });
+    match running.await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(%error, tool = %call.tool.name, "tool call ended without a result");
+            let error = CallError::unknown("The tool call ended without a result.");
+            tool_error(&state, &call.tool, &call.arguments, approval_id, error).await
+        }
+    }
+}
+
+/// Whether the control plane keeps a receipt of this write to GitHub.
+fn guarded_write(state: &BrokerState, tool: &ToolSpec) -> bool {
+    state.binding(tool).slug == "github"
+        && matches!(tool.capability.as_str(), "repo.push" | "pulls.create")
+}
+
+/// Record the start or the confirmed end of a guarded write.
+async fn write_marker(
+    state: &BrokerState,
+    tool: &ToolSpec,
+    (write_id, approval_id): (Uuid, Option<Uuid>),
+    reviewed: Option<&orbit_contracts::proposal::Proposal>,
+    message: &'static str,
+    pull_url: Option<String>,
+) -> anyhow::Result<()> {
+    let mut data =
+        json!({"writeId":write_id,"capability":tool.capability,"approvalId":approval_id});
+    if let Some(proposal) = reviewed {
+        data["proposalDigest"] = json!(proposal.digest());
+    }
+    if let Some(url) = pull_url {
+        data["pullUrl"] = json!(url);
+    }
+    post_event(state, "tool_call", LogLevel::Info, message, data).await
+}
+
+/// A connector call that may be made: policy, a person's approval and the reservation of a
+/// guarded write are behind it.
+struct ReadyCall {
+    tool: ToolSpec,
+    arguments: Value,
+    decision: PolicyDecision,
+    approval_id: Option<Uuid>,
+    reviewed: Option<orbit_contracts::proposal::Proposal>,
+    receipt: Option<orbit_contracts::delivery::GithubWriteIntent>,
+    bound: Option<gitlab_receipt::Target>,
+    write_id: Uuid,
+}
+
+/// Make the call, confirm a guarded write and record what came of it.
+async fn carry_out(state: &BrokerState, call: &ReadyCall) -> axum::response::Response {
+    let ReadyCall {
+        tool,
+        decision,
+        approval_id,
+        receipt,
+        bound,
+        ..
+    } = call;
+    let (decision, approval_id) = (*decision, *approval_id);
+    let reviewed = call.reviewed.as_ref();
+    let connection = &state.binding(tool).connection;
+
     let result = if matches!(tool.capability.as_str(), "repo.commit" | "repo.push") {
         let repository = call.arguments.get("repository").and_then(Value::as_str);
         let (workspace, connection_id, target_repository) =
             match state.repo_target(repository, connection.id) {
                 Ok(target) => target,
                 Err(error) => {
-                    return tool_error(&state, tool, &call.arguments, approval_id, error).await;
+                    return tool_error(state, tool, &call.arguments, approval_id, error).await;
                 }
             };
         if tool.capability == "repo.push" && connection_id != connection.id {
-            return tool_error(&state, tool, &call.arguments, approval_id, FOREIGN_CHECKOUT).await;
+            return tool_error(state, tool, &call.arguments, approval_id, FOREIGN_CHECKOUT).await;
         }
         let outcome = if tool.capability == "repo.commit" {
             let message = call
@@ -1673,8 +1757,8 @@ async fn call_tool(
             Err(error) => error.to_string().into(),
         });
         // A GitLab push is confirmed on the recorded project, read by id.
-        match (outcome, &bound) {
-            (Ok(value), Some(target)) => gitlab_receipt::confirm_push(&state, tool, &target.intent)
+        match (outcome, bound) {
+            (Ok(value), Some(target)) => gitlab_receipt::confirm_push(state, tool, &target.intent)
                 .await
                 .map(|()| value)
                 .map_err(|error| CallError::unknown(error.to_string())),
@@ -1692,7 +1776,7 @@ async fn call_tool(
                     github::invoke(&state.http, config, &tool.capability, &args).await
                 }
             }
-            ConnectorClient::Gitlab(config) => match (&bound, reviewed) {
+            ConnectorClient::Gitlab(config) => match (bound, reviewed) {
                 // Reviewed or not, a merge request is opened by project id for exactly
                 // the two commits that were recorded, and read back. Every GitLab merge
                 // request has a recorded target: without one it stopped above.
@@ -1715,7 +1799,7 @@ async fn call_tool(
                 ) =>
             {
                 workload_inventory(
-                    &state,
+                    state,
                     config,
                     connection.id,
                     &call.arguments,
@@ -1759,7 +1843,7 @@ async fn call_tool(
         _ => None,
     };
     // A result that does not match the recorded intent stays unconfirmed.
-    let confirmed = match (&receipt, &result) {
+    let confirmed = match (receipt, &result) {
         (Some(intent), Ok(value)) => match github_receipt::confirmation(intent, value) {
             Some(confirmation) => state
                 .client
@@ -1773,12 +1857,19 @@ async fn call_tool(
         },
         _ => true,
     };
-    if guarded
+    if guarded_write(state, tool)
         && (result.is_err()
             || !confirmed
-            || checkpoint(orbit_contracts::GITHUB_WRITE_OK, pull_url)
-                .await
-                .is_err())
+            || write_marker(
+                state,
+                tool,
+                (call.write_id, approval_id),
+                reviewed,
+                orbit_contracts::GITHUB_WRITE_OK,
+                pull_url,
+            )
+            .await
+            .is_err())
     {
         // What a proven refusal says is worth reading; everything else stays unconfirmed.
         let error = match result {
@@ -1793,12 +1884,12 @@ async fn call_tool(
                 "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.",
             ),
         };
-        return tool_error(&state, tool, &call.arguments, approval_id, error).await;
+        return tool_error(state, tool, &call.arguments, approval_id, error).await;
     }
     // The confirmation is stored once, from what the instance answered by project id.
     // A write that failed, or whose result is not the recorded one, stays unconfirmed:
     // nobody knows what the instance holds until it is read.
-    if let Some(target) = &bound {
+    if let Some(target) = bound {
         let confirmed = match &result {
             Ok(value) => match gitlab_receipt::confirmation(&target.intent, value) {
                 Some(confirmation) => state
@@ -1831,13 +1922,13 @@ async fn call_tool(
                 ),
                 outcome,
             };
-            return tool_error(&state, tool, &call.arguments, approval_id, error).await;
+            return tool_error(state, tool, &call.arguments, approval_id, error).await;
         }
     }
     match result {
         Ok(result) => {
             record_event(
-                &state,
+                state,
                 "tool_call",
                 LogLevel::Info,
                 &format!(
@@ -1862,7 +1953,7 @@ async fn call_tool(
             )
             .await;
             record_audit(
-                &state,
+                state,
                 "tool.call.executed",
                 Some(connection.id),
                 json!({
@@ -1874,7 +1965,7 @@ async fn call_tool(
             .await;
             mcp_text(result, false)
         }
-        Err(error) => tool_error(&state, tool, &call.arguments, approval_id, error).await,
+        Err(error) => tool_error(state, tool, &call.arguments, approval_id, error).await,
     }
 }
 
@@ -3078,7 +3169,7 @@ async fn request_approval_action(
         let give_up = tokio::time::Instant::now() + Duration::from_secs(wait_seconds + 60);
         loop {
             // Only reconnect the GET. Never retry a write or create a new approval.
-            let read = crate::retry::RetryPolicy::lifecycle()
+            let read = RetryPolicy::lifecycle()
                 .run("approval wait", || {
                     state.client.await_approval(
                         state.execution.id,
@@ -3204,18 +3295,28 @@ async fn record_event(
     message: &str,
     data: Value,
 ) {
-    let _ = state
+    if let Err(error) = post_event(state, kind, level, message, data).await {
+        tracing::warn!(%error, message, "failed to record a tool call");
+    }
+}
+
+async fn post_event(
+    state: &BrokerState,
+    kind: &str,
+    level: LogLevel,
+    message: &str,
+    data: Value,
+) -> anyhow::Result<()> {
+    let event = crate::client::EventRequest {
+        kind,
+        level: level.as_str(),
+        message,
+        data,
+    };
+    state
         .client
-        .event(
-            state.execution.id,
-            &crate::client::EventRequest {
-                kind,
-                level: level.as_str(),
-                message,
-                data,
-            },
-        )
-        .await;
+        .event(RetryPolicy::lifecycle(), state.execution.id, &event)
+        .await
 }
 
 /// `connection` is the connection of the binding whose tool the row is about; `None`
@@ -4332,6 +4433,8 @@ mod tests {
         /// The connection ids the broker leased, in order.
         leased: std::sync::Mutex<Vec<Uuid>>,
         events: std::sync::Mutex<Vec<Value>>,
+        /// How many event posts are answered 503 before one is stored.
+        failing_events: std::sync::Mutex<u32>,
         audits: std::sync::Mutex<Vec<Value>>,
         /// Bodies of the approvals the broker asked for.
         approvals: std::sync::Mutex<Vec<Value>>,
@@ -4470,9 +4573,14 @@ mod tests {
     async fn control_plane_event(
         State(api): State<Arc<MockControlPlane>>,
         Json(body): Json<Value>,
-    ) -> Json<Value> {
+    ) -> axum::response::Response {
+        let mut failing = api.failing_events.lock().unwrap();
+        if *failing > 0 {
+            *failing -= 1;
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         api.events.lock().unwrap().push(body);
-        Json(json!({}))
+        Json(json!({})).into_response()
     }
 
     async fn control_plane_github_write(
@@ -4602,6 +4710,8 @@ mod tests {
     #[derive(Default)]
     struct MockXApi {
         status: Option<StatusCode>,
+        /// How long an answer takes.
+        delay: std::sync::Mutex<Duration>,
         requests: std::sync::Mutex<Vec<RecordedXRequest>>,
     }
 
@@ -4620,6 +4730,8 @@ mod tests {
                 .to_string(),
             body,
         });
+        let delay = *api.delay.lock().unwrap();
+        tokio::time::sleep(delay).await;
         match api.status {
             Some(status) => (
                 status,
@@ -5769,6 +5881,145 @@ mod tests {
         );
         drop(requests);
         assert_no_credential(&control_plane, &workspace);
+    }
+
+    /// A tool call whose caller hangs up after `patience`.
+    async fn abandoned_call(
+        handle: &BrokerHandle,
+        name: &str,
+        arguments: Value,
+        patience: Duration,
+    ) {
+        let answer = reqwest::Client::new()
+            .post(format!("{}/tools/call", handle.url))
+            .bearer_auth(&handle.token)
+            .timeout(patience)
+            .json(&json!({ "name": name, "arguments": arguments }))
+            .send()
+            .await;
+        assert!(answer.is_err(), "the call was answered before the hang-up");
+    }
+
+    fn event_messages(control_plane: &MockControlPlane) -> Vec<String> {
+        let events = control_plane.events.lock().unwrap();
+        let messages = events.iter().filter_map(|event| event["message"].as_str());
+        messages.map(str::to_string).collect()
+    }
+
+    /// What a connector is already carrying out is recorded, also when the harness goes
+    /// away before the answer.
+    #[tokio::test]
+    async fn a_call_under_way_is_recorded_when_the_harness_goes_away() {
+        let (handle, control_plane, x_api, _workspace) = start_x_broker(None).await;
+        *x_api.delay.lock().unwrap() = Duration::from_millis(500);
+        abandoned_call(
+            &handle,
+            "x_posts_create",
+            json!({ "text": "hello" }),
+            Duration::from_millis(250),
+        )
+        .await;
+        assert_eq!(x_api.requests.lock().unwrap().len(), 1);
+        handle.settle(Duration::from_secs(5)).await;
+
+        let messages = event_messages(&control_plane);
+        assert!(
+            messages.iter().any(|m| m == "posts.create executed"),
+            "{messages:?}"
+        );
+        let audits = control_plane.audits.lock().unwrap();
+        assert!(
+            audits
+                .iter()
+                .any(|row| row["action"] == "tool.call.executed"),
+            "{audits:?}"
+        );
+    }
+
+    /// Before that point the call ends with its caller: an approval given afterwards does
+    /// not start it.
+    #[tokio::test]
+    async fn an_approval_after_the_harness_went_away_starts_nothing() {
+        let (handle, control_plane, _workspace) =
+            start_mock_broker(3, &["notes.list", "notes.create"]).await;
+        control_plane
+            .quick
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        abandoned_call(
+            &handle,
+            "mock_notes_create",
+            json!({ "title": "Late" }),
+            Duration::from_millis(300),
+        )
+        .await;
+        assert_eq!(control_plane.approvals.lock().unwrap().len(), 1);
+        tokio::time::sleep(Duration::from_millis(3200)).await;
+        let listed = broker_call(&handle, "mock_notes_list", json!({})).await;
+        assert_eq!(note_count(&listed), 3);
+        assert!(!event_messages(&control_plane)
+            .iter()
+            .any(|m| m.contains("notes.create executed")));
+    }
+
+    /// The record of a tool call survives a control plane that is away for a moment, and is
+    /// sent under one id, so a lost answer does not store it twice.
+    #[tokio::test]
+    async fn the_record_of_a_call_is_sent_again_after_a_failure() {
+        let (handle, control_plane, _workspace) = start_mock_broker(3, &["notes.list"]).await;
+        *control_plane.failing_events.lock().unwrap() = 1;
+        broker_call(&handle, "mock_notes_list", json!({})).await;
+        {
+            let events = control_plane.events.lock().unwrap();
+            assert_eq!(events.len(), 1, "{events:?}");
+            assert_eq!(events[0]["message"], "notes.list executed");
+            assert!(events[0]["eventId"].is_string(), "{events:?}");
+        }
+
+        // The markers around a GitHub write as well: the write is not refused.
+        let workspace = tempfile::tempdir().unwrap();
+        let (handle, api, github, _) = start_github_broker(workspace.path()).await;
+        *api.failing_events.lock().unwrap() = 1;
+        let created = broker_call(
+            &handle,
+            "github_pulls_create",
+            json!({"title": "Fix", "head": "orbit/issue-12", "base": "main"}),
+        )
+        .await;
+        assert_eq!(created["isError"], false, "{created}");
+        assert_eq!(github.pulls.lock().unwrap().len(), 1);
+        let messages = event_messages(&api);
+        for marker in [
+            orbit_contracts::GITHUB_WRITE_START,
+            orbit_contracts::GITHUB_WRITE_OK,
+        ] {
+            assert!(messages.iter().any(|m| m == marker), "{messages:?}");
+        }
+    }
+
+    /// An audit row has no id that would show a repeat, so it is sent again only when it
+    /// cannot have arrived.
+    #[tokio::test]
+    async fn an_audit_row_is_sent_again_only_when_it_was_never_sent() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let client = WorkerClient::new(format!("http://{address}"), "worker-token").unwrap();
+        let row = tokio::spawn(async move {
+            client
+                .audit(Uuid::nil(), "tool.call.executed", None, json!({}))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        // The API is back, and closes the first connection after taking the request.
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+        let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+            .await
+            .expect("sent again after a refused connection")
+            .unwrap();
+        use tokio::io::AsyncReadExt;
+        let _ = stream.read(&mut [0u8; 4096]).await.unwrap();
+        drop(stream);
+        assert!(row.await.unwrap().is_err(), "a lost answer is not retried");
     }
 
     #[tokio::test]

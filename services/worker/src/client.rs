@@ -9,6 +9,8 @@ use orbit_contracts::{DecisionOutcome, ModelEndpoint, ModelSelection, ResolvedMo
 use orbit_domain::{AgentSpec, GrantedCapability};
 use orbit_store::{Approval, Connection, ConnectorRecord, ExecutionRecord, Skill};
 
+use crate::retry::RetryPolicy;
+
 /// The longest one read waits for an approval; the API holds a request no longer.
 pub const APPROVAL_POLL_SECONDS: u64 = 900;
 
@@ -432,18 +434,21 @@ impl WorkerClient {
         .await
     }
 
+    /// Post one event, and again after a passing failure (`RetryPolicy::for_events`). Every
+    /// attempt carries one id: a retry after a lost answer is recognised, not stored again.
     pub async fn event(
         &self,
+        retry: RetryPolicy,
         execution_id: Uuid,
         request: &EventRequest<'_>,
     ) -> anyhow::Result<()> {
-        let _: serde_json::Value = self
-            .post_json(
-                &format!("/api/v1/worker/executions/{execution_id}/events"),
-                request,
-            )
-            .await?;
-        Ok(())
+        let event_id = Uuid::now_v7();
+        retry
+            .for_events()
+            .run("post event", || {
+                self.event_once(execution_id, request, event_id)
+            })
+            .await
     }
 
     /// #610: the outcome a workflow step reports through the broker. A retry carries
@@ -490,7 +495,7 @@ impl WorkerClient {
     /// Post an event with an id the API uses to recognise a retry of the same post, so an
     /// event whose response was lost is not stored twice (#433). Pass the same `event_id`
     /// to every attempt of one event.
-    pub async fn event_once(
+    async fn event_once(
         &self,
         execution_id: Uuid,
         request: &EventRequest<'_>,
@@ -685,6 +690,8 @@ impl WorkerClient {
         Ok(response.json().await?)
     }
 
+    /// Write one audit row. A row has no id that would show a repeat, so it is sent again
+    /// only when it cannot have arrived.
     pub async fn audit(
         &self,
         execution_id: Uuid,
@@ -692,16 +699,23 @@ impl WorkerClient {
         connection_id: Option<Uuid>,
         metadata: serde_json::Value,
     ) -> anyhow::Result<()> {
-        self.post_empty(
-            "/api/v1/worker/audit",
-            &AuditRequest {
-                execution_id,
-                action,
-                connection_id,
-                metadata,
-            },
-        )
-        .await
+        let request = AuditRequest {
+            execution_id,
+            action,
+            connection_id,
+            metadata,
+        };
+        let never_sent = |error: &anyhow::Error| {
+            error
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(orbit_security::never_sent)
+        };
+        RetryPolicy::lifecycle()
+            .for_events()
+            .run_if("write audit row", never_sent, || {
+                self.post_empty("/api/v1/worker/audit", &request)
+            })
+            .await
     }
 
     pub fn base_url(&self) -> &str {

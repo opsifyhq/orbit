@@ -4,3 +4,7 @@
 - An approval window longer than 30 minutes (`ORBIT_APPROVAL_WAIT_SECONDS` with
   `ORBIT_MAX_APPROVAL_WAIT_SECONDS`) works: the tool bridge, the Claude Code hook and the
   mock script no longer stop waiting after 30 minutes (#997).
+- A connector call that is already being carried out is recorded in the run, also when the
+  run is cancelled or its harness ends before the answer. The record of a tool call is sent
+  again when the control plane does not answer for a moment; it was sent once and lost on
+  any error (#997).
