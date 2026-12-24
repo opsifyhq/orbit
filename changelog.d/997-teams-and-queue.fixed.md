@@ -9,3 +9,6 @@
   `orbit_background_tick_duration_seconds` (#997).
 - A restart of the API while a queue item was being started can no longer give one issue
   two team runs (#997).
+- A team run whose start was cut off by a restart of the API is finished after two minutes.
+  Before, it stayed `running` for ever and every later tick of the team's schedule was
+  skipped as busy (#997).

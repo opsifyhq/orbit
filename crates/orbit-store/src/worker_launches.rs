@@ -84,6 +84,16 @@ impl Store {
         Ok(())
     }
 
+    /// Whether a worker was ever launched for exactly this execution.
+    pub async fn execution_has_launch(&self, execution_id: Uuid) -> StoreResult<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM worker_launches WHERE single_execution_id = $1)",
+        )
+        .bind(execution_id)
+        .fetch_one(&self.pool)
+        .await?)
+    }
+
     /// Revoke the worker tokens of single-execution launches whose execution ended at least
     /// three minutes ago; until then the worker may repeat a report whose answer was lost.
     /// Returns the revoked token ids.

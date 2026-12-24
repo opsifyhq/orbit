@@ -859,11 +859,11 @@ fn same_work(a: Option<&serde_json::Value>, b: Option<&serde_json::Value>) -> bo
     }
 }
 
-/// A work run that was written and whose first step was not: the API replica that
-/// wrote it stopped in between. The run is shut to everything but its turn, so
-/// nothing else would start it. Taken under the run's turn, so two replicas do not
-/// both start it.
-async fn start_missing_first_steps(
+/// Start a run that has no step yet: a scheduled one, or a work run whose API replica
+/// stopped between writing the run and its first step. Such a work run is shut to
+/// everything but its turn, so nothing else would start it. Taken under the run's turn,
+/// so two replicas do not both start it.
+pub(crate) async fn start_missing_first_steps(
     state: &AppState,
     run: &TeamRun,
     definition: &TeamDefinition,
@@ -1384,24 +1384,80 @@ pub async fn advance(state: &AppState, run: TeamRun) -> anyhow::Result<()> {
 }
 
 /// Whether advancing `run` can change anything: false while its current step's execution
-/// is still running (or there is no step yet).
+/// is still running, and while whoever created the run may still be starting it.
 async fn has_work(state: &AppState, run: &TeamRun) -> anyhow::Result<bool> {
-    if let Some(definition) = run_definition(run) {
+    let definition = run_definition(run);
+    if let Some(definition) = &definition {
         if let Some(workflow) = definition.workflow() {
-            return crate::team_workflow::has_work(state, run, workflow).await;
+            return crate::team_workflow::has_work(state, run, definition, workflow).await;
         }
     }
     let Some(current) = state.store.current_team_step(run.id).await? else {
-        return Ok(false);
+        // The work dispatcher starts a run from a work contract again itself.
+        let from_work = orbit_contracts::work_contract::RUN_INPUT_KEY;
+        return Ok(start_was_interrupted(run.created_at) && run.input.get(from_work).is_none());
     };
     if current.status != "running" {
         return Ok(true);
     }
-    let Some(execution_id) = current.execution_id else {
+    step_has_work(state, definition.as_ref(), &current).await
+}
+
+/// Whether what started at `since` and is not finished was left behind by a stop of the
+/// API: longer ago than any caller works on it.
+fn start_was_interrupted(since: chrono::DateTime<chrono::Utc>) -> bool {
+    (chrono::Utc::now() - since).num_seconds() > ADVANCE_LEASE_SECS
+}
+
+/// Whether a running step needs the loop: its execution ended, or it waits for a worker of
+/// its own that was never launched.
+pub(crate) async fn step_has_work(
+    state: &AppState,
+    definition: Option<&TeamDefinition>,
+    step: &TeamStep,
+) -> anyhow::Result<bool> {
+    let Some(execution_id) = step.execution_id else {
         return Ok(false);
     };
     let status = state.store.execution_status(None, execution_id).await?;
-    Ok(status.is_some_and(|status| status.is_terminal()))
+    Ok(status.is_some_and(|status| status.is_terminal())
+        || (status == Some(orbit_domain::ExecutionStatus::Queued)
+            && definition.is_some_and(|d| d.auto_launch && d.worker_profile_id.is_some())
+            && start_was_interrupted(step.created_at)
+            && !state.store.execution_has_launch(execution_id).await?))
+}
+
+/// Launch the worker a running step still waits for, when the API stopped between storing
+/// the step and launching it. Nothing else would ever claim its execution. `false` when
+/// the run was failed, because the worker cannot be launched.
+pub(crate) async fn launch_missing_worker(
+    state: &AppState,
+    run: &TeamRun,
+    definition: &TeamDefinition,
+    step: &TeamStep,
+) -> anyhow::Result<bool> {
+    let Some(execution_id) = step.execution_id else {
+        return Ok(true);
+    };
+    let Err(error) = auto_launch_step(state, run, definition, step, None).await else {
+        return Ok(true);
+    };
+    // Another caller launched it after all, or the launch ended the execution: the next
+    // tick goes by that.
+    if state.store.execution_status(None, execution_id).await?
+        != Some(orbit_domain::ExecutionStatus::Queued)
+    {
+        return Ok(true);
+    }
+    let waited = (chrono::Utc::now() - step.created_at).num_seconds();
+    if (is_temporary_limit(&error) || error.is_transient())
+        && waited < LIMITED_STEP_RETRY_WINDOW_SECS
+    {
+        tracing::debug!(run_id = %run.id, step = %step.name, reason = %error.message, "team step waits for its worker");
+        return Ok(true);
+    }
+    fail_run_after_launch_error(state, run, step, &error).await;
+    Ok(false)
 }
 
 /// The definition a run was started with, when the run carries a readable snapshot.
@@ -1415,9 +1471,6 @@ async fn advance_claimed(state: &AppState, run: TeamRun) -> anyhow::Result<()> {
             return crate::team_workflow::advance(state, &run, &definition, workflow).await;
         }
     }
-    let Some(current) = state.store.current_team_step(run.id).await? else {
-        return Ok(());
-    };
     let definition = match run.input.get("definition").cloned() {
         Some(value) => serde_json::from_value::<TeamDefinition>(value)
             .map_err(|error| anyhow::anyhow!("team run definition is invalid: {error}"))?,
@@ -1425,6 +1478,10 @@ async fn advance_claimed(state: &AppState, run: TeamRun) -> anyhow::Result<()> {
             let team = state.store.get_agent_team(run.org_id, run.team_id).await?;
             parse_definition(&team).map_err(|error| anyhow::anyhow!(error.message))?
         }
+    };
+    let Some(current) = state.store.current_team_step(run.id).await? else {
+        // The caller that created the run stopped before its first step.
+        return start_next_step(state, &run, &definition, 0, None, run.created_at).await;
     };
     match current.status.as_str() {
         "running" => {
@@ -1436,6 +1493,9 @@ async fn advance_claimed(state: &AppState, run: TeamRun) -> anyhow::Result<()> {
                 orbit_domain::ExecutionStatus::parse(&execution.status),
                 Some(status) if status.is_terminal()
             ) {
+                if step_has_work(state, Some(&definition), &current).await? {
+                    launch_missing_worker(state, &run, &definition, &current).await?;
+                }
                 return Ok(());
             }
             if execution.status == "succeeded" {
@@ -1629,7 +1689,28 @@ async fn continue_after_success(
     if definition.mode == "native" || next >= definition.steps.len() {
         return finalize_run(state, run, "succeeded", finished.output.as_ref(), None).await;
     }
-    let created = match start_step(state, run, definition, next, finished.output.as_ref()).await {
+    let since = finished.finished_at.unwrap_or_else(chrono::Utc::now);
+    start_next_step(
+        state,
+        run,
+        definition,
+        next,
+        finished.output.as_ref(),
+        since,
+    )
+    .await
+}
+
+/// Start step `next` of a sequence and its worker. `since` is when it could have started.
+async fn start_next_step(
+    state: &AppState,
+    run: &TeamRun,
+    definition: &TeamDefinition,
+    next: usize,
+    previous: Option<&serde_json::Value>,
+    since: chrono::DateTime<chrono::Utc>,
+) -> anyhow::Result<()> {
+    let created = match start_step(state, run, definition, next, previous).await {
         Ok(created) => created,
         // Refused by the preflight (access lost, unknown harness): fail the run instead of
         // retrying the same step every poll. A limit that clears by itself is not a refusal.
@@ -1637,13 +1718,10 @@ async fn continue_after_success(
             return crate::preflight::fail_team_run(state, run, &error).await;
         }
         Err(error) => {
-            // The finished step stays `succeeded` and no next step exists, so the next tick
+            // A finished step stays `succeeded` and no next step exists, so the next tick
             // retries. Give up (fail the run visibly) once the retry window has passed so a
             // permanent error (e.g. the agent was deleted) does not retry forever.
-            let waited = finished
-                .finished_at
-                .map(|at| (chrono::Utc::now() - at).num_seconds())
-                .unwrap_or(0);
+            let waited = (chrono::Utc::now() - since).num_seconds();
             let limited = is_temporary_limit(&error);
             let window = if limited {
                 LIMITED_STEP_RETRY_WINDOW_SECS
@@ -1658,14 +1736,7 @@ async fn continue_after_success(
             }
             if waited >= window {
                 let message = format!("could not start step {}: {}", next + 1, error.message);
-                return finalize_run(
-                    state,
-                    run,
-                    "failed",
-                    finished.output.as_ref(),
-                    Some(&message),
-                )
-                .await;
+                return finalize_run(state, run, "failed", previous, Some(&message)).await;
             }
             return Err(anyhow::anyhow!(error.message));
         }

@@ -23,9 +23,9 @@ use crate::error::ApiError;
 use crate::state::AppState;
 use crate::team_runs::{
     announce_cancel, auto_launch_step, execution_error_message, fail_run_after_launch_error,
-    finalize_run, is_temporary_limit, start_step_with, FirstSteps, StepStart, TeamDefinition,
-    TeamModelOverride, WorkflowStepStart, ADVANCE_LEASE_SECS, LIMITED_STEP_RETRY_WINDOW_SECS,
-    START_STEP_RETRY_WINDOW_SECS,
+    finalize_run, is_temporary_limit, launch_missing_worker, start_step_with, step_has_work,
+    FirstSteps, StepStart, TeamDefinition, TeamModelOverride, WorkflowStepStart,
+    ADVANCE_LEASE_SECS, LIMITED_STEP_RETRY_WINDOW_SECS, START_STEP_RETRY_WINDOW_SECS,
 };
 
 /// The configured context for one workflow step: the team goal, what this step is for
@@ -301,19 +301,18 @@ async fn is_terminal(state: &AppState, execution_id: uuid::Uuid) -> anyhow::Resu
     Ok(status.is_some_and(|status| status.is_terminal()))
 }
 
-/// Whether advancing the run can change anything: a running step's execution ended, a
-/// step is due to start, or the run is over.
+/// Whether advancing the run can change anything: a running step's execution ended or
+/// never got its worker, a step is due to start, or the run is over.
 pub(crate) async fn has_work(
     state: &AppState,
     run: &TeamRun,
+    definition: &TeamDefinition,
     workflow: &WorkflowDefinition,
 ) -> anyhow::Result<bool> {
     let steps = state.store.list_team_steps(run.id).await?;
     for step in steps.iter().filter(|step| step.status == "running") {
-        if let Some(execution_id) = step.execution_id {
-            if is_terminal(state, execution_id).await? {
-                return Ok(true);
-            }
+        if step_has_work(state, Some(definition), step).await? {
+            return Ok(true);
         }
     }
     // A step parked for a person waits a bounded time, then fails as it used to.
@@ -613,6 +612,14 @@ pub(crate) async fn advance(
         .await?;
     if settle(state, workflow, &steps).await? || expired > 0 {
         steps = state.store.list_team_steps(run.id).await?;
+    }
+    // What still needs the loop here is a step without its worker: the ended ones settled.
+    for step in steps.iter().filter(|step| step.status == "running") {
+        if step_has_work(state, Some(definition), step).await?
+            && !launch_missing_worker(state, run, definition, step).await?
+        {
+            return Ok(());
+        }
     }
     let step_states = states(&steps);
     let plan = plan(workflow, &step_states);

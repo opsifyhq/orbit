@@ -584,6 +584,10 @@ bounded:
   by its agent's `maxExecutionsPerHour` (429) or the licence's daily execution limit (402)
   waits the same way for up to 65 minutes, because those limits clear by themselves. Any
   other client-class refusal (access lost, harness unavailable) fails the run immediately.
+- **Interrupted starts.** When the API stops between creating a run and its first step, or
+  between a step and the worker that auto-launch starts for it, the loop finishes the start
+  once it is 120 seconds old. The limits and the retry window above apply. A run from a work
+  contract is started again by the work dispatcher instead.
 - **Model overrides.** A step's model override, else the team's, is recorded with the step
   execution and applied when the worker fetches its context, so the step runs (and the
   provider access check covers) the overridden model. Native-team subagents get their

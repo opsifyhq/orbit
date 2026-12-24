@@ -1051,14 +1051,8 @@ async fn start_scheduled_team(
     run: orbit_store::TeamRun,
     definition: &crate::team_runs::TeamDefinition,
 ) -> anyhow::Result<FireOutcome> {
-    let started = async {
-        let first = crate::team_runs::start_first_steps(state, &run, definition).await?;
-        for step in &first.started {
-            crate::team_runs::auto_launch_step(state, &run, definition, step, None).await?;
-        }
-        Ok::<_, crate::error::ApiError>(first)
-    }
-    .await;
+    // Under the run's turn: the team loop starts a run that waits too long for its steps.
+    let started = crate::team_runs::start_missing_first_steps(state, &run, definition).await;
     if let Err(error) = started {
         // Nothing started yet and the storage may answer next time: the occurrence stays
         // pending and `resume_fire` starts this run again.

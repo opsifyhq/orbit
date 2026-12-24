@@ -3307,13 +3307,8 @@ async fn auto_run_refusals_are_recorded_on_the_item_or_the_team() {
         .contains("needs a team owner"));
 }
 
-/// #383: a later step of an auto-launching team whose requester was deleted launches as
-/// the team owner instead of a nil user (which `worker_launches.created_by` refuses).
-#[tokio::test]
-async fn later_auto_launch_uses_the_team_owner_when_the_requester_is_gone() {
-    let Some(app) = test_app(true).await else {
-        return;
-    };
+/// The app's state with a launcher that says every worker runs, and a worker setup.
+async fn launching_state(app: &TestApp) -> (AppState, Uuid) {
     let mock = axum::Router::new().route(
         "/launches",
         axum::routing::post(|| async {
@@ -3352,6 +3347,104 @@ async fn later_auto_launch_uses_the_team_owner_when_the_requester_is_gone() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
+    (state, profile)
+}
+
+/// #997: a stop of the API between the writes of a start is made good by the loop: a run
+/// without its first step gets it, and a step without its worker gets one.
+#[tokio::test]
+async fn an_interrupted_start_is_finished_by_the_loop() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (state, profile) = launching_state(&app).await;
+    let owner = owner_user(&app).await;
+    let pool = app.store.pool();
+    let agent = app.agent_id;
+    let drawn = json!({
+        "nodes": [{ "id": "a", "name": "A", "agentId": agent, "outcomes": [] }],
+        "edges": [{ "id": "e", "from": "start", "to": "a", "when": "always" }],
+    });
+    let launches = |execution: Uuid| async move {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM worker_launches WHERE single_execution_id = $1",
+        )
+        .bind(execution)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    };
+    for mut extra in [json!({}), json!({ "mode": "workflow", "workflow": drawn })] {
+        extra["autoLaunch"] = json!(true);
+        extra["workerProfileId"] = json!(profile);
+        let team = make_team(&app, vec![agent], extra).await;
+        let definition = app.store.get_agent_team(app.org_id, team).await.unwrap();
+        let run = app
+            .store
+            .create_team_run(
+                app.org_id,
+                team,
+                &json!({ "task": "go", "payload": {}, "definition": definition.definition }),
+                Some(owner.id),
+            )
+            .await
+            .unwrap();
+        let advance = || async {
+            let run = app.store.get_team_run(app.org_id, run.id).await.unwrap();
+            orbit_api::team_runs::advance(&state, run).await.unwrap();
+        };
+        sqlx::query("UPDATE team_runs SET created_at = now() - interval '3 minutes' WHERE id = $1")
+            .bind(run.id)
+            .execute(pool)
+            .await
+            .unwrap();
+        advance().await;
+        let steps = app.store.list_team_steps(run.id).await.unwrap();
+        assert_eq!(steps.len(), 1, "the first step is started");
+        let execution = steps[0].execution_id.unwrap();
+        assert_eq!(launches(execution).await, 1);
+
+        // As a stop right after the step was stored leaves it.
+        sqlx::query("DELETE FROM worker_launches WHERE single_execution_id = $1")
+            .bind(execution)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE executions SET status = 'queued', worker_id = NULL, worker_token_id = NULL, \
+                 started_at = NULL WHERE id = $1",
+        )
+        .bind(execution)
+        .execute(pool)
+        .await
+        .unwrap();
+        advance().await;
+        assert_eq!(launches(execution).await, 0, "its start may still be at it");
+        sqlx::query(
+            "UPDATE team_steps SET created_at = now() - interval '3 minutes' WHERE id = $1",
+        )
+        .bind(steps[0].id)
+        .execute(pool)
+        .await
+        .unwrap();
+        advance().await;
+        assert_eq!(launches(execution).await, 1, "the step got its worker");
+        advance().await;
+        assert_eq!(launches(execution).await, 1);
+        let run = app.store.get_team_run(app.org_id, run.id).await.unwrap();
+        assert_eq!(run.status, "running", "{:?}", run.error);
+    }
+}
+
+/// #383: a later step of an auto-launching team whose requester was deleted launches as
+/// the team owner instead of a nil user (which `worker_launches.created_by` refuses).
+#[tokio::test]
+async fn later_auto_launch_uses_the_team_owner_when_the_requester_is_gone() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (state, profile) = launching_state(&app).await;
+    let router = build_router(state.clone());
     let owner = app
         .store
         .ensure_user(
