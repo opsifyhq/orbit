@@ -16,6 +16,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::process::Command;
@@ -152,14 +153,39 @@ fn default_job_deadline_seconds() -> u64 {
         .unwrap_or(7200)
 }
 
-/// Exited single-execution Docker containers are kept this long (logs and OOM state stay
-/// inspectable) and then pruned on the next single-execution launch.
-fn docker_retention() -> String {
-    std::env::var("ORBIT_LAUNCHER_DOCKER_RETENTION")
-        .ok()
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "1h".into())
+/// Single-execution Docker containers are kept this long after they ended (logs and OOM
+/// state stay inspectable) and then removed on the next single-execution launch.
+fn docker_retention() -> Duration {
+    let value = std::env::var("ORBIT_LAUNCHER_DOCKER_RETENTION").unwrap_or_default();
+    match value.trim() {
+        "" => Duration::hours(1),
+        value => parse_duration(value).unwrap_or_else(|| {
+            tracing::warn!(
+                value,
+                "ORBIT_LAUNCHER_DOCKER_RETENTION is not a duration such as 90m or 1h30m; using 1h"
+            );
+            Duration::hours(1)
+        }),
+    }
+}
+
+/// A duration as Docker writes it, in whole hours, minutes and seconds.
+fn parse_duration(value: &str) -> Option<Duration> {
+    let mut seconds = 0i64;
+    let mut rest = value;
+    while !rest.is_empty() {
+        let digits = rest.find(|c: char| !c.is_ascii_digit())?;
+        let unit = match rest.as_bytes()[digits] {
+            b'h' => 3600,
+            b'm' => 60,
+            b's' => 1,
+            _ => return None,
+        };
+        let count: i64 = rest[..digits].parse().ok()?;
+        seconds = seconds.checked_add(count.checked_mul(unit)?)?;
+        rest = &rest[digits + 1..];
+    }
+    Duration::try_seconds(seconds)
 }
 
 fn default_ca_key() -> String {
@@ -252,6 +278,28 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Resolves on SIGINT or SIGTERM. As PID 1 of its container a process gets no signal it
+/// has no handler for, so without this a stop waits out the whole grace period.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await.expect("ctrl-c handler");
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("SIGTERM handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("shutdown signal received");
+}
+
 async fn healthz() -> impl IntoResponse {
     StatusCode::OK
 }
@@ -278,28 +326,6 @@ fn authorized(headers: &HeaderMap, token: &str) -> bool {
     !token.is_empty()
         && sent.len() == token.len()
         && sent
-/// Resolves on SIGINT or SIGTERM. As PID 1 of its container a process gets no signal it
-/// has no handler for, so without this a stop waits out the whole grace period.
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        tokio::signal::ctrl_c().await.expect("ctrl-c handler");
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("SIGTERM handler")
-            .recv()
-            .await;
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
-    tracing::info!("shutdown signal received");
-}
-
             .iter()
             .zip(token)
             .fold(0u8, |acc, (a, b)| acc | (a ^ b))
@@ -458,21 +484,82 @@ fn parse_image_aliases(raw: &str) -> Vec<(String, String)> {
 
 /// Docker treats an IP and a DNS name for the same registry as different repositories.
 /// Resolve configured aliases (`ORBIT_LAUNCHER_IMAGE_ALIASES`) to a locally present image
-/// instead of attempting a registry pull while offline.
-async fn resolve_docker_image(state: &AppState, image: &str, tag: &str) -> String {
+/// instead of attempting a registry pull while offline, and pull when there is none.
+async fn resolve_docker_image(state: &AppState, image: &str, tag: &str) -> anyhow::Result<String> {
     let exact = format!("{image}:{tag}");
     if docker_image_exists(state, &exact).await {
-        return exact;
+        return Ok(exact);
     }
     for (from, to) in &state.image_aliases {
         if let Some(suffix) = image.strip_prefix(from) {
             let candidate = format!("{to}{suffix}:{tag}");
             if docker_image_exists(state, &candidate).await {
-                return candidate;
+                return Ok(candidate);
             }
         }
     }
-    exact
+    // A task of its own: the API gives up on a launch after 20 seconds, and a large image
+    // must still arrive for the next one.
+    let mut pull = Command::new(&state.docker);
+    pull.args(["pull", "--quiet", &exact]);
+    let output = tokio::spawn(async move { pull.output().await }).await??;
+    anyhow::ensure!(
+        output.status.success(),
+        "docker pull failed: {}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(exact)
+}
+
+/// Remove single-execution containers that ended longer ago than `retention`. Docker's own
+/// `prune --filter until=` counts from the creation, which drops a long run as it ends.
+async fn remove_expired_containers(state: &AppState, retention: Duration) {
+    let ended = [
+        "ps",
+        "-a",
+        "-q",
+        "--no-trunc",
+        "--filter",
+        "label=orbit.single-execution=true",
+        "--filter",
+        "status=exited",
+        "--filter",
+        "status=dead",
+    ];
+    let Ok(listed) = Command::new(&state.docker).args(ended).output().await else {
+        return;
+    };
+    let listed = String::from_utf8_lossy(&listed.stdout).into_owned();
+    if listed.trim().is_empty() {
+        return;
+    }
+    let Ok(inspected) = Command::new(&state.docker)
+        .args(["inspect", "-f", "{{.Id}} {{.State.FinishedAt}}"])
+        .args(listed.split_whitespace())
+        .output()
+        .await
+    else {
+        return;
+    };
+    let cutoff = Utc::now() - retention;
+    let inspected = String::from_utf8_lossy(&inspected.stdout).into_owned();
+    let expired: Vec<&str> = inspected
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(_, finished_at)| {
+            DateTime::parse_from_rfc3339(finished_at).is_ok_and(|at| at < cutoff)
+        })
+        .map(|(id, _)| id)
+        .collect();
+    if !expired.is_empty() {
+        let _ = Command::new(&state.docker)
+            .arg("rm")
+            .args(expired)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .await;
+    }
 }
 
 /// Env values that must never appear in argv, Job/Deployment specs or logs: every
@@ -838,23 +925,10 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
     );
     if request.single_execution_id.is_some() {
         // Not `--rm`: status (exit code, OOMKilled) and logs are read after the container
-        // exits. Instead label it and prune exited ones past the retention window.
+        // exits. Instead label it and remove ended ones past the retention.
         args.push("--label".into());
         args.push("orbit.single-execution=true".into());
-        let _ = Command::new(&state.docker)
-            .args([
-                "container",
-                "prune",
-                "-f",
-                "--filter",
-                "label=orbit.single-execution=true",
-                "--filter",
-                &format!("until={}", docker_retention()),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+        remove_expired_containers(state, docker_retention()).await;
     }
     args.extend(limit_args);
     let secret_env = docker_secret_env(request, &state.outbound_env)?;
@@ -909,9 +983,11 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
             args.push(format!("{path}:/home/orbit/.pi/agent"));
         }
     }
+    let image = resolve_docker_image(state, &request.image, &request.image_tag).await?;
+    args.push("--pull=never".into());
     args.push("--entrypoint".into());
     args.push("/bin/sh".into());
-    args.push(resolve_docker_image(state, &request.image, &request.image_tag).await);
+    args.push(image);
     args.push("-c".into());
     let path_prefix = if tools_volume.is_some() {
         tools_path_prefix()
@@ -919,7 +995,12 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
         String::new()
     };
     args.push(format!("{path_prefix}{command}"));
-    let output = Command::new(&state.docker).args(&args).output().await?;
+    // When the API has given up, no container may start for this launch any more.
+    let output = Command::new(&state.docker)
+        .args(&args)
+        .kill_on_drop(true)
+        .output()
+        .await?;
     drop(env_file);
     if !output.status.success() {
         anyhow::bail!(
@@ -948,6 +1029,23 @@ async fn docker_exists(state: &AppState, name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether Docker said that the container does not exist. The capitals differ per release.
+fn docker_not_found(output: &std::process::Output) -> bool {
+    let stderr = String::from_utf8_lossy(&output.stderr).to_lowercase();
+    stderr.contains("no such object") || stderr.contains("no such container")
+}
+
+/// The runtime could not be asked, which says nothing about the worker: never terminal.
+fn unreadable_status(name: String, error: impl std::fmt::Display) -> LaunchStatus {
+    LaunchStatus {
+        status: "starting".into(),
+        runtime_id: Some(name),
+        worker_id: None,
+        error: Some(format!("could not read workload state: {error}")),
+        termination: None,
+    }
+}
+
 async fn docker_status(state: &AppState, name: &str) -> LaunchStatus {
     let output = match Command::new(&state.docker)
         .args([
@@ -960,17 +1058,12 @@ async fn docker_status(state: &AppState, name: &str) -> LaunchStatus {
         .await
     {
         Ok(output) => output,
-        Err(error) => {
-            return LaunchStatus {
-                status: "failed".into(),
-                runtime_id: Some(name.into()),
-                worker_id: None,
-                error: Some(error.to_string()),
-                termination: None,
-            }
-        }
+        Err(error) => return unreadable_status(name.into(), error),
     };
     if !output.status.success() {
+        if !docker_not_found(&output) {
+            return unreadable_status(name.into(), String::from_utf8_lossy(&output.stderr).trim());
+        }
         return LaunchStatus {
             status: "stopped".into(),
             runtime_id: Some(name.into()),
@@ -1564,18 +1657,16 @@ async fn kubernetes_status_by_name(state: &AppState, name: String) -> LaunchStat
         };
         unreadable.get_or_insert(error);
     }
-    LaunchStatus {
-        // Gone only when both kinds were readable and neither exists.
-        status: if unreadable.is_some() {
-            "starting"
-        } else {
-            "stopped"
-        }
-        .into(),
-        runtime_id: Some(name),
-        worker_id: None,
-        error: unreadable.map(|error| format!("could not read workload state: {error}")),
-        termination: None,
+    // Gone only when both kinds were readable and neither exists.
+    match unreadable {
+        Some(error) => unreadable_status(name, error),
+        None => LaunchStatus {
+            status: "stopped".into(),
+            runtime_id: Some(name),
+            worker_id: None,
+            error: None,
+            termination: None,
+        },
     }
 }
 
@@ -1586,36 +1677,18 @@ async fn kubernetes_status(state: &AppState, launch_id: Uuid) -> LaunchStatus {
     let selector = format!("orbit.launch-id={launch_id}");
     let output = match kubectl_get_json(state, &["deployments,jobs,pods", "-l", &selector]).await {
         Ok(output) => output,
-        Err(error) => {
-            return LaunchStatus {
-                status: "failed".into(),
-                runtime_id: Some(name),
-                worker_id: None,
-                error: Some(error.to_string()),
-                termination: None,
-            }
-        }
+        Err(error) => return unreadable_status(name, error),
     };
     if !output.status.success() && api_error(&output, "Forbidden") {
         return kubernetes_status_by_name(state, name).await;
     }
-    // A transient kubectl/API error must not be reported as a terminal state.
     let parsed = output
         .status
         .success()
         .then(|| serde_json::from_slice::<Value>(&output.stdout).ok())
         .flatten();
     let Some(list) = parsed else {
-        return LaunchStatus {
-            status: "starting".into(),
-            runtime_id: Some(name),
-            worker_id: None,
-            error: Some(format!(
-                "could not read workload state: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-            termination: None,
-        };
+        return unreadable_status(name, String::from_utf8_lossy(&output.stderr).trim());
     };
     let items = list
         .get("items")
@@ -1678,6 +1751,46 @@ async fn status(
     Ok(Json(status))
 }
 
+/// Remove the workload of a launch. An error says that it may still be there.
+async fn remove_workload(state: &AppState, name: &str, kubernetes: bool) -> anyhow::Result<()> {
+    if !kubernetes {
+        let output = Command::new(&state.docker)
+            .args(["rm", "-f", name])
+            .output()
+            .await?;
+        anyhow::ensure!(
+            output.status.success() || docker_not_found(&output),
+            "{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        return Ok(());
+    }
+    let mut result = Ok(());
+    for resource_type in ["deployment", "job", "pod"] {
+        let (_slot, mut command) = state.kubectl_command().await;
+        let output = command
+            .args([
+                "-n",
+                &state.namespace,
+                "delete",
+                resource_type,
+                name,
+                "--ignore-not-found",
+            ])
+            .output()
+            .await?;
+        // A namespace may grant Deployments only; no Job or pod was started there then.
+        let not_granted = resource_type != "deployment" && api_error(&output, "Forbidden");
+        if !output.status.success() && !not_granted {
+            result = Err(anyhow::anyhow!(
+                "{}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+    }
+    result
+}
+
 async fn stop(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1696,28 +1809,12 @@ async fn stop(
     } else {
         docker_workload_name(&state, launch_id).await
     };
-    if kubernetes {
-        for resource_type in ["deployment", "job", "pod"] {
-            let (_slot, mut command) = state.kubectl_command().await;
-            let _ = command
-                .args([
-                    "-n",
-                    &state.namespace,
-                    "delete",
-                    resource_type,
-                    &name,
-                    "--ignore-not-found",
-                ])
-                .status()
-                .await;
-        }
-    } else {
-        let _ = Command::new(&state.docker)
-            .args(["rm", "-f", &name])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
+    if let Err(error) = remove_workload(&state, &name, kubernetes).await {
+        tracing::error!(%launch_id, %error, "stop failed");
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("could not remove the worker: {error}") })),
+        ));
     }
     Ok(Json(LaunchStatus {
         status: "stopped".into(),
@@ -1778,8 +1875,9 @@ async fn logs(
     };
     let logs = match output {
         Ok(output) => {
+            // `docker logs` keeps the worker's stderr apart, where its errors are.
             let mut text = String::from_utf8_lossy(&output.stdout).to_string();
-            if !output.status.success() {
+            if !kubernetes || !output.status.success() {
                 text.push_str(&String::from_utf8_lossy(&output.stderr));
             }
             text
@@ -2620,6 +2718,196 @@ mod credential_tests {
                 !error.to_string().contains("authSecretName refused"),
                 "{error}"
             );
+        }
+    }
+
+    /// A stand-in for the Docker CLI: it notes each call in `docker.calls` and answers
+    /// with the given `case "$1"` arms.
+    #[cfg(unix)]
+    fn stub_docker(arms: &str) -> (AppState, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("orbit-launcher-test-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let docker = dir.join("docker");
+        write_executable(
+            &docker,
+            &format!("#!/bin/sh\necho \"$*\" >> \"$0.calls\"\ncase \"$1\" in\n{arms}\nesac\n"),
+        );
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.docker = docker.display().to_string();
+        (state, dir)
+    }
+
+    fn bearer() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::AUTHORIZATION,
+            "Bearer t".parse().unwrap(),
+        );
+        headers
+    }
+
+    fn on(target: &str) -> Query<DriverQuery> {
+        Query(DriverQuery {
+            target: Some(target.into()),
+        })
+    }
+
+    /// A runtime that cannot be asked says nothing about the worker, so the launch stays
+    /// live; it ends only when the runtime says that the workload does not exist.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unreadable_runtime_never_ends_a_launch() {
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.docker = "/nonexistent/docker".into();
+        for status in [
+            kubernetes_status(&state, Uuid::now_v7()).await,
+            docker_status(&state, "orbit-worker-1").await,
+        ] {
+            assert_eq!(status.status, "starting", "{:?}", status.error);
+            assert!(status.error.unwrap().starts_with("could not read"));
+        }
+
+        let (state, dir) =
+            stub_docker("*) echo 'Cannot connect to the Docker daemon' >&2; exit 1 ;;");
+        let status = docker_status(&state, "orbit-worker-1").await;
+        assert_eq!(status.status, "starting");
+        assert!(status.error.unwrap().contains("Cannot connect"));
+        std::fs::remove_dir_all(dir).unwrap();
+
+        for gone in ["Error: No such object: x", "error: no such object: x"] {
+            let (state, dir) = stub_docker(&format!("*) echo '{gone}' >&2; exit 1 ;;"));
+            let status = docker_status(&state, "orbit-worker-1").await;
+            assert_eq!((status.status.as_str(), status.error), ("stopped", None));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_reports_a_workload_it_could_not_remove() {
+        let stop_on = |state: AppState, target: &'static str| async move {
+            stop(State(state), bearer(), Path(Uuid::now_v7()), on(target))
+                .await
+                .map(|Json(status)| status.status)
+                .map_err(|(code, Json(body))| (code, body["error"].as_str().unwrap().to_owned()))
+        };
+        let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+        state.docker = "/nonexistent/docker".into();
+        for target in ["kubernetes", "docker"] {
+            let (code, _) = stop_on(state.clone(), target).await.unwrap_err();
+            assert_eq!(code, StatusCode::BAD_GATEWAY, "{target}");
+        }
+
+        let (state, dir) =
+            stub_docker("*) echo 'Cannot connect to the Docker daemon' >&2; exit 1 ;;");
+        let (_, error) = stop_on(state, "docker").await.unwrap_err();
+        assert!(error.contains("Cannot connect"), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+        // Already gone is what a stop asks for.
+        let (state, dir) = stub_docker("*) echo 'Error: No such container: x' >&2; exit 1 ;;");
+        assert_eq!(stop_on(state, "docker").await.unwrap(), "stopped");
+        std::fs::remove_dir_all(dir).unwrap();
+
+        let kubectl_answers = |arms: &str| {
+            let (kubectl, _) = stub_kubectl();
+            write_executable(
+                &kubectl,
+                &format!(
+                    "#!/bin/sh\n\
+                     fail() {{ echo \"Error from server ($1): $2\" >&2; exit 1; }}\n\
+                     [ \"$3\" = delete ] || exit 0\n\
+                     case \"$4\" in\n{arms}\nesac\n"
+                ),
+            );
+            let mut state = state_with(orbit_domain::AuthSecretPolicy::default_policy());
+            state.kubectl = kubectl.display().to_string();
+            (state, kubectl.parent().unwrap().to_path_buf())
+        };
+        let (state, dir) = kubectl_answers("deployment) fail Timeout 'try again' ;;");
+        let (code, error) = stop_on(state, "kubernetes").await.unwrap_err();
+        assert_eq!(code, StatusCode::BAD_GATEWAY);
+        assert!(error.contains("try again"), "{error}");
+        std::fs::remove_dir_all(dir).unwrap();
+        // A namespace that grants Deployments only: nothing else was started there.
+        let (state, dir) = kubectl_answers("job|pod) fail Forbidden 'cannot delete' ;;");
+        assert_eq!(stop_on(state, "kubernetes").await.unwrap(), "stopped");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The worker logs to stderr, and `docker logs` keeps the two streams apart.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn docker_logs_include_what_the_worker_wrote_to_stderr() {
+        let (state, dir) = stub_docker("logs) echo out; echo 'could not start' >&2 ;;");
+        let Json(answer) = logs(State(state), bearer(), Path(Uuid::now_v7()), on("docker"))
+            .await
+            .unwrap();
+        assert_eq!(answer.logs, "out\ncould not start\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The API gives up on a launch after 20 seconds. A large image must still arrive for
+    /// the next launch, and no container may start for the one that was given up.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_abandoned_docker_launch_finishes_the_pull_and_starts_nothing() {
+        let (state, dir) = stub_docker(
+            "image) [ -e \"$0.pulled\" ] ;;\n\
+             pull) sleep 1; touch \"$0.pulled\" ;;\n\
+             run) [ -e \"$0.pulled\" ] || sleep 1; touch \"$0.started\" ;;",
+        );
+        let docker = dir.join("docker");
+        let request = request(json!({}), None);
+        let given_up = tokio::time::timeout(
+            std::time::Duration::from_millis(500),
+            launch_docker(&state, &request),
+        )
+        .await;
+        assert!(given_up.is_err());
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(docker.with_extension("pulled").exists());
+        assert!(!docker.with_extension("started").exists());
+
+        let launched = launch_docker(&state, &request).await.unwrap();
+        assert_eq!(launched.status, "running");
+        let calls = std::fs::read_to_string(docker.with_extension("calls")).unwrap();
+        assert_eq!(calls.matches("\npull ").count(), 1, "{calls}");
+        let run = calls.lines().find(|line| line.starts_with("run ")).unwrap();
+        assert!(run.contains(" --pull=never "), "{run}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The retention counts from the end of a container, so a long run keeps its logs and
+    /// its out-of-memory flag as long as a short one.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_containers_that_ended_before_the_retention_are_removed() {
+        let ago = |minutes| (Utc::now() - chrono::Duration::minutes(minutes)).to_rfc3339();
+        let (state, dir) = stub_docker(&format!(
+            "ps) printf 'recent\\nold\\nodd\\n' ;;\n\
+             inspect) printf 'recent {}\\nold {}\\nodd unknown\\n' ;;",
+            ago(5),
+            ago(90),
+        ));
+        remove_expired_containers(&state, chrono::Duration::hours(1)).await;
+        let calls = std::fs::read_to_string(dir.join("docker.calls")).unwrap();
+        assert!(!calls.contains("prune"), "{calls}");
+        let removed: Vec<&str> = calls.lines().filter(|l| l.starts_with("rm ")).collect();
+        assert_eq!(removed, ["rm old"], "{calls}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_docker_retention_is_a_duration() {
+        for (value, seconds) in [("1h", 3600), ("90m", 5400), ("1h30m", 5400), ("0s", 0)] {
+            assert_eq!(
+                parse_duration(value).map(|d| d.num_seconds()),
+                Some(seconds),
+                "{value}"
+            );
+        }
+        for value in ["1", "h", "1d", "-1h", "1.5h", "99999999999999999999h"] {
+            assert_eq!(parse_duration(value), None, "{value}");
         }
     }
 }

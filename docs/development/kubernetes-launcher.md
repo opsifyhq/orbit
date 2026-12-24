@@ -146,7 +146,7 @@ The launcher adds `imagePullSecrets` to every pod it creates.
 | `ORBIT_LAUNCHER_IMAGE_PULL_SECRET` | unset | Secret name for registry auth. |
 | `ORBIT_LAUNCHER_IMAGE_ALIASES` | unset | Rewrite registry hosts, as comma-separated `from=to` pairs (for example `192.0.2.10:5000=registry.example.test:5000`). |
 | `ORBIT_LAUNCHER_JOB_DEADLINE_SECONDS` | `7200` | Job deadline when the API sends no timeout. |
-| `ORBIT_LAUNCHER_DOCKER_RETENTION` | `1h` | How long exited single-execution Docker containers are kept. |
+| `ORBIT_LAUNCHER_DOCKER_RETENTION` | `1h` | How long single-execution Docker containers are kept after they ended, in hours, minutes and seconds (`90m`, `1h30m`). |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Approval budget added to the Job deadline; set it identically on workers. |
 | `ORBIT_APPROVAL_WAIT_SECONDS` | `900` | How long one approval request stays open. Forwarded to the workers the launcher starts; set it identically on the others. |
 | `ORBIT_WORKER_AUTH_SECRETS` | `orbit-opencode-auth*,orbit-pi-auth*` | Allowlist for `authSecretName`: comma-separated exact names or `prefix*` patterns (empty allows none). Read by both the API (rejects on save) and the launcher (refuses at launch). Helm: `launcher.authSecrets`. |
@@ -265,7 +265,7 @@ Status is mapped by pure functions in `services/launcher/src/mapping.rs` from
 | Job `Complete` | `stopped` | none | none |
 | Job `Failed` condition (e.g. DeadlineExceeded, BackoffLimitExceeded) | `failed` | condition reason + message, container cause | container cause, else `Evicted` → `worker_evicted`, `DeadlineExceeded`/`BackoffLimitExceeded` → `worker_exited`, otherwise `worker_lost` |
 | Workload not found (stopped, or Job removed by TTL) | `stopped` | none | none |
-| `kubectl get` itself fails | `starting` | read error (never terminal) | none |
+| `kubectl get` or `docker inspect` itself fails | `starting` | read error (never terminal) | none |
 | Docker `exited` code 0 / non-zero | `stopped` / `failed` | exit code | none / `worker_exited` |
 | Docker `dead` or `paused` | `failed` | container state | `worker_lost` |
 
@@ -305,8 +305,13 @@ Lifecycle:
   `ORBIT_LAUNCHER_JOB_DEADLINE_SECONDS` (default 7200).
 - Single-execution Docker containers are not started with `--rm`, because status
   (exit code, `OOMKilled`) and logs are read after exit. They are labelled
-  `orbit.single-execution=true` and exited ones older than `ORBIT_LAUNCHER_DOCKER_RETENTION`
-  (default `1h`) are pruned on the next single-execution launch; `stop` still removes them.
+  `orbit.single-execution=true`, and those that ended longer ago than
+  `ORBIT_LAUNCHER_DOCKER_RETENTION` (default `1h`) are removed on the next single-execution
+  launch; `stop` still removes them.
+- The launcher pulls a missing Docker image before it starts the container. The API waits 20
+  seconds for a launch; the pull goes on after that, so launch again when it has finished.
+- `stop` answers an error when the workload could not be removed, and the launch stays live so
+  you can stop it again. A workload that is already gone counts as removed.
 - The launcher image runs as UID 10001. Under Compose the socket needs a group: set
   `DOCKER_GID` (`stat -c %g /var/run/docker.sock`) on Linux; the default `0` suits Docker Desktop.
 - Worker pods have no health endpoint, so no probes are set on them.
