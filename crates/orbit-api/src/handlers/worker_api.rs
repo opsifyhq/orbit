@@ -1054,7 +1054,7 @@ async fn build_context(
             add_helper_bindings(state, org_id, &mut spec, helpers).await?;
         }
     }
-    let grants = resolve_grants(&state.store, org_id, &spec).await;
+    let grants = resolve_grants(&state.store, org_id, &spec).await?;
     let mut slugs = spec.skills.clone();
     slugs.extend(execution.skills.iter().cloned());
     slugs.sort();
@@ -1585,7 +1585,9 @@ pub(super) async fn merge_connections(
         {
             continue;
         }
-        let Ok(row) = state
+        // A connection that is gone gives no binding; any other failure fails the request,
+        // never a run without a connection its team gave it.
+        let row = match state
             .store
             .get_connection_with_connector(org_id, connection_id)
             .await
@@ -1606,19 +1608,14 @@ pub(super) async fn merge_connections(
         }
         let mut capabilities = row.connection.scopes.clone();
         if capabilities.is_empty() {
-            if let Ok(Some(connector)) = state
-                .store
-                .get_connector_by_slug(org_id, &row.connector_slug)
-                .await
-            {
-                if let Some(items) = connector.capabilities.as_array() {
-                    capabilities = items
-                        .iter()
-                        .filter(|item| item.get("effect").and_then(|e| e.as_str()) == Some("read"))
-                        .filter_map(|item| item.get("id").and_then(|id| id.as_str()))
-                        .map(str::to_string)
-                        .collect();
-                }
+            let catalog = connector_catalog(&state.store, org_id, &row.connector_slug).await?;
+            if let Some(items) = catalog.as_array() {
+                capabilities = items
+                    .iter()
+                    .filter(|item| item.get("effect").and_then(|e| e.as_str()) == Some("read"))
+                    .filter_map(|item| item.get("id").and_then(|id| id.as_str()))
+                    .map(str::to_string)
+                    .collect();
             }
         }
         spec.connectors.push(orbit_domain::ConnectorBinding {
@@ -3606,19 +3603,14 @@ pub(super) async fn resolve_grants(
     store: &Store,
     org_id: Uuid,
     spec: &AgentSpec,
-) -> Vec<GrantedCapability> {
+) -> Result<Vec<GrantedCapability>, ApiError> {
     let mut grants = Vec::new();
     for binding in &spec.connectors {
-        let connector = match store
+        let Some(connector) = store
             .get_connector_by_slug(org_id, &binding.connector)
-            .await
-        {
-            Ok(Some(connector)) => connector,
-            Ok(None) => continue,
-            Err(error) => {
-                tracing::warn!(%error, connector = %binding.connector, "grant resolution failed");
-                continue;
-            }
+            .await?
+        else {
+            continue;
         };
         for capability in &binding.capabilities {
             // An unknown capability or unparseable effect grants nothing (fail closed).
@@ -3638,7 +3630,7 @@ pub(super) async fn resolve_grants(
             });
         }
     }
-    grants
+    Ok(grants)
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
