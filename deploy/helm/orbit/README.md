@@ -329,8 +329,9 @@ single executions). The settings below only apply to fixed Deployments.
 | `launcher.imagePullSecret` | `""` | registry secret for launched pods; defaults to the first `imagePullSecrets` entry |
 | `launcher.admissionPolicy.enabled` | `true` | ValidatingAdmissionPolicies limiting what the launcher ServiceAccount may create (Kubernetes 1.30+, cluster-scoped) |
 
-The launcher gets namespaced RBAC for Pods/Jobs only; the API never receives cluster
-credentials. Because RBAC cannot limit `create` by name or content, the chart adds
+The launcher gets a namespaced Role: it may create, read and delete Pods, Deployments and
+Jobs, read Pod logs, and create and delete Secrets without reading them. The API never
+receives cluster credentials. Because RBAC cannot limit `create` by name or content, the chart adds
 admission policies so the launcher can create only `orbit-worker-<launch>` workloads and
 Opaque `-env` Secrets, and only pods that mount the allowed harness auth Secrets (see
 `docs/development/kubernetes-launcher.md`). Set `launcher.token` explicitly (or provide `launcher-token` in
@@ -345,7 +346,8 @@ because `helm template` cannot look up the stored token.
 | `license.key` | `license.jwt` | key inside that Secret |
 | `license.value` | `""` | inline token for dev/test (not recommended) |
 
-Mount at `/etc/orbit-license.jwt`; the API hot-reloads it (~60s) and exposes the status via
+The chart mounts the file at `/etc/orbit-license.jwt` with `subPath`, which Kubernetes does
+not refresh in a running pod: restart the API after you replace the license. The status is in
 `/api/v1/meta`. No installation ID or outbound call is used.
 
 ### Authentication and secrets

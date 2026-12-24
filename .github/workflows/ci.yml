@@ -741,8 +741,8 @@ jobs:
 
   # ---------------------------------------------------------------- image scan
   # Published images are scanned before the chart or GitHub release is allowed to exist.
-  # Only fixable CRITICAL/HIGH findings fail the build; unfixed upstream findings are
-  # reported in the job summary but do not hold a release forever.
+  # Only fixable CRITICAL findings fail the build; fixable HIGH findings are reported in
+  # the job log.
   image-scan:
     name: Scan image (${{ matrix.image }})
     runs-on: ubuntu-latest

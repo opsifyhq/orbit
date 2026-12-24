@@ -17,7 +17,7 @@ contributors and coding agents alike; read it before your first change.
 ## Set up
 
 [Run ORBIT locally](./docs/development/local.md) covers the toolchain (Rust pinned in
-`rust-toolchain.toml`, Node 20 or newer, the pnpm version pinned in `package.json`,
+`rust-toolchain.toml`, Node 22.18 or newer, the pnpm version pinned in `package.json`,
 Docker with Compose v2) and how to run the API, a worker and the web app.
 
 ## Make the change
@@ -55,16 +55,21 @@ what was skipped and what still needs an authorized site.
 
 Which tests a change needs is listed under "Testing expectations for a change" in
 `AGENTS.md`; how to run them is in [testing](./docs/development/testing.md). At minimum,
-run what CI runs:
+run the checks of CI that need no cluster:
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
+docker compose -f deploy/compose/compose.dev.yaml up -d db   # PostgreSQL for the next line
 ORBIT_TEST_DATABASE_URL=postgres://orbit:orbit@localhost:5432/orbit cargo test --workspace
-pnpm --filter @orbit/web typecheck && pnpm --filter @orbit/web test && pnpm --filter @orbit/web build
+./scripts/check-versions.sh
+pnpm typecheck && pnpm docs:check && pnpm --filter @orbit/web test && pnpm --filter @orbit/web build
 pnpm api:generate --check
+cargo audit && pnpm audit --audit-level=high   # needs cargo-audit and the network
 helm lint deploy/helm/orbit
 ```
+
+[What CI enforces](./docs/development/testing.md#what-ci-enforces) has the full list.
 
 After an API change, run `pnpm api:generate` and commit the regenerated
 `packages/api-client/openapi.json` and `src/schema.d.ts`.
