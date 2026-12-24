@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use jsonwebtoken::jwk::JwkSet;
@@ -431,8 +432,7 @@ fn parse_email_verified(value: Option<&serde_json::Value>) -> Option<bool> {
     }
 }
 
-/// JWKS cache state. The async mutex around it is held across a refresh, so concurrent
-/// requests share one fetch instead of each starting their own.
+/// JWKS cache state.
 #[derive(Default)]
 struct JwksCache {
     set: Option<JwkSet>,
@@ -445,7 +445,10 @@ enum KeySource {
     Jwks {
         url: String,
         client: reqwest::Client,
-        cache: tokio::sync::Mutex<JwksCache>,
+        /// Never held across a fetch.
+        cache: Arc<tokio::sync::Mutex<JwksCache>>,
+        /// Held during a fetch, so requests that have to wait for one share it.
+        refresh: Arc<tokio::sync::Mutex<()>>,
         /// How long a fetched key set is considered fresh.
         ttl: Duration,
         /// Minimum time between two fetches, whatever the reason (expiry, unknown `kid`,
@@ -459,7 +462,8 @@ const JWKS_MIN_REFRESH: Duration = Duration::from_secs(30);
 
 /// Validates OIDC JWTs. The JWKS is cached for [`JWKS_TTL`]; an unknown `kid` or an expired
 /// cache triggers at most one refresh per [`JWKS_MIN_REFRESH`], and a failed refresh keeps
-/// serving the cached keys.
+/// serving the cached keys. A request whose key is in an expired cache does not wait for the
+/// refresh, as long as the cache was in use during the last two TTLs.
 pub struct JwtValidator {
     issuer: String,
     audience: String,
@@ -499,7 +503,8 @@ impl JwtValidator {
             keys: KeySource::Jwks {
                 url: config.jwks_url.clone(),
                 client,
-                cache: tokio::sync::Mutex::new(JwksCache::default()),
+                cache: Arc::default(),
+                refresh: Arc::default(),
                 ttl,
                 min_refresh,
             },
@@ -549,52 +554,54 @@ impl JwtValidator {
                 url,
                 client,
                 cache,
+                refresh,
                 ttl,
                 min_refresh,
             } => {
                 let kid = header.kid.clone().ok_or(SecurityError::Unauthorized)?;
-                let mut guard = cache.lock().await;
-                let lookup = |guard: &JwksCache| {
-                    guard
+                let lookup = |cache: &JwksCache| {
+                    cache
                         .set
                         .as_ref()
                         .and_then(|set| set.find(&kid))
                         .and_then(|jwk| DecodingKey::from_jwk(jwk).ok())
                 };
-                let fresh = guard.fetched.is_some_and(|at| at.elapsed() < *ttl);
-                if fresh {
-                    if let Some(key) = lookup(&guard) {
+                let is_fresh =
+                    |cache: &JwksCache| cache.fetched.is_some_and(|at| at.elapsed() < *ttl);
+                // Expired cache or unknown `kid`: refresh, but never more often than
+                // `min_refresh`, so a stream of bad tokens is not a stream of IdP requests.
+                let may_refresh = |cache: &JwksCache| {
+                    cache
+                        .last_attempt
+                        .is_none_or(|at| at.elapsed() >= *min_refresh)
+                };
+                {
+                    let mut guard = cache.lock().await;
+                    // After a longer silence the key set can be out of date: wait for a new one.
+                    let in_use = guard.last_attempt.is_some_and(|at| at.elapsed() < *ttl * 2);
+                    if let Some(key) = lookup(&guard).filter(|_| is_fresh(&guard) || in_use) {
+                        if !is_fresh(&guard) && may_refresh(&guard) {
+                            if let Ok(turn) = refresh.clone().try_lock_owned() {
+                                guard.last_attempt = Some(Instant::now());
+                                let (url, client, cache) =
+                                    (url.clone(), client.clone(), cache.clone());
+                                tokio::spawn(async move {
+                                    let _turn = turn;
+                                    refresh_jwks(&client, &url, &cache).await;
+                                });
+                            }
+                        }
                         return Ok(key);
                     }
                 }
-                // Expired cache or unknown `kid`: refresh, but never more often than
-                // `min_refresh`, so a stream of bad tokens is not a stream of IdP requests.
-                let may_refresh = guard
-                    .last_attempt
-                    .is_none_or(|at| at.elapsed() >= *min_refresh);
-                if may_refresh {
+                let _turn = refresh.lock().await;
+                let mut guard = cache.lock().await;
+                let known = is_fresh(&guard) && lookup(&guard).is_some();
+                if !known && may_refresh(&guard) {
                     guard.last_attempt = Some(Instant::now());
-                    let fetched: Result<JwkSet, ()> = async {
-                        client
-                            .get(url)
-                            .send()
-                            .await
-                            .and_then(|r| r.error_for_status())
-                            .map_err(|_| ())?
-                            .json()
-                            .await
-                            .map_err(|_| ())
-                    }
-                    .await;
-                    match fetched {
-                        Ok(set) => {
-                            guard.set = Some(set);
-                            guard.fetched = Some(Instant::now());
-                        }
-                        Err(()) => {
-                            tracing::warn!("JWKS refresh failed; serving cached keys if any");
-                        }
-                    }
+                    drop(guard);
+                    refresh_jwks(client, url, cache).await;
+                    guard = cache.lock().await;
                 }
                 // Also covers a failed refresh: keep serving whatever copy is cached.
                 match lookup(&guard) {
@@ -606,6 +613,22 @@ impl JwtValidator {
                 }
             }
         }
+    }
+}
+
+async fn refresh_jwks(client: &reqwest::Client, url: &str, cache: &tokio::sync::Mutex<JwksCache>) {
+    let fetched: Result<JwkSet, reqwest::Error> = async {
+        let response = client.get(url).send().await?.error_for_status()?;
+        response.json().await
+    }
+    .await;
+    match fetched {
+        Ok(set) => {
+            let mut cache = cache.lock().await;
+            cache.set = Some(set);
+            cache.fetched = Some(Instant::now());
+        }
+        Err(_) => tracing::warn!("JWKS refresh failed; serving cached keys if any"),
     }
 }
 
@@ -1056,6 +1079,59 @@ WS9k6Wf6/M0mbsQAfczPYGX0+Ofd1LGL0tl6fNlMOAG0kkzkidGuF/LbTqr6p/1J
         assert_eq!(identity.subject, "user-1");
         assert_eq!(identity.email.as_deref(), Some("user@example.com"));
         assert!(served.load(Ordering::SeqCst));
+    }
+
+    /// An identity provider that stops answering does not hold up people whose key is
+    /// known. A token with an unknown key still waits for the key set.
+    #[tokio::test]
+    async fn an_expired_key_set_is_refreshed_beside_the_request() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/jwks", listener.local_addr().unwrap());
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let hit = counter.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut buffer = [0u8; 2048];
+                    let _ = socket.read(&mut buffer).await;
+                    if hit > 0 {
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                    }
+                    let body = r#"{"keys":[{"kty":"RSA","kid":"known","alg":"RS256","n":"AQAB","e":"AQAB"}]}"#;
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        let ttl = Duration::from_secs(1);
+        let validator =
+            JwtValidator::with_jwks_timing(&oidc_config(&url), ttl, Duration::from_millis(1))
+                .unwrap();
+        let header = |kid: &str| decode_header(token_with_kid(kid)).unwrap();
+        assert!(validator.resolve_key(&header("known")).await.is_ok());
+        tokio::time::sleep(ttl + Duration::from_millis(50)).await;
+
+        for _ in 0..3 {
+            let started = Instant::now();
+            assert!(validator.resolve_key(&header("known")).await.is_ok());
+            assert!(
+                started.elapsed() < Duration::from_millis(500),
+                "{:?}",
+                started.elapsed()
+            );
+        }
+        let started = Instant::now();
+        assert!(validator.resolve_key(&header("other")).await.is_err());
+        assert!(started.elapsed() > Duration::from_secs(1), "did not wait");
+        // The requests with the known key shared one fetch.
+        assert!(hits.load(Ordering::SeqCst) <= 3);
     }
 
     #[tokio::test]
