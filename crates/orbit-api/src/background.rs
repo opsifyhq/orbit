@@ -4,7 +4,7 @@
 //! control-plane responsibilities, so they now run in `orbit-api` and keep workers
 //! token-only.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use orbit_contracts::{subjects, OrbitEvent};
@@ -75,10 +75,13 @@ pub fn spawn(state: AppState) -> Vec<JoinHandle<()>> {
     handles.push(supervise("reaper", &state, |reaper_state| async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(15));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut listening = Listening::default();
         loop {
             ticker.tick().await;
             let tick = Tick::start(&reaper_state, "reaper");
-            let reaped = reap(&reaper_state).await;
+            let reachable = reaper_state.store.health().await.is_ok();
+            let heard = listening.long_enough(reachable, Instant::now());
+            let reaped = reap(&reaper_state, heard, heard).await;
             revoke_finished_launch_tokens(&reaper_state).await;
             tick.done(reaped);
         }
@@ -1086,8 +1089,31 @@ async fn revoke_finished_launch_tokens(state: &AppState) {
     }
 }
 
-/// Returns `false` when any of the reaper's steps failed (each is logged).
-async fn reap(state: &AppState) -> bool {
+/// Since when workers could report without a break. They report through this API into the
+/// database, so while either was away a silent worker says nothing about the worker.
+#[derive(Default)]
+struct Listening {
+    since: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl Listening {
+    /// Note one check of the database. True once every worker had time to report again.
+    fn long_enough(&mut self, reachable: bool, now: Instant) -> bool {
+        const STALE: Duration = Duration::from_secs(HEARTBEAT_STALE_SECONDS as u64);
+        // A long gap between two checks is an outage in which a call hung and did not fail.
+        const GAP: Duration = Duration::from_secs(60);
+        if !reachable || self.last.is_some_and(|last| now - last > GAP) {
+            self.since = None;
+        }
+        self.last = Some(now);
+        reachable && now - *self.since.get_or_insert(now) >= STALE
+    }
+}
+
+/// Returns `false` when any of the reaper's steps failed (each is logged). `lost_workers`
+/// and `leases` say whether to end runs whose worker, or whose lease, went silent.
+async fn reap(state: &AppState, lost_workers: bool, leases: bool) -> bool {
     let mut ok = true;
     // Workers killed by the cluster (SIGKILL, eviction, node loss) cannot call `offline`.
     // Keep their row long enough to explain the gap, then prune it so the UI does not
@@ -1139,11 +1165,15 @@ async fn reap(state: &AppState) -> bool {
         }
     }
 
-    match state
-        .store
-        .reap_orphaned_executions(HEARTBEAT_STALE_SECONDS)
-        .await
-    {
+    let lost = if lost_workers {
+        state
+            .store
+            .reap_orphaned_executions(HEARTBEAT_STALE_SECONDS)
+            .await
+    } else {
+        Ok(Vec::new())
+    };
+    match lost {
         Ok(rows) => {
             for execution in rows {
                 tracing::warn!(
@@ -1168,11 +1198,15 @@ async fn reap(state: &AppState) -> bool {
 
     // A live worker that stops reporting an execution leaves its lease to expire. The
     // outcome is genuinely unknown, so end it as failed rather than running forever.
-    match state
-        .store
-        .reap_expired_execution_leases(HEARTBEAT_STALE_SECONDS)
-        .await
-    {
+    let unresponsive = if leases {
+        state
+            .store
+            .reap_expired_execution_leases(HEARTBEAT_STALE_SECONDS)
+            .await
+    } else {
+        Ok(Vec::new())
+    };
+    match unresponsive {
         Ok(rows) => {
             for execution in rows {
                 tracing::warn!(
@@ -1256,8 +1290,23 @@ async fn reap(state: &AppState) -> bool {
     ok
 }
 
-/// Record why the platform ended an execution and tell subscribers.
+/// Record why the platform ended an execution and tell subscribers. A run that was asked to
+/// cancel ended as cancelled; how its worker was lost is then not a failure of the run.
 pub(crate) async fn report_ended_execution(
+    state: &AppState,
+    execution: &orbit_store::ExecutionRecord,
+    message: &str,
+    data: &serde_json::Value,
+) {
+    if execution.status == ExecutionStatus::Cancelled.as_str() {
+        let message = "execution cancelled; its worker was gone before it confirmed the cancel";
+        record_ended_execution(state, execution, message, &serde_json::json!({})).await;
+    } else {
+        record_ended_execution(state, execution, message, data).await;
+    }
+}
+
+async fn record_ended_execution(
     state: &AppState,
     execution: &orbit_store::ExecutionRecord,
     message: &str,
@@ -1297,20 +1346,6 @@ pub(crate) async fn report_ended_execution(
     let code = data.get("code").and_then(serde_json::Value::as_str);
     let worker_terminated = code
         .and_then(orbit_contracts::WorkerTerminationReason::parse)
-) {
-    if execution.status == ExecutionStatus::Cancelled.as_str() {
-        let message = "execution cancelled; its worker was gone before it confirmed the cancel";
-        record_ended_execution(state, execution, message, &serde_json::json!({})).await;
-    } else {
-        record_ended_execution(state, execution, message, data).await;
-    }
-}
-
-async fn record_ended_execution(
-    state: &AppState,
-    execution: &orbit_store::ExecutionRecord,
-    message: &str,
-    data: &serde_json::Value,
         .is_some_and(orbit_contracts::WorkerTerminationReason::ends_without_retry);
     if worker_terminated || matches!(code, Some("harness_unresponsive")) {
         if let Err(error) = crate::team_runs::fail_team_run_for_execution(state, execution).await {
@@ -1320,9 +1355,10 @@ async fn record_ended_execution(
 }
 
 /// End executions left over from a previous API process before background loops start.
-/// The reaper is idempotent; a failed pass is retried by the regular tick.
+/// The reaper is idempotent; a failed pass is retried by the regular tick. No worker could
+/// report while no API ran, so a silent worker is left to a later tick.
 pub async fn reconcile_startup(state: &AppState) {
-    let ok = reap(state).await;
+    let ok = reap(state, false, true).await;
     tracing::info!(ok, "startup execution reconciliation completed");
 }
 
@@ -1868,8 +1904,33 @@ async fn advance_runtime(
 
 #[cfg(test)]
 mod tests {
-    use super::{license_phase, opt_in_retention_days};
+    use super::{license_phase, opt_in_retention_days, Listening};
     use orbit_security::LicenseStatus;
+    use std::time::{Duration, Instant};
+
+    /// Silent workers are judged only after 90 seconds in which they could report.
+    #[test]
+    fn workers_get_time_to_report_after_an_outage() {
+        let start = Instant::now();
+        let mut listening = Listening::default();
+        let mut heard = |reachable, second| {
+            listening.long_enough(reachable, start + Duration::from_secs(second))
+        };
+        for second in [0, 15, 30, 45, 60, 75] {
+            assert!(!heard(true, second), "{second}");
+        }
+        assert!(heard(true, 90));
+        assert!(heard(true, 105));
+        // The database went away: count again from its return.
+        assert!(!heard(false, 120));
+        assert!(!heard(true, 135));
+        assert!(!heard(true, 195));
+        assert!(heard(true, 225));
+        // A check that hung through an outage and then succeeded.
+        assert!(!heard(true, 400));
+        assert!(!heard(true, 460));
+        assert!(heard(true, 490));
+    }
 
     #[test]
     fn opt_in_retention_parsing() {

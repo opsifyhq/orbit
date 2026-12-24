@@ -2900,6 +2900,62 @@ async fn startup_reconciliation_reaps_expired_leases_but_not_live_ones() {
     assert!(live.error.is_none());
 }
 
+/// While the API was away no worker could report, so an old heartbeat at start-up does not
+/// say that the worker is gone. The regular pass decides once the workers had time to.
+#[tokio::test]
+async fn startup_reconciliation_gives_workers_time_to_report_again() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let token = worker_token(&app.store, app.org_id, "outage-worker").await;
+    let worker_id = format!("outage-worker-{}", Uuid::now_v7());
+    let execution = queue_execution(&app, "outage").await;
+    assert_eq!(claim_as(&app, &token, &worker_id).await, Some(execution));
+    app.store
+        .mark_execution_running(execution, None)
+        .await
+        .unwrap();
+    let (status, _) = send(
+        &app.router,
+        worker_request(
+            "POST",
+            "/api/v1/worker/heartbeat",
+            &token,
+            Some(json!({ "workerId": worker_id, "harnesses": ["mock"], "target": "local" })),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let pool = raw_pool().await;
+    sqlx::query("UPDATE worker_heartbeats SET last_heartbeat_at = now() - interval '120 seconds' WHERE worker_id = $1")
+        .bind(&worker_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE executions SET started_at = now() - interval '300 seconds' WHERE id = $1")
+        .bind(execution)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    orbit_api::background::reconcile_startup(&app.state).await;
+    let run = app
+        .store
+        .get_execution(app.org_id, execution)
+        .await
+        .unwrap();
+    assert_eq!(run.status, "running", "{:?}", run.error);
+
+    // Still silent after that time: lost.
+    let lost = app
+        .store
+        .reap_orphaned_executions_for_org(app.org_id, 90)
+        .await
+        .unwrap();
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0].id, execution);
+}
+
 /// The launch list pages in the database over the launches the caller may see: older
 /// launches past the first hundred are reachable, a team member sees their team's
 /// launches however many other teams started since, and `total` counts what the caller

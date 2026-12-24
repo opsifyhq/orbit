@@ -95,6 +95,13 @@ reports in at the same moment wins.
 | Never started | `dispatched` and nothing has happened on it (claim, cancel request or event; a lease renewal does not count) for 600 seconds, or for 60 seconds after a cancel request | `failed` with `worker_did_not_start`, or `cancelled` |
 | Timed out | `running` for longer than `timeout_seconds` plus a grace period | `timed_out` |
 
+A run that was asked to cancel ends as `cancelled` in every pass, without an error.
+
+Workers report through the API into the database. After an API start, or after the database
+was unreachable, the "Worker lost" and "Execution lease expired" passes therefore wait 90
+seconds, so that an outage does not count as a lost worker. A starting API still ends runs
+with an expired lease whose worker does report.
+
 The 15-second floor is a claim grace period: every pass skips runs claimed less than 15
 seconds ago, so a fresh worker has time to write its first heartbeat before it can be
 reaped.
