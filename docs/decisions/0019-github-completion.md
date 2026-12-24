@@ -1499,3 +1499,9 @@ Two statements above no longer describe the code.
 cargo test --locked -p orbit-api --test api_integration runs_without_a_policy_keep_the_single_pass
 cargo test --locked -p orbit-api --test api_integration an_outcome_pass_does_not_wait
 ```
+
+## Amendment (2026-12-24): one GitLab setup can end `completed`
+
+The statements above that no GitLab run ends `completed` hold for every GitLab setup except
+the opt-in project profile of
+[ADR 0020](0020-shared-delivery-contracts.md#opt-in-gitlab-project-qualification-762).
