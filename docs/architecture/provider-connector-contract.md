@@ -232,8 +232,9 @@ kept as they are and count towards neither.
   `allowedRepositories` / `allowedProjects`. Git refuses to run when the repository config
   sets `url.*` (rewrites) or `http.*` (proxy, TLS, extra headers) keys.
 - **Several connectors**: every supported binding of the agent (and of its team)
-  contributes its tools, one binding per connector type; a later binding of the same type
-  is ignored with a warning event. A binding without agent tools (X `posts.search`, which
+  contributes its tools. When a connector is bound more than once, every such binding needs
+  a unique `alias`, which becomes part of its tool names (`kubernetes_prod_pods_list`); a
+  definition without them is refused. A binding without agent tools (X `posts.search`, which
   hydrates the prompt instead) does not count.
 - **Capability enforcement**: the broker evaluates `evaluate_capability` (autonomy ×
   effect × grant) before every call; writes below L4 create approvals.

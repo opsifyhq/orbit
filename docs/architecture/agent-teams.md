@@ -70,9 +70,11 @@ The team `definition` (`TeamDefinition` in `crates/orbit-api/src/team_runs.rs`):
 | `harness` | harness for the steps; a run may override it with `harness` (`harnessOverride` is accepted as an alias), and the fallbacks are the agent's legacy harness, then the installation default |
 | `model` | team-level model override |
 | `connectionIds` | connections injected into every step in addition to the agents' own bindings |
+| `nativeSubagentConnections` | `native` mode only: the subagents use their own connector bindings. Off by default; a subagent with bindings is then refused |
 | `envMappingIds` | environment mappings injected into every step |
 | `repository`, `branch`, `repositories[]` | checkout settings (see Model) |
 | `workSource` | automatic issue discovery (see Work source and queue) |
+| `autonomy` | one autonomy level and approval mode for the team; when empty, each step follows its agent's own (see [Team autonomy](../guide/agent-teams.md#team-autonomy)) |
 | `workerProfileId`, `autoLaunch` | when `autoLaunch` is true, the API launches a worker from the profile for each step's execution |
 | `timeoutSeconds` | wall-clock timeout per step, 1 to 86400; when empty, each step uses its agent's own timeout (`spec.resources.timeoutSeconds`), but at least 3600 |
 
@@ -148,8 +150,9 @@ The example loop skill lives at
 feedback, tests, commit/push, PR creation, checks and issue labels.
 
 Native mode currently requires an OpenCode primary agent. Subagent tool calls are
-visible as one ORBIT execution; connector policy is enforced against the primary agent's
-binding for the whole native team.
+visible as one ORBIT execution. The connector tools come from the primary agent's bindings
+and the team's connections. With `nativeSubagentConnections`, the subagents bring their own
+bindings too; see [ADR 0033](../decisions/0033-native-subagent-connector-bindings.md).
 
 Pi does **not** have an equivalent primary/subagent configuration in the tested 1.5.2
 release, so native Agent Teams are rejected for Pi. Pi can still use **pipeline** mode:
