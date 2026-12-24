@@ -238,23 +238,26 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
               .
             </Callout>
           ) : null}
-          <div className="flex flex-wrap items-center gap-3">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => void commit()}
-              disabled={!changed || (visibility === "team" && !teamId)}
-            >
-              Save access
-            </Button>
-            <span className="text-[13px] text-muted-foreground">
-              {visibility === "team" && !teamId
-                ? "Choose the access team that owns it."
-                : changed
-                  ? "Access is saved separately from the rest of this form."
-                  : "Saved."}
-            </span>
+          <div className="flex flex-wrap items-center gap-3 empty:hidden">
+            {/* A resource that does not exist yet has nothing to save on its own. */}
+            {resourceId ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void commit()}
+                disabled={!changed || (visibility === "team" && !teamId)}
+              >
+                Save access
+              </Button>
+            ) : null}
+            {visibility === "team" && !teamId ? (
+              <span className="text-[13px] text-muted-foreground">Choose the access team that owns it.</span>
+            ) : resourceId ? (
+              <span className="text-[13px] text-muted-foreground">
+                {changed ? "Access is saved separately from the rest of this form." : "Saved."}
+              </span>
+            ) : null}
           </div>
         </>
       )}
