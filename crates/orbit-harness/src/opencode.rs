@@ -436,7 +436,9 @@ fn write_open_code_policy_plugin(workspace: &Path) -> std::io::Result<()> {
     crate::paths::write_workspace_file(
         workspace,
         POLICY_PLUGIN_FILE,
-        r#"import { Plugin } from "@opencode/plugin"
+        &[
+            crate::process::BROKER_POST_TS,
+            r#"import { Plugin } from "@opencode/plugin"
 import { createHash } from "node:crypto"
 import { writeFileSync } from "node:fs"
 
@@ -468,21 +470,13 @@ async function checkPolicy(tool: string, input: unknown): Promise<string | undef
   const token = process.env.ORBIT_BROKER_TOKEN
   if (!base || !token) throw new Error("ORBIT policy broker is unavailable")
 
-  const response = await fetch(`${base.replace(/\/$/, "")}/policy`, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      tool,
-      arguments: input ?? {},
-      argumentsHash: callHash(tool, input),
-      origin: originOf(tool),
-    }),
+  const { ok, body } = await brokerPost(`${base.replace(/\/$/, "")}/policy`, token, {
+    tool,
+    arguments: input ?? {},
+    argumentsHash: callHash(tool, input),
+    origin: originOf(tool),
   })
-  const body = await response.json().catch(() => ({}))
-  if (response.ok) return body.argumentsHash as string | undefined
+  if (ok) return body.argumentsHash as string | undefined
   throw new Error(body.reason ?? body.error ?? `ORBIT policy denied ${tool}`)
 }
 
@@ -606,6 +600,8 @@ export default Plugin.define({
   },
 })
 "#,
+        ]
+        .concat(),
     )
 }
 
@@ -1865,6 +1861,9 @@ mod tests {
         assert!(source.contains("for (const tool of tools)"));
         assert!(source.contains("checkPolicy(tool.id, input)"));
         assert!(source.contains("origin: originOf(tool)"));
+        // `fetch` gives up after five minutes, an approval may take hours.
+        assert!(!source.contains("await fetch("), "{source}");
+        assert!(source.contains("await brokerPost("), "{source}");
         // Code mode's `fetch` is not a tool call: it is checked where OpenCode asks its
         // own permission.
         assert!(source.contains(r#"ctx.permission.hook("evaluate", checkCodeFetch)"#));

@@ -239,7 +239,9 @@ fn write_policy_extension(workspace: &Path) -> std::io::Result<PathBuf> {
     crate::paths::write_workspace_file(
         workspace,
         rel,
-        r#"import { createHash } from "node:crypto";
+        &[
+            crate::process::BROKER_POST_TS,
+            r#"import { createHash } from "node:crypto";
 
 // Stable hash of tool name + canonical JSON (sorted keys); must match the broker's
 // `arguments_hash`. The broker rejects a call whose hash differs from its arguments.
@@ -277,18 +279,13 @@ export default function (pi: any) {
     const argumentsHash = createHash("sha256")
       .update(event.toolName + "\u001f" + canon(input)).digest("hex");
     try {
-      const response = await fetch(`${base.replace(/\/$/, "")}/policy`, {
-        method: "POST",
-        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({
-          tool: event.toolName,
-          arguments: input,
-          argumentsHash,
-          origin: originOf(pi, event.toolName),
-        }),
+      const { ok, body } = await brokerPost(`${base.replace(/\/$/, "")}/policy`, token, {
+        tool: event.toolName,
+        arguments: input,
+        argumentsHash,
+        origin: originOf(pi, event.toolName),
       });
-      const body = await response.json().catch(() => ({}));
-      if (response.ok) return;
+      if (ok) return;
       return { block: true, reason: body.reason ?? body.error ?? `ORBIT policy denied ${event.toolName}` };
     } catch (error) {
       return { block: true, reason: `ORBIT policy check failed: ${error}` };
@@ -296,6 +293,8 @@ export default function (pi: any) {
   });
 }
 "#,
+        ]
+        .concat(),
     )?;
     Ok(workspace.join(rel))
 }
@@ -1078,6 +1077,92 @@ mod tests {
         assert!(source.contains("pi.getAllTools?.()"));
         assert!(source.contains(r#"info?.sourceInfo?.path !== "builtin:mcp""#));
         assert!(source.contains("origin: originOf(pi, event.toolName)"));
+        // `fetch` gives up after five minutes, an approval may take hours.
+        assert!(!source.contains("await fetch("), "{source}");
+        assert!(source.contains("await brokerPost("), "{source}");
+    }
+
+    /// The generated extension in a real JavaScript runtime, against a loopback server
+    /// that takes its time: the answer decides the call, and no answer refuses it. Skipped
+    /// without a `node` that runs TypeScript.
+    #[tokio::test]
+    async fn policy_extension_waits_for_the_answer_of_the_broker() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let node = |code: String, base: String| async move {
+            let output = Command::new("node")
+                .args(["--input-type=module", "-e", &code])
+                .env("ORBIT_BROKER_URL", base)
+                .env("ORBIT_BROKER_TOKEN", "test-token")
+                .output()
+                .await
+                .ok()?;
+            Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        };
+        let typescript = node(
+            "console.log(process.features.typescript)".into(),
+            String::new(),
+        );
+        if typescript.await.as_deref() != Some("strip") {
+            eprintln!("no node that runs TypeScript, skipping");
+            return;
+        }
+        let workspace = tempfile::tempdir().unwrap();
+        let path = write_policy_extension(workspace.path()).unwrap();
+        let code = format!(
+            r#"import extension from "file://{}";
+let check;
+extension({{ on: (_event, handler) => {{ check = handler }}, getAllTools: () => [] }});
+console.log(JSON.stringify(await check({{ toolName: "bash", input: {{ command: "é" }} }}) ?? "allowed"));"#,
+            path.display()
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut requests = Vec::new();
+            for (status, body) in [
+                ("200 OK", r#"{"argumentsHash":"x"}"#),
+                ("403 Forbidden", r#"{"reason":"the person said no"}"#),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = String::new();
+                while !request.contains("\"arguments\"") || !request.ends_with('}') {
+                    let mut chunk = [0u8; 4096];
+                    let read = stream.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "{request}");
+                    request.push_str(&String::from_utf8_lossy(&chunk[..read]));
+                }
+                requests.push(request);
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let answer = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+            requests
+        });
+        assert_eq!(
+            node(code.clone(), base.clone()).await.unwrap(),
+            r#""allowed""#
+        );
+        assert_eq!(
+            node(code.clone(), base.clone()).await.unwrap(),
+            r#"{"block":true,"reason":"the person said no"}"#
+        );
+        for request in server.await.unwrap() {
+            assert!(request.starts_with("POST /policy HTTP/1.1"), "{request}");
+            assert!(request.contains("Bearer test-token"), "{request}");
+            assert!(
+                request.contains(r#""arguments":{"command":"é"}"#),
+                "{request}"
+            );
+        }
+        // Nothing listens there any more.
+        let refused = node(code, base).await.unwrap();
+        assert!(
+            refused.contains("ORBIT policy check failed"),
+            "a call without an answer is refused: {refused}"
+        );
     }
 
     #[test]
