@@ -179,6 +179,16 @@ export function credentialPairMissing(first: string, second: string, stored: boo
   return (!stored || typed) && !complete;
 }
 
+/** What is wrong with an S3 endpoint, by the rule of the API (`S3Config::endpoint_issue`). */
+export function s3EndpointIssue(endpoint: string): string | null {
+  const value = endpoint.trim();
+  if (!value) return null;
+  if (!/^https?:\/\/\S+$/i.test(value)) return "The S3 endpoint must start with https:// or http://.";
+  return /^https?:\/\/[^/\\?#]+\/*$/i.test(value)
+    ? null
+    : "The S3 endpoint must be only the scheme, host and port, without a path.";
+}
+
 /**
  * Only an owner or admin may manage an output for every agent (`outputs.rs`). A custom
  * role counts as neither, as in the API.

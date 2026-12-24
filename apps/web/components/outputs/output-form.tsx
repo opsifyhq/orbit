@@ -29,6 +29,7 @@ import {
   credentialPairMissing,
   eventsLabel,
   kindLabel,
+  s3EndpointIssue,
   type OutputKind,
 } from "@/lib/output-meta";
 import { hasPermission } from "@/lib/access";
@@ -272,9 +273,8 @@ export function OutputForm({
     if (draft.s3Provider === "rustfs" && !draft.s3Endpoint.trim()) {
       issues.push({ section: "destination", message: "Enter the RustFS endpoint." });
     }
-    if (draft.s3Endpoint.trim() && !/^https?:\/\/\S+$/i.test(draft.s3Endpoint.trim())) {
-      issues.push({ section: "destination", message: "The S3 endpoint must start with https:// or http://." });
-    }
+    const endpointIssue = s3EndpointIssue(draft.s3Endpoint);
+    if (endpointIssue) issues.push({ section: "destination", message: endpointIssue, atField: true });
     if (draft.s3KeyPrefix && !draft.s3KeyPrefix.endsWith("/")) {
       issues.push({ section: "destination", message: "The key prefix must end with /." });
     }
@@ -656,6 +656,7 @@ export function OutputForm({
                       htmlFor="output-s3-endpoint"
                       optional={draft.s3Provider === "amazon"}
                       hint={draft.s3Provider === "rustfs" ? "Required for RustFS." : "Optional VPC/custom endpoint."}
+                      error={(showIssues && s3EndpointIssue(draft.s3Endpoint)) || undefined}
                     >
                       <Input
                         id="output-s3-endpoint"

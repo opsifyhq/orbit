@@ -6,3 +6,4 @@
   choice was still sent, so saving failed without a way out (#997).
 - **Run agent** starts a new run when you change the task after a request that got no answer.
   It could open the earlier run with the old task (#997).
+- A default task that is too long says so under its own field in Agent Studio (#997).

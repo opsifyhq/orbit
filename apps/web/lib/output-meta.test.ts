@@ -12,6 +12,7 @@ import {
   outputInput,
   outputProblem,
   outputState,
+  s3EndpointIssue,
   sendsFor,
 } from "./output-meta.ts";
 import type { OutputView } from "./outputs.ts";
@@ -101,6 +102,22 @@ test("a two-part credential is complete or left alone", () => {
   assert.equal(credentialPairMissing("", "secret", true), true);
   assert.equal(credentialPairMissing("", "", true, "session-token"), true);
   assert.equal(credentialPairMissing("key", "secret", true, "session-token"), false);
+});
+
+test("an S3 endpoint is only a host, as the API asks", () => {
+  // The same addresses as in the test of `S3Config::endpoint_issue`.
+  for (const endpoint of [
+    "https://storage.example/s3",
+    "https://storage.example/s3/",
+    "https://storage.example?x=1",
+    "https://storage.example/#/buckets",
+  ]) {
+    assert.match(s3EndpointIssue(endpoint) ?? "", /without a path/, endpoint);
+  }
+  assert.match(s3EndpointIssue("storage.example") ?? "", /must start with https/);
+  for (const endpoint of ["https://storage.example", "http://127.0.0.1:9000/", " https://storage.example ", ""]) {
+    assert.equal(s3EndpointIssue(endpoint), null, endpoint);
+  }
 });
 
 test("only an owner or admin may send for every agent", () => {

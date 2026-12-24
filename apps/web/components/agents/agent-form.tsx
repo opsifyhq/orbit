@@ -841,6 +841,7 @@ export function AgentForm({
               htmlFor="agent-default-task"
               optional
               hint="Pre-fills the task when someone runs this agent by hand. It never replaces the instructions and can be changed for each run. For example: Summarize anything that needs attention today."
+              error={issueFor("spec.runDefaults.task")}
             >
               <Textarea
                 id="agent-default-task"

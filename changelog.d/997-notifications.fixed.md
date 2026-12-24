@@ -9,3 +9,5 @@
   the form (#997).
 - After a delivery that ORBIT gave up on, the page says that it tried five times. It said five
   retries (#997).
+- The form of an S3 notification says next to **Endpoint** that it takes no path. It accepted one,
+  and the save was refused (#997).
