@@ -406,33 +406,48 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound("work".into()))
     }
 
-    /// Newest first. `only_owner` limits the list to work one user answers for, and
-    /// is applied before the limit. Who answers for a responsibility's work is the
-    /// responsibility's owner now, not who owned it when the work was admitted.
+    /// Newest first, only what `access` may see. Work is shown to who answers for it, and
+    /// without team isolation to everybody; the record of a queue item only to who may also
+    /// see the item's team, and once that is gone only to who answers for it. Who answers
+    /// for a responsibility's work is the responsibility's owner now, not who owned it when
+    /// the work was admitted.
     pub async fn list_work(
         &self,
         org_id: Uuid,
-        only_owner: Option<Uuid>,
+        access: Option<&crate::access::ResourceAccess>,
         state: Option<&str>,
         responsibility: Option<Uuid>,
         limit: i64,
     ) -> StoreResult<Vec<WorkItem>> {
+        let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         Ok(sqlx::query_as::<_, WorkItem>(
-            "SELECT * FROM work_items \
-             WHERE org_id = $1 \
-               AND ($2::uuid IS NULL OR $2 = COALESCE( \
-                    (SELECT r.owner_user_id FROM responsibilities r \
-                      WHERE r.org_id = work_items.org_id AND r.id = work_items.responsibility_id), \
-                    (SELECT t.owner_user_id FROM team_queue_items q \
-                       JOIN agent_teams t ON t.id = q.team_id \
-                      WHERE q.id = work_items.queue_item_id), \
-                    owner_user_id)) \
-               AND ($3::text IS NULL OR state = $3) \
-               AND ($4::uuid IS NULL OR responsibility_id = $4) \
-             ORDER BY created_at DESC, id DESC LIMIT $5",
+            r#"
+            SELECT w.* FROM work_items w
+            LEFT JOIN responsibilities d ON d.org_id = w.org_id AND d.id = w.responsibility_id
+            LEFT JOIN team_queue_items q ON q.org_id = w.org_id AND q.id = w.queue_item_id
+            LEFT JOIN agent_teams t ON t.org_id = w.org_id AND t.id = q.team_id
+            CROSS JOIN LATERAL (SELECT
+                COALESCE(d.owner_user_id, t.owner_user_id, w.owner_user_id) = $3 AS answers) o
+            WHERE w.org_id = $1
+              AND ($2::bool
+                   OR (o.answers AND t.id IS NULL)
+                   OR ((o.answers OR NOT $5::bool)
+                       AND (w.queue_item_id IS NULL
+                            OR t.owner_user_id = $3
+                            OR CASE WHEN $5::bool AND t.owner_team_id IS NOT NULL
+                                 THEN t.owner_team_id = ANY($4)
+                                 ELSE t.visibility = 'org'
+                                      OR (t.visibility = 'team' AND t.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)))
+              AND ($6::text IS NULL OR w.state = $6)
+              AND ($7::uuid IS NULL OR w.responsibility_id = $7)
+            ORDER BY w.created_at DESC, w.id DESC LIMIT $8
+            "#,
         )
         .bind(org_id)
-        .bind(only_owner)
+        .bind(privileged)
+        .bind(user_id)
+        .bind(&team_ids)
+        .bind(isolation)
         .bind(state)
         .bind(responsibility)
         .bind(limit)

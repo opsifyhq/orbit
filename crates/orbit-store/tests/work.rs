@@ -1095,6 +1095,81 @@ async fn cancelling_retrying_and_reopening_follow_the_attempt() {
     assert_eq!(listed.len(), 6);
 }
 
+/// #997: who may see a piece of work is decided before the limit, so a private team's
+/// queue does not push other work out of the list. The rule is `queue_record_shown` and
+/// `sees` in the API's work handlers.
+#[tokio::test]
+async fn work_is_listed_for_who_may_see_it() {
+    use orbit_store::access::ResourceAccess;
+    let Some(world) = world().await else {
+        return;
+    };
+    let (store, org) = (&world.store, world.org);
+    let mut users = vec![];
+    for name in ["ann", "bob"] {
+        let mail = format!("{name}-{}@example.test", Uuid::now_v7());
+        let role = orbit_domain::UserRole::Operator;
+        users.push(store.ensure_user(org, &mail, name, role).await.unwrap().id);
+    }
+    let (ann, bob) = (users[0], users[1]);
+    let plain = world.queued(3).await.id;
+    // Newer than the plain work: records of the queues of three teams of Ann, private,
+    // shown to all, and deleted.
+    let mut records = vec![];
+    for (name, visibility) in [("closed", "private"), ("open", "org"), ("gone", "private")] {
+        let team = store
+            .create_agent_team(org, name, "", &json!({}), Some(ann))
+            .await
+            .unwrap();
+        store
+            .assign_resource_owner(org, "agent_teams", team.id, ann)
+            .await
+            .unwrap();
+        store
+            .set_resource_visibility(org, "agent_teams", team.id, visibility, None)
+            .await
+            .unwrap();
+        let item = store
+            .try_enqueue_team_item(org, team.id, "acme/app#1", Some("acme/app"), &json!({}), 3)
+            .await
+            .unwrap()
+            .unwrap();
+        store.project_queue_work(item.id).await.unwrap();
+        records.push(
+            sqlx::query_scalar::<_, Uuid>("SELECT id FROM work_items WHERE queue_item_id = $1")
+                .bind(item.id)
+                .fetch_one(store.pool())
+                .await
+                .unwrap(),
+        );
+        if name == "gone" {
+            store.delete_agent_team(org, team.id).await.unwrap();
+        }
+    }
+    let (closed, open, gone) = (records[0], records[1], records[2]);
+    let listed = |user: Uuid, privileged: bool, isolation: bool, limit: i64| async move {
+        let access = ResourceAccess::new(user, privileged, vec![]).with_team_isolation(isolation);
+        store
+            .list_work(org, Some(&access), None, None, limit)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|work| work.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(bob, false, false, 2).await, [open, plain]);
+    assert_eq!(
+        listed(ann, false, false, 9).await,
+        [gone, open, closed, plain]
+    );
+    assert!(listed(bob, false, true, 9).await.is_empty());
+    assert_eq!(listed(ann, false, true, 9).await, [gone, open, closed]);
+    assert_eq!(
+        listed(bob, true, true, 9).await,
+        [gone, open, closed, plain]
+    );
+}
+
 /// The migration adds tables and touches nothing that was there: queue items,
 /// schedule occurrences, executions and team runs keep every row and column.
 #[test]

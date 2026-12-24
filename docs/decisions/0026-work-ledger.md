@@ -300,8 +300,8 @@ transitions are read the same way as any other work's.
   queue, and the record follows. Who answers for the record is the owner of the
   item's team now. It is shown by the rule for all work, and only to somebody
   who may also see the item's team: a private team's issue titles are not shown
-  through the ledger, also where teams are not isolated. A list can therefore be
-  shorter than its limit.
+  through the ledger, also where teams are not isolated. A list applies this
+  before its limit.
 - **Once the item is gone, what was found is said in the ledger.** An item goes
   when it is removed or its team is deleted, also while it is held. Its record
   then stays `uncertain`: what its run changed outside is still not known, and

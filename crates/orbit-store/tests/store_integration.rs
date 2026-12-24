@@ -13081,7 +13081,16 @@ async fn the_ledger_follows_a_team_queue_without_writing_it() {
     }
     assert_eq!(follow().await, 0);
     let work = store
-        .list_work(org, Some(user), None, None, 10)
+        .list_work(
+            org,
+            Some(
+                &orbit_store::access::ResourceAccess::new(user, false, vec![])
+                    .with_team_isolation(true),
+            ),
+            None,
+            None,
+            10,
+        )
         .await
         .unwrap();
     assert_eq!(work.len(), 2, "the team's owner answers for both");
