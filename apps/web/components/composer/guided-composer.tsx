@@ -192,13 +192,7 @@ export function GuidedComposer({
   function chooseProvider(nextId: string) {
     setProviderId(nextId);
     const provider = apiProviders.find((item) => item.id === nextId);
-    if (!provider) {
-      setModel("");
-      return;
-    }
-    const models = catalogOf((provider as { config?: unknown }).config);
-    const configured = String((((provider as { config?: unknown }).config ?? {}) as Record<string, unknown>).model ?? "");
-    setModel(models.includes(configured) ? configured : models[0] ?? "");
+    setModel(provider ? (modelsOf(provider)[0] ?? "") : "");
   }
 
   function chooseStartingPoint(next: StartingPointId | null) {
@@ -412,6 +406,8 @@ export function GuidedComposer({
             return (
               <ChoiceCard
                 key={key}
+                // A draft that is being made is finished with these choices when it arrives.
+                disabled={compose.isPending}
                 selected={resource === key}
                 onSelect={() => {
                   setResource(key);
@@ -440,6 +436,7 @@ export function GuidedComposer({
                 {STARTING_POINTS.map((item) => (
                   <ChoiceCard
                     key={item.id}
+                    disabled={compose.isPending}
                     selected={pointId === item.id}
                     onSelect={() => chooseStartingPoint(item.id)}
                     title={item.title}
@@ -447,6 +444,7 @@ export function GuidedComposer({
                   />
                 ))}
                 <ChoiceCard
+                  disabled={compose.isPending}
                   selected={pointId === null}
                   onSelect={() => chooseStartingPoint(null)}
                   title="Something else"
