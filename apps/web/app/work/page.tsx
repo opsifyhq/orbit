@@ -39,6 +39,7 @@ import { Select } from "@/components/ui/select";
 import {
   queryKeys,
   unwrap,
+  useAgent,
   useAllAgents,
   useAgentTeams,
   useConnections,
@@ -509,6 +510,8 @@ function WorkComposer() {
   const onlyHarness = noStoredHarness ? (readiness.onlyHarness(where, who) ?? "") : "";
   const chosenHarness = harness || onlyHarness;
   const scheduled = when === "schedule" && whoType === "agent";
+  // A schedule is saved on the agent, so it must be one this person may change.
+  const canSchedule = useCan("agents:write", useAgent(scheduled ? who : "").data?.canManage);
   // Asked in the form itself when the run depends on the answer. A schedule has nobody to
   // ask later, so its harness has to become the default.
   const asksHarness = noStoredHarness && (scheduled ? canChangeSettings.allowed : !onlyHarness);
@@ -564,6 +567,8 @@ function WorkComposer() {
   if (!who) issues.push({ section: "who", message: `Choose the ${whoType === "agent" ? "agent" : "team"} that does the work.` });
   if (!task.trim()) issues.push({ section: "what", message: "Describe the task." });
   if (scheduleProblem) issues.push({ section: "when", message: scheduleProblem });
+  if (scheduled && canSchedule.notMine)
+    issues.push({ section: "when", message: canSchedule.reason("add a schedule to this agent") });
   if (scheduled && noStoredHarness && !canChangeSettings.allowed)
     issues.push({
       section: "when",
@@ -683,14 +688,31 @@ function WorkComposer() {
       {scheduled ? (
         <>
           <ScheduleEditor id="work-schedule" value={schedule} onChange={setSchedule} />
-          <Callout
-            tone={selectedAgent?.status === "draft" ? "warning" : "info"}
-            title={selectedAgent ? `This adds a schedule to ${selectedAgent.name}` : "This adds a schedule to the agent you choose"}
-          >
-            The agent gets the task every time the schedule fires, until you remove the schedule
-            in Agent Studio.
-            {selectedAgent?.status === "draft" ? " This agent is still a draft: schedules only fire once it is activated." : ""}
-          </Callout>
+          {canSchedule.notMine ? (
+            <Callout
+              tone="warning"
+              title={`You cannot add a schedule to ${selectedAgent?.name ?? "this agent"}`}
+              action={
+                <Button asChild size="sm" variant="outline">
+                  <Link href={`/agents/${who}/edit#triggers`} onClick={saveWorkDraft}>
+                    Propose it
+                  </Link>
+                </Button>
+              }
+            >
+              {canSchedule.reason("change this agent")} Choose another agent, or propose the schedule in
+              Agent Studio.
+            </Callout>
+          ) : (
+            <Callout
+              tone={selectedAgent?.status === "draft" ? "warning" : "info"}
+              title={selectedAgent ? `This adds a schedule to ${selectedAgent.name}` : "This adds a schedule to the agent you choose"}
+            >
+              The agent gets the task every time the schedule fires, until you remove the schedule
+              in Agent Studio.
+              {selectedAgent?.status === "draft" ? " This agent is still a draft: schedules only fire once it is activated." : ""}
+            </Callout>
+          )}
         </>
       ) : null}
     </FormSection>

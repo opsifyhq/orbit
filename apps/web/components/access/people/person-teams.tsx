@@ -40,6 +40,7 @@ export function PersonTeams({
   loading,
   error,
   canManage,
+  managedTeamIds,
   licensed,
 }: {
   person: Person;
@@ -48,6 +49,8 @@ export function PersonTeams({
   loading: boolean;
   error: unknown;
   canManage: boolean;
+  /** The access teams whose members the viewer may change; null for every team. */
+  managedTeamIds: Set<string> | null;
   licensed: boolean;
 }) {
   const queryClient = useQueryClient();
@@ -56,7 +59,8 @@ export function PersonTeams({
   const [role, setRole] = useState<string>(DEFAULT_TEAM_ROLE);
   const name = personName(person);
   const teamsById = new Map(teams.map((team) => [team.id, team]));
-  const editable = canManage && licensed;
+  const editable = (teamId: string) =>
+    canManage && licensed && (managedTeamIds === null || managedTeamIds.has(teamId));
 
   const refresh = (changedTeamId: string) => {
     void queryClient.invalidateQueries({ queryKey: PEOPLE_KEYS.memberships });
@@ -116,7 +120,7 @@ export function PersonTeams({
   }
 
   const memberOf = new Set(memberships.map((membership) => membership.teamId));
-  const joinable = teams.filter((team) => !memberOf.has(team.id) && !isDefaultTeam(team));
+  const joinable = teams.filter((team) => !memberOf.has(team.id) && !isDefaultTeam(team) && editable(team.id));
   const sorted = [...memberships].sort((a, b) =>
     (teamsById.get(a.teamId)?.name ?? "").localeCompare(teamsById.get(b.teamId)?.name ?? ""),
   );
@@ -170,7 +174,7 @@ export function PersonTeams({
                     ) : null}
                   </div>
                   <div className="flex items-center gap-2">
-                    {editable ? (
+                    {editable(membership.teamId) ? (
                       <Select
                         aria-label={`Team role in ${teamName}`}
                         className="h-8 w-full text-[13px] [@container(min-width:30rem)]:w-36"
@@ -187,7 +191,7 @@ export function PersonTeams({
                     ) : (
                       <Badge variant="outline">{teamRoleLabel(membership.role)}</Badge>
                     )}
-                    {editable && !isDefault ? (
+                    {editable(membership.teamId) && !isDefault ? (
                       <Button
                         size="icon-sm"
                         variant="ghost"
@@ -198,7 +202,7 @@ export function PersonTeams({
                       >
                         <UserMinus />
                       </Button>
-                    ) : editable ? (
+                    ) : editable(membership.teamId) ? (
                       // Keeps the selects aligned with the rows that have a remove button.
                       <span className="hidden w-8 shrink-0 [@container(min-width:30rem)]:block" aria-hidden />
                     ) : null}
@@ -210,7 +214,7 @@ export function PersonTeams({
         </Card>
       )}
 
-      {editable && !loading && !error ? (
+      {canManage && licensed && !loading && !error ? (
         joinable.length ? (
           <Card className="p-4 [container-type:inline-size]">
             <div className="grid gap-3 [@container(min-width:30rem)]:grid-cols-[minmax(0,1fr)_10rem_auto] [@container(min-width:30rem)]:items-end">
@@ -254,7 +258,7 @@ export function PersonTeams({
               </Button>
             </div>
           </Card>
-        ) : (
+        ) : managedTeamIds ? null : (
           <p className="text-[13px] text-muted-foreground">
             {teams.some((team) => !isDefaultTeam(team))
               ? "They are in every access team."

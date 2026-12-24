@@ -93,7 +93,9 @@ export default function AgentDetailPage() {
   // not own.
   const canWrite = useCan("agents:write", agent.data?.canManage);
   const canRun = useCan("executions:create");
-  const canCancel = useCan("executions:cancel");
+  // Running 24/7 changes the agent for everybody, so the platform asks to manage it as well.
+  const canKeepRunning = useCan("executions:create", agent.data?.canManage).allowed;
+  const canStopRunning = useCan("executions:cancel", agent.data?.canManage).allowed;
   const readiness = useWorkerReadiness();
   const skillList = useSkills();
   const outputs = useOutputs();
@@ -249,7 +251,7 @@ export default function AgentDetailPage() {
 
   const data = agent.data;
   // Restarting stops the runtime and starts it again, so it needs both.
-  const canRestart = canRun.allowed && canCancel.allowed;
+  const canRestart = canKeepRunning && canStopRunning;
   const parsedSpec = agentSpecSchema.safeParse(data.spec);
   if (!parsedSpec.success) {
     return (
@@ -392,7 +394,7 @@ export default function AgentDetailPage() {
                 agentPlacement={spec.harness?.placement}
               />
             ) : null}
-            {data.status === "active" && !runtime.isError && runtime.data && canCancel.allowed ? (
+            {data.status === "active" && !runtime.isError && runtime.data && canStopRunning ? (
               <Button variant="outline" loading={stopRuntime.isPending} onClick={() => stopRuntime.mutate()}>
                 Stop 24/7
               </Button>
@@ -424,7 +426,7 @@ export default function AgentDetailPage() {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {data.status === "active" && !runtime.isError && !runtime.data && canRun.allowed ? (
+                {data.status === "active" && !runtime.isError && !runtime.data && canKeepRunning ? (
                   <DropdownMenuItem disabled={blocked || startRuntime.isPending} onSelect={() => void keepRunning()}>
                     <InfinityIcon /> Keep running (24/7)
                   </DropdownMenuItem>

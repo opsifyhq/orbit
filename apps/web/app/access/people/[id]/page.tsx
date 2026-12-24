@@ -9,6 +9,7 @@ import { errorMessage } from "@orbit/api-client";
 import {
   canActOn,
   isBuiltinRole,
+  isPrivilegedRole,
   notSignedInYet,
   personName,
   statusLabel,
@@ -139,6 +140,14 @@ export default function PersonPage() {
   const allowed = canManage && canActOn(person, { myRole });
   const active = person.status === "active";
   const personMemberships = (memberships.data ?? []).filter((membership) => membership.userId === person.id);
+  // The platform lets Owners, Admins and the lead of a team change its members.
+  const managedTeamIds = isPrivilegedRole(myRole ?? "")
+    ? null
+    : new Set(
+        (memberships.data ?? [])
+          .filter((membership) => membership.userId === myId && membership.role === "lead")
+          .map((membership) => membership.teamId),
+      );
   const name = personName(person);
 
   return (
@@ -221,6 +230,7 @@ export default function PersonPage() {
             loading={memberships.isLoading || teams.isLoading}
             error={memberships.error ?? teams.error}
             canManage={canManage}
+            managedTeamIds={managedTeamIds}
             licensed={licensed}
           />
           {memberships.data && teams.data ? (

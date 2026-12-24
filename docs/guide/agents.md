@@ -177,6 +177,7 @@ Agent Studio says so next to each one. It does not offer "+ Webhook" while
 **Keep running (24/7)**, under ⋯ on an agent's page, keeps a harness running for the agent
 on a worker so it answers faster and keeps its session. It asks before it starts, because
 it uses a worker's capacity until you choose **Stop 24/7**. An ordinary run does not need it.
+Both show only to people who may change the agent.
 
 ### Memory
 

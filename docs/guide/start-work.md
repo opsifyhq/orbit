@@ -81,7 +81,8 @@ the form itself, under the task:
 - **Now**: runs once, as soon as you start it.
 - **On a schedule**: repeats. This page schedules agents only, so the option is disabled
   for an agent team ("Team schedules are set in Team Studio"); see
-  [Scheduled runs](agent-teams.md#scheduled-runs).
+  [Scheduled runs](agent-teams.md#scheduled-runs). The agent must be one you may change. For
+  another agent the page says so and leads to a proposal.
 
 Starting work from an event or a connector message is not available yet. Event and webhook
 triggers can be saved on an agent, but nothing fires them; see [Agents](agents.md#triggers).
