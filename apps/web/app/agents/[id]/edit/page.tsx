@@ -217,11 +217,13 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
         back={{ href: `/agents/${agentId}`, label: agent.data.name }}
         title={suggesting ? `Propose a change to ${agent.data.name}` : `Agent Studio: ${agent.data.name}`}
         description={
-          suggesting
-            ? "You cannot change this agent yourself. What you change here goes to a reviewer, and takes effect once it is approved. Its name, description and access are not part of a proposal."
-            : reviewed
-              ? "Configuration changes are reviewed before they take effect; name, description and labels save directly. Past executions keep the configuration they ran with."
-              : "A changed configuration is saved as a new version; name and description save in place. Past executions keep the configuration they ran with."
+          !agent.data.canUse
+            ? undefined
+            : suggesting
+              ? "You cannot change this agent yourself. What you change here goes to a reviewer, and takes effect once it is approved. Its name, description and access are not part of a proposal."
+              : reviewed
+                ? "Configuration changes are reviewed before they take effect; name, description and labels save directly. Past executions keep the configuration they ran with."
+                : "A changed configuration is saved as a new version; name and description save in place. Past executions keep the configuration they ran with."
         }
       />
       {movedOn ? (

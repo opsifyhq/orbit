@@ -150,11 +150,13 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
         back={{ href: `/skills/${skillId}`, label: skill.data.name }}
         title={suggesting ? `Propose a change to ${skill.data.name}` : `Edit ${skill.data.name}`}
         description={
-          suggesting
-            ? "You cannot change this skill yourself. What you change here goes to a reviewer, and takes effect once it is approved."
-            : reviewed
-              ? "Changes are reviewed before they take effect. Agents pick up the approved version on their next run."
-              : "Saving creates the next version. Agents pick it up on their next run."
+          !skill.data.canUse
+            ? undefined
+            : suggesting
+              ? "You cannot change this skill yourself. What you change here goes to a reviewer, and takes effect once it is approved."
+              : reviewed
+                ? "Changes are reviewed before they take effect. Agents pick up the approved version on their next run."
+                : "Saving creates the next version. Agents pick it up on their next run."
         }
       />
       {movedOn ? (
