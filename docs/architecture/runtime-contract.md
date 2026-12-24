@@ -794,7 +794,8 @@ currently `scaffolded`.
       These need credentials and spend model usage, so they are not part of CI;
   - reported input tokens include cached input (`cache_creation_input_tokens` and
     `cache_read_input_tokens`): Claude Code caches almost all of its input, and without
-    them a run reports a handful of tokens;
+    them a run reports a handful of tokens. Pi names a total next to the parts, and what
+    is not output counts as input there too; OpenCode's numbers are taken as reported;
   - credentials: Claude Code uses its own. In a worker that is an
     [environment mapping](../guide/worker-profiles.md) in the worker profile that sets
     `ANTHROPIC_API_KEY` (an Anthropic API key) or `CLAUDE_CODE_OAUTH_TOKEN` (from

@@ -572,10 +572,13 @@ fn map_event(value: &Value, usage: &mut Usage, text: String) -> (Option<HarnessE
                 return (None, text);
             }
             if let Some(usage_block) = message.get("usage") {
-                if let Some(input) = usage_block.get("input").and_then(Value::as_i64) {
-                    usage.input_tokens = Some(usage.input_tokens.unwrap_or(0) + input);
+                let count = |name: &str| usage_block.get(name).and_then(Value::as_i64);
+                if let Some(input) = count("input") {
+                    // All that is not output is input, cached or not.
+                    let all = count("totalTokens").unwrap_or(0) - count("output").unwrap_or(0);
+                    usage.input_tokens = Some(usage.input_tokens.unwrap_or(0) + input.max(all));
                 }
-                if let Some(output) = usage_block.get("output").and_then(Value::as_i64) {
+                if let Some(output) = count("output") {
                     usage.output_tokens = Some(usage.output_tokens.unwrap_or(0) + output);
                 }
             }
@@ -1329,6 +1332,35 @@ console.log(JSON.stringify(await check({{ toolName: "bash", input: {{ command: "
     }
 
     #[test]
+    /// Pi names the total next to the parts, so cached input is counted once, whether
+    /// `input` has it or not.
+    #[test]
+    fn cached_input_counts_as_input() {
+        for (reported, expected) in [
+            (
+                json!({"input": 10, "output": 4, "cacheRead": 900, "cacheWrite": 86, "totalTokens": 1000}),
+                996,
+            ),
+            (
+                json!({"input": 996, "output": 4, "cacheRead": 900, "cacheWrite": 86, "totalTokens": 1000}),
+                996,
+            ),
+            // Without a usable total the reported input stands.
+            (
+                json!({"input": 10, "output": 4, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 0}),
+                10,
+            ),
+            (json!({"input": 10, "output": 4, "cacheRead": 900}), 10),
+        ] {
+            let value =
+                json!({"type": "message_end", "message": {"role": "assistant", "usage": reported}});
+            let mut usage = Usage::default();
+            map_event(&value, &mut usage, String::new());
+            assert_eq!(usage.input_tokens, Some(expected), "{reported}");
+            assert_eq!(usage.output_tokens, Some(4));
+        }
+    }
+
     fn missing_api_key_is_rewritten_into_an_actionable_message() {
         let raw = "pi exited with 1: No API key found for anthropic.\n\nUse /login or set an \
                    API key environment variable. See /usr/lib/node_modules/@pi/docs/providers.md";

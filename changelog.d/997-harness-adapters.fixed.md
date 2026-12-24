@@ -7,3 +7,5 @@
   model. Change the model of the agent instead.
 - Long-running OpenCode instances show letters such as é whole in the timeline when an event
   arrives in pieces, and count every child session of a run, also past 200 (#997).
+- Pi runs count cached input as input tokens: everything in the total that Pi reports and
+  that is not output (#997).
