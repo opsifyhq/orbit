@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { errorMessage } from "@orbit/api-client";
 
+import { PEOPLE_KEYS } from "@/components/access/people/data";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -84,6 +85,8 @@ export function RoleDialog({
     onSuccess: (saved) => {
       toast.success(role ? `Role ${saved.name} saved` : `Role ${saved.name} created`);
       void queryClient.invalidateQueries({ queryKey: customRolesQueryKey });
+      // A new name is stored with the people who have the role.
+      void queryClient.invalidateQueries({ queryKey: PEOPLE_KEYS.users });
       onOpenChange(false);
     },
     onError: (error) => {

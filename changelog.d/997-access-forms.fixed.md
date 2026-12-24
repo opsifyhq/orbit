@@ -3,3 +3,5 @@
   private item, and dropped a choice made there (#997).
 - The form for something new no longer shows **Save access** and "Saved." before the item
   exists (#997).
+- After renaming a custom role, the question before deleting it counts the people who have it.
+  It said that nobody did until the page was loaded again (#997).
