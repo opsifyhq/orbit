@@ -2059,7 +2059,11 @@ async fn bootstrap_keeps_existing_worker_tokens_and_live_launches_are_kept() {
         let (status, body) = send(&app.router, post(&path, json!({}))).await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
-    let tokens = app.store.list_worker_tokens(app.org_id).await.unwrap();
+    let tokens = app
+        .store
+        .list_worker_tokens(app.org_id, true)
+        .await
+        .unwrap();
     let profile_tokens: Vec<_> = tokens
         .iter()
         .filter(|token| token.profile_id == Some(profile))

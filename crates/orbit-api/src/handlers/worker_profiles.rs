@@ -636,14 +636,13 @@ pub async fn list_tokens(
         .collect();
     let tokens = state
         .store
-        .list_worker_tokens(auth.org_id)
+        .list_worker_tokens(auth.org_id, query.include_revoked.unwrap_or(false))
         .await?
         .into_iter()
         .filter(|record| match record.profile_id {
             Some(id) => visible_profiles.contains(&id),
             None => access.is_privileged(),
         })
-        .filter(|record| query.include_revoked.unwrap_or(false) || record.revoked_at.is_none())
         .map(|record| WorkerTokenView {
             id: record.id,
             name: record.name,

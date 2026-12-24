@@ -202,11 +202,18 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("worker token".into()))
     }
 
-    pub async fn list_worker_tokens(&self, org_id: Uuid) -> StoreResult<Vec<WorkerTokenRecord>> {
+    /// Every launch issues a token, so the revoked ones are left to who asks for them.
+    pub async fn list_worker_tokens(
+        &self,
+        org_id: Uuid,
+        include_revoked: bool,
+    ) -> StoreResult<Vec<WorkerTokenRecord>> {
         Ok(sqlx::query_as::<_, WorkerTokenRecord>(
-            "SELECT * FROM worker_tokens WHERE org_id = $1 ORDER BY created_at DESC",
+            "SELECT * FROM worker_tokens WHERE org_id = $1 AND ($2 OR revoked_at IS NULL) \
+             ORDER BY created_at DESC",
         )
         .bind(org_id)
+        .bind(include_revoked)
         .fetch_all(&self.pool)
         .await?)
     }

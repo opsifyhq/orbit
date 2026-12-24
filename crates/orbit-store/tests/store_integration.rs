@@ -3301,6 +3301,29 @@ async fn a_drain_ends_when_it_is_not_renewed() {
     assert!(!token.is_draining());
     assert!(!store.drain_worker_token(token.id).await.unwrap());
     assert!(store.drain_worker_token(token.id).await.unwrap());
+#[tokio::test]
+async fn the_token_list_leaves_out_revoked_tokens_unless_asked() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _) = seed_org(&store).await;
+    let kept = worker_token(&store, org, "kept").await;
+    let revoked = worker_token(&store, org, "revoked").await;
+    store.revoke_worker_token(org, revoked.id).await.unwrap();
+    let ids = |include_revoked| {
+        let store = &store;
+        async move {
+            let tokens = store
+                .list_worker_tokens(org, include_revoked)
+                .await
+                .unwrap();
+            tokens.iter().map(|token| token.id).collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(ids(false).await, [kept.id]);
+    assert_eq!(ids(true).await, [revoked.id, kept.id]);
+}
+
     let read = || async { store.get_worker_token(org, token.id).await.unwrap() };
     assert!(read().await.is_draining());
     sqlx::query(
