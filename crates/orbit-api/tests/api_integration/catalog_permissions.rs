@@ -1674,6 +1674,16 @@ async fn dashboard_summary_hides_other_teams_agents_and_executions() {
     assert_eq!(summary["runningExecutions"], 0);
     assert_eq!(summary["pendingApprovals"], 1);
     assert_eq!(usage_total(&body), 1);
+    let counters = json!({
+        "queuedExecutions": 1, "runningExecutions": 0, "waitingExecutions": 0,
+        "pendingApprovals": 1, "pendingChanges": 0,
+    });
+    let uri = "/api/v1/dashboard/counters";
+    let (status, body) = send(&app.router, auth_get(uri, &viewer_token)).await;
+    assert_eq!((status, body), (StatusCode::OK, counters));
+    let (_, body) = send(&app.router, auth_get(uri, "test-token")).await;
+    assert_eq!(body["queuedExecutions"], 2, "{body}");
+    assert_eq!(body["pendingApprovals"], 2, "{body}");
 
     // The owner still sees everything: both teams' executions and the private demo agent.
     let (status, body) = send(

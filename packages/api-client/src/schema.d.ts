@@ -1208,6 +1208,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/dashboard/counters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["dashboard_counters"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/dashboard/summary": {
         parameters: {
             query?: never;
@@ -4916,6 +4932,19 @@ export interface components {
             permissions: string[];
             /** Format: date-time */
             updatedAt: string;
+        };
+        /** @description The numbers of [`DashboardSummary`] that every page shows, without the rest. */
+        DashboardCounters: {
+            /** Format: int64 */
+            pendingApprovals: number;
+            /** Format: int64 */
+            pendingChanges: number;
+            /** Format: int64 */
+            queuedExecutions: number;
+            /** Format: int64 */
+            runningExecutions: number;
+            /** Format: int64 */
+            waitingExecutions: number;
         };
         DashboardResponse: {
             summary: components["schemas"]["DashboardSummary"];
@@ -11970,6 +11999,32 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Page_ConnectorView"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    dashboard_counters: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardCounters"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

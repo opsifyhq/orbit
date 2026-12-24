@@ -133,13 +133,24 @@ export function useMe(enabled = true) {
   });
 }
 
-export function useDashboard() {
-  return useQuery<DashboardResponse>({
-    queryKey: queryKeys.dashboard,
-    queryFn: async () => unwrap(await api.GET("/api/v1/dashboard/summary")),
+export function useDashboardCounters() {
+  return useQuery({
+    queryKey: queryKeys.dashboardCounters,
+    queryFn: async () => unwrap(await api.GET("/api/v1/dashboard/counters")),
     // The sidebar badge and the Overview banner for a waiting approval come from here;
     // the same pace as the approvals list, so they do not trail it.
     refetchInterval: 5_000,
+  });
+}
+
+export function useDashboard() {
+  const counters = useDashboardCounters().data;
+  return useQuery<DashboardResponse>({
+    queryKey: queryKeys.dashboard,
+    queryFn: async () => unwrap(await api.GET("/api/v1/dashboard/summary")),
+    // Every counter it shares with the sidebar shows the same number there and here.
+    select: (data) => ({ ...data, summary: { ...data.summary, ...counters } }),
+    refetchInterval: 15_000,
   });
 }
 

@@ -2,7 +2,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::access::{binds, ResourceAccess};
-use crate::models::{DashboardSummary, ExecutionRecord};
+use crate::models::{DashboardCounters, DashboardSummary, ExecutionRecord};
 use crate::{Store, StoreResult};
 
 /// Standard visibility predicate (see `access::binds`) for rows aliased `alias`.
@@ -48,40 +48,22 @@ impl Store {
             .fetch_one(&self.pool)
             .await?;
 
-        let (
-            executions_24h,
-            failed_executions_24h,
-            running_executions,
-            queued_executions,
-            waiting_executions,
-        ): (i64, i64, i64, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            r#"
-                SELECT
-                    COUNT(*) FILTER (WHERE e.created_at > now() - interval '24 hours'),
-                    COUNT(*) FILTER (WHERE e.created_at > now() - interval '24 hours'
-                                      AND e.status IN ('failed', 'timed_out')),
-                    COUNT(*) FILTER (WHERE e.status IN ('dispatched', 'running') AND NOT w.waits),
-                    COUNT(*) FILTER (WHERE e.status = 'queued'),
-                    COUNT(*) FILTER (WHERE e.status = 'awaiting_approval'
-                                      OR (e.status IN ('dispatched', 'running') AND w.waits))
+        let (executions_24h, failed_executions_24h): (i64, i64) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                r#"
+                SELECT COUNT(*), COUNT(*) FILTER (WHERE e.status IN ('failed', 'timed_out'))
                 FROM executions e JOIN agents a ON a.id = e.agent_id
-                CROSS JOIN LATERAL (
-                    SELECT e.status IN ('dispatched', 'running') AND EXISTS (
-                        SELECT 1 FROM approvals p
-                        WHERE p.execution_id = e.id AND p.status = 'pending') AS waits
-                ) w
                 WHERE e.org_id = $1 AND {agent_ok}
-                  AND (e.created_at > now() - interval '24 hours'
-                       OR e.status IN ('queued', 'dispatched', 'running', 'awaiting_approval'))
+                  AND e.created_at > now() - interval '24 hours'
                 "#
-        )))
-        .bind(org_id)
-        .bind(privileged)
-        .bind(user_id)
-        .bind(&team_ids)
-        .bind(isolation)
-        .fetch_one(&self.pool)
-        .await?;
+            )))
+            .bind(org_id)
+            .bind(privileged)
+            .bind(user_id)
+            .bind(&team_ids)
+            .bind(isolation)
+            .fetch_one(&self.pool)
+            .await?;
 
         let connection_ok = visible("c");
         let total_connections: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -118,22 +100,6 @@ impl Store {
         .fetch_one(&self.pool)
         .await?;
 
-        let pending_approvals: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
-            r#"
-            SELECT COUNT(*) FROM approvals p
-            JOIN executions e ON e.id = p.execution_id
-            JOIN agents a ON a.id = e.agent_id
-            WHERE p.org_id = $1 AND p.status = 'pending' AND {agent_ok}
-            "#
-        )))
-        .bind(org_id)
-        .bind(privileged)
-        .bind(user_id)
-        .bind(&team_ids)
-        .bind(isolation)
-        .fetch_one(&self.pool)
-        .await?;
-
         let recent_executions = sqlx::query_as::<_, ExecutionRecord>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT e.*, EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = e.id
@@ -152,10 +118,15 @@ impl Store {
         .await?;
 
         // Any age, so the setup checklist does not come back once the first run is old.
+        // LATERAL with LIMIT looks at the runs of one visible agent after the other. As a
+        // plain join it reads every succeeded run of the organization for a member whose
+        // agents have none.
         let run_done = |harness: &str| {
             format!(
-                "EXISTS (SELECT 1 FROM executions e JOIN agents a ON a.id = e.agent_id \
-                 WHERE e.org_id = $1 AND e.status = 'succeeded' AND {harness} AND {agent_ok})"
+                "EXISTS (SELECT 1 FROM agents a CROSS JOIN LATERAL (\
+                   SELECT 1 FROM executions e WHERE e.org_id = $1 AND e.agent_id = a.id \
+                     AND e.status = 'succeeded' AND {harness} LIMIT 1) done \
+                 WHERE a.org_id = $1 AND {agent_ok})"
             )
         };
         let real = run_done("e.harness_kind <> 'mock'");
@@ -170,6 +141,7 @@ impl Store {
                 .fetch_one(&self.pool)
                 .await?;
 
+        let counters = self.dashboard_counters(org_id, access).await?;
         Ok(DashboardSummary {
             total_agents,
             active_agents,
@@ -177,14 +149,65 @@ impl Store {
             draft_agents,
             executions_24h,
             failed_executions_24h,
-            running_executions,
-            queued_executions,
-            waiting_executions,
+            running_executions: counters.running_executions,
+            queued_executions: counters.queued_executions,
+            waiting_executions: counters.waiting_executions,
             total_connections,
             enabled_triggers,
             recent_executions,
             real_run_done,
             simulated_run_done,
+            pending_approvals: counters.pending_approvals,
+            pending_changes: counters.pending_changes,
+        })
+    }
+
+    /// What needs attention now, restricted to what `access` can see. Every open page asks
+    /// for it every few seconds, so it reads only runs that have not ended.
+    pub async fn dashboard_counters(
+        &self,
+        org_id: Uuid,
+        access: Option<&ResourceAccess>,
+    ) -> StoreResult<DashboardCounters> {
+        let (privileged, user_id, team_ids, isolation) = binds(access);
+        let agent_ok = visible("a");
+        let (running_executions, queued_executions, waiting_executions, pending_approvals): (
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            r#"
+            SELECT
+                COUNT(*) FILTER (WHERE e.status IN ('dispatched', 'running') AND NOT w.waits),
+                COUNT(*) FILTER (WHERE e.status = 'queued'),
+                COUNT(*) FILTER (WHERE e.status = 'awaiting_approval'
+                                  OR (e.status IN ('dispatched', 'running') AND w.waits)),
+                (SELECT COUNT(*) FROM approvals p
+                 JOIN executions e ON e.id = p.execution_id
+                 JOIN agents a ON a.id = e.agent_id
+                 WHERE p.org_id = $1 AND p.status = 'pending' AND {agent_ok})
+            FROM executions e JOIN agents a ON a.id = e.agent_id
+            CROSS JOIN LATERAL (
+                SELECT e.status IN ('dispatched', 'running') AND EXISTS (
+                    SELECT 1 FROM approvals p
+                    WHERE p.execution_id = e.id AND p.status = 'pending') AS waits
+            ) w
+            WHERE e.org_id = $1 AND {agent_ok}
+              AND e.status IN ('queued', 'dispatched', 'running', 'awaiting_approval')
+            "#
+        )))
+        .bind(org_id)
+        .bind(privileged)
+        .bind(user_id)
+        .bind(&team_ids)
+        .bind(isolation)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(DashboardCounters {
+            running_executions,
+            queued_executions,
+            waiting_executions,
             pending_approvals,
             pending_changes: self.count_pending_change_proposals(org_id, access).await?,
         })

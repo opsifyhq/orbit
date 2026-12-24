@@ -135,6 +135,7 @@ query string (path `path` or `query`) is a 422.
 | `POST /api/v1/users/{id}/deactivate`, `POST /api/v1/users/{id}/reactivate` | stop or restore a person's access; nothing is deleted, reactivation takes a seat (`members:write`; `user.deactivated`, `user.reactivated`) |
 | `GET/POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}` | list / create / revoke user API tokens |
 | `GET /api/v1/dashboard/summary` | dashboard counters and recent activity |
+| `GET /api/v1/dashboard/counters` | only what is at work or waits now (runs, approvals, changes); cheap enough to poll |
 | `GET /api/v1/audit-logs` | audit trail; access-team changes are `access_team.created/updated/deleted/member_changed` (older entries keep `team.*`, which Agent Teams also use) |
 | **Agents** | |
 | `GET/POST /api/v1/agents` | list (filter, search) / create agent and version 1 |

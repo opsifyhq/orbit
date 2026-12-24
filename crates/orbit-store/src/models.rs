@@ -715,6 +715,17 @@ pub struct DashboardSummary {
     pub pending_changes: i64,
 }
 
+/// The numbers of [`DashboardSummary`] that every page shows, without the rest.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DashboardCounters {
+    pub running_executions: i64,
+    pub queued_executions: i64,
+    pub waiting_executions: i64,
+    pub pending_approvals: i64,
+    pub pending_changes: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, FromRow, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Skill {

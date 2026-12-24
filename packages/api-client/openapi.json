@@ -5476,6 +5476,46 @@
         }
       }
     },
+    "/api/v1/dashboard/counters": {
+      "get": {
+        "tags": [
+          "dashboard"
+        ],
+        "operationId": "dashboard_counters",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardCounters"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
     "/api/v1/dashboard/summary": {
       "get": {
         "tags": [
@@ -19342,6 +19382,39 @@
           "updatedAt": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "DashboardCounters": {
+        "type": "object",
+        "description": "The numbers of [`DashboardSummary`] that every page shows, without the rest.",
+        "required": [
+          "runningExecutions",
+          "queuedExecutions",
+          "waitingExecutions",
+          "pendingApprovals",
+          "pendingChanges"
+        ],
+        "properties": {
+          "pendingApprovals": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pendingChanges": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "queuedExecutions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "runningExecutions": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "waitingExecutions": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       },
