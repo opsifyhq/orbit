@@ -1,0 +1,1 @@
+- Polling workers keep sending heartbeats and allow active runs to finish for up to eight seconds after a termination signal. Operators can tune the drain window (#994).
