@@ -7,6 +7,7 @@
 use crate::error::ApiError;
 use crate::state::AppState;
 use axum::http::StatusCode;
+use futures::StreamExt;
 use orbit_security::AuthContext;
 use orbit_store::WorkerLaunch;
 use serde::{Deserialize, Serialize};
@@ -135,28 +136,41 @@ fn in_launch_start_grace(launch: &WorkerLaunch, status: &LauncherStatus) -> bool
     status.status == "failed" && transient
 }
 
-/// Remove the workload of an ended launch and revoke its token. Best effort: a launcher
-/// outage must not keep the token active, and a failed launch is retried by the orphan pass.
-async fn cleanup_ended_launch(state: &AppState, launch: &WorkerLaunch) {
+/// Remove the workload of an ended launch and revoke its token. A launcher outage must not
+/// keep the token active; a workload that was not removed stays due for a later pass.
+/// Returns whether it is gone.
+async fn cleanup_ended_launch(state: &AppState, launch: &WorkerLaunch) -> bool {
     if let Some(token_id) = launch.worker_token_id {
-        if let Err(error) = state
+        match state
             .store
             .revoke_worker_token(launch.org_id, token_id)
             .await
         {
-            tracing::warn!(launch_id = %launch.id, %error, "could not revoke ended launch token");
+            // Not found: revoked before.
+            Ok(()) | Err(orbit_store::StoreError::NotFound(_)) => {}
+            Err(error) => {
+                tracing::warn!(launch_id = %launch.id, %error, "could not revoke ended launch token");
+            }
         }
     }
-    if let Err(error) = call_launcher::<serde_json::Value>(
+    let stopped = call_launcher::<serde_json::Value>(
         state,
         reqwest::Method::POST,
         &format!("/launches/{}/stop?target={}", launch.id, launch.target),
         Some(serde_json::json!({})),
     )
-    .await
-    {
+    .await;
+    if let Err(error) = &stopped {
         tracing::warn!(launch_id = %launch.id, %error, "could not remove ended worker workload");
     }
+    if let Err(error) = state
+        .store
+        .record_worker_launch_removal(launch.id, stopped.is_ok())
+        .await
+    {
+        tracing::warn!(launch_id = %launch.id, %error, "could not note the removal of a worker workload");
+    }
+    stopped.is_ok()
 }
 
 pub(crate) async fn refresh(state: &AppState, launch: WorkerLaunch) -> WorkerLaunch {
@@ -369,6 +383,8 @@ async fn fail_worker_executions(
     }
 }
 
+const LAUNCH_PAGE: i64 = 200;
+
 /// Background termination poller: refresh live launches so an OOM/eviction/exit is surfaced
 /// even when nobody has the Workers page open. Returns false only when the store read fails.
 pub async fn refresh_active_launches(state: &AppState) -> bool {
@@ -381,33 +397,48 @@ pub async fn refresh_active_launches_in(state: &AppState, org_id: Option<Uuid>) 
     if state.launcher_url.is_none() {
         return true;
     }
-    let launches = match state
-        .store
-        .list_active_worker_launches_installation(org_id, 200)
-        .await
-    {
-        Ok(launches) => launches,
-        Err(error) => {
-            tracing::warn!(%error, "could not list live worker launches for termination polling");
-            return false;
-        }
-    };
-    let _ =
-        futures::future::join_all(launches.into_iter().map(|launch| refresh(state, launch))).await;
-    // Old failed launches may predate the cleanup in refresh (for example the status race
-    // fixed in this release). Removal is idempotent and the active-token filter keeps it
-    // bounded to rows that still need cleanup.
-    if let Ok(orphaned) = state
-        .store
-        .failed_worker_launches_with_active_tokens(org_id, 20)
-        .await
-    {
-        for launch in orphaned {
-            tracing::warn!(launch_id = %launch.id, profile_id = %launch.profile_id, "cleaning failed worker launch");
-            cleanup_ended_launch(state, &launch).await;
+    let mut after = None;
+    loop {
+        let launches = match state
+            .store
+            .list_active_worker_launches_installation(org_id, after, LAUNCH_PAGE)
+            .await
+        {
+            Ok(launches) => launches,
+            Err(error) => {
+                tracing::warn!(%error, "could not list live worker launches for termination polling");
+                return false;
+            }
+        };
+        let last_page = (launches.len() as i64) < LAUNCH_PAGE;
+        after = launches.last().map(|launch| (launch.created_at, launch.id));
+        // The launcher runs two kubectl calls at a time, so more reads at once only time out.
+        futures::stream::iter(launches)
+            .for_each_concurrent(4, |launch| async move {
+                refresh(state, launch).await;
+            })
+            .await;
+        if last_page {
+            break;
         }
     }
-    true
+    // What a failed launch left behind, and what could not be removed before.
+    match state.store.worker_launches_to_remove(org_id, 20).await {
+        Ok(ended) => {
+            for launch in ended {
+                tracing::warn!(launch_id = %launch.id, profile_id = %launch.profile_id, "removing the workload of an ended worker launch");
+                // One launcher serves all: when it cannot remove this one, wait for the next pass.
+                if !cleanup_ended_launch(state, &launch).await {
+                    break;
+                }
+            }
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not list worker workloads to remove");
+            false
+        }
+    }
 }
 
 #[utoipa::path(post, path = "/api/v1/worker-profiles/{profile_id}/launch", tag = "workers", responses((status = 201, body = WorkerLaunch)))]

@@ -3351,6 +3351,13 @@ async fn terminal_launch_cannot_regress_and_error_is_kept() {
         .unwrap();
     assert_eq!(running.status, "running");
     assert_eq!(running.error.as_deref(), Some("warn"));
+    // Every status check reports running again; the worker started only once.
+    let checked = store
+        .update_worker_launch(org, launch.id, "running", None, None, None, true, false)
+        .await
+        .unwrap();
+    assert!(running.started_at.is_some());
+    assert_eq!(checked.started_at, running.started_at);
     let stopped = store
         .update_worker_launch(org, launch.id, "stopped", None, None, None, false, true)
         .await

@@ -165,23 +165,19 @@ impl Store {
         .await?)
     }
 
-    /// Failed launches whose worker token is still active. This is the signature of a
-    /// launcher status race that left a running workload behind; the API revokes the token
-    /// and asks the launcher to remove the workload once.
-    pub async fn failed_worker_launches_with_active_tokens(
+    /// Ended launches whose container, Job or Deployment is still to be removed, the longest
+    /// due first.
+    pub async fn worker_launches_to_remove(
         &self,
         org_id: Option<Uuid>,
         limit: i64,
     ) -> StoreResult<Vec<WorkerLaunch>> {
         Ok(sqlx::query_as::<_, WorkerLaunch>(
             r#"
-            SELECT l.* FROM worker_launches l
-            JOIN worker_tokens t ON t.id = l.worker_token_id
-            WHERE l.status = 'failed'
-              AND l.archived_at IS NULL
-              AND t.revoked_at IS NULL
-              AND ($2::uuid IS NULL OR l.org_id = $2)
-            ORDER BY l.created_at ASC
+            SELECT * FROM worker_launches
+            WHERE removal_due_at <= now()
+              AND ($2::uuid IS NULL OR org_id = $2)
+            ORDER BY removal_due_at
             LIMIT $1
             "#,
         )
@@ -189,6 +185,29 @@ impl Store {
         .bind(org_id)
         .fetch_all(&self.pool)
         .await?)
+    }
+
+    /// Note whether the workload of an ended launch was removed. If not, it is due again
+    /// after as long as the launch has been over, at most a day: soon at first, and seldom
+    /// for a launcher that no longer reaches it.
+    pub async fn record_worker_launch_removal(
+        &self,
+        launch_id: Uuid,
+        removed: bool,
+    ) -> StoreResult<()> {
+        sqlx::query(
+            r#"
+            UPDATE worker_launches
+            SET removal_due_at = CASE WHEN $2 THEN NULL
+                ELSE now() + LEAST(now() - COALESCE(stopped_at, created_at), interval '1 day') END
+            WHERE id = $1
+            "#,
+        )
+        .bind(launch_id)
+        .bind(removed)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Every live (pending/starting/running, not archived) launch of a profile, including
@@ -315,7 +334,8 @@ impl Store {
     /// Update a launch's status. A launch that is already `stopped`/`failed` is never moved
     /// back to a live status (a poll refresh can race a stop); in that case the current row
     /// is returned unchanged. `error` is only overwritten when a new value is provided, and
-    /// `stopped_at` keeps its first value.
+    /// `started_at` and `stopped_at` keep their first value. A launch that fails may have left
+    /// a workload behind, which is due for removal from then on.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_worker_launch(
         &self,
@@ -337,8 +357,11 @@ impl Store {
                 runtime_id = COALESCE($4, runtime_id),
                 worker_id = COALESCE($5, worker_id),
                 error = COALESCE($6, error),
-                started_at = COALESCE($7, started_at),
+                started_at = COALESCE(started_at, $7),
                 stopped_at = COALESCE(stopped_at, $8),
+                removal_due_at = CASE
+                    WHEN $3 = 'failed' AND status NOT IN ('stopped', 'failed') THEN now()
+                    ELSE removal_due_at END,
                 updated_at = now()
             WHERE org_id = $1 AND id = $2
               AND (status NOT IN ('stopped', 'failed') OR $3 IN ('stopped', 'failed'))
@@ -560,11 +583,12 @@ impl Store {
         .await?)
     }
 
-    /// Installation-wide live launches for the background termination poller. Bounded so a
-    /// large backlog cannot stall one tick; the next tick picks up the rest.
+    /// One page of the installation-wide live launches for the background termination
+    /// poller, oldest first; `after` is the creation time and id of the last one read.
     pub async fn list_active_worker_launches_installation(
         &self,
         org_id: Option<Uuid>,
+        after: Option<(chrono::DateTime<Utc>, Uuid)>,
         limit: i64,
     ) -> StoreResult<Vec<WorkerLaunch>> {
         Ok(sqlx::query_as::<_, WorkerLaunch>(
@@ -573,12 +597,15 @@ impl Store {
             WHERE archived_at IS NULL
               AND status IN ('pending', 'starting', 'running')
               AND ($2::uuid IS NULL OR org_id = $2)
-            ORDER BY created_at ASC
+              AND ($3::timestamptz IS NULL OR (created_at, id) > ($3, $4))
+            ORDER BY created_at, id
             LIMIT $1
             "#,
         )
         .bind(limit)
         .bind(org_id)
+        .bind(after.map(|(created_at, _)| created_at))
+        .bind(after.map(|(_, id)| id))
         .fetch_all(&self.pool)
         .await?)
     }

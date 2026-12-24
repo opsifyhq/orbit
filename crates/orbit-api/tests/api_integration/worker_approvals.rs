@@ -3590,7 +3590,7 @@ async fn termination_poller_ends_dispatched_work_without_the_workers_page() {
     // A terminal launch is not polled again.
     assert!(app
         .store
-        .list_active_worker_launches_installation(Some(app.org_id), 200)
+        .list_active_worker_launches_installation(Some(app.org_id), None, 200)
         .await
         .unwrap()
         .iter()
@@ -8814,6 +8814,84 @@ async fn a_worker_finishes_its_runs_before_an_upgrade_replaces_it() {
         .await
         .unwrap();
     assert_eq!(single.status, "pending");
+}
+
+/// The launcher may have created something before it failed or the API gave up on it. The
+/// next passes remove it, also when the launcher refuses the first time.
+#[tokio::test]
+async fn a_failed_launch_leaves_no_workload_behind() {
+    let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let launcher = noting_launcher(&mut app, true, 1).await;
+    let setup = following_setup(&app).await;
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/worker-profiles/{setup}/launch"),
+            json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY, "{body}");
+    let id = launcher.launches.lock().unwrap()[0]["launchId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let pass = || async {
+        assert!(orbit_api::launches::refresh_active_launches_in(&app.state, Some(app.org_id)).await)
+    };
+    // Refused once; tried again after a moment.
+    for _ in 0..50 {
+        pass().await;
+        if launcher.stops.lock().unwrap().len() > 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(*launcher.stops.lock().unwrap(), [id.clone(), id]);
+    // Removed: nothing is left to do.
+    pass().await;
+    assert_eq!(launcher.stops.lock().unwrap().len(), 2);
+}
+
+/// Every live launch is checked in a pass, however many there are.
+#[tokio::test]
+async fn the_status_check_reaches_the_newest_launch() {
+    let _serial = WORKER_LAUNCH_COUNT_LOCK.lock().await;
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    let _launcher = noting_launcher(&mut app, false, 0).await;
+    let setup: Uuid = following_setup(&app).await.parse().unwrap();
+    sqlx::query(
+        "INSERT INTO worker_launches \
+             (id, org_id, profile_id, name, target, image, status, single_execution, created_at) \
+         SELECT gen_random_uuid(), $1, $2, 'many', 'kubernetes', 'orbit-worker:test', 'pending', \
+                true, now() + make_interval(secs => n) \
+         FROM generate_series(1, 205) n",
+    )
+    .bind(app.org_id)
+    .bind(setup)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    assert!(orbit_api::launches::refresh_active_launches_in(&app.state, Some(app.org_id)).await);
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM worker_launches WHERE org_id = $1 AND status = 'pending'",
+    )
+    .bind(app.org_id)
+    .fetch_one(app.store.pool())
+    .await
+    .unwrap();
+    // They count for the whole installation, which other tests share.
+    sqlx::query("DELETE FROM worker_launches WHERE org_id = $1")
+        .bind(app.org_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(pending, 0);
 }
 
 /// #950: Stop revokes the worker's token, and a worker that can take no work is not live,

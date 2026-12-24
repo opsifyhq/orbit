@@ -291,8 +291,8 @@ The API only refreshes launches that are `pending`, `starting` or `running`, so 
 status it has already stored (for example `failed`) is never overwritten by a later
 "not found" `stopped` after the Job TTL (300s) removes the Job. A Job that fails and
 expires before the API polls it is still reported `stopped`; the API polls on every
-launch read and, in the background, every 15 seconds across all installations (bounded to
-200 live launches per pass), so the TTL leaves a five-minute window.
+launch read and, in the background, every 15 seconds across the whole installation, four
+launches at a time, so the TTL leaves a five-minute window.
 
 Lifecycle:
 
@@ -312,6 +312,9 @@ Lifecycle:
   seconds for a launch; the pull goes on after that, so launch again when it has finished.
 - `stop` answers an error when the workload could not be removed, and the launch stays live so
   you can stop it again. A workload that is already gone counts as removed.
+- When a launch fails or gets no answer, the API asks the launcher to remove whatever it had
+  created, within 15 seconds. While that does not work it tries again, less and less often,
+  down to once a day.
 - The launcher image runs as UID 10001. Under Compose the socket needs a group: set
   `DOCKER_GID` (`stat -c %g /var/run/docker.sock`) on Linux; the default `0` suits Docker Desktop.
 - Worker pods have no health endpoint, so no probes are set on them.
