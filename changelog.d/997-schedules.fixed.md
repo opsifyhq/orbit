@@ -4,3 +4,5 @@
 - A team schedule is skipped, not failed, while the license's daily limit or an agent's
   hourly quota is reached or the harness is not available. Before, five such ticks switched
   the schedule off for good (#997).
+- Saving an agent or team whose schedule was switched off by failures no longer starts the
+  run it missed at once. The schedule continues with its next time (#997).

@@ -13640,14 +13640,24 @@ async fn a_schedule_a_person_paused_survives_a_save() {
     let after = store.list_triggers(org, None, None).await.unwrap();
     assert!(after.iter().all(|trigger| !trigger.enabled), "{after:?}");
 
-    sqlx::query("UPDATE triggers SET paused_by_person = false WHERE org_id = $1")
-        .bind(org)
-        .execute(store.pool())
-        .await
-        .unwrap();
+    // Switched off by failures days ago: the save brings it back for its next time, not
+    // for the one it missed (#997).
+    sqlx::query(
+        "UPDATE triggers SET paused_by_person = false, next_run_at = now() - interval '1 hour' \
+         WHERE org_id = $1",
+    )
+    .bind(org)
+    .execute(store.pool())
+    .await
+    .unwrap();
     save("third").await;
     let after = store.list_triggers(org, None, None).await.unwrap();
     assert!(after.iter().all(|trigger| trigger.enabled), "{after:?}");
+    let now = chrono::Utc::now();
+    assert!(
+        after.iter().all(|trigger| trigger.next_run_at > Some(now)),
+        "{after:?}"
+    );
 }
 
 /// A row names the agent and run it is about, and the log narrows by person and period.

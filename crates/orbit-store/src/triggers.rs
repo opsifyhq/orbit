@@ -83,7 +83,7 @@ pub(crate) async fn sync_agent_triggers(
                 r#"
                 UPDATE triggers
                 SET enabled = NOT paused_by_person, consecutive_failures = 0,
-                    next_run_at = CASE WHEN kind = 'schedule' AND next_run_at IS NULL
+                    next_run_at = CASE WHEN kind = 'schedule' AND (next_run_at IS NULL OR NOT enabled)
                                        THEN $2 ELSE next_run_at END,
                     updated_at = now()
                 WHERE id = $1
@@ -184,7 +184,7 @@ pub(crate) async fn sync_team_triggers_tx(
                 UPDATE triggers
                 SET enabled = NOT paused_by_person, consecutive_failures = 0,
                     owner_user_id = $2, owner_team_id = $3, visibility = $4,
-                    next_run_at = CASE WHEN kind = 'schedule' AND next_run_at IS NULL
+                    next_run_at = CASE WHEN kind = 'schedule' AND (next_run_at IS NULL OR NOT enabled)
                                        THEN $5 ELSE next_run_at END,
                     updated_at = now()
                 WHERE id = $1
