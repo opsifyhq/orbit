@@ -307,7 +307,16 @@ async function main() {
   for (const page of [owner, viewer]) {
     for (const text of [lost.id, "example/docs #42"]) {
       await page.goto("/executions");
+      // The unfiltered list already contains this run. Wait for the debounced URL
+      // replacement and server result before navigating away via the palette.
+      const filtered = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname.endsWith("/api/v1/executions") && url.searchParams.get("q") === text;
+      });
       await main(page).getByRole("searchbox", { name: "Filter executions by text" }).fill(text);
+      const result = await filtered;
+      assert.ok(result.ok() && (await result.json()).items.some((run) => run.id === lost.id));
+      await page.waitForURL((url) => url.pathname === "/executions" && url.searchParams.get("q") === text);
       await row(page, lost.id).waitFor();
       if (text === lost.id) await until(async () => (await main(page).locator('a[href^="/executions/"]').count()) === 1, "only that run");
     }
