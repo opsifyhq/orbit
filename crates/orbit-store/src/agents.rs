@@ -7,7 +7,7 @@ use orbit_domain::{new_id, slugify, AgentDefinition, AgentStatus, ValidationRepo
 
 use crate::models::{Agent, AgentActivity, AgentCounts, AgentVersion, AgentWithSpec};
 use crate::triggers::sync_agent_triggers;
-use crate::{decode_cursor, page_of, Store, StoreError, StoreResult};
+use crate::{decode_cursor, like_literal, page_of, Store, StoreError, StoreResult};
 
 impl Store {
     /// Create an agent and its first immutable version.
@@ -803,11 +803,7 @@ impl AgentListFilter<'_> {
         self.query
             .unwrap_or_default()
             .split_whitespace()
-            .map(|term| {
-                term.replace('\\', "\\\\")
-                    .replace('%', "\\%")
-                    .replace('_', "\\_")
-            })
+            .map(like_literal)
             .collect()
     }
 }

@@ -356,6 +356,13 @@ impl Store {
     }
 }
 
+/// `text` for use inside a `LIKE` pattern: its wildcards match literally.
+pub(crate) fn like_literal(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 /// Decode an opaque cursor supplied by a client into `(timestamp, id)`.
 pub fn decode_cursor(cursor: &str) -> StoreResult<Option<(chrono::DateTime<chrono::Utc>, Uuid)>> {
     match orbit_domain::Cursor::decode(cursor) {

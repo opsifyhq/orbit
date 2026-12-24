@@ -20,3 +20,4 @@
   longer be decided (#997).
 - A short database failure no longer ends the update of an issue with "The run no longer
   exists.". ORBIT tries it again (#997).
+- Searching team runs for text with `%` or `_` finds that text, and not every run (#997).

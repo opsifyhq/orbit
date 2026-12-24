@@ -13466,6 +13466,43 @@ async fn a_tried_outcome_goes_behind_the_ones_that_wait() {
     assert_eq!(ids(left.unwrap()), [direct[0]]);
 }
 
+/// #997: the search of team runs takes `%`, `_` and `\` as they are written.
+#[tokio::test]
+async fn team_run_search_matches_wildcards_literally() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let team = store
+        .create_agent_team(org, "Search", "", &serde_json::json!({}), Some(user))
+        .await
+        .unwrap();
+    for task in ["100% done", "1000 items", r"a\b_c"] {
+        store
+            .create_team_run(
+                org,
+                team.id,
+                &serde_json::json!({ "task": task }),
+                Some(user),
+            )
+            .await
+            .unwrap();
+    }
+    for (query, expected) in [
+        ("100%", 1),
+        ("100", 2),
+        ("_", 1),
+        (r"a\b", 1),
+        ("SEARCH", 3),
+    ] {
+        let (runs, _, total) = store
+            .list_team_runs(org, None, None, None, Some(query), 10, None)
+            .await
+            .unwrap();
+        assert_eq!((runs.len(), total), (expected, expected as i64), "{query}");
+    }
+}
+
 /// Settled schedule occurrences are deleted once old, in bounded batches. A pending
 /// occurrence stays whatever its age.
 #[tokio::test]

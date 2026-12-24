@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::executions::expire_pending_approvals;
 use crate::models::{AgentTeam, TeamRun, TeamStep};
 use crate::observe::FinishCause;
-use crate::{decode_cursor, page_of, Store, StoreError, StoreResult};
+use crate::{decode_cursor, like_literal, page_of, Store, StoreError, StoreResult};
 
 /// What [`Store::settle_step_of_ended_run`] changed for a step whose run had ended.
 #[derive(Debug)]
@@ -449,6 +449,7 @@ impl Store {
             },
             None => (None, None),
         };
+        let query = query.map(like_literal);
         let rows = sqlx::query_as::<_, TeamRun>(
             r#"
             SELECT r.*, EXISTS (SELECT 1 FROM approvals p JOIN executions e ON e.id = p.execution_id
@@ -482,7 +483,7 @@ impl Store {
         .bind(isolation)
         .bind(team_id)
         .bind(limit + 1)
-        .bind(query)
+        .bind(&query)
         .bind(cursor_ts)
         .bind(cursor_id)
         .fetch_all(&self.pool)
