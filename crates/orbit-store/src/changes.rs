@@ -271,6 +271,13 @@ impl Store {
         &self,
         new: &NewChangeProposal<'_>,
     ) -> StoreResult<ChangeProposal> {
+        Self::insert_change_proposal(&self.pool, new).await
+    }
+
+    pub(crate) async fn insert_change_proposal(
+        db: impl sqlx::PgExecutor<'_>,
+        new: &NewChangeProposal<'_>,
+    ) -> StoreResult<ChangeProposal> {
         Ok(sqlx::query_as::<_, ChangeProposal>(
             r#"
             INSERT INTO change_proposals (
@@ -294,7 +301,7 @@ impl Store {
         .bind(new.author_email)
         .bind(new.author_token_id)
         .bind(new.client)
-        .fetch_one(&self.pool)
+        .fetch_one(db)
         .await?)
     }
 
