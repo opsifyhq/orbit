@@ -1048,10 +1048,10 @@ async fn build_context(
             allowed_primary.sort();
             allowed_primary.dedup();
             primary_allowed_prefixes = Some(allowed_primary);
-            for (_, _, sub_spec) in &subagent_specs {
-                spec.connectors.extend(sub_spec.connectors.iter().cloned());
-            }
-            limit_to_connections(state, org_id, &mut spec).await?;
+            let helpers = subagent_specs
+                .iter()
+                .flat_map(|(_, _, sub_spec)| sub_spec.connectors.iter().cloned());
+            add_helper_bindings(state, org_id, &mut spec, helpers).await?;
         }
     }
     let grants = resolve_grants(&state.store, org_id, &spec).await;
@@ -1438,13 +1438,13 @@ fn with_subagent_instructions(
 
 type SubagentRef = (Uuid, String, Option<crate::team_runs::TeamModelOverride>);
 
-/// Connections bound by native helper agents when the team opted in to per-subagent
-/// connectors, so the worker may lease their credentials for this execution.
-async fn native_subagent_connection_ids(
+/// The connector bindings of native helper agents when the team opted in to per-subagent
+/// connectors, so the worker may lease their credentials and propose writes with them.
+async fn native_helper_bindings(
     state: &AppState,
     org_id: Uuid,
     execution: &ExecutionRecord,
-) -> Result<Vec<Uuid>, ApiError> {
+) -> Result<Vec<orbit_domain::ConnectorBinding>, ApiError> {
     let Some(team) = execution.input.get("team") else {
         return Ok(Vec::new());
     };
@@ -1456,23 +1456,33 @@ async fn native_subagent_connection_ids(
     {
         return Ok(Vec::new());
     }
-    let mut ids = Vec::new();
+    let mut bindings = Vec::new();
     for (agent_id, _name, _) in team_subagents(execution) {
-        let Ok(agent) = state.store.get_agent(org_id, agent_id).await else {
-            continue;
+        let version = async {
+            let agent = state.store.get_agent(org_id, agent_id).await?;
+            state.store.get_current_version(org_id, &agent).await
         };
-        let Ok(version) = state.store.get_current_version(org_id, &agent).await else {
-            continue;
+        let version = match version.await {
+            Ok(version) => version,
+            Err(StoreError::NotFound(_)) => continue,
+            Err(error) => return Err(error.into()),
         };
         if let Ok(spec) = serde_json::from_value::<AgentSpec>(version.spec) {
-            ids.extend(
-                spec.connectors
-                    .iter()
-                    .filter_map(|binding| binding.connection_id),
-            );
+            bindings.extend(spec.connectors);
         }
     }
-    Ok(ids)
+    Ok(bindings)
+}
+
+/// Add the helpers' bindings to the run's, each within what its connection lets agents use.
+async fn add_helper_bindings(
+    state: &AppState,
+    org_id: Uuid,
+    spec: &mut AgentSpec,
+    helpers: impl IntoIterator<Item = orbit_domain::ConnectorBinding>,
+) -> Result<(), ApiError> {
+    spec.connectors.extend(helpers);
+    limit_to_connections(state, org_id, spec).await
 }
 
 fn team_subagents(execution: &ExecutionRecord) -> Vec<SubagentRef> {
@@ -1579,8 +1589,10 @@ pub(super) async fn merge_connections(
             .store
             .get_connection_with_connector(org_id, connection_id)
             .await
-        else {
-            continue;
+        {
+            Ok(row) => row,
+            Err(StoreError::NotFound(_)) => continue,
+            Err(error) => return Err(error.into()),
         };
         // One binding per connector type was the rule before aliased bindings. Keep a
         // team-wide connection from duplicating an agent's existing binding; a native
@@ -2434,14 +2446,15 @@ pub(super) async fn validate_git_proposal(
     }
     let mut spec: AgentSpec = serde_json::from_value(version.spec).map_err(|_| stale())?;
     merge_team_connections(state, org, execution, &mut spec).await?;
+    let helpers = native_helper_bindings(state, org, execution).await?;
+    add_helper_bindings(state, org, &mut spec, helpers).await?;
     crate::work_runs::narrow_to_contract(state, execution, &mut spec).await?;
     orbit_domain::apply_run_autonomy(&mut spec.autonomy, &execution.input);
     let conn = state
         .store
         .get_connection_with_connector(org, p.connection_id)
         .await?;
-    if let Some(user) = execution.requested_by.or(agent.owner_user_id) {
-        let access = AccessScope::load_for_user(state, org, user).await?;
+    if let Some(access) = run_principal_access(state, org, execution).await? {
         access.require_use(
             "agent",
             agent.owner_user_id,
@@ -2705,14 +2718,13 @@ async fn ensure_connection_bound(
     // A run from a work contract is handed credentials only for the connections its
     // contract names (#739), like the bindings in its context.
     crate::work_runs::narrow_to_contract(state, execution, &mut spec).await?;
-    let native_connections =
-        native_subagent_connection_ids(state, execution.org_id, execution).await?;
+    let helpers = native_helper_bindings(state, execution.org_id, execution).await?;
     if !spec
         .connectors
         .iter()
+        .chain(&helpers)
         .any(|binding| binding.connection_id == Some(connection_id))
         && !team_ids(execution, "connectionIds").contains(&connection_id)
-        && !native_connections.contains(&connection_id)
     {
         return Err(ApiError::forbidden(
             "connection is not bound to this execution",

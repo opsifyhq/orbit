@@ -424,6 +424,306 @@ async fn expired_approval_cannot_be_decided_via_api() {
     );
 }
 
+/// Claim `execution` for a new worker token, report it running, and ask for approval of a
+/// push over `connection`, as the broker of that worker does.
+async fn propose_push(app: &TestApp, execution: Uuid, connection: Uuid) -> (StatusCode, Value) {
+    use orbit_contracts::proposal::{policy_hash, GitProposal};
+    let store = &app.store;
+    let org = app.org_id;
+    if store.get_execution(org, execution).await.unwrap().status == "queued" {
+        store
+            .claim_execution(execution, "proposal-worker")
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    let issued = orbit_security::issue_worker_token();
+    let worker = store
+        .create_worker_token(
+            org,
+            None,
+            "proposal-worker",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    store
+        .bind_execution_worker_token(execution, worker.id)
+        .await
+        .unwrap();
+    if store.get_execution(org, execution).await.unwrap().status == "dispatched" {
+        store.mark_execution_running(execution, None).await.unwrap();
+    }
+    let record = store.get_execution(org, execution).await.unwrap();
+    let version = store
+        .get_agent_version_by_id(org, record.agent_version_id)
+        .await
+        .unwrap();
+    let mut spec: orbit_domain::AgentSpec = serde_json::from_value(version.spec).unwrap();
+    orbit_domain::apply_run_autonomy(&mut spec.autonomy, &record.input);
+    let args = json!({"branch":"orbit/12"});
+    let p = GitProposal {
+        version: 1,
+        operation: "repo.push".into(),
+        connection_id: connection,
+        repository: "acme/app".into(),
+        base: "main".into(),
+        branch: "orbit/12".into(),
+        base_sha: "1".repeat(40),
+        head: "2".repeat(40),
+        tree: "3".repeat(40),
+        paths: vec!["README.md".into()],
+        dispatched_at: record.started_at.unwrap(),
+        arguments_hash: orbit_domain::canonical_checksum(&args),
+        policy_hash: policy_hash(
+            version.id,
+            spec.autonomy.level,
+            spec.autonomy.approval_mode,
+            &store
+                .effective_tool_policy_rules(org, record.agent_id)
+                .await
+                .unwrap(),
+            &store.get_connection(org, connection).await.unwrap().config,
+        ),
+    };
+    send(
+        &app.router,
+        worker_request(
+            "POST",
+            "/api/v1/worker/approvals",
+            &issued.token,
+            Some(json!({"executionId":execution,"action":{
+                "connector":"github","capability":"repo.push","connectionId":connection,
+                "arguments":args,"argumentsTruncated":false,"proposal":p,
+                "proposalDigest":p.digest()}})),
+        ),
+    )
+    .await
+}
+
+/// A Git write of a scheduled run is checked against the owner of the schedule, for whom
+/// the run started and got its credentials, and not against the owner of the agent.
+#[tokio::test]
+async fn a_git_proposal_follows_the_person_the_run_acts_for() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let person = |role: &'static str| {
+        let app = &app;
+        async move { operator(app, &format!("{role}-{}@example.test", Uuid::now_v7())).await }
+    };
+    let (scheduler, author) = (person("scheduler").await, person("author").await);
+    let connection =
+        private_github_connection(&app, scheduler.id, &format!("push-{}", Uuid::now_v7())).await;
+    let mut def: orbit_domain::AgentDefinition = serde_json::from_value(definition()).unwrap();
+    def.spec.autonomy.level = 3;
+    def.spec.connectors = vec![orbit_domain::ConnectorBinding {
+        connector: "github".into(),
+        connection_id: Some(connection),
+        alias: None,
+        capabilities: vec!["repo.push".into()],
+    }];
+    let (agent, version) = store
+        .create_agent(app.org_id, Some(author.id), &def)
+        .await
+        .unwrap();
+    store
+        .assign_resource_owner(app.org_id, "agents", agent.id, author.id)
+        .await
+        .unwrap();
+    let trigger = store
+        .create_trigger(app.org_id, agent.id, "manual", None, json!({}), true)
+        .await
+        .unwrap();
+    let own = |sql: &'static str, id: Uuid, user: Uuid| async move {
+        sqlx::query(sql)
+            .bind(id)
+            .bind(user)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    let schedule_of = |user: Uuid| {
+        own(
+            "UPDATE triggers SET owner_user_id = $2 WHERE id = $1",
+            trigger.id,
+            user,
+        )
+    };
+    let execution = store
+        .create_execution(orbit_store::executions::NewExecution {
+            org_id: app.org_id,
+            agent_id: agent.id,
+            agent_version_id: version.id,
+            agent_name: &agent.name,
+            harness_kind: orbit_domain::HarnessKind::Mock,
+            trigger_source: orbit_domain::TriggerSource::Schedule,
+            placement: "auto",
+            trigger_id: Some(trigger.id),
+            input: json!({ "task": "scheduled" }),
+            session_ref: None,
+            skills: &[],
+            timeout_seconds: 30,
+            requested_by: None,
+            idempotency_key: None,
+            team_run_id: None,
+            team_step_index: None,
+        })
+        .await
+        .unwrap()
+        .id;
+
+    // The owner of the agent left; the owner of the schedule may use the connection.
+    schedule_of(scheduler.id).await;
+    sqlx::query("UPDATE users SET status = 'disabled' WHERE id = $1")
+        .bind(author.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let (status, body) = propose_push(&app, execution, connection).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The owner of the schedule may not use the agent.
+    store
+        .set_resource_visibility(app.org_id, "agents", agent.id, "private", None)
+        .await
+        .unwrap();
+    let (status, body) = propose_push(&app, execution, connection).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    store
+        .set_resource_visibility(app.org_id, "agents", agent.id, "org", None)
+        .await
+        .unwrap();
+
+    // The owner of the schedule may not use the connection, whatever the owner of the
+    // agent may do.
+    let other = person("other").await;
+    schedule_of(other.id).await;
+    own(
+        "UPDATE agents SET owner_user_id = $2 WHERE id = $1",
+        agent.id,
+        scheduler.id,
+    )
+    .await;
+    let (status, body) = propose_push(&app, execution, connection).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+}
+
+/// A helper of a native team that has connections of its own can propose a Git write with
+/// them, within what the team, the helper's binding and the person the run acts for allow.
+#[tokio::test]
+async fn a_native_helper_can_propose_a_git_write() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let store = &app.store;
+    let owner = owner_user(&app).await;
+    let connection =
+        private_github_connection(&app, owner.id, &format!("helper-{}", Uuid::now_v7())).await;
+    let mut agents = Vec::new();
+    for helper in [false, true] {
+        let mut value = definition();
+        value["metadata"]["name"] = json!(if helper {
+            "Pushing helper"
+        } else {
+            "Native lead"
+        });
+        value["spec"]["harness"] = json!({ "type": "opencode" });
+        value["spec"]["autonomy"]["level"] = json!(3);
+        if helper {
+            value["spec"]["connectors"] = json!([{
+                "connector": "github", "connectionId": connection, "alias": "helper",
+                "capabilities": ["repo.push"]
+            }]);
+        }
+        let def: orbit_domain::AgentDefinition = serde_json::from_value(value).unwrap();
+        let (agent, version) = store
+            .create_agent(app.org_id, Some(owner.id), &def)
+            .await
+            .unwrap();
+        store
+            .set_agent_status(app.org_id, agent.id, orbit_domain::AgentStatus::Active)
+            .await
+            .unwrap();
+        agents.push((agent.id, version.id));
+    }
+    let team = make_team(
+        &app,
+        agents.iter().map(|(id, _)| *id).collect(),
+        json!({ "mode": "native", "harness": "opencode", "nativeSubagentConnections": true }),
+    )
+    .await;
+    let run = start_run(&app, team).await;
+    let (execution, ..) = run_execution(run).await;
+    let (status, body) = propose_push(&app, execution, connection).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let set = |sql: &'static str, id: Uuid| async move {
+        sqlx::query(sql)
+            .bind(id)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    // The helper's own binding does not name the operation.
+    let (_, helper) = agents[1];
+    set(
+        "UPDATE agent_versions SET spec = jsonb_set(spec, '{connectors,0,capabilities}', '[\"issues.get\"]') WHERE id = $1",
+        helper,
+    )
+    .await;
+    let (status, body) = propose_push(&app, execution, connection).await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    set(
+        "UPDATE agent_versions SET spec = jsonb_set(spec, '{connectors,0,capabilities}', '[\"repo.push\"]') WHERE id = $1",
+        helper,
+    )
+    .await;
+
+    // The connection lets agents read only (ADR 0031).
+    set(
+        "UPDATE connections SET scopes = '{issues.get}' WHERE id = $1",
+        connection,
+    )
+    .await;
+    let (status, body) = propose_push(&app, execution, connection).await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+    set(
+        "UPDATE connections SET scopes = '{}' WHERE id = $1",
+        connection,
+    )
+    .await;
+
+    // The person the run acts for may not use the helper's connection.
+    let outsider = operator(&app, &format!("outsider-{}@example.test", Uuid::now_v7())).await;
+    let requested_by = |user: Uuid| async move {
+        sqlx::query("UPDATE executions SET requested_by = $2 WHERE id = $1")
+            .bind(execution)
+            .bind(user)
+            .execute(store.pool())
+            .await
+            .unwrap();
+    };
+    requested_by(outsider.id).await;
+    let (status, body) = propose_push(&app, execution, connection).await;
+    assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
+    requested_by(owner.id).await;
+    let (status, body) = propose_push(&app, execution, connection).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // The team gives its helpers no connections of their own.
+    set(
+        "UPDATE executions SET input = input #- '{team,nativeSubagentConnections}' WHERE id = $1",
+        execution,
+    )
+    .await;
+    let (status, body) = propose_push(&app, execution, connection).await;
+    assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+}
+
 #[tokio::test]
 async fn github_proposals_require_review_and_single_use() {
     use orbit_contracts::proposal::{policy_hash, GitProposal};
