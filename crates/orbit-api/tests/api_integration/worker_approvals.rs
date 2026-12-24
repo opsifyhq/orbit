@@ -1348,6 +1348,7 @@ async fn stop_during_inflight_tick_is_not_overwritten_by_launch() {
         .store
         .claim_agent_runtime_tick(
             runtime.id,
+            None,
             chrono::Utc::now() + chrono::Duration::seconds(5),
         )
         .await
@@ -1423,6 +1424,7 @@ async fn stop_during_inflight_tick_is_not_overwritten_by_backoff() {
         .store
         .claim_agent_runtime_tick(
             runtime.id,
+            Some(first),
             chrono::Utc::now() + chrono::Duration::seconds(5),
         )
         .await

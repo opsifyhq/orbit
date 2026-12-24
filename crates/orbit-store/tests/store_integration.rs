@@ -8208,6 +8208,43 @@ async fn concurrent_instance_lease_requests_grant_one() {
     assert_eq!(granted, 1);
 }
 
+/// #997: a replica that looked at an earlier run may not claim the tick that belongs to a
+/// run started since: it would start a second one next to it.
+#[tokio::test]
+async fn a_runtime_tick_is_claimed_only_for_the_run_that_was_checked() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let (agent, version) = store
+        .create_agent(org, Some(user), &definition("Ticking runtime"))
+        .await
+        .unwrap();
+    let runtime = store
+        .create_agent_runtime(org, agent.id, "watch", "mock", 60, Some(user))
+        .await
+        .unwrap();
+    let started = queued_execution(&store, org, user, &agent, &version)
+        .await
+        .id;
+    store
+        .record_agent_runtime_launch(runtime.id, started, true, chrono::Utc::now())
+        .await
+        .unwrap();
+    let lease = chrono::Utc::now() + chrono::Duration::seconds(5);
+    // Read before that run was started.
+    assert!(store
+        .claim_agent_runtime_tick(runtime.id, None, lease)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(store
+        .claim_agent_runtime_tick(runtime.id, Some(started), lease)
+        .await
+        .unwrap()
+        .is_some());
+}
+
 /// #88: a restart keeps a running runtime, takes the instance lease from its holder
 /// without resetting the fence, and never revives a runtime that is stopping or stopped.
 #[tokio::test]

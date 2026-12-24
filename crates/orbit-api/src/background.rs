@@ -1737,6 +1737,7 @@ async fn advance_runtime(
         .store
         .claim_agent_runtime_tick(
             runtime.id,
+            runtime.last_execution_id,
             chrono::Utc::now() + chrono::Duration::seconds(5),
         )
         .await
