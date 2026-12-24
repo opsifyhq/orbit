@@ -28,6 +28,9 @@ pub struct NatsEventBus {
 /// Timeout for handing a message to the client, and for the background ack confirmation.
 pub const DEFAULT_PUBLISH_ACK_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How long one attempt to set the stream up may take before the start goes on without it.
+const STREAM_SETUP_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// Size cap of the retained log. Every execution event (output deltas, tool payloads)
 /// lands in the stream and nothing consumes it durably, so without a cap it grows for
 /// the whole `max_age` window. When full, JetStream drops the oldest messages.
@@ -94,46 +97,42 @@ impl NatsEventBus {
         Self::connect_with_limit(url, stream_name, configured_stream_max_bytes()).await
     }
 
-    /// Connect and make sure the stream exists with the given size cap.
+    /// Connect and make sure the stream exists with the given size cap. A server that is
+    /// down, refuses the credentials or has no JetStream is an error in the log, not of the
+    /// start: nothing depends on the bus (AGENTS.md rule 5), and both the client and the
+    /// stream setup keep trying. Only an address that cannot be read is an error.
     pub async fn connect_with_limit(
         url: &str,
         stream_name: &str,
         max_bytes: i64,
     ) -> Result<Self, EventBusError> {
-        let client = async_nats::connect(url)
-            .await
-            .map_err(|e| EventBusError::Unavailable(format!("NATS connect failed: {e}")))?;
+        let (client, connected) = match async_nats::connect(url).await {
+            Ok(client) => (client, true),
+            Err(error) => {
+                let client = async_nats::ConnectOptions::new()
+                    .retry_on_initial_connect()
+                    .connect(url)
+                    .await
+                    .map_err(|e| EventBusError::Config(format!("NATS connect failed: {e}")))?;
+                tracing::error!(%error, "could not connect to NATS; starting without the event bus and trying again until it answers");
+                (client, false)
+            }
+        };
         let js = jetstream::new(client.clone());
         let desired = stream_config(stream_name, max_bytes);
-        let mut stream = js
-            .get_or_create_stream(desired.clone())
-            .await
-            .map_err(|e| {
-                EventBusError::Unavailable(format!(
-                    "could not create JetStream stream '{stream_name}': {e}"
-                ))
-            })?;
-        // A stream created by an older version has no cap and no duplicate window:
-        // `get_or_create` returns it as it is, so bring it in line here. Not fatal: the
-        // bus is an accelerator and works with the old limits too.
-        match stream.info().await {
-            Ok(info)
-                if info.config.max_bytes != desired.max_bytes
-                    || info.config.duplicate_window != desired.duplicate_window =>
-            {
-                if let Err(error) = js
-                    .update_stream(stream_update(info.config.clone(), &desired))
-                    .await
-                {
-                    tracing::warn!(stream = %stream_name, %error, "could not apply JetStream stream limits");
-                } else {
-                    tracing::info!(stream = %stream_name, max_bytes, "applied JetStream stream limits");
+        if !(connected && set_up_stream(&js, &desired).await) {
+            let js = js.clone();
+            tokio::spawn(async move {
+                let mut wait = Duration::from_secs(1);
+                loop {
+                    tokio::time::sleep(wait).await;
+                    if set_up_stream(&js, &desired).await {
+                        tracing::info!(stream = %desired.name, "the event bus is available");
+                        break;
+                    }
+                    wait = (wait * 2).min(Duration::from_secs(60));
                 }
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(stream = %stream_name, %error, "could not read JetStream stream info")
-            }
+            });
         }
         Ok(Self {
             client,
@@ -142,6 +141,57 @@ impl NatsEventBus {
             ack_timeout: DEFAULT_PUBLISH_ACK_TIMEOUT,
         })
     }
+
+    /// Without a connection a request would only end in its own timeout.
+    fn require_connection(&self) -> Result<(), EventBusError> {
+        match self.client.connection_state() {
+            async_nats::connection::State::Connected => Ok(()),
+            _ => Err(EventBusError::Unavailable("not connected to NATS".into())),
+        }
+    }
+}
+
+/// Make sure the stream exists with the wanted limits. `false`, with the reason in the log,
+/// when that has to be tried again.
+async fn set_up_stream(js: &jetstream::Context, desired: &jetstream::stream::Config) -> bool {
+    let stream = tokio::time::timeout(
+        STREAM_SETUP_TIMEOUT,
+        js.get_or_create_stream(desired.clone()),
+    );
+    let mut stream = match stream.await {
+        Ok(Ok(stream)) => stream,
+        Ok(Err(error)) => {
+            tracing::error!(stream = %desired.name, %error, "could not create the JetStream stream");
+            return false;
+        }
+        Err(_) => {
+            tracing::error!(stream = %desired.name, "NATS did not answer; the JetStream stream is not set up");
+            return false;
+        }
+    };
+    // A stream created by an older version has no cap and no duplicate window:
+    // `get_or_create` returns it as it is, so bring it in line here. Not fatal: the
+    // bus is an accelerator and works with the old limits too.
+    match stream.info().await {
+        Ok(info)
+            if info.config.max_bytes != desired.max_bytes
+                || info.config.duplicate_window != desired.duplicate_window =>
+        {
+            if let Err(error) = js
+                .update_stream(stream_update(info.config.clone(), desired))
+                .await
+            {
+                tracing::warn!(stream = %desired.name, %error, "could not apply JetStream stream limits");
+            } else {
+                tracing::info!(stream = %desired.name, max_bytes = desired.max_bytes, "applied JetStream stream limits");
+            }
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(stream = %desired.name, %error, "could not read JetStream stream info")
+        }
+    }
+    true
 }
 
 #[async_trait::async_trait]
@@ -151,6 +201,7 @@ impl EventBus for NatsEventBus {
     }
 
     async fn publish(&self, event: OrbitEvent) -> Result<(), EventBusError> {
+        self.require_connection()?;
         let payload = event
             .encode()
             .map_err(|e| EventBusError::Protocol(format!("could not encode event: {e}")))?;
@@ -224,6 +275,7 @@ impl EventBus for NatsEventBus {
     }
 
     async fn health(&self) -> Result<(), EventBusError> {
+        self.require_connection()?;
         let mut account = self
             .js
             .get_stream(&self.stream_name)
@@ -260,6 +312,83 @@ mod tests {
         assert_eq!(update.num_replicas, 3);
         assert_eq!(update.max_age, Duration::from_secs(30 * 24 * 3600));
         assert_eq!(update.storage, jetstream::stream::StorageType::Memory);
+    }
+
+    fn event() -> OrbitEvent {
+        OrbitEvent::new("orbit.test", "test", serde_json::json!({}))
+    }
+
+    /// The bus is an accelerator: without a server ORBIT starts, and what needs the bus
+    /// fails at once instead of waiting for it. An address that is no address is a mistake
+    /// in the configuration and stops the start.
+    #[tokio::test]
+    async fn a_server_that_is_down_does_not_stop_the_start() {
+        let started = std::time::Instant::now();
+        let bus = NatsEventBus::connect_with_limit("nats://127.0.0.1:1", "ORBIT", -1)
+            .await
+            .expect("a bus without a server");
+        assert!(bus.health().await.is_err());
+        assert!(bus.publish(event()).await.is_err());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            NatsEventBus::connect_with_limit("nats://bad host", "ORBIT", -1)
+                .await
+                .is_err()
+        );
+    }
+
+    /// The client keeps trying after the server refused its credentials, so a corrected
+    /// server or credential is picked up without a restart.
+    #[tokio::test]
+    async fn a_refused_client_connects_when_it_is_accepted() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("nats://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for connection in 0.. {
+                let (stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut stream = BufReader::new(stream);
+                    let info = r#"INFO {"server_id":"t","version":"2.10.0","max_payload":1048576,"headers":true,"proto":1}"#;
+                    stream
+                        .get_mut()
+                        .write_all(format!("{info}\r\n").as_bytes())
+                        .await
+                        .unwrap();
+                    let mut line = String::new();
+                    while stream.read_line(&mut line).await.unwrap_or(0) > 0 {
+                        if line.starts_with("PING") {
+                            let answer: &[u8] = if connection < 3 {
+                                b"-ERR 'Authorization Violation'\r\n"
+                            } else {
+                                b"PONG\r\n"
+                            };
+                            let _ = stream.get_mut().write_all(answer).await;
+                            if connection < 3 {
+                                return;
+                            }
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        let bus = NatsEventBus::connect_with_limit(&url, "ORBIT", -1)
+            .await
+            .expect("a bus that was refused");
+        assert!(bus.publish(event()).await.is_err(), "refused so far");
+        let accepted = async {
+            while bus.publish(event()).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), accepted)
+            .await
+            .expect("connected without a restart");
     }
 
     #[tokio::test]

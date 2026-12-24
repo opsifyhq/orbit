@@ -20,7 +20,15 @@ pub async fn healthz() -> impl IntoResponse {
 #[utoipa::path(get, path = "/readyz", tag = "system", responses((status = 200, description = "Dependencies are ready"), (status = 503, description = "A dependency is unavailable")))]
 pub async fn readyz(State(state): State<AppState>) -> Response {
     let db = state.store.health().await;
-    let bus = state.bus.health().await;
+    // Kubernetes gives the probe three seconds. A bus that does not answer must not use
+    // them up: the pod would leave the Service over a dependency that is not needed.
+    let bus = tokio::time::timeout(std::time::Duration::from_secs(1), state.bus.health())
+        .await
+        .unwrap_or_else(|_| {
+            Err(orbit_events::EventBusError::Unavailable(
+                "no answer within a second".into(),
+            ))
+        });
     let checks = json!({
         "database": if db.is_ok() { "ok" } else { "unavailable" },
         "eventBus": if bus.is_ok() { "ok" } else { "unavailable" },

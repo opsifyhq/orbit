@@ -160,7 +160,7 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `imagePullSecrets` | `[]` | Pull secrets for the chart's own workloads |
 | `postgresql.enabled` | `true` | Bundled single-replica PostgreSQL for test clusters; use a managed database in production |
 | `externalDatabase.*` | disabled | `enabled`, `url`, or `existingSecret` with `hostKey`, `portKey`, `databaseKey`, `userKey`, `passwordKey` (a CNPG application Secret works as is). `urlKey=uri` reads a ready-made URL. `sslMode` defaults to `require` |
-| `nats.enabled` / `externalNats.*` | bundled NATS | JetStream is required |
+| `nats.enabled` / `externalNats.*` | bundled NATS | JetStream is required. The API also starts without it and logs an error: check `checks.eventBus` in `/readyz` after you change the address or the credentials |
 | `auth.mode` | `dev` | `dev` or `oidc` |
 | `auth.acknowledgeInsecureDev` | `false` | Required to render dev auth with anonymous access behind the ingress |
 | `auth.oidc.*` | empty | `issuer`, `audience`, `clientId`, `redirectUri`, `jwksUrl` (required in oidc mode), `scopes`, `autoProvision`, `defaultRole`, `roleClaim`, `emailClaim`, `groupRoles`, `teamGroups`, `autoCreateTeams`, `requireMappedGroup`, `syncRoles`, `requireVerifiedEmail`. See [oidc.md](oidc.md). OIDC can also be configured under Settings |

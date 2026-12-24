@@ -19,7 +19,13 @@ durable stream `ORBIT`). Selected with `ORBIT_EVENTS_DRIVER` (default `memory`, 
 API refuses when `ORBIT_ENV=production`). Only the API uses the bus; workers talk to the
 API and need no driver setting.
 
-`publish` on the NATS driver returns `EventBusError::Unavailable` when the message cannot be
+The API starts without NATS. When the server is down, refuses the credentials or has no
+JetStream, the API logs an error, runs without the event bus and tries again until it works.
+Only a wrong setting stops the start: an unknown driver, `memory` in production, or a NATS
+address that cannot be read.
+
+`publish` on the NATS driver returns `EventBusError::Unavailable` at once while there is no
+connection, and when the message cannot be
 handed to the client within 3 s (`DEFAULT_PUBLISH_ACK_TIMEOUT`). The JetStream
 acknowledgement is then confirmed in the background with the same timeout; a missing stream,
 missing ack or timeout is logged as a warning (it never blocks the request that published). Callers log and continue, because PostgreSQL is the source of
@@ -34,7 +40,8 @@ truth and workers poll the durable queue.
 > possible future addition.
 
 Readiness: `GET /readyz` depends on the database only. The bus is reported in the body
-(`checks.eventBus`, `degraded: ["eventBus"]`) but an outage does not fail the probe.
+(`checks.eventBus`, `degraded: ["eventBus"]`) but an outage does not fail the probe. The
+probe waits a second at most for the bus.
 
 ## Subjects
 
