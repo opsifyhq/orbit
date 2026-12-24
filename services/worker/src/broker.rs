@@ -65,10 +65,19 @@ struct Binding {
 
 /// Execution-plane collaborators, grouped so the injectable test entry point stays small.
 struct BrokerRuntime {
-    http: reqwest::Client,
+    http: orbit_security::GuardedHttp,
     pause: orbit_contracts::PauseClock,
     cancel: tokio_util::sync::CancellationToken,
     attempt: Option<orbit_contracts::binding::AttemptRef>,
+}
+
+/// For tests against a server on this machine.
+#[cfg(test)]
+pub(crate) fn local_http() -> orbit_security::GuardedHttp {
+    orbit_security::GuardedHttp::new(
+        Duration::from_secs(5),
+        orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+    )
 }
 
 struct BrokerState {
@@ -82,7 +91,7 @@ struct BrokerState {
     tools: Vec<ToolSpec>,
     tool_policies: Vec<ToolPolicyRule>,
     token: String,
-    http: reqwest::Client,
+    http: orbit_security::GuardedHttp,
     repo_specs: Vec<crate::git::RepoSpec>,
     /// Credentials leased for this run's bindings, to keep them out of review diffs.
     secrets: Vec<String>,
@@ -1050,7 +1059,10 @@ pub async fn start(
         workspace,
         tool_policies,
         BrokerRuntime {
-            http: orbit_security::guarded_client(Duration::from_secs(30)),
+            http: orbit_security::GuardedHttp::new(
+                Duration::from_secs(30),
+                orbit_security::OutboundPolicy::from_env(),
+            ),
             pause,
             cancel,
             attempt,
@@ -4166,7 +4178,7 @@ mod tests {
                 &root,
                 &rules,
                 BrokerRuntime {
-                    http: reqwest::Client::new(),
+                    http: local_http(),
                     pause: pause.clone(),
                     cancel: tokio_util::sync::CancellationToken::new(),
                     attempt: None,
@@ -4306,7 +4318,7 @@ mod tests {
                 &root,
                 &[],
                 BrokerRuntime {
-                    http: reqwest::Client::new(),
+                    http: local_http(),
                     pause: pause.clone(),
                     cancel: tokio_util::sync::CancellationToken::new(),
                     attempt: None,
@@ -4847,10 +4859,7 @@ mod tests {
         }))
         .unwrap();
         let workspace = tempfile::tempdir().unwrap();
-        let http = orbit_security::guarded_client_with_policy(
-            Duration::from_secs(5),
-            orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
-        );
+        let http = local_http();
         let handle = start_with_http(
             client,
             &spec,
@@ -4944,7 +4953,7 @@ mod tests {
         .unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let runtime = || BrokerRuntime {
-            http: reqwest::Client::new(),
+            http: local_http(),
             pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
             cancel: tokio_util::sync::CancellationToken::new(),
             attempt: None,
@@ -5006,7 +5015,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -5063,7 +5072,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -5157,7 +5166,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -5253,7 +5262,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -5338,10 +5347,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: orbit_security::guarded_client_with_policy(
-                    Duration::from_secs(5),
-                    orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
-                ),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -5433,7 +5439,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -5456,7 +5462,7 @@ mod tests {
         );
         let (client, _control_plane) = spawn_control_plane(connection).await;
         let runtime = || BrokerRuntime {
-            http: reqwest::Client::new(),
+            http: local_http(),
             pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
             cancel: tokio_util::sync::CancellationToken::new(),
             attempt: None,
@@ -5627,7 +5633,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_write_says_whether_it_may_have_been_applied() {
         use CallOutcome::{NotApplied, Unknown};
-        let http = reqwest::Client::new();
+        let http = local_http();
         let refused = json!({ "message": "no" }).to_string().leak() as &'static str;
         let closed = "http://127.0.0.1:1".to_string();
         for (answer, outcome) in [
@@ -5666,10 +5672,63 @@ mod tests {
         assert_eq!(error.unwrap_err().outcome, Unknown);
     }
 
+    /// An address that moved: following it would turn a comment into a read of the
+    /// comments, whose answer looks like a comment that was placed. Reads still follow.
+    #[tokio::test]
+    async fn a_write_is_not_redirected_into_a_read() {
+        use axum::{http::StatusCode, response::IntoResponse};
+        let writes = Arc::new(std::sync::Mutex::new(0));
+        let seen = writes.clone();
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method, uri: axum::http::Uri| async move {
+                let path = uri.path().to_string();
+                match path.strip_prefix("/old") {
+                    Some(rest) => (
+                        StatusCode::MOVED_PERMANENTLY,
+                        [("location", format!("/new{rest}"))],
+                    )
+                        .into_response(),
+                    None => {
+                        if method != axum::http::Method::GET {
+                            *seen.lock().unwrap() += 1;
+                        }
+                        axum::Json(json!({ "id": 7, "number": 1, "iid": 1, "data": { "id": "7" } }))
+                            .into_response()
+                    }
+                }
+            },
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let http = local_http();
+        let args = json!({ "owner": "a", "repo": "b", "project": "a/b", "number": 1, "iid": 1, "body": "x" });
+        let config = json!({ "baseUrl": format!("{origin}/old") });
+        let github = GitHubClientConfig::from_connection(&config, Some("t".into()));
+        let gitlab = GitLabClientConfig::from_connection(&config, Some("t".into()));
+        let x = XClientConfig::from_connection(&config, Some("t".into()));
+        for write in [
+            github::invoke(&http, &github, "issues.comment", &args).await,
+            gitlab::invoke(&http, &gitlab, "issues.comment", &args).await,
+            x::invoke(&http, &x, "posts.create", &json!({ "text": "x" })).await,
+        ] {
+            let error = write.expect_err("a write that went nowhere");
+            assert!(error.message.contains("301"), "{error}");
+        }
+        assert_eq!(*writes.lock().unwrap(), 0);
+        for read in [
+            github::invoke(&http, &github, "issues.get", &args).await,
+            gitlab::invoke(&http, &gitlab, "issues.get", &args).await,
+        ] {
+            assert!(read.is_ok(), "{read:?}");
+        }
+    }
+
     /// A login page of a proxy, or an answer of another shape, is not an empty list.
     #[tokio::test]
     async fn a_success_that_cannot_be_read_is_an_error() {
-        let http = reqwest::Client::new();
+        let http = local_http();
         let args = json!({ "owner": "a", "repo": "b", "project": "a/b", "group": "a",
             "ref": "main", "title": "x" });
         for body in ["<html>log in</html>", r#"{"login":"needed"}"#] {
@@ -5707,7 +5766,7 @@ mod tests {
     /// for it. GitHub's list of issues has the pull requests in it.
     #[tokio::test]
     async fn a_list_says_when_there_is_more() {
-        let http = reqwest::Client::new();
+        let http = local_http();
         let page = |items: Vec<Value>| Value::Array(items).to_string().leak() as &'static str;
         let issue = |number: usize| json!({ "number": number });
         let pull = json!({ "number": 90, "pull_request": {} });
@@ -5850,7 +5909,7 @@ mod tests {
                 workspace.path(),
                 &[],
                 BrokerRuntime {
-                    http: reqwest::Client::new(),
+                    http: local_http(),
                     pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
                     cancel: tokio_util::sync::CancellationToken::new(),
                     attempt: None,
@@ -6299,10 +6358,7 @@ mod tests {
             workspace,
             &[],
             BrokerRuntime {
-                http: orbit_security::guarded_client_with_policy(
-                    Duration::from_secs(5),
-                    orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
-                ),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -7126,10 +7182,7 @@ mod tests {
             &workspace,
             &[],
             BrokerRuntime {
-                http: orbit_security::guarded_client_with_policy(
-                    Duration::from_secs(5),
-                    orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
-                ),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(120)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt,
@@ -7837,7 +7890,7 @@ mod tests {
             workspace.path(),
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(5)),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -8406,7 +8459,7 @@ mod tests {
             &root,
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: pause.clone(),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,
@@ -8551,7 +8604,7 @@ mod tests {
             &root,
             &[],
             BrokerRuntime {
-                http: reqwest::Client::new(),
+                http: local_http(),
                 pause: pause.clone(),
                 cancel: tokio_util::sync::CancellationToken::new(),
                 attempt: None,

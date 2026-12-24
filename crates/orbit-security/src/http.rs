@@ -497,6 +497,45 @@ pub fn guarded_client_with_policy(timeout: Duration, policy: OutboundPolicy) -> 
     ))
 }
 
+/// [`guarded_client_with_policy`] for requests that change something. It follows only the
+/// redirects that keep the method and the body (307, 308). Any other one would turn a POST
+/// into a GET, whose answer reads as if the write was done; here it is the answer itself.
+pub fn guarded_write_client(timeout: Duration, policy: OutboundPolicy) -> reqwest::Client {
+    build_or_default(guard(
+        client_builder_with_custom_ca(timeout),
+        policy,
+        |status| matches!(status.as_u16(), 307 | 308),
+    ))
+}
+
+/// The guarded clients of a connection that is read and written.
+#[derive(Clone)]
+pub struct GuardedHttp {
+    reads: reqwest::Client,
+    writes: reqwest::Client,
+}
+
+impl GuardedHttp {
+    pub fn new(timeout: Duration, policy: OutboundPolicy) -> Self {
+        Self {
+            reads: guarded_client_with_policy(timeout, policy.clone()),
+            writes: guarded_write_client(timeout, policy),
+        }
+    }
+
+    pub fn request(
+        &self,
+        method: reqwest::Method,
+        url: impl reqwest::IntoUrl,
+    ) -> reqwest::RequestBuilder {
+        if method.is_safe() {
+            self.reads.request(method, url)
+        } else {
+            self.writes.request(method, url)
+        }
+    }
+}
+
 /// Apply the outbound guard (refusing resolver, same-host redirects only) to a client
 /// builder that needs its own TLS settings, such as a Kubernetes client with a cluster CA
 /// or client certificate. IP-literal hosts never reach the resolver: pair this with
@@ -505,12 +544,20 @@ pub fn guard_client_builder(
     builder: reqwest::ClientBuilder,
     policy: OutboundPolicy,
 ) -> reqwest::ClientBuilder {
-    let redirect = reqwest::redirect::Policy::custom(|attempt| {
+    guard(builder, policy, |_| true)
+}
+
+fn guard(
+    builder: reqwest::ClientBuilder,
+    policy: OutboundPolicy,
+    follows: fn(reqwest::StatusCode) -> bool,
+) -> reqwest::ClientBuilder {
+    let redirect = reqwest::redirect::Policy::custom(move |attempt| {
         let same_host = attempt
             .previous()
             .last()
             .is_some_and(|prev| prev.host_str() == attempt.url().host_str());
-        if attempt.previous().len() >= 3 || !same_host {
+        if attempt.previous().len() >= 3 || !same_host || !follows(attempt.status()) {
             attempt.stop()
         } else {
             attempt.follow()

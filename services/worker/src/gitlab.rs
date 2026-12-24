@@ -275,7 +275,7 @@ impl From<String> for ReviewError {
 /// One request to the instance, with the connection's token. The body of a refusal
 /// is not passed on: it can quote the request.
 async fn call(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     config: &GitLabClientConfig,
     method: reqwest::Method,
     url: String,
@@ -309,7 +309,7 @@ async fn call(
 
 /// The project a path or id names on this instance: its id and its canonical path.
 pub(crate) async fn resolve_project(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     config: &GitLabClientConfig,
     reference: &str,
 ) -> Result<(u64, String), ReviewError> {
@@ -328,7 +328,7 @@ pub(crate) async fn resolve_project(
 
 /// The commit a branch of a project points at, read by project id.
 pub(crate) async fn branch_head(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     config: &GitLabClientConfig,
     project: u64,
     branch: &str,
@@ -379,7 +379,7 @@ pub(crate) struct MergeTarget<'a> {
 /// seen, and the result confirmed against the instance. A merge request that cannot
 /// be confirmed is reported as unconfirmed, with its reference, never as created.
 pub(crate) async fn exact_merge_request(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     config: &GitLabClientConfig,
     args: &Value,
     change: &MergeTarget<'_>,
@@ -501,7 +501,7 @@ pub(crate) async fn exact_merge_request(
 }
 
 pub async fn invoke(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     config: &GitLabClientConfig,
     capability: &str,
     args: &Value,
@@ -956,7 +956,7 @@ mod tests {
     async fn group_tools_reject_other_groups_before_any_request() {
         // Port 9 (discard) is never contacted: the call must fail on the allowlist.
         let config = connection(json!({ "baseUrl": "http://127.0.0.1:9", "groupId": "platform" }));
-        let client = reqwest::Client::new();
+        let client = crate::broker::local_http();
         for capability in ["group_issues.list", "boards.list"] {
             let error = invoke(&client, &config, capability, &json!({"group": "finance"}))
                 .await
@@ -976,7 +976,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let http = reqwest::Client::new();
+        let http = crate::broker::local_http();
         let config = connection(json!({ "baseUrl": format!("{url}/api/v4") }));
         let error = invoke(
             &http,
@@ -1016,7 +1016,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let config = connection(json!({ "baseUrl": url }));
         let error = invoke(
-            &reqwest::Client::new(),
+            &crate::broker::local_http(),
             &config,
             "issues.list",
             &json!({"project": "group/app"}),

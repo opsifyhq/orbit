@@ -163,7 +163,7 @@ fn number(args: &Value) -> Result<u64, String> {
 /// GitHub creates PRs from mutable branch names. Read both refs before asking
 /// and again immediately before POST. Never use text reported by a harness.
 pub(crate) async fn branch(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     config: &GitHubClientConfig,
     repository: &str,
     name: &str,
@@ -175,7 +175,7 @@ pub(crate) async fn branch(
         .map_err(|_| anyhow::anyhow!("invalid GitHub host"))?
         .push(name);
     let response = client
-        .get(url)
+        .request(reqwest::Method::GET, url)
         .bearer_auth(
             config
                 .token
@@ -200,7 +200,7 @@ pub(crate) async fn branch(
 }
 
 pub(crate) async fn reviewed_pull(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     config: &GitHubClientConfig,
     args: &Value,
     p: &orbit_contracts::proposal::GitProposal,
@@ -243,7 +243,7 @@ pub(crate) async fn reviewed_pull(
 }
 
 pub async fn invoke(
-    client: &reqwest::Client,
+    client: &orbit_security::GuardedHttp,
     config: &GitHubClientConfig,
     capability: &str,
     args: &Value,
@@ -253,10 +253,12 @@ pub async fn invoke(
 
     let mut request = match capability {
         "issues.list" | "issues.get" | "pulls.list" | "pulls.get" | "checks.list" => {
-            client.get(url)
+            client.request(reqwest::Method::GET, url)
         }
-        "issues.comment" | "issues.create" | "pulls.create" => client.post(url),
-        "issues.update" => client.patch(url),
+        "issues.comment" | "issues.create" | "pulls.create" => {
+            client.request(reqwest::Method::POST, url)
+        }
+        "issues.update" => client.request(reqwest::Method::PATCH, url),
         other => return Err(format!("unsupported GitHub capability: {other}").into()),
     };
     if let Some(token) = &config.token {
@@ -834,7 +836,7 @@ mod review_tests {
             &json!({"baseUrl":format!("http://{base}")}),
             Some("fixture".to_string()),
         );
-        let http = reqwest::Client::new();
+        let http = crate::broker::local_http();
         let args =
             json!({"owner":"acme","repo":"app","head":"orbit/12","base":"main","title":"fixture"});
         let p = orbit_contracts::proposal::GitProposal {
@@ -911,7 +913,7 @@ mod review_tests {
             policy_hash: "d".repeat(64),
             dispatched_at: chrono::Utc::now(),
         };
-        let pr = reviewed_pull(&reqwest::Client::new(), &config, &args, &p)
+        let pr = reviewed_pull(&crate::broker::local_http(), &config, &args, &p)
             .await
             .unwrap();
         assert_eq!(pr["number"], 12);

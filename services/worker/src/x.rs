@@ -50,7 +50,7 @@ impl XClientConfig {
 }
 
 pub async fn invoke(
-    http: &reqwest::Client,
+    http: &orbit_security::GuardedHttp,
     config: &XClientConfig,
     capability: &str,
     args: &Value,
@@ -71,7 +71,7 @@ pub async fn invoke(
     }
 
     let response = http
-        .post(format!("{}/tweets", config.base_url))
+        .request(reqwest::Method::POST, format!("{}/tweets", config.base_url))
         .bearer_auth(token)
         .header(header::USER_AGENT, "orbit-agent-platform")
         .json(&payload)
@@ -378,7 +378,10 @@ mod tests {
             panic!("set ORBIT_X_USER_TOKEN to a user-context access token with tweet.write");
         };
         let config = XClientConfig::from_connection(&json!({}), Some(token));
-        let http = orbit_security::guarded_client(std::time::Duration::from_secs(20));
+        let http = orbit_security::GuardedHttp::new(
+            std::time::Duration::from_secs(20),
+            orbit_security::OutboundPolicy::from_env(),
+        );
         let text = format!(
             "ORBIT X connector live check {}",
             chrono::Utc::now().timestamp()

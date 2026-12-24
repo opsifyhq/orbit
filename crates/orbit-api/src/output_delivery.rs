@@ -208,7 +208,7 @@ pub async fn send(
             retryable: matches!(error, OutboundError::Dns),
         })?;
     // The policy the URL was just checked against also guards the connection.
-    let client = orbit_security::guarded_client_with_policy(
+    let client = orbit_security::guarded_write_client(
         std::time::Duration::from_secs(15),
         state.outbound.clone(),
     );
@@ -332,7 +332,7 @@ pub async fn send_telegram_with_progress(
             ),
             retryable: matches!(error, OutboundError::Dns),
         })?;
-    let client = orbit_security::guarded_client_with_policy(
+    let client = orbit_security::guarded_write_client(
         std::time::Duration::from_secs(15),
         endpoint.policy.clone(),
     );
