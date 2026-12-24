@@ -2,6 +2,9 @@
 // where the worker runs by default, which commands fit that place, and what each harness
 // needs to sign in. The sign-in facts follow docs/guide/first-real-run.md.
 
+/** The harnesses to offer until the list answers, and if it cannot be read. */
+export const FALLBACK_HARNESSES = ["opencode", "pi", "claude_code", "mock"];
+
 /** "OpenCode worker", or "OpenCode worker 2" when a setup already has that name. */
 export function workerSetupName(harnessLabel: string, taken: readonly string[]): string {
   return freeSetupName(`${harnessLabel.trim() || "New"} worker`, taken);

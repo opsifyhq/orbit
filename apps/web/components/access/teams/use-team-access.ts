@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 
-import { DEFAULT_TEAM_SLUG, idpGroupsForTeam, hasPermission } from "@/lib/access";
+import { idpGroupsForTeam, hasPermission } from "@/lib/access";
 import { request } from "@/lib/http";
 import { useLicense, useMe } from "@/lib/queries";
 
@@ -44,4 +44,4 @@ export function useIdpGroups(slug: string | undefined, enabled: boolean) {
   return slug ? idpGroupsForTeam(oidc.data?.teamGroups, slug) : [];
 }
 
-export const isDefaultTeam = (team: { slug: string } | undefined) => team?.slug === DEFAULT_TEAM_SLUG;
+export { isDefaultTeam } from "@/lib/access";

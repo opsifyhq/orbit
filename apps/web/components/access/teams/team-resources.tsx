@@ -33,8 +33,10 @@ import {
   TEAM_RESOURCE_TYPES,
   VISIBILITY_RULES,
   accessLevelLabel,
+  teamResourceHref,
   teamResourceTypeLabel,
   visibilityLabel,
+  type TriggerTarget,
 } from "@/lib/access";
 import {
   listTeamResources,
@@ -61,34 +63,7 @@ function accessSummary(levels: string[]): string {
   return "No access";
 }
 
-type TriggerTarget = { agentId?: string | null; agentTeamId?: string | null; kind: string };
-
-function resourceHref(item: TeamResourceItem, trigger?: TriggerTarget): string {
-  switch (item.resourceType) {
-    case "agents":
-      return `/agents/${item.id}`;
-    case "skills":
-      return `/skills/${item.id}`;
-    case "connections":
-      return `/connections/${item.id}`;
-    case "agent_teams":
-      return `/agent-teams/${item.id}`;
-    case "worker_profiles":
-      return `/workers?edit=${item.id}`;
-    case "providers":
-      return "/models";
-    case "env_mappings":
-      return `/environments/${item.id}`;
-    case "triggers":
-      if (trigger?.agentId) return `/agents/${trigger.agentId}`;
-      if (trigger?.agentTeamId) return `/agent-teams/${trigger.agentTeamId}`;
-      return "/agents";
-    case "tool_policies":
-      return "/workers";
-    default:
-      return ACCESS_ROUTES.teams;
-  }
-}
+type TriggerInfo = TriggerTarget & { kind: string };
 
 /**
  * Triggers have no name of their own (the API sends "schedule trigger"); name them after
@@ -98,7 +73,7 @@ function useTriggerTargets(enabled: boolean) {
   const triggers = useQuery({
     queryKey: ["triggers", "all"],
     queryFn: () =>
-      request<{ items: Array<TriggerTarget & { id: string }> }>("/api/v1/triggers?limit=500").then(
+      request<{ items: Array<TriggerInfo & { id: string }> }>("/api/v1/triggers?limit=500").then(
         (page) => page.items,
       ),
     enabled,
@@ -261,7 +236,7 @@ export function TeamResources({
                       // the Default access team, which is organization-wide by design.
                       wide={!isDefault && item.isOwnerTeam && item.visibility === "org"}
                       name={item.resourceType === "triggers" ? triggers.label(item) : item.name}
-                      href={resourceHref(item, triggers.target(item.id))}
+                      href={teamResourceHref(item.resourceType, item.id, triggers.target(item.id)) ?? "/agents"}
                       onEdit={
                         canEditAccess && item.effectiveAccess.includes("manage")
                           ? () => setEditing(item)

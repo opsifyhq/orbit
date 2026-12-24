@@ -10,6 +10,7 @@ import {
   type ResourceAccessHandle,
   type ResourceSubmit,
 } from "@/components/resource-access-fields";
+import { useAccessControlAvailable } from "@/components/access-control-available";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { CheckboxField } from "@/components/ui/checkbox";
@@ -48,7 +49,7 @@ import {
   type ProviderKind,
 } from "@/lib/provider-meta";
 import { testDraft, useTestProvider, type TestOutcome } from "@/lib/providers";
-import { useHarnesses, useLicense } from "@/lib/queries";
+import { useHarnesses } from "@/lib/queries";
 import type { ProviderView } from "@/lib/types";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 
@@ -112,9 +113,7 @@ export function ProviderForm({
 
   // Team and private access are licensed. Without the licence the section would hold one
   // sentence, so it is not a step; the sentence sits under Connection instead.
-  const license = useLicense();
-  const features = license.data?.license.features ?? [];
-  const accessControl = features.includes("teams") && features.includes("resource_permissions");
+  const { available: accessControl, loading: licenseLoading } = useAccessControlAvailable();
 
   const harnesses = useHarnesses();
   const harnessStatus = (kind: string) => harnesses.data?.find((harness) => harness.kind === kind)?.implementationStatus;
@@ -560,7 +559,7 @@ export function ProviderForm({
                 onChange={(event) => set("enabled", event.target.checked)}
                 className="has-[:checked]:border-border has-[:checked]:bg-card"
               />
-              {!license.isLoading && !accessControl ? <ResourceAccessFields resource="providers" resourceId={provider?.id} /> : null}
+              {!licenseLoading && !accessControl ? <ResourceAccessFields resource="providers" resourceId={provider?.id} /> : null}
             </>,
           )}
 

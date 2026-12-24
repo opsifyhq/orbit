@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 
-import { signInModeLabel, useSignInMode } from "@/components/settings/sign-in-tab";
+import { useSignInMode } from "@/components/access/people/data";
+import { signInModeLabel } from "@/components/settings/sign-in-tab";
 import { LearnMore } from "@/components/settings/shared";
 import { Badge } from "@/components/ui/badge";
 import { Callout } from "@/components/ui/callout";
@@ -87,7 +88,7 @@ export function InstallationTab() {
 
 function InstallationDetails() {
   const meta = useMeta();
-  const { mode } = useSignInMode();
+  const mode = useSignInMode();
 
   return (
     <Section title="This installation">

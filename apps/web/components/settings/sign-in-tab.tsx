@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCw } from "lucide-react";
 import { toast } from "sonner";
 
+import { useSignInMode } from "@/components/access/people/data";
 import { LearnMore } from "@/components/settings/shared";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -30,14 +31,7 @@ const oidcQueryKey = ["settings", "oidc"] as const;
 /** First sign-in must never hand out ownership. */
 const SSO_DEFAULT_ROLES = BUILTIN_ORG_ROLES.filter((role) => role !== "owner");
 
-/** The sign-in mode the running API uses, from `GET /meta`. */
-export function useSignInMode(): { mode: string | null; loading: boolean } {
-  const meta = useMeta();
-  const mode = (meta.data?.auth as { mode?: string } | undefined)?.mode;
-  return { mode: mode ? String(mode) : null, loading: meta.isLoading };
-}
-
-export function signInModeLabel(mode: string | null): string {
+export function signInModeLabel(mode: string | undefined): string {
   if (mode === "oidc") return "Single sign-on (OIDC)";
   if (mode === "dev") return "Development sign-in";
   return mode ?? "Unknown";
@@ -56,7 +50,8 @@ export function SignInTab({
   savedAt: Date | null;
   onSaved: (at: Date) => void;
 }) {
-  const { mode, loading } = useSignInMode();
+  const mode = useSignInMode();
+  const loading = useMeta().isLoading;
   const oidcActive = mode === "oidc";
 
   return (

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import { useAccessControlAvailable } from "@/components/access-control-available";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -41,8 +42,7 @@ export function BulkAccessDialog({
 }) {
   const queryClient = useQueryClient();
   const license = useLicense();
-  const features = license.data?.license.features ?? [];
-  const enabled = features.includes("teams") && features.includes("resource_permissions");
+  const enabled = useAccessControlAvailable().available && Boolean(license.data);
   const teams = useQuery({
     queryKey: ["access-teams"],
     queryFn: listAccessTeams,

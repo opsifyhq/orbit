@@ -20,13 +20,17 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   ACCESS_ROUTES,
   DEFAULT_TEAM_ROLE,
+  TEAM_RESOURCE_TYPES,
   TEAM_ROLES,
+  isDefaultTeam,
+  teamResourceHref,
+  teamResourceTypeLabel,
   teamRoleLabel,
   visibilityLabel,
 } from "@/lib/access";
 import { addTeamMember, listTeamResources, removeTeamMember, type TeamResourceItem } from "@/lib/access-teams";
 
-import { PEOPLE_KEYS, isDefaultTeam, personName, type AccessTeam, type Membership, type Person } from "./data";
+import { PEOPLE_KEYS, personName, type AccessTeam, type Membership, type Person } from "./data";
 
 /** A person's access teams with their team role; managers change the role or remove them. */
 export function PersonTeams({
@@ -262,51 +266,7 @@ export function PersonTeams({
   );
 }
 
-const RESOURCE_TYPES = [
-  "agents",
-  "agent_teams",
-  "skills",
-  "connections",
-  "providers",
-  "worker_profiles",
-  "env_mappings",
-  "triggers",
-  "tool_policies",
-] as const;
-
-const RESOURCE_LABELS: Record<string, string> = {
-  agents: "Agents",
-  skills: "Skills",
-  connections: "Connections",
-  providers: "Model providers",
-  worker_profiles: "Worker setups",
-  agent_teams: "Agent teams",
-  triggers: "Triggers",
-  tool_policies: "Tool policies",
-  env_mappings: "Worker variables",
-};
-
-/** The page that shows a resource, or null when it has none of its own. */
-function resourceHref(item: TeamResourceItem): string | null {
-  switch (item.resourceType) {
-    case "agents":
-      return `/agents/${item.id}`;
-    case "skills":
-      return `/skills/${item.id}`;
-    case "connections":
-      return `/connections/${item.id}`;
-    case "agent_teams":
-      return `/agent-teams/${item.id}`;
-    case "providers":
-      return `/models/${item.id}`;
-    case "env_mappings":
-      return `/environments/${item.id}`;
-    case "worker_profiles":
-      return "/workers";
-    default:
-      return null;
-  }
-}
+const RESOURCE_ORDER = TEAM_RESOURCE_TYPES.map((type) => type.value as string);
 
 const visibilityVariant = (value: string) => (value === "org" ? "warning" : value === "team" ? "info" : "outline");
 
@@ -359,9 +319,7 @@ export function PersonTeamResources({ memberships, teams }: { memberships: Membe
               groups.set(item.resourceType, list);
             }
             const orderedGroups = [...groups.entries()].sort(
-              ([a], [b]) =>
-                RESOURCE_TYPES.indexOf(a as (typeof RESOURCE_TYPES)[number]) -
-                RESOURCE_TYPES.indexOf(b as (typeof RESOURCE_TYPES)[number]),
+              ([a], [b]) => RESOURCE_ORDER.indexOf(a) - RESOURCE_ORDER.indexOf(b),
             );
             return (
               <div key={membership.teamId} className="space-y-2">
@@ -396,12 +354,12 @@ export function PersonTeamResources({ memberships, teams }: { memberships: Membe
                     {orderedGroups.map(([type, items]) => (
                       <div key={type} className="border-b last:border-b-0">
                         <p className="border-b bg-subtle px-4 py-1.5 text-xs font-medium text-muted-foreground sm:px-5">
-                          {RESOURCE_LABELS[type] ?? type}
+                          {teamResourceTypeLabel(type)}
                           <span className="tabular ml-1.5 font-normal">{items.length}</span>
                         </p>
                         <ul className="divide-y">
                           {items.map((item) => {
-                            const href = resourceHref(item);
+                            const href = teamResourceHref(item.resourceType, item.id);
                             return (
                               <li
                                 key={`${item.resourceType}-${item.id}`}

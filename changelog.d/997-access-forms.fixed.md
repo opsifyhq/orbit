@@ -9,3 +9,5 @@
   worker setups. Moving many items to an access team reads each list once in place of once
   per item (#997).
 - **People** no longer offers to change your own role, which the API always refuses (#997).
+- A model provider in an access team's **Resources** opens that provider, and a worker setup on
+  a person's page opens that setup. They opened the lists (#997).

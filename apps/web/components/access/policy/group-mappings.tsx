@@ -7,6 +7,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { errorMessage, type components } from "@orbit/api-client";
 
+import { useSignInMode } from "@/components/access/people/data";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { Card } from "@/components/ui/card";
@@ -29,7 +30,7 @@ import {
 } from "@/lib/access";
 import { listAccessTeams } from "@/lib/access-teams";
 import { errorStatus, request, validationDetails } from "@/lib/http";
-import { useLicense, useMe, useMeta } from "@/lib/queries";
+import { useLicense, useMe } from "@/lib/queries";
 
 import { DocLink } from "./doc-link";
 
@@ -74,12 +75,6 @@ function sameMap(a: Record<string, string> | undefined, b: Record<string, string
   const left = Object.entries(a ?? {}).sort(([x], [y]) => x.localeCompare(y));
   const right = Object.entries(b).sort(([x], [y]) => x.localeCompare(y));
   return JSON.stringify(left) === JSON.stringify(right);
-}
-
-/** Which sign-in mode the API runs in, from `/meta` (`auth.mode`: `oidc` or `dev`). */
-function useSignInMode(): string | undefined {
-  const meta = useMeta();
-  return (meta.data?.auth as { mode?: string } | undefined)?.mode;
 }
 
 /**
