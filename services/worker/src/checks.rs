@@ -39,8 +39,13 @@ fn git_at(root: &Path) -> Command {
 
 /// Reconstruct the tree a broker commit would stage, without modifying its index.
 /// Additional staged changes must also be absent, even when the worktree is clean.
-async fn revision(root: &Path, cancel: &CancellationToken) -> anyhow::Result<(String, String)> {
+async fn revision(
+    root: &Path,
+    harness_dir: &Path,
+    cancel: &CancellationToken,
+) -> anyhow::Result<(String, String)> {
     git::ensure_safe_repo_config(root, cancel).await?;
+    git::ensure_safe_nested_repositories(root, cancel).await?;
     let mut rev = git_at(root);
     rev.args(["rev-parse", "HEAD", "HEAD^{tree}"]);
     let ids = output(rev).await?;
@@ -60,7 +65,7 @@ async fn revision(root: &Path, cancel: &CancellationToken) -> anyhow::Result<(St
     read.args(["read-tree", tree]);
     output(read).await?;
     let mut add = scratch();
-    git::add_workspace_args(&mut add);
+    git::add_workspace_args(&mut add, root, harness_dir);
     output(add).await?;
     let mut write = scratch();
     write.arg("write-tree");
@@ -153,6 +158,7 @@ async fn process(
 
 async fn inspect<F, Fut>(
     root: &Path,
+    harness_dir: &Path,
     report: &mut CheckReport,
     cancel: &CancellationToken,
     authorize: F,
@@ -166,14 +172,26 @@ where
         return Missing;
     };
     let env = check_environment(|name| std::env::var_os(name));
-    inspect_command(root, report, cancel, authorize, argv, probe, &env).await
+    inspect_command(
+        root,
+        harness_dir,
+        report,
+        cancel,
+        authorize,
+        argv,
+        probe,
+        &env,
+    )
+    .await
 }
 
 /// [`inspect`] for a command that is already resolved. The command of a check never
 /// comes from anywhere but [`command`]; tests use this to run a runtime that is not
 /// installed.
+#[allow(clippy::too_many_arguments)]
 async fn inspect_command<F, Fut>(
     root: &Path,
+    harness_dir: &Path,
     report: &mut CheckReport,
     cancel: &CancellationToken,
     authorize: F,
@@ -186,7 +204,7 @@ where
     Fut: std::future::Future<Output = bool>,
 {
     use ResultKind::*;
-    let Ok((head, tree)) = revision(root, cancel).await else {
+    let Ok((head, tree)) = revision(root, harness_dir, cancel).await else {
         return Stale;
     };
     report.commit = Some(head.clone());
@@ -212,7 +230,7 @@ where
         return Missing;
     };
     let code = status.code();
-    let current = revision(root, cancel).await.ok();
+    let current = revision(root, harness_dir, cancel).await.ok();
     report.exit_code = code;
     if current != Some((head, tree)) {
         return Stale;
@@ -293,6 +311,8 @@ pub struct Checks<'a> {
     pub broker: Option<&'a BrokerHandle>,
     pub plan: Option<Plan<'a>>,
     pub root: &'a Path,
+    /// Where the harness of the run starts (`harness_files::harness_directory`).
+    pub harness_dir: &'a Path,
     pub checkout: Option<uuid::Uuid>,
     pub cancel: &'a CancellationToken,
     pub pause: &'a PauseClock,
@@ -366,9 +386,13 @@ impl Checks<'_> {
                             self.started,
                             Duration::from_secs(self.execution.timeout_seconds.max(1) as u64),
                         ),
-                        inspect(repo, &mut report, self.cancel, |sha| async move {
-                            broker.allow_check(argv, &sha).await
-                        }),
+                        inspect(
+                            repo,
+                            self.harness_dir,
+                            &mut report,
+                            self.cancel,
+                            |sha| async move { broker.allow_check(argv, &sha).await },
+                        ),
                     )
                     .await
                 }
@@ -470,6 +494,7 @@ mod tests {
         report.check = check.into();
         report.phase = Phase::Final;
         report.result = inspect_command(
+            root,
             root,
             &mut report,
             &CancellationToken::new(),
@@ -732,23 +757,32 @@ mod tests {
         let yes = |_| async { true };
         commit(2);
         let mut baseline = report();
-        assert_eq!(inspect(root, &mut baseline, &cancel, yes).await, Failed);
+        assert_eq!(
+            inspect(root, root, &mut baseline, &cancel, yes).await,
+            Failed
+        );
         assert_eq!(baseline.exit_code, Some(1));
         commit(1);
         let mut after = report();
         after.phase = Phase::Final;
-        assert_eq!(inspect(root, &mut after, &cancel, yes).await, Passed);
+        assert_eq!(inspect(root, root, &mut after, &cancel, yes).await, Passed);
         assert_eq!(after.exit_code, Some(0));
         assert_ne!(baseline.commit, after.commit);
         assert_ne!(baseline.tree, after.tree);
         assert_eq!(
-            inspect(root, &mut report(), &cancel, |_| async { false }).await,
+            inspect(root, root, &mut report(), &cancel, |_| async { false }).await,
             Skipped
         );
         std::fs::write(&file, "changed").unwrap();
-        assert_eq!(inspect(root, &mut report(), &cancel, yes).await, Stale);
+        assert_eq!(
+            inspect(root, root, &mut report(), &cancel, yes).await,
+            Stale
+        );
         git(root, &["add", "."]);
-        assert_eq!(inspect(root, &mut report(), &cancel, yes).await, Stale);
+        assert_eq!(
+            inspect(root, root, &mut report(), &cancel, yes).await,
+            Stale
+        );
     }
 
     /// #696: the same checks, on real repositories, bound both ways. A failing
@@ -779,7 +813,7 @@ mod tests {
             async move {
                 let mut report = report();
                 report.phase = phase;
-                report.result = inspect(&root, &mut report, &cancel, yes).await;
+                report.result = inspect(&root, &root, &mut report, &cancel, yes).await;
                 report
             }
         };
@@ -805,6 +839,7 @@ mod tests {
         let mut missing = report();
         missing.phase = Phase::Final;
         missing.result = inspect_command(
+            &root,
             &root,
             &mut missing,
             &cancel,
@@ -957,6 +992,7 @@ mod tests {
         masked.check = "false || true".into();
         assert_eq!(
             inspect(
+                dir.path(),
                 dir.path(),
                 &mut masked,
                 &CancellationToken::new(),

@@ -4,6 +4,7 @@
 //! implements [`SecretStore`] and credential lookups; the API layer wires extractors.
 
 pub mod auth;
+pub mod body;
 pub mod error;
 pub mod http;
 pub mod license;

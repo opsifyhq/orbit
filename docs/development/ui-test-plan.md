@@ -304,7 +304,7 @@ licence messages instead.
 | `/access/teams` with a licence → New team | Name and slug; the team appears in the list |
 | Add a member | Choose a user and a team role: Manager (manages), Contributor (uses) or Read-only (sees); change it in place later; members synced from an IdP group are marked |
 | Team → **Add resources** | Chosen resources get this access team as owner |
-| **Agents** list → tick rows → **Change access** | Dialog “Change access for N selected”: owner, team and visibility (private, team, organisation) |
+| **Agents** list → tick rows → **Change access** | Dialog “Change access for N selected”: owning team and visibility (private, team, organisation), both on “Leave unchanged”; **Update access** waits for a choice, and only what you choose changes |
 | Open the same agent as a member of another team | The agent is not listed and its URL shows “not found”, not “no access” |
 | `/access/roles` → new custom role | Built-in roles are explained; permissions are picked from grouped lists; you cannot add one you do not hold |
 | `/access/policy` | Strict team isolation asks for confirmation with its impact; sign-in group mappings (group → org role, group → access team) save and say a restart applies them |

@@ -36,7 +36,8 @@ an overview.
   organization; a repeated key returns the execution that was already created, but only for
   the same agent (otherwise 409). Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:`
   or `work:` are reserved for executions ORBIT creates itself and are rejected (422).
-- Starting a team run takes a key of at most 200 bytes too, in the same header or field. Both
+- Starting a team run takes a key of at most 200 bytes too, in the same header or field, and
+  refuses the same reserved keys. Both
   rerun routes take the `Idempotency-Key` header: the same key for the same original returns
   the run the first request created.
 - Every growing collection uses the same envelope: `?limit=100&cursor=<opaque>` returns
@@ -137,7 +138,7 @@ lists the permissions the action needs as well. These fields are hints: every ro
 | `GET /api/v1/me` | current user, organization, role, permissions |
 | `GET /api/v1/organizations/current` | current organization |
 | `GET /api/v1/users`, `PATCH /api/v1/users/{id}` | organization members / change a member's role (`user.role_changed`) |
-| `POST /api/v1/users` | add a person before their first sign-in: `email`, `displayName`, `role`, `teams` (`members:write`; takes a seat; `409` for a known email; `user.created`) |
+| `POST /api/v1/users` | add a person before their first sign-in: `email`, `displayName`, `role`, `teams` (`members:write`, and for each team the right to change its members; takes a seat; `409` for a known email; `user.created`) |
 | `POST /api/v1/users/{id}/deactivate`, `POST /api/v1/users/{id}/reactivate` | stop or restore a person's access; nothing is deleted, reactivation takes a seat (`members:write`; `user.deactivated`, `user.reactivated`) |
 | `GET/POST /api/v1/api-tokens`, `DELETE /api/v1/api-tokens/{id}` | list / create / revoke user API tokens |
 | `GET /api/v1/dashboard/summary` | dashboard counters and recent activity |

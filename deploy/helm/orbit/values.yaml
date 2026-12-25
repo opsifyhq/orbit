@@ -236,8 +236,9 @@ launcher:
   extraEnv: []
   # ValidatingAdmissionPolicies limiting what the launcher ServiceAccount may create:
   # only orbit-worker-<launch> workloads and Opaque orbit-worker-<launch>-env Secrets,
-  # pods that mount only the auth Secrets above and the CA bundle (never the platform
-  # Secret), and no hostPath, host namespaces, privileged containers or SA token.
+  # pods with only the auth Secrets above, the CA bundle (never a platform Secret) and
+  # emptyDir as volumes and only a launched worker's labels, and no host namespaces,
+  # privileged containers or SA token.
   # Rendered on Kubernetes >= 1.30. The policies are cluster-scoped: disable this when the
   # installer has only namespace rights, and enforce the same rules another way.
   admissionPolicy:
@@ -253,7 +254,8 @@ launcher:
       cpu: 500m
       memory: 256Mi
 
-# Outbound policy for provider/output/work-source URLs (see docs/guide/providers.md, "Outbound network policy").
+# Outbound policy of the API and every worker, for provider/connection/output/work-source
+# URLs (see docs/guide/providers.md, "Outbound network policy").
 # Loopback, link-local and cloud-metadata addresses are always blocked unless listed in
 # `allowedHosts`; metadata addresses can never be allowed.
 outbound:

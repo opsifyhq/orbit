@@ -6,8 +6,8 @@
 use orbit_contracts::CallError;
 use serde_json::{json, Value};
 
-use crate::body::BodyError;
 use crate::gitlab::{encode, listed, page_number, page_query, PAGE_SIZE};
+use orbit_security::body::BodyError;
 
 #[derive(Clone)]
 pub struct GitHubClientConfig {
@@ -186,7 +186,7 @@ pub(crate) async fn branch(
         .send()
         .await?
         .error_for_status()?;
-    let data: Value = crate::body::json(response).await?;
+    let data: Value = orbit_security::body::json(response).await?;
     let sha = data["commit"]["sha"].as_str().unwrap_or_default();
     let tree = data
         .pointer("/commit/commit/tree/sha")
@@ -359,7 +359,7 @@ pub async fn invoke(
         )
     })?;
     let status = response.status();
-    let body: Value = match crate::body::json(response).await {
+    let body: Value = match orbit_security::body::json(response).await {
         Ok(body) => body,
         Err(error) if status.is_success() || matches!(error, BodyError::TooLarge) => {
             return Err(CallError::answered(

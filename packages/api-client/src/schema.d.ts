@@ -6094,7 +6094,10 @@ export interface components {
         OutputRequest: {
             /** Format: uuid */
             agentId?: string | null;
-            /** @description Multiple agent targets. Takes precedence over the legacy `agentId`. */
+            /**
+             * @description Multiple agent targets. Takes precedence over the legacy `agentId`. On update, `[]`
+             *     removes them; a null `agentId` does not.
+             */
             agentIds?: string[];
             /** @description Telegram bot token. Write-only; never returned, logged or published in events. */
             botToken?: string | null;
@@ -8549,7 +8552,10 @@ export interface components {
             kind: string;
             /** @description Where it was found, for example `spec.skills[1]`. */
             path: string;
-            /** @description The name/slug as written in the document. */
+            /**
+             * @description The name/slug as written in the document. When several resources that the caller can
+             *     see have it, a note in brackets says so.
+             */
             reference: string;
         };
         UpdateAgentRequest: {
@@ -8955,6 +8961,10 @@ export interface components {
              *     harness, its setup, or a worker started for one run. Follows the worker's name.
              */
             notServed?: string | null;
+            /**
+             * @description The worker's setup. Empty, like `isolation` and `profileHandsOutToken`, when the
+             *     caller may not see that setup.
+             */
             profile?: string | null;
             /** @description The worker's profile hands the harness a token for this code host. */
             profileHandsOutToken: boolean;
@@ -10179,7 +10189,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Client-generated key for this run, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409. */
+                /** @description Client-generated key for this run, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422. */
                 "Idempotency-Key"?: string | null;
             };
             path: {

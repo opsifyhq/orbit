@@ -126,23 +126,26 @@ impl AccessScope {
         }
     }
 
-    /// Use/run access: team leads and members can use, viewers cannot.
+    /// Use/run access: team leads and members can use, viewers cannot, and nobody can use
+    /// what they may not see.
     pub fn can_use(
         &self,
         owner_user_id: Option<Uuid>,
         owner_team_id: Option<Uuid>,
         visibility: &str,
     ) -> bool {
+        if !self.can_view(owner_user_id, owner_team_id, visibility) {
+            return false;
+        }
         if self.is_privileged() || owner_user_id == Some(self.user_id) {
             return true;
         }
-        if let Some(team_id) = owner_team_id {
-            return matches!(
+        owner_team_id.is_none_or(|team_id| {
+            matches!(
                 self.teams.get(&team_id).map(String::as_str),
                 Some("lead" | "member")
-            );
-        }
-        self.can_view(owner_user_id, owner_team_id, visibility)
+            )
+        })
     }
 
     pub fn require_use(
@@ -246,6 +249,18 @@ mod tests {
 
         let lead = scope(UserRole::Operator, &[(team, "lead")]);
         assert!(lead.can_manage(None, Some(team)));
+    }
+
+    /// What somebody may not see they may not use either, on a path that has no request to
+    /// refuse first: a schedule, the next step of a run.
+    #[test]
+    fn use_needs_view() {
+        let (team, other) = (Uuid::now_v7(), Some(Uuid::now_v7()));
+        let member = scope(UserRole::Operator, &[(team, "member")]);
+        assert!(!member.can_use(other, Some(team), "private"));
+        assert!(member.can_use(other, Some(team), "team"));
+        let lead = scope(UserRole::Operator, &[(team, "lead")]);
+        assert!(lead.can_use(other, Some(team), "private"));
     }
 
     #[test]

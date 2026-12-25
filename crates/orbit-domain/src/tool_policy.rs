@@ -354,7 +354,7 @@ fn matches(rule: &ToolPolicyRule, call: &ToolCall) -> bool {
             fail_closed
         } else if fail_closed {
             // Restrictive rules apply when any path is inside.
-            paths.iter().any(inside)
+            paths.iter().any(inside) || command_words(&call.arguments).iter().any(inside)
         } else {
             // An allow rule covers the call only when every path is inside, so a path
             // outside cannot ride along with one inside: those under other path keys at
@@ -439,6 +439,52 @@ fn argument_command(arguments: &serde_json::Value) -> Option<String> {
         }
     }
     None
+}
+
+/// Every word of the commands in `arguments`, at any depth, for a restrictive rule: each
+/// may be a path. This is not a shell, so a path that the command builds from variables or
+/// reaches with `cd` is not among them.
+fn command_words(arguments: &serde_json::Value) -> Vec<String> {
+    fn split(value: &serde_json::Value, words: &mut Vec<String>) {
+        match value {
+            serde_json::Value::String(text) => {
+                let ends = |c: char| c.is_whitespace() || "'\"`;|&<>()".contains(c);
+                for word in text.split(ends) {
+                    words.push(word.to_string());
+                    // `--file=/a`, `host:/a`, `@/a`, `{/a,/b}`, and `-I/a`.
+                    words.extend(
+                        word.split(|c: char| "=:,@{}[]".contains(c))
+                            .map(String::from),
+                    );
+                    if let (true, Some(start)) = (word.starts_with('-'), word.find('/')) {
+                        words.push(word[start..].to_string());
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|item| split(item, words)),
+            serde_json::Value::Object(map) => map.values().for_each(|item| split(item, words)),
+            _ => {}
+        }
+    }
+    fn find(value: &serde_json::Value, words: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    if COMMAND_KEYS.contains(&key.as_str()) {
+                        split(value, words);
+                    } else {
+                        find(value, words);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|item| find(item, words)),
+            _ => {}
+        }
+    }
+    let mut words = Vec::new();
+    find(arguments, &mut words);
+    words.retain(|word| !word.is_empty());
+    words
 }
 
 /// Argument keys treated as filesystem paths. `pattern` is deliberately absent: for
@@ -1222,6 +1268,53 @@ mod tests {
             &deny,
             &call("Read", serde_json::json!({ "oldPath": "/etc/shadow" }))
         ));
+    }
+
+    #[test]
+    fn deny_path_glob_sees_paths_inside_a_command() {
+        let bash = |command: serde_json::Value| {
+            let mut call = call("bash", serde_json::json!({ "command": command }));
+            call.cwd = Some("/work".into());
+            call
+        };
+        let long = format!("echo {} && cat /etc/shadow", "x/".repeat(3000));
+        for (glob, command) in [
+            ("/etc/**", "cat /etc/shadow"),
+            ("/etc/**", "cd src/a && cat '/etc/shadow'"),
+            ("/etc/**", "ls src/a\ncat /etc/shadow"),
+            ("/etc/**", "sort <src/a >/etc/shadow"),
+            ("/etc/**", "curl -d @/etc/shadow --cacert=/work/ca"),
+            ("/etc/**", "gcc -I/etc/x src/a.c"),
+            ("/etc/**", "cat ../etc/shadow"),
+            ("/etc/**", long.as_str()),
+            ("secrets/**", "cat secrets/key"),
+            ("*.env", "cat src/a .env"),
+        ] {
+            let deny = path_rule(ToolPolicyAction::Deny, glob);
+            assert!(matches(&deny, &bash(command.into())), "{glob} {command}");
+        }
+        let deny = path_rule(ToolPolicyAction::Deny, "/etc/**");
+        assert!(matches(
+            &deny,
+            &bash(serde_json::json!(["cat", "src/a", "/etc/shadow"]))
+        ));
+        let nested = call(
+            "run",
+            serde_json::json!({ "path": "src", "steps": [{ "cmd": "cat /etc/shadow" }] }),
+        );
+        assert!(matches(&deny, &nested));
+
+        // Other paths and other text do not count, and a call without any path still does.
+        assert!(!matches(&deny, &bash("cat src/etc/x".into())));
+        let write = call(
+            "Write",
+            serde_json::json!({ "path": "docs/a.md", "content": "see /etc/hosts for names" }),
+        );
+        assert!(!matches(&deny, &write));
+        assert!(matches(&deny, &bash("cat README.md".into())));
+        // An allow rule still does not take a command for a path.
+        let allow = path_rule(ToolPolicyAction::Allow, "/etc/**");
+        assert!(!matches(&allow, &bash("cat /etc/shadow".into())));
     }
 
     #[test]

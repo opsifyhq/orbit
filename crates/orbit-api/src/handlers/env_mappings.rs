@@ -136,11 +136,14 @@ fn preserve_values(existing: &serde_json::Value, incoming: &mut serde_json::Valu
 /// Every secret and connection a mapping routes into worker env must belong to the
 /// caller's org and be usable by the caller. Foreign and unknown references are reported
 /// identically so the response never confirms that a secret exists elsewhere, and
-/// nothing about secret values is ever included.
-async fn validate_references(
+/// nothing about secret values is ever included. Mappings that are in `kept` are not
+/// checked: they were there before this change.
+pub(super) async fn validate_references(
     state: &AppState,
     auth: &AuthContext,
+    path: &str,
     mappings: &serde_json::Value,
+    kept: &serde_json::Value,
 ) -> Result<(), ApiError> {
     let access = crate::access::AccessScope::load(state, auth).await?;
     let mut issues = Vec::new();
@@ -151,6 +154,9 @@ async fn validate_references(
         .iter()
         .enumerate()
     {
+        if kept.as_array().is_some_and(|kept| kept.contains(item)) {
+            continue;
+        }
         if let Some(value) = item.get("connectionId").and_then(|v| v.as_str()) {
             let usable = match Uuid::parse_str(value) {
                 Ok(id) => match state.store.get_connection(auth.org_id, id).await {
@@ -168,7 +174,7 @@ async fn validate_references(
             };
             if !usable {
                 issues.push(ValidationIssue::new(
-                    "mappings",
+                    path,
                     format!("mapping {index}: connection not found or not usable"),
                 ));
             }
@@ -190,7 +196,7 @@ async fn validate_references(
             };
             if !usable {
                 issues.push(ValidationIssue::new(
-                    "mappings",
+                    path,
                     format!(
                         "mapping {index}: {field} does not reference a secret you can use in this organization"
                     ),
@@ -228,7 +234,14 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<EnvMapping>), ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let (name, description, mappings) = validated(&body)?;
-    validate_references(&state, &auth, &mappings).await?;
+    validate_references(
+        &state,
+        &auth,
+        "mappings",
+        &mappings,
+        &serde_json::Value::Null,
+    )
+    .await?;
     let mapping = state
         .store
         .create_env_mapping(
@@ -279,7 +292,14 @@ pub async fn update(
     let mut body: EnvMappingRequest = parse_patch(merged)?;
     preserve_values(&existing.mappings, &mut body.mappings);
     let (name, description, mappings) = validated(&body)?;
-    validate_references(&state, &auth, &mappings).await?;
+    validate_references(
+        &state,
+        &auth,
+        "mappings",
+        &mappings,
+        &serde_json::Value::Null,
+    )
+    .await?;
     let mapping = state
         .store
         .update_env_mapping(auth.org_id, mapping_id, &name, &description, &mappings)

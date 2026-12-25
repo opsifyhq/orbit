@@ -149,16 +149,7 @@ spec:
               value: {{ .Values.launcher.authSecrets | quote }}
             - name: ORBIT_WORKER_TOOLS
               value: {{ .Values.launcher.tools.allowed | quote }}
-            {{- if ne .Values.outbound.mode "open" }}
-            - name: ORBIT_OUTBOUND_MODE
-              value: {{ .Values.outbound.mode | quote }}
-            {{- end }}
-            - name: ORBIT_OUTBOUND_ALLOW_PRIVATE
-              value: {{ .Values.outbound.allowPrivate | quote }}
-            {{- with .Values.outbound.allowedHosts }}
-            - name: ORBIT_OUTBOUND_ALLOWED_HOSTS
-              value: {{ . | quote }}
-            {{- end }}
+            {{- include "orbit.outboundEnv" . | nindent 12 }}
             {{- if .Values.caCertificates.enabled }}
             - name: ORBIT_CA_SECRET_NAME
               value: {{ .Values.caCertificates.secretName | quote }}

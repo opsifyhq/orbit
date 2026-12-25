@@ -1,0 +1,1 @@
+- YAML anchors and aliases in an import or a kubeconfig are refused wherever they stand.

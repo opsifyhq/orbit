@@ -228,10 +228,14 @@ kept as they are and count towards neither.
   over a per-execution workspace; git credentials are injected through `GIT_ASKPASS` in
   the child process only, and only for `repo.checkout` and `repo.push` (a commit is
   local and gets no token). The workspace's `.git/config` is agent-writable, so
-  `repo.push` never uses its `remote.*` settings: it pushes to the URL built from the
-  connection (`cloneBaseUrl`, else the origin of `baseUrl`) and the checked-out repository, re-checked against
-  `allowedRepositories` / `allowedProjects`. Git refuses to run when the repository config
-  sets `url.*` (rewrites) or `http.*` (proxy, TLS, extra headers) keys.
+  `repo.push` does not run there: it runs in a new, empty repository that only borrows the
+  workspace's objects, and pushes one commit to the URL built from the connection
+  (`cloneBaseUrl`, else the origin of `baseUrl`) and the checked-out repository, re-checked
+  against `allowedRepositories` / `allowedProjects`. Submodules are never pushed. The
+  credential is only given to the host and port of that URL, over the same scheme or
+  `https`, so a server that redirects git to another host gets no push and no token.
+  Git refuses to run when the repository config sets `url.*` (rewrites) or `http.*`
+  (proxy, TLS, extra headers) keys.
 - **Several connectors**: every supported binding of the agent (and of its team)
   contributes its tools. When a connector is bound more than once, every such binding needs
   a unique `alias`, which becomes part of its tool names (`kubernetes_prod_pods_list`); a

@@ -137,7 +137,7 @@ hosts in `outbound.allowedHosts`, and NetworkPolicy holds the rest.
 | Save-time check | A connection that leaves out a URL whose manifest default is not listed (GitHub `baseUrl` and `cloneBaseUrl`, GitLab `baseUrl` and `cloneBaseUrl`, X `baseUrl`, Kubernetes `apiServer`). A provider whose endpoint does not pass, Anthropic's default included. The 422 names the field. A Kubernetes connection with a kubeconfig credential ignores `apiServer` but is still asked for it: set it to the cluster's address, or list `kubernetes.default.svc`. | API, on create, update and import |
 | Run-time provider check | A platform provider whose endpoint is off the list, checked when each run's model is resolved. This catches providers saved before the mode was switched. | API, before the worker gets the run |
 | Git | A repository URL off the list, before clone or push. Git follows no redirect. | Worker |
-| Redirects | A redirect to another host is returned, not followed. This was already true in open mode. For a connector write or a notification only a 307 or 308 is followed, because any other redirect turns the write into a read. | Every guarded client |
+| Redirects | A redirect to another host, to another port (except from http to https) or from https to http is returned, not followed. This also holds in open mode. For a connector write or a notification only a 307 or 308 is followed, because any other redirect turns the write into a read. | Every guarded client |
 | NetworkPolicy | Everything else in the pods. The chart refuses allowlist mode without it, with an empty list, or with a worker rule for `0.0.0.0/0` or `::/0`. | Cluster CNI |
 | DNS | `networkPolicy.dns.to` limits port 53 in every chart policy to the named resolvers. The profile names the cluster DNS. | Cluster CNI |
 | Launcher and web app | With `networkPolicy.launcher.restrictEgress` the launcher reaches DNS and the Kubernetes API server only. With `networkPolicy.web.restrictEgress` the web app reaches DNS, orbit-api and the identity provider only. | Cluster CNI |
@@ -160,7 +160,8 @@ Trust:
   through `ORBIT_CA_SECRET_NAME`.
 - **Who reads it:**
   - ORBIT's HTTPS clients read `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE` and
-    `NODE_EXTRA_CA_CERTS`.
+    `NODE_EXTRA_CA_CERTS`. A certificate in the bundle that cannot be read is left out with
+    a warning in the log; the others count.
   - Git reads `GIT_SSL_CAINFO` in launched Jobs.
   - Node reads `NODE_EXTRA_CA_CERTS`.
 - **No setting turns off verification.** A case-insensitive search of the Rust, web,

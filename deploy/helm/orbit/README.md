@@ -473,7 +473,9 @@ The values suite targets Helm 3.12.3, 3.16.3 and 4.3.3.
 For a new release on Kubernetes 1.30 or later, the platform team can supply
 the launcher ServiceAccount, Role, RoleBinding and enforcing admission policies.
 Use the same release name, namespace, allowed image prefixes, pinned images,
-pull Secret, authentication allowlist and CA settings on both sides. The
+pull Secret, authentication allowlist, CA, metrics token and ingress TLS
+settings on both sides, and apply the policies of a new chart version before
+the release that needs them. The
 platform team should render the normal launcher profile with chart admission
 enabled, extract only the launcher identity, RBAC and six admission resources,
 and provision them independently. Keep these resources through workload
@@ -490,8 +492,9 @@ rendered resource scope and use a namespace-restricted installer identity.
 
 The launcher init container uses its own ServiceAccount to submit server dry
 runs of a Job and an empty Secret. It requires valid requests to pass and
-specific policy denials for unrelated names, tag-only or foreign images and
-mounted worker tokens. No worker starts from these checks. Missing identity,
+specific policy denials for unrelated names, tag-only or foreign images,
+mounted worker tokens, the labels of another ORBIT component and volumes other
+than `emptyDir` and allowed Secrets. No worker starts from these checks. Missing identity,
 incompatible denial messages, quota refusal or missing controls block startup.
 Inspect the init container status and its check name. Ask the platform team
 to reconcile permissions and protection before retrying. Never turn off digest

@@ -554,6 +554,31 @@ struct ValidatedTeam {
     autonomy: Option<TeamAutonomy>,
 }
 
+/// Every provider a team definition names in a model override, with where it does.
+fn model_providers(definition: &serde_json::Value) -> impl Iterator<Item = (String, String)> {
+    let list =
+        |value: &serde_json::Value, path: &'static str| -> Vec<(String, serde_json::Value)> {
+            value
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(index, item)| {
+                    (
+                        format!("{path}[{index}].model.provider"),
+                        item["model"].clone(),
+                    )
+                })
+                .collect()
+        };
+    let mut models = vec![("model.provider".to_string(), definition["model"].clone())];
+    models.extend(list(&definition["steps"], "steps"));
+    models.extend(list(&definition["workflow"]["nodes"], "workflow.nodes"));
+    models
+        .into_iter()
+        .filter_map(|(path, model)| Some((path, model["provider"].as_str()?.to_string())))
+}
+
 /// Validation shared by team create and update: normalise the mode, check the request and
 /// everything it references for the caller, and build the definition to store.
 async fn validate_team_request(
@@ -654,11 +679,8 @@ async fn validate_team_request(
                     connection.owner_team_id,
                     &connection.visibility,
                 ) => {}
-            Ok(_) => issues.push(ValidationIssue::new(
-                "connectionIds",
-                format!("connection '{connection_id}' is not visible to you"),
-            )),
-            Err(_) => issues.push(ValidationIssue::new(
+            // One the caller cannot view is reported exactly like a missing one.
+            _ => issues.push(ValidationIssue::new(
                 "connectionIds",
                 format!("unknown connection '{connection_id}'"),
             )),
@@ -678,6 +700,33 @@ async fn validate_team_request(
                 "envMappingIds",
                 format!("unknown environment mapping '{mapping_id}'"),
             ));
+        }
+    }
+    // The rule of an agent's model, for the models the team sets over it. A provider the
+    // team already names was allowed when it was set.
+    let named_before: std::collections::HashSet<String> = match editing {
+        Some(id) => {
+            let stored = state.store.get_agent_team(auth.org_id, id).await?;
+            model_providers(&stored.definition)
+                .map(|(_, name)| name)
+                .collect()
+        }
+        None => Default::default(),
+    };
+    let requested = serde_json::json!({
+        "model": body.model,
+        "steps": body.steps.iter().map(|step| serde_json::json!({ "model": step.model })).collect::<Vec<_>>(),
+        "workflow": body.workflow,
+    });
+    for (path, name) in model_providers(&requested) {
+        if named_before.contains(&name) {
+            continue;
+        }
+        match crate::preflight::require_provider_use(state, auth.org_id, &access, &name, &path)
+            .await
+        {
+            Err(error) if error.status.is_client_error() => issues.extend(error.details),
+            checked => checked?,
         }
     }
     // The team's harness is parsed when its steps start; an unknown one is refused here
@@ -1683,7 +1732,7 @@ async fn rerun_checked(
     path = "/api/v1/agent-teams/{team_id}/runs",
     tag = "agent-teams",
     request_body = CreateTeamRunRequest,
-    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this run, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409.")),
+    params(("Idempotency-Key" = Option<String>, Header, description = "Client-generated key for this run, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422.")),
     responses(
         (status = 201, body = TeamRunDetail, description = "The run was started"),
         (status = 200, body = TeamRunDetail, description = "A run with this idempotency key already exists and is returned")
@@ -1739,17 +1788,7 @@ pub async fn create_run(
         return Err(ApiError::validation(issues));
     }
     let idempotency_key = super::idempotency_key(&headers, body.idempotency_key.clone())?;
-    // Keys of that form name the run of a piece of work (ADR 0026) and are the
-    // platform's to give.
-    if idempotency_key
-        .as_deref()
-        .is_some_and(|key| key.trim_start().to_ascii_lowercase().starts_with("work:"))
-    {
-        return Err(ApiError::validation(vec![ValidationIssue::new(
-            "idempotencyKey",
-            "keys that start with 'work:' are reserved",
-        )]));
-    }
+    super::executions::refuse_reserved_idempotency_key(idempotency_key.as_deref())?;
     // A retried start returns the first run before quota checks, so a client retry never
     // starts a second run or sees a spurious limit error. Only a run of this team is
     // returned, after the same use checks as a new start: access was checked for this team,

@@ -29,12 +29,11 @@ import {
   deliveryReason,
   eventsLabel,
   kindLabel,
-  outputInput,
   credentialName,
   outputProblem,
   outputState,
 } from "@/lib/output-meta";
-import { deleteOutput, testOutput, updateOutput } from "@/lib/outputs";
+import { deleteOutput, setOutputEnabled, testOutput } from "@/lib/outputs";
 import { partialAgents } from "@/lib/agent-list";
 import { useAgentTeams, useAllAgents, useOutputs } from "@/lib/queries";
 import { formatDateTime, plural, relativeTime } from "@/lib/utils";
@@ -73,7 +72,7 @@ export default function OutputPage() {
     onError: (error) => setTestProblem(explainSendTestError(errorMessage(error))),
   });
   const toggle = useMutation({
-    mutationFn: (enabled: boolean) => updateOutput(outputId, outputInput(output!, { enabled })),
+    mutationFn: (enabled: boolean) => setOutputEnabled(outputId, enabled),
     onSuccess: (_result, enabled) => {
       toast.success(enabled ? "Notification turned on" : "Notification turned off");
       void queryClient.invalidateQueries({ queryKey: ["outputs"] });

@@ -642,7 +642,8 @@ pub enum TeamAutonomyResolution {
 
 /// Resolve a fixed team policy against a step agent's **current** policy. A team never
 /// runs an agent less strictly than its current policy unless an elevation recorded at
-/// save time still holds: the agent has not become stricter than the recorded baseline.
+/// save time still holds: the agent has not become stricter than the recorded baseline,
+/// and what the team asks for now is not looser than what was authorised then.
 pub fn resolve_team_autonomy(
     autonomy: &TeamAutonomy,
     agent_id: uuid::Uuid,
@@ -658,7 +659,13 @@ pub fn resolve_team_autonomy(
         .elevations
         .iter()
         .find(|elevation| elevation.agent_id == agent_id)
-        .is_some_and(|elevation| elevation.baseline.is_at_least_as_strict_as(&agent));
+        .is_some_and(|elevation| {
+            elevation.baseline.is_at_least_as_strict_as(&agent)
+                // Without a team mode the agent's own applies, and that may have changed.
+                && autonomy
+                    .policy_for(elevation.baseline)
+                    .is_some_and(|granted| requested.is_at_least_as_strict_as(&granted))
+        });
     if authorised {
         return TeamAutonomyResolution::Applies(autonomy.snapshot());
     }
@@ -909,6 +916,32 @@ mod team_strictness_tests {
             ),
             TeamAutonomyResolution::Clamped { .. }
         ));
+    }
+
+    /// A team without a mode uses the agent's. The elevation was given for level 4 with
+    /// every write asking, so it does not cover the agent's later change to `auto`.
+    #[test]
+    fn an_elevation_does_not_cover_a_looser_mode_the_agent_got_later() {
+        let agent_id = uuid::Uuid::now_v7();
+        let mut team = fixed(4, None);
+        team.elevations.push(TeamAutonomyElevation {
+            agent_id,
+            baseline: AutonomyPolicy::new(3, ApprovalMode::Always),
+        });
+        assert_eq!(
+            resolve_team_autonomy(
+                &team,
+                agent_id,
+                AutonomyPolicy::new(3, ApprovalMode::Always)
+            ),
+            TeamAutonomyResolution::Applies(team.snapshot())
+        );
+        match resolve_team_autonomy(&team, agent_id, AutonomyPolicy::new(3, ApprovalMode::Auto)) {
+            TeamAutonomyResolution::Clamped { autonomy, .. } => {
+                assert_eq!(autonomy.level, Some(3))
+            }
+            other => panic!("expected a clamp, got {other:?}"),
+        }
     }
 
     #[test]

@@ -438,7 +438,8 @@ pub enum ImportItemStatus {
 pub struct UnresolvedReference {
     /// Referenced kind, for example `skill`, `agent`, `connection`, `connector`.
     pub kind: String,
-    /// The name/slug as written in the document.
+    /// The name/slug as written in the document. When several resources that the caller can
+    /// see have it, a note in brackets says so.
     pub reference: String,
     /// Where it was found, for example `spec.skills[1]`.
     pub path: String,

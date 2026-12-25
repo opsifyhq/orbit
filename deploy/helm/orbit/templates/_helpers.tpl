@@ -191,11 +191,10 @@ differs per render. Set `launcher.token` explicitly (or put `launcher-token` in
 {{/*
 Production guardrails. Included from templates/validate.yaml so it runs on every render.
 */}}
-{{- /* The outbound policy for workers and the launcher, which hands it on (#707). Rendered
-only in allowlist mode, so open-mode renders are unchanged. */ -}}
+{{- /* The outbound policy for the API, the workers and the launcher, which hands it on (#707). */ -}}
 {{- define "orbit.outboundEnv" -}}
 - name: ORBIT_OUTBOUND_MODE
-  value: "allowlist"
+  value: {{ .Values.outbound.mode | quote }}
 - name: ORBIT_OUTBOUND_ALLOW_PRIVATE
   value: {{ .Values.outbound.allowPrivate | quote }}
 - name: ORBIT_OUTBOUND_ALLOWED_HOSTS

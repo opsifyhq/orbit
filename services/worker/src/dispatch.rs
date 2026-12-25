@@ -101,11 +101,7 @@ pub async fn run(
         args.push(format!("{volume}:{}:ro", orbit_contracts::WORKER_TOOLS_DIR));
     }
 
-    let envs: Vec<(&str, String)> = vec![
-        (
-            "ORBIT_ENV",
-            std::env::var("ORBIT_ENV").unwrap_or_else(|_| "development".into()),
-        ),
+    let mut envs: Vec<(&str, String)> = vec![
         ("ORBIT_API_URL", api_url),
         ("ORBIT_WORKER_TOKEN", worker_token),
         ("ORBIT_SINGLE_EXECUTION_ID", execution.id.to_string()),
@@ -124,11 +120,8 @@ pub async fn run(
         ),
         ("ORBIT_WORKSPACE_ROOT", "/tmp/orbit-workspaces".into()),
         ("ORBIT_MCP_BROKER_BIN", "/usr/local/bin/orbit-worker".into()),
-        (
-            "ORBIT_LOG_FORMAT",
-            std::env::var("ORBIT_LOG_FORMAT").unwrap_or_else(|_| "json".into()),
-        ),
     ];
+    envs.extend(own_env(|name| std::env::var(name).ok()));
     let (env_args, secret_env) = docker_env_args(&envs);
     args.extend(env_args);
 
@@ -355,9 +348,52 @@ fn docker_env_args(envs: &[(&str, String)]) -> (Vec<String>, Vec<(String, String
     (args, secrets)
 }
 
+/// This worker's own settings that hold in the containers it starts too.
+fn own_env(read: impl Fn(&str) -> Option<String>) -> Vec<(&'static str, String)> {
+    let mut env = vec![
+        (
+            "ORBIT_ENV",
+            read("ORBIT_ENV").unwrap_or_else(|| "development".into()),
+        ),
+        (
+            "ORBIT_LOG_FORMAT",
+            read("ORBIT_LOG_FORMAT").unwrap_or_else(|| "json".into()),
+        ),
+    ];
+    env.extend(
+        orbit_domain::OUTBOUND_POLICY_ENV
+            .into_iter()
+            .filter_map(|name| read(name).map(|value| (name, value))),
+    );
+    env
+}
+
 #[cfg(test)]
 mod docker_env_tests {
     use super::*;
+
+    /// The run's connector calls and git happen in the container, so the operator's
+    /// outbound policy has to hold there.
+    #[test]
+    fn a_container_gets_the_workers_outbound_policy() {
+        let env = own_env(|name| match name {
+            "ORBIT_OUTBOUND_MODE" => Some("allowlist".into()),
+            "ORBIT_OUTBOUND_ALLOW_PRIVATE" => Some("false".into()),
+            "ORBIT_OUTBOUND_ALLOWED_HOSTS" => Some("gitlab.site.example".into()),
+            _ => None,
+        });
+        let (args, _) = docker_env_args(&env);
+        for expected in [
+            "ORBIT_OUTBOUND_MODE=allowlist",
+            "ORBIT_OUTBOUND_ALLOW_PRIVATE=false",
+            "ORBIT_OUTBOUND_ALLOWED_HOSTS=gitlab.site.example",
+        ] {
+            assert!(args.iter().any(|arg| arg == expected), "{args:?}");
+        }
+        assert!(own_env(|_| None)
+            .iter()
+            .all(|(name, _)| !name.starts_with("ORBIT_OUTBOUND")));
+    }
 
     #[test]
     fn only_launcher_tools_volumes_are_mounted() {

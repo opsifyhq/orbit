@@ -161,7 +161,7 @@ async fn qualify(
             if response.status() != reqwest::StatusCode::OK {
                 return None;
             }
-            response.json::<Value>().await.ok()
+            orbit_security::body::json::<Value>(response).await.ok()
         };
         // `None`: GitLab could not be read, which says nothing about the project.
         let version = read(format!("{base}/version")).await?;

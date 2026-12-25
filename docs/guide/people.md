@@ -50,7 +50,7 @@ so an added person cannot sign in as themselves.
   limit is refused with `402 license_limit`.
 - An email that already belongs to someone is refused (`409`).
 - A custom role needs the `custom_roles` license feature; adding the person to access teams
-  needs `teams`.
+  needs `teams`, and that you are a Manager of each team or an Owner or Admin.
 
 API: `POST /api/v1/users` with `email`, `displayName`, `role` and `teams`
 (`[{ "teamId", "role": "lead|member|viewer" }]`). Recorded as `user.created`.

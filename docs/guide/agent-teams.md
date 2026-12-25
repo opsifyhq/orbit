@@ -56,10 +56,17 @@ connectors**). Bind the connection on each helper agent (Agent Studio → Connec
 skills). When more than one agent in the team binds the same connector type, every such
 binding needs a unique `alias`; tool names carry it (`kubernetes_prod_pods_list`,
 `kubernetes_staging_pods_list`). The primary agent sees its own bindings and shared team
-connections; each helper sees its own bindings and shared team connections, and OpenCode
-denies every other connector tool in that execution. A team-wide connection cannot reuse
+connections; each helper sees its own bindings and shared team connections, and ORBIT tells
+OpenCode to deny every other connector tool in that execution. A team-wide connection cannot reuse
 a connector type an agent already binds. Without the opt-in, a helper agent that binds
 connectors is refused instead of silently ignoring them (#982, ADR 0033).
+
+> **Warning:** do not rely on this split alone to keep a helper away from a sensitive
+> connection. It has not been verified with the OpenCode version in the worker images
+> (2.3.0), only that a newer one (2.4.3) loads the rules. Any agent in the team may be able
+> to use every connection bound in it, within that connection's capabilities, the team's
+> autonomy and your approval rules. Put agents that must stay apart in a `pipeline` team,
+> where each step is an execution of its own.
 
 ## Scheduled runs
 
@@ -344,7 +351,8 @@ Agent Teams are shareable resources (separate from access teams). They carry
 runs and run detail are filtered by the owning team. Starting a run requires
 `executions:create` and **use** of the team, its step agents (with the connections and
 provider their specs name), the team's connections and its skills; view alone is not
-enough. Creating, updating and deleting a team requires the
+enough. Saving a team that names a model provider for the first time requires **use** of that
+provider, as saving an agent does. Creating, updating and deleting a team requires the
 `settings:write` permission (owners, or a custom role that has it) as well as manage access;
 Admin and Operator roles do not have `settings:write` ([roles](rbac.md)).
 
@@ -384,13 +392,17 @@ access. If an agent cannot be read while the team is saved, the save fails.
 The run stores a snapshot of the team policy, but every step is checked against its
 agent's **current** policy when the step starts. A team never runs an agent less strictly
 than that, unless an authorised elevation still holds: the agent is no stricter than the
-recorded baseline. If the agent owner made the agent stricter after the team was saved
+recorded baseline, and the team without an approval mode of its own does not get a looser
+one from the agent than it had then. If the agent owner made the agent stricter after the team was saved
 (for example lowered it from L4 to L1 after an incident), or the team has no recorded
 elevation for it (teams saved before this check existed), the step runs with the stricter of the
 two policies. The execution input then carries `teamAutonomyClamped` and the execution log
 a warning. Saving the team again by someone who can manage the agent authorises the
 elevation again. For a native team the check covers the primary and every subagent, and
-the primary execution runs with the strictest result, because subagents inherit it.
+the primary execution runs with the strictest result, because subagents inherit it. That
+also holds for the approval mode when the team fixes only a level: if one of the agents has
+`Always`, the whole run has it, and an approval override given at the start does not change
+that.
 
 ## Auto-approve
 

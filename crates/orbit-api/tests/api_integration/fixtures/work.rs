@@ -380,6 +380,31 @@ pub(crate) async fn claim_as(app: &TestApp, token: &str, worker_id: &str) -> Opt
         .map(|id| Uuid::parse_str(id).unwrap())
 }
 
+/// A stored secret with a provider that owns it: a variable may name only such a secret.
+pub(crate) async fn provider_secret(app: &TestApp, reference: &str, value: &str) {
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            reference,
+            &orbit_security::SecretValue::new(value),
+            "t",
+        )
+        .await
+        .unwrap();
+    app.store
+        .create_provider(
+            app.org_id,
+            None,
+            &format!("owner-of-{reference}"),
+            "openai_compatible",
+            &json!({ "baseUrl": "http://127.0.0.1:9/v1", "model": "m" }),
+            Some(reference),
+            true,
+        )
+        .await
+        .unwrap();
+}
+
 pub(crate) async fn webhook_connection(app: &TestApp, name: &str, owner: Uuid) -> Uuid {
     let connector = app
         .store

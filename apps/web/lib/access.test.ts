@@ -5,9 +5,11 @@ import { test } from "node:test";
 import {
   ALL_PERMISSIONS,
   BUILTIN_ROLE_PERMISSIONS,
+  NO_OWNER_TEAM,
   ORG_ROLE_HINTS,
   PERMISSION_LABELS,
   ROLE_ABILITIES,
+  bulkAccessChange,
   roleAbilityTable,
   teamResourceHref,
   teamRoleLabel,
@@ -103,4 +105,18 @@ test("Admin and Operator hints name what only an Owner can do, on one line", () 
     assert.match(ORG_ROLE_HINTS[role], /cannot .*workers, notifications, agent teams or settings/);
     assert.ok(!ORG_ROLE_HINTS[role].includes("\n"));
   }
+});
+
+test("a change of access for a selection holds only what was chosen", () => {
+  assert.deepEqual(bulkAccessChange(["a"], "", "t1"), { ids: ["a"], ownerTeamId: "t1" });
+  assert.deepEqual(bulkAccessChange(["a"], "", NO_OWNER_TEAM), { ids: ["a"], clearOwnerTeam: true });
+  assert.deepEqual(bulkAccessChange(["a"], "private", ""), { ids: ["a"], visibility: "private" });
+  assert.deepEqual(bulkAccessChange(["a"], "team", "t1"), { ids: ["a"], visibility: "team", ownerTeamId: "t1" });
+});
+
+test("there is nothing to save without a choice, or for a team that is not named", () => {
+  assert.equal(bulkAccessChange(["a"], "", ""), null);
+  assert.equal(bulkAccessChange([], "private", ""), null);
+  assert.equal(bulkAccessChange(["a"], "team", ""), null);
+  assert.equal(bulkAccessChange(["a"], "team", NO_OWNER_TEAM), null);
 });

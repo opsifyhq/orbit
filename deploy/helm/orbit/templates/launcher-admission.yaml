@@ -13,8 +13,9 @@ actually does:
   cannot create or delete ORBIT's own workloads;
 - `-workloads` (pod specs): env Secrets only from the workload's own `-env` Secret, volume Secrets only
   from the harness auth allowlist (`launcher.authSecrets`) and the CA bundle, never
-  ORBIT's platform Secrets; no projected Secrets, hostPath, host namespaces, privileged
-  containers or ServiceAccount token.
+  ORBIT's platform Secrets; no other volumes than those and emptyDir, no host namespaces,
+  privileged containers or ServiceAccount token; and the labels of a launched worker, so
+  that no Service or NetworkPolicy takes the pod for another ORBIT component.
 
 ValidatingAdmissionPolicy is GA in Kubernetes 1.30. The policies are cluster-scoped, so
 installing them needs permission to create cluster-scoped admission resources; set
@@ -48,7 +49,7 @@ and enforce the same rules with your own admission controller.
 {{- end }}
 {{- /* Platform Secrets are refused even when a broad auth pattern would match them. */ -}}
 {{- $denied := list (include "orbit.secretName" .) }}
-{{- range (list .Values.externalNats.existingSecret .Values.externalDatabase.existingSecret .Values.license.existingSecret .Values.vault.existingSecret) }}
+{{- range (list .Values.externalNats.existingSecret .Values.externalDatabase.existingSecret .Values.license.existingSecret .Values.vault.existingSecret .Values.monitoring.token.existingSecret .Values.ingress.tls.secretName) }}
 {{- if . }}
 {{- $denied = append $denied . }}
 {{- end }}
@@ -180,6 +181,12 @@ spec:
         (has(variables.spec.initContainers) ? variables.spec.initContainers : [])
     - name: volumes
       expression: "has(variables.spec.volumes) ? variables.spec.volumes : []"
+    - name: labels
+      expression: >-
+        request.resource.resource == 'pods' ?
+        (has(object.metadata.labels) ? object.metadata.labels : {}) :
+        (has(object.spec.template.metadata) && has(object.spec.template.metadata.labels) ?
+          object.spec.template.metadata.labels : {})
     - name: envSecret
       expression: "object.metadata.name + '-env'"
     - name: mountable
@@ -223,8 +230,15 @@ spec:
         variables.volumes.all(v, !has(v.projected) || !has(v.projected.sources) ||
           v.projected.sources.all(s, !has(s.secret) && !has(s.serviceAccountToken)))
       message: "worker pods may not use projected Secrets or ServiceAccount tokens"
-    - expression: "variables.volumes.all(v, !has(v.hostPath))"
-      message: "worker pods may not use hostPath volumes"
+    - expression: "variables.volumes.all(v, has(v.emptyDir) || has(v.secret))"
+      message: "worker pods may only use emptyDir and Secret volumes"
+    - expression: >-
+        'app.kubernetes.io/name' in variables.labels &&
+        variables.labels['app.kubernetes.io/name'] == 'orbit-worker' &&
+        'orbit.launch-id' in variables.labels &&
+        !('app.kubernetes.io/instance' in variables.labels) &&
+        !('app.kubernetes.io/component' in variables.labels)
+      message: "worker pods must have the labels of a launched worker and no other ORBIT component"
     - expression: >-
         !has(variables.spec.imagePullSecrets) ||
         variables.spec.imagePullSecrets.all(s, has(s.name) && s.name in variables.pullSecrets)

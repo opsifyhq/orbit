@@ -115,10 +115,10 @@ async fn require_profile_manage(
 }
 
 /// Merge the requested `env` onto what is stored. Strings replace, `null` keeps the stored
-/// value, names that are not sent are dropped. A value for a name the launcher sets is
-/// refused; one stored before that rule is kept by `null`, so the profile stays editable
-/// (the launcher refuses to launch it until the name is dropped). Errors name the
-/// variable, never a value.
+/// value, names that are not sent are dropped. A value for a name the launcher sets, and
+/// for one of the outbound policy, is refused; one stored before that rule is kept by
+/// `null`, so the profile stays editable (it cannot be launched until the name is
+/// dropped). Errors name the variable, never a value.
 pub(crate) fn merge_profile_env(
     existing: Option<&serde_json::Value>,
     requested: &serde_json::Value,
@@ -148,7 +148,8 @@ pub(crate) fn merge_profile_env(
         }
         match value {
             serde_json::Value::String(_)
-                if orbit_contracts::RESERVED_WORKER_ENV.contains(&name.as_str()) =>
+                if orbit_contracts::RESERVED_WORKER_ENV.contains(&name.as_str())
+                    || orbit_domain::is_outbound_policy_env(name) =>
             {
                 issues.push(ValidationIssue::new(
                     field,
@@ -857,6 +858,14 @@ pub async fn create_profile(
         body.auth_secret_name.as_deref(),
     )
     .await?;
+    crate::handlers::env_mappings::validate_references(
+        &state,
+        &auth,
+        "envMappings",
+        &body.env_mappings,
+        &serde_json::Value::Null,
+    )
+    .await?;
     crate::handlers::env_mappings::validate_profile_mapping_ids(
         &state,
         &auth,
@@ -1016,6 +1025,14 @@ pub async fn update_profile(
     .await?;
     validate_env_names(&body.env)?;
     let env = merge_profile_env(Some(&existing.env), &body.env)?;
+    crate::handlers::env_mappings::validate_references(
+        &state,
+        &auth,
+        "envMappings",
+        &body.env_mappings,
+        &existing.env_mappings,
+    )
+    .await?;
     crate::handlers::env_mappings::validate_profile_mapping_ids(
         &state,
         &auth,
@@ -1722,6 +1739,7 @@ mod profile_env_tests {
             orbit_contracts::MAX_APPROVAL_WAIT_ENV,
             orbit_contracts::APPROVAL_WAIT_ENV,
             "HOME",
+            "ORBIT_OUTBOUND_MODE",
         ] {
             let error = merge_profile_env(None, &json!({ name: "http://elsewhere.example.test" }))
                 .unwrap_err();

@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { VisibleText } from "@/components/ui/visible-text";
 import { request } from "@/lib/http";
 import type { components } from "@orbit/api-client";
 
@@ -32,7 +33,7 @@ export function ExecutionProposals({ executionId }: { executionId: string }) {
                 </Link>
                 <span className="text-xs text-muted-foreground">saves ~{p.estimatedToolCallsSaved} calls / ~{p.estimatedTokensSaved} tokens</span>
               </div>
-              <p className="text-[13px] text-muted-foreground">{p.rationale}</p>
+              <p className="text-[13px] text-muted-foreground"><VisibleText>{p.rationale}</VisibleText></p>
             </li>
           ))}
         </ul>

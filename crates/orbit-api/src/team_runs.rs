@@ -480,7 +480,7 @@ impl AutonomyClamp {
     fn message(&self) -> String {
         format!(
             "team autonomy limited for agent '{}': the team asks for level {} with approval mode {}, \
-             but the agent's own policy (level {}, approval mode {}) is stricter than when the team was \
+             but the agent's own policy (level {}, approval mode {}) has changed since the team was \
              authorised; running at level {} with approval mode {}. Re-save the team with manage \
              access to the agent to authorise it again.",
             self.agent_name,
@@ -574,10 +574,13 @@ pub(crate) async fn effective_team_autonomy(
             None => applied,
         });
     }
-    if clamps.is_empty() {
+    let policy = combined.expect("at least the step agent is governed");
+    // A team without an approval mode of its own leaves each agent its own. The helpers of
+    // a native team run under the primary agent's, so a stricter one is written out.
+    let own = orbit_domain::AutonomyPolicy::of(&spec.autonomy);
+    if clamps.is_empty() && policy == autonomy.policy_for(own).unwrap_or(own) {
         return Ok(Some((autonomy.snapshot(), clamps)));
     }
-    let policy = combined.expect("at least the step agent is governed");
     Ok(Some((
         TeamAutonomy {
             mode: TeamAutonomyMode::Fixed,

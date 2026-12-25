@@ -192,7 +192,7 @@ curl -X POST "$API/api/v1/outputs" \
   -d '{
     "name": "release-slack",
     "kind": "slack",
-    "agentId": null,
+    "agentIds": [],
     "events": ["succeeded", "failed"],
     "webhookUrl": "https://hooks.slack.com/services/...",
     "template": "@release-team please review"
@@ -200,10 +200,13 @@ curl -X POST "$API/api/v1/outputs" \
 ```
 
 - `kind`: `slack`, `mattermost`, `webhook`, `telegram`, `s3` or `smtp`
-- `agentId` or `teamId`: set one, not both (the API returns a validation error for
-  both). With neither, the notification applies to every execution in the organization, and
+- `agentIds` (or `agentId` for one agent) or `teamId`: set one, not both (the API returns a
+  validation error for both). With neither, the notification applies to every execution in the organization, and
   creating or changing it needs `settings:write` and the owner or admin role: in practice an
   Owner, because the built-in Admin lacks `settings:write`.
+- On `PATCH`, what you leave out stays. To send for every agent, send `"agentIds": []`, and
+  `"teamId": null` when it sends for a team now. `"agentId": null` alone does not remove the
+  agents: every answer of the API contains it.
 - `teamId` fires once when the team run finishes, not per child execution.
 - `events`: `succeeded`, `failed`, `cancelled` (default: these three) and
   `approval_requested`
@@ -312,7 +315,7 @@ Delivery is **at-least-once** and driven by a background outbox loop on every AP
 |---|---|
 | 2xx | `succeeded` |
 | 5xx, 408, 429, network error/timeout, a host name that does not resolve | retry with backoff (30 s x attempt); `dead` after 5 attempts |
-| other 4xx / 3xx, missing credential, Telegram auth/chat error, S3 configuration or blocked endpoint | `failed` immediately, never retried. A 307 or 308 to the same host is followed; any other redirect would lose the message, so set the final address |
+| other 4xx / 3xx, missing credential, Telegram auth/chat error, S3 configuration or blocked endpoint | `failed` immediately, never retried. A 307 or 308 to the same host and port is followed; any other redirect would lose the message, so set the final address |
 | notification disabled or deleted, run deleted | `skipped` (no request sent) |
 
 - List notifications: `GET /api/v1/outputs`; update/delete via `PATCH/DELETE /api/v1/outputs/{id}`.

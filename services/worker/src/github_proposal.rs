@@ -120,7 +120,8 @@ async fn prepare_github(
         (proposal.head, proposal.tree) =
             github::branch(&state.http, config, &proposal.repository, &proposal.branch).await?;
     } else {
-        crate::git::review::snapshot(&root, &mut proposal, &state.cancel).await?;
+        crate::git::review::snapshot(&root, &state.harness_dir, &mut proposal, &state.cancel)
+            .await?;
     }
     anyhow::ensure!(proposal.valid(), "proposal unavailable");
     Ok(Some(proposal))
@@ -197,7 +198,7 @@ pub(super) async fn consume(
             .repo_target(Some(&git.repository), binding.connection.id)
             .map_err(anyhow::Error::msg)?;
         anyhow::ensure!(id == git.connection_id, "changed connection");
-        crate::git::review::recheck(&root, p, &state.cancel).await?;
+        crate::git::review::recheck(&root, &state.harness_dir, p, &state.cancel).await?;
     }
     // The approval is spent only on the project and refs the reviewer saw.
     if let Proposal::V2(bound) = p {

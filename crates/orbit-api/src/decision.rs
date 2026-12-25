@@ -259,8 +259,7 @@ pub async fn request_decision(call: &DecisionCall<'_>) -> Result<DecisionResult,
         .or_else(|| response.headers().get("request-id"))
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let text = response
-        .text()
+    let text = orbit_security::body::text(response)
         .await
         .map_err(|error| format!("failed to read response: {error}"))?;
     if !status.is_success() {

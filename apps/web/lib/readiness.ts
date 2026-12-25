@@ -191,10 +191,14 @@ export function workerReason(worker: WorkerReadiness, host: string | null | unde
   } else if (worker.missingGuarantees.length && worker.declaration === "newer") {
     reasons.push(NEWER_WORKER_REASON);
   } else if (worker.missingGuarantees.length) {
+    // Without a setup the cause may be in one that this person may not see.
+    const advice = worker.profile
+      ? "Upgrade the worker."
+      : "Upgrade the worker, or ask the person who manages its setup.";
     reasons.push(
       worker.missingGuarantees.length >= 4
-        ? "It declares none of what this work needs. Upgrade the worker."
-        : `It does not declare ${list(worker.missingGuarantees.map(guaranteeLabel))}. Upgrade the worker.`,
+        ? `It declares none of what this work needs. ${advice}`
+        : `It does not declare ${list(worker.missingGuarantees.map(guaranteeLabel))}. ${advice}`,
     );
   }
   if (worker.missingTools.length) {

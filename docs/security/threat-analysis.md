@@ -58,8 +58,9 @@ the API or the cluster.
 - The launcher's Role cannot be scoped by name, so admission policies
   (`launcher.admissionPolicy.enabled`, Kubernetes 1.30+) limit its ServiceAccount to
   `orbit-worker-<launch>` workloads and Opaque `-env` Secrets, and refuse pods that
-  reference platform Secrets, use projected tokens, hostPath, host namespaces or
-  privileged containers. A leaked launcher token is therefore not the master key.
+  reference platform Secrets, use volumes other than `emptyDir` and allowed Secrets, carry
+  the labels of another ORBIT component, or use host namespaces or privileged containers.
+  A leaked launcher token is therefore not the master key.
 - Docker-launched and dispatched containers drop all capabilities, set
   `no-new-privileges`, a PID limit and the non-root `orbit` user, like Kubernetes worker
   pods, and get `host.docker.internal` only when their API URL needs it.
@@ -149,7 +150,10 @@ workspace.
   disables system and global git config, overrides hooks, fsmonitor, ssh command and
   external diff, uses `--no-verify`, and refuses to run when the workspace's git config
   defines filter, textconv, merge-driver, credential, include or other program-executing
-  entries (#195).
+  entries (#195). Before files are staged, repositories nested in the workspace are held
+  to the same rule. A push runs in a separate, empty repository that reads only the
+  workspace's objects, and the credential is given to the connection's own host and port
+  only.
 - CPU and memory limits are applied from the worker profile.
 
 ### 6. Server-side request forgery (outbound URLs)
@@ -162,7 +166,8 @@ or at a host they control to collect the stored credential.
 
 `crates/orbit-security/src/http.rs` provides `check_outbound_url` (literal hosts and
 resolved addresses) and a DNS-guarded HTTP client that applies the same policy to every
-lookup and refuses cross-host redirects. Every call site that uses a URL from stored or
+lookup and refuses a redirect to another host, to another port of the host (except from http
+to https) or from https to http. Every call site that uses a URL from stored or
 user-supplied config is listed here with how it is checked:
 
 | Call site | URL source | Checked? |
@@ -207,11 +212,12 @@ cloud-metadata, unspecified, multicast and reserved addresses are blocked; metad
 
 Private ranges (RFC 1918, CGNAT, IPv6 ULA) are allowed by default so self-hosted model
   servers work. `ORBIT_OUTBOUND_ALLOW_PRIVATE=false` blocks them, and
-  `ORBIT_OUTBOUND_ALLOWED_HOSTS` lists exceptions (Helm: `outbound.*`).
+  `ORBIT_OUTBOUND_ALLOWED_HOSTS` lists exceptions (Helm: `outbound.*`, set on the API, the
+  launcher and every worker). The launcher and the Docker driver hand these settings to
+  the workers they start, and a worker profile cannot set them.
 
 `ORBIT_OUTBOUND_MODE=allowlist` (#707) is for disconnected sites:
-- **What passes:** only the listed hosts, in the API and every worker. The launcher hands
-  the policy to the workers it starts, and a worker profile cannot override it.
+- **What passes:** only the listed hosts, in the API and every worker.
 - **Refused before use:** a connection or provider that would use another host,
   defaults included, is refused when saved. A platform provider's endpoint is checked
   again before each run.

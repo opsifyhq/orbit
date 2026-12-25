@@ -72,6 +72,19 @@ pub struct UpdateOidcRequest {
     pub settings: serde_json::Value,
 }
 
+/// Settings whose empty value means either "cleared" or "never sent": releases up to 0.45.0
+/// stored one for every field that a first save left out.
+const OIDC_CLEARABLE: [&str; 3] = ["groupRoles", "teamGroups", "syncRoles"];
+/// Where the stored row, and only that, records which of [`OIDC_CLEARABLE`] were sent.
+const OIDC_SENT_KEY: &str = "sentFields";
+
+/// Whether somebody sent `field`, so that an empty value in this stored row is their choice.
+fn oidc_sent(row: &serde_json::Value, field: &str) -> bool {
+    row[OIDC_SENT_KEY]
+        .as_array()
+        .is_some_and(|sent| sent.iter().any(|name| name == field))
+}
+
 /// Overlay the keys present in `patch` onto the stored settings object and parse the
 /// result. Absent keys keep their stored value or, when nothing is stored yet, the
 /// defaults `GET /api/v1/settings/oidc` shows ([`oidc_defaults`] of `env`). Errors
@@ -115,14 +128,29 @@ pub async fn get_oidc(
 /// The stored OIDC settings, or the defaults ([`oidc_defaults`] of `env`) when nothing
 /// is stored or the stored value does not parse. Every field has a serde default, so
 /// parsing `{}` in place of "nothing stored" gave empty scopes and claims and
-/// `autoProvision: false`, not these defaults.
+/// `autoProvision: false`, not these defaults. An empty mapping that nobody sent shows the
+/// one of the environment, which is in effect ([`merge_stored_oidc`]).
 fn oidc_settings_or_defaults(
     stored: Option<serde_json::Value>,
     env: Option<&orbit_security::OidcConfig>,
 ) -> OidcSettings {
-    stored
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_else(|| oidc_defaults(env))
+    let defaults = oidc_defaults(env);
+    let Some(row) = stored else {
+        return defaults;
+    };
+    let Ok(mut settings) = serde_json::from_value::<OidcSettings>(row.clone()) else {
+        return defaults;
+    };
+    if settings.group_roles.is_empty() && !oidc_sent(&row, "groupRoles") {
+        settings.group_roles = defaults.group_roles;
+    }
+    if settings.team_groups.is_empty() && !oidc_sent(&row, "teamGroups") {
+        settings.team_groups = defaults.team_groups;
+    }
+    if !oidc_sent(&row, "syncRoles") {
+        settings.sync_roles |= defaults.sync_roles;
+    }
+    settings
 }
 
 /// The OIDC settings in effect when nothing is stored: the configuration from the
@@ -284,18 +312,32 @@ pub async fn update_oidc(
 ) -> Result<Json<OidcSettings>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let stored_before = state.store.get_platform_setting("oidc").await?;
+    let env = state.auth.oidc.as_ref();
     let previous = stored_before
         .clone()
-        .and_then(|value| serde_json::from_value::<OidcSettings>(value).ok());
+        .map(|row| oidc_settings_or_defaults(Some(row), env));
     let before = previous.as_ref().map(oidc_audit_summary);
-    let env = state.auth.oidc.as_ref();
+    let sent: Vec<&str> = OIDC_CLEARABLE
+        .into_iter()
+        .filter(|field| {
+            body.settings.get(field).is_some()
+                || stored_before
+                    .as_ref()
+                    .is_some_and(|row| oidc_sent(row, field))
+        })
+        .collect();
     let merged = merge_oidc_settings(stored_before, body.settings, env)
         .map_err(|issue| ApiError::validation(vec![issue]))?;
     let issues = validate_oidc(&state, &merged);
     if !issues.is_empty() {
         return Err(ApiError::validation(issues));
     }
-    let trust_changes = changed_oidc_trust_fields(previous.as_ref(), &merged, env);
+    let mut value =
+        serde_json::to_value(&merged).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    value[OIDC_SENT_KEY] = serde_json::json!(sent);
+    // Compared as they take effect: clearing a mapping of the environment is a change.
+    let next = oidc_settings_or_defaults(Some(value.clone()), env);
+    let trust_changes = changed_oidc_trust_fields(previous.as_ref(), &next, env);
     if !trust_changes.is_empty() {
         require_full_authority(
             &auth,
@@ -308,13 +350,12 @@ pub async fn update_oidc(
     // Nothing stored counts as the settings in effect, as for the trust fields: a role
     // the environment already maps sign-ins to is not a change.
     let baseline = previous.clone().unwrap_or_else(|| oidc_defaults(env));
-    require_oidc_role_ceiling(&auth, Some(&baseline), &merged)?;
-    let value = serde_json::to_value(&merged).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    require_oidc_role_ceiling(&auth, Some(&baseline), &next)?;
     let stored = state
         .store
         .set_platform_setting("oidc", &value, Some(auth.user_id))
         .await?;
-    let settings: OidcSettings = serde_json::from_value(stored).unwrap_or(merged);
+    let settings = oidc_settings_or_defaults(Some(stored), env);
     audit::record(
         &state,
         &auth,
@@ -447,29 +488,38 @@ pub(crate) fn require_full_authority(auth: &AuthContext, what: &str) -> Result<(
 }
 
 /// Merge OIDC settings stored via the Settings UI into the environment-derived auth
-/// config. Only applies in OIDC mode; environment values remain the fallback for any
-/// field left empty in the UI.
+/// config. Only applies in OIDC mode; environment values remain the fallback for a field
+/// that is empty, unless somebody cleared it (see [`OIDC_CLEARABLE`]). A failed read is an
+/// error, as for every other step of the start.
 pub async fn apply_stored_oidc(
     store: &orbit_store::Store,
     auth: orbit_security::AuthConfig,
-) -> orbit_security::AuthConfig {
+) -> orbit_store::StoreResult<orbit_security::AuthConfig> {
     if !matches!(auth.mode, orbit_security::AuthMode::Oidc) {
-        return auth;
+        return Ok(auth);
     }
-    let Ok(Some(value)) = store.get_platform_setting("oidc").await else {
-        return auth;
-    };
-    let Ok(stored) = serde_json::from_value::<OidcSettings>(value) else {
-        return auth;
-    };
-    merge_stored_oidc(auth, stored)
+    Ok(match store.get_platform_setting("oidc").await? {
+        Some(row) => merge_stored_oidc(auth, row),
+        None => auth,
+    })
 }
 
 fn merge_stored_oidc(
     mut auth: orbit_security::AuthConfig,
-    stored: OidcSettings,
+    row: serde_json::Value,
 ) -> orbit_security::AuthConfig {
-    if stored.issuer.trim().is_empty() {
+    let stored = match serde_json::from_value::<OidcSettings>(row.clone()) {
+        Ok(stored) => stored,
+        Err(error) => {
+            tracing::error!(
+                error = %crate::extract::redact_values(&error.to_string()),
+                "the stored sign-in settings cannot be read; the environment's are used"
+            );
+            return auth;
+        }
+    };
+    let has_issuer = !stored.issuer.trim().is_empty();
+    if !has_issuer && auth.oidc.is_none() {
         return auth;
     }
     let mut oidc = auth.oidc.clone().unwrap_or(orbit_security::OidcConfig {
@@ -492,6 +542,49 @@ fn merge_stored_oidc(
         require_verified_email: orbit_security::DEFAULT_REQUIRE_VERIFIED_EMAIL,
         clock_skew_seconds: 60,
     });
+    let counts = |field: &str, empty: bool| oidc_sent(&row, field) || (has_issuer && !empty);
+    if counts("groupRoles", stored.group_roles.is_empty()) {
+        let mut mappings = Vec::new();
+        for (group, role) in &stored.group_roles {
+            match role.parse::<orbit_domain::UserRole>() {
+                Ok(role) => mappings.push((group.clone(), role)),
+                Err(_) => tracing::warn!(
+                    group = %group,
+                    role = %role,
+                    "ignoring OIDC group mapping with an unknown role"
+                ),
+            }
+        }
+        oidc.group_roles = mappings;
+    }
+    if counts("teamGroups", stored.team_groups.is_empty()) {
+        let mut mappings = Vec::new();
+        for (group, value) in &stored.team_groups {
+            match value.split_once(':') {
+                Some((team, role))
+                    if !team.trim().is_empty()
+                        && matches!(role.trim(), "lead" | "member" | "viewer") =>
+                {
+                    mappings.push((
+                        group.clone(),
+                        team.trim().to_string(),
+                        role.trim().to_string(),
+                    ));
+                }
+                _ => tracing::warn!(group = %group, "ignoring invalid OIDC team mapping"),
+            }
+        }
+        oidc.team_groups = mappings;
+    }
+    if counts("syncRoles", !stored.sync_roles) {
+        oidc.sync_roles = stored.sync_roles;
+    }
+    // Without an issuer the environment's settings hold, except the mappings above that
+    // somebody set or cleared: the page for them does not show whether there is an issuer.
+    if !has_issuer {
+        auth.oidc = Some(oidc);
+        return auth;
+    }
     oidc.issuer = stored.issuer.trim().to_string();
     if !stored.audience.trim().is_empty() {
         oidc.audience = stored.audience.trim().to_string();
@@ -535,44 +628,8 @@ fn merge_stored_oidc(
     if !stored.email_claim.trim().is_empty() {
         oidc.email_claim = stored.email_claim.trim().to_string();
     }
-    if !stored.group_roles.is_empty() {
-        let mut mappings = Vec::new();
-        for (group, role) in &stored.group_roles {
-            match role.parse::<orbit_domain::UserRole>() {
-                Ok(role) => mappings.push((group.clone(), role)),
-                Err(_) => tracing::warn!(
-                    group = %group,
-                    role = %role,
-                    "ignoring OIDC group mapping with an unknown role"
-                ),
-            }
-        }
-        oidc.group_roles = mappings;
-    }
-    if !stored.team_groups.is_empty() {
-        let mut mappings = Vec::new();
-        for (group, value) in &stored.team_groups {
-            match value.split_once(':') {
-                Some((team, role))
-                    if !team.trim().is_empty()
-                        && matches!(role.trim(), "lead" | "member" | "viewer") =>
-                {
-                    mappings.push((
-                        group.clone(),
-                        team.trim().to_string(),
-                        role.trim().to_string(),
-                    ));
-                }
-                _ => tracing::warn!(group = %group, "ignoring invalid OIDC team mapping"),
-            }
-        }
-        oidc.team_groups = mappings;
-    }
     oidc.auto_create_teams = stored.auto_create_teams;
     oidc.require_mapped_group = stored.require_mapped_group;
-    if stored.sync_roles {
-        oidc.sync_roles = true;
-    }
     // Tighten only: a stored `false` means "not required by the Settings page" and
     // never lifts the environment requirement, which defaults to on (#325).
     if stored.require_verified_email {
@@ -981,12 +1038,12 @@ mod verified_email_tests {
     use super::*;
     use orbit_security::{AuthConfig, AuthMode, DevAuthConfig, OidcConfig};
 
-    fn stored(require_verified_email: Option<bool>) -> OidcSettings {
+    fn stored(require_verified_email: Option<bool>) -> serde_json::Value {
         let mut value = serde_json::json!({ "issuer": "https://idp.example" });
         if let Some(flag) = require_verified_email {
             value["requireVerifiedEmail"] = flag.into();
         }
-        serde_json::from_value(value).unwrap()
+        value
     }
 
     fn auth(env_requires: Option<bool>) -> AuthConfig {
@@ -1047,6 +1104,59 @@ mod verified_email_tests {
         // Only the environment can turn it off; the Settings page can turn it on.
         assert!(!effective(Some(false), Some(false)));
         assert!(effective(Some(false), Some(true)));
+    }
+
+    /// What somebody cleared stays cleared at the next start. An empty value that nobody
+    /// sent, as older releases stored it, leaves the environment's in place: taking it for a
+    /// choice would lock out the people whose only group is mapped there.
+    #[test]
+    fn a_cleared_mapping_stays_cleared() {
+        let mut auth = auth(Some(true));
+        let env = auth.oidc.as_mut().unwrap();
+        env.group_roles = vec![("admins".into(), orbit_domain::UserRole::Owner)];
+        env.team_groups = vec![
+            ("ops".into(), "platform".into(), "member".into()),
+            ("ops".into(), "sre".into(), "lead".into()),
+        ];
+        env.sync_roles = true;
+        let (groups, teams) = (env.group_roles.clone(), env.team_groups.clone());
+        // Without an issuer the environment's connection holds, and so do the mappings that
+        // nobody touched.
+        for issuer in ["https://idp.example", ""] {
+            let mut row = serde_json::json!({
+                "issuer": issuer, "groupRoles": {}, "teamGroups": {}, "syncRoles": false,
+            });
+            let kept = merge_stored_oidc(auth.clone(), row.clone()).oidc.unwrap();
+            assert_eq!((&kept.group_roles, &kept.team_groups), (&groups, &teams));
+            assert!(kept.sync_roles);
+
+            row[OIDC_SENT_KEY] = serde_json::json!(OIDC_CLEARABLE);
+            let cleared = merge_stored_oidc(auth.clone(), row.clone()).oidc.unwrap();
+            assert!(
+                cleared.group_roles.is_empty() && cleared.team_groups.is_empty(),
+                "issuer {issuer:?}"
+            );
+            assert!(!cleared.sync_roles);
+            assert_eq!(cleared.issuer, "https://idp.example");
+
+            row["groupRoles"] = serde_json::json!({ "ops": "viewer" });
+            let one_left = merge_stored_oidc(auth.clone(), row).oidc.unwrap();
+            assert_eq!(
+                one_left.group_roles,
+                vec![("ops".to_string(), orbit_domain::UserRole::Viewer)]
+            );
+        }
+    }
+
+    /// An API that cannot read the saved sign-in rules must not start without them.
+    #[tokio::test]
+    async fn a_failed_read_of_the_stored_settings_is_an_error() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/none")
+            .unwrap();
+        pool.close().await;
+        let store = orbit_store::Store::new(pool, None);
+        assert!(apply_stored_oidc(&store, auth(Some(true))).await.is_err());
     }
 }
 

@@ -12,14 +12,25 @@ use std::time::Duration;
 /// may contain multiple certificates (root + intermediates); every certificate in the
 /// file is added, not just the first one.
 pub fn client_with_custom_ca(timeout: Duration) -> reqwest::Client {
-    build_or_default(client_builder_with_custom_ca(timeout))
+    build_client(client_builder_with_custom_ca(timeout), timeout, |builder| {
+        builder
+    })
 }
 
-fn build_or_default(builder: reqwest::ClientBuilder) -> reqwest::Client {
-    builder.build().unwrap_or_else(|error| {
-        tracing::error!(%error, "failed to build HTTP client with custom CAs; using defaults");
-        reqwest::Client::new()
-    })
+/// Build `builder` with the limits `limit` puts on it. When that fails, the client in its
+/// place has the built-in roots only, and the same limits and timeout.
+fn build_client(
+    builder: reqwest::ClientBuilder,
+    timeout: Duration,
+    limit: impl Fn(reqwest::ClientBuilder) -> reqwest::ClientBuilder,
+) -> reqwest::Client {
+    limit(builder)
+        .build()
+        .or_else(|error| {
+            tracing::error!(%error, "failed to build HTTP client with custom CAs; leaving them out");
+            limit(reqwest::Client::builder().timeout(timeout)).build()
+        })
+        .expect("an HTTP client with the built-in roots can be built")
 }
 
 /// Same as [`client_with_custom_ca`] but returns the builder so callers can add policy.
@@ -38,17 +49,38 @@ fn ca_bundle_files() -> Vec<(&'static str, String)> {
 /// The certificates of the CA bundles the environment names, one PEM block each, for a
 /// client that is not `reqwest`.
 pub fn custom_ca_certificates() -> Vec<Vec<u8>> {
-    certificates_of(&ca_bundle_files())
+    usable_certificates(&ca_bundle_files())
 }
 
-fn certificates_of(paths: &[(&str, String)]) -> Vec<Vec<u8>> {
+/// The certificates of the bundles that a TLS client accepts. One that it refuses would
+/// keep the client from being built, so it is logged and left out.
+fn usable_certificates(paths: &[(&str, String)]) -> Vec<Vec<u8>> {
+    let mut usable = Vec::new();
+    for (var, path, block) in certificates_of(paths) {
+        let accepted = reqwest::Certificate::from_pem(&block).and_then(|certificate| {
+            reqwest::Client::builder()
+                .tls_built_in_root_certs(false)
+                .add_root_certificate(certificate)
+                .build()
+        });
+        match accepted {
+            Ok(_) => usable.push(block),
+            Err(error) => {
+                tracing::warn!(%error, path, variable = var, "left out a certificate of the CA bundle that cannot be read");
+            }
+        }
+    }
+    usable
+}
+
+fn certificates_of<'a>(paths: &'a [(&'a str, String)]) -> Vec<(&'a str, &'a str, Vec<u8>)> {
     let bundles = read_bundles(paths);
-    let blocks = bundles.iter().flat_map(|(var, path, pem)| {
-        let blocks = certificate_blocks(pem);
+    let blocks = bundles.into_iter().flat_map(|(var, path, pem)| {
+        let blocks = certificate_blocks(&pem);
         if blocks.is_empty() {
             tracing::warn!(path, variable = var, "CA bundle holds no certificate");
         }
-        blocks
+        blocks.into_iter().map(move |block| (var, path, block))
     });
     blocks.collect()
 }
@@ -80,46 +112,20 @@ pub fn client_builder_with_ca_files(
     timeout: Duration,
     paths: &[(&str, String)],
 ) -> reqwest::ClientBuilder {
-    let mut builder = reqwest::Client::builder().timeout(timeout);
-    let mut added = 0usize;
-
-    for (var, path, pem) in read_bundles(paths) {
-        match reqwest::Certificate::from_pem_bundle(&pem) {
-            Ok(certificates) => {
-                for certificate in certificates {
-                    builder = builder.add_root_certificate(certificate);
-                    added += 1;
-                }
-            }
-            Err(bundle_error) => {
-                // Some bundles mix certificate blocks with comments or other PEM
-                // material. Fall back to adding each certificate block individually so
-                // one bad block does not discard the whole bundle.
-                let mut any = false;
-                for block in certificate_blocks(&pem) {
-                    if let Ok(certificate) = reqwest::Certificate::from_pem(&block) {
-                        builder = builder.add_root_certificate(certificate);
-                        added += 1;
-                        any = true;
-                    }
-                }
-                if !any {
-                    tracing::warn!(
-                        error = %bundle_error,
-                        path,
-                        variable = var,
-                        "CA bundle could not be parsed; no certificates added"
-                    );
-                }
-            }
-        }
+    let certificates: Vec<_> = usable_certificates(paths)
+        .iter()
+        .filter_map(|block| reqwest::Certificate::from_pem(block).ok())
+        .collect();
+    if !certificates.is_empty() {
+        tracing::debug!(
+            certificates = certificates.len(),
+            "loaded custom CA certificates"
+        );
     }
-
-    if added > 0 {
-        tracing::debug!(certificates = added, "loaded custom CA certificates");
-    }
-
-    builder
+    certificates.into_iter().fold(
+        reqwest::Client::builder().timeout(timeout),
+        reqwest::ClientBuilder::add_root_certificate,
+    )
 }
 
 /// Extract every `-----BEGIN CERTIFICATE-----` … `-----END CERTIFICATE-----` block.
@@ -395,12 +401,16 @@ fn is_hard_blocked(ip: IpAddr) -> bool {
                 || o[0] >= 240
                 || o == [169, 254, 169, 254]
                 || o == [169, 254, 170, 2]
+                || o == [169, 254, 170, 23]
+                || o == [168, 63, 129, 16]
                 || o == [100, 100, 100, 200]
         }
         IpAddr::V6(v6) => {
             v6.is_unspecified()
                 || v6.is_multicast()
                 || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x254)
+                || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x23)
+                || v6 == Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x254)
         }
     }
 }
@@ -488,24 +498,23 @@ impl reqwest::dns::Resolve for GuardedResolver {
 }
 
 /// Build a client for tenant-supplied URLs: custom CA support, address policy enforced
-/// at DNS resolution, and redirects followed only within the same host (never to a
-/// different host, where credentials would otherwise travel).
+/// at DNS resolution, and redirects followed only within the same service (see
+/// [`stays_with_service`]), since credentials travel with them.
 pub fn guarded_client_with_policy(timeout: Duration, policy: OutboundPolicy) -> reqwest::Client {
-    build_or_default(guard_client_builder(
-        client_builder_with_custom_ca(timeout),
-        policy,
-    ))
+    build_client(client_builder_with_custom_ca(timeout), timeout, |builder| {
+        guard_client_builder(builder, policy.clone())
+    })
 }
 
 /// [`guarded_client_with_policy`] for requests that change something. It follows only the
 /// redirects that keep the method and the body (307, 308). Any other one would turn a POST
 /// into a GET, whose answer reads as if the write was done; here it is the answer itself.
 pub fn guarded_write_client(timeout: Duration, policy: OutboundPolicy) -> reqwest::Client {
-    build_or_default(guard(
-        client_builder_with_custom_ca(timeout),
-        policy,
-        |status| matches!(status.as_u16(), 307 | 308),
-    ))
+    build_client(client_builder_with_custom_ca(timeout), timeout, |builder| {
+        guard(builder, policy.clone(), |status| {
+            matches!(status.as_u16(), 307 | 308)
+        })
+    })
 }
 
 /// The guarded clients of a connection that is read and written.
@@ -536,7 +545,7 @@ impl GuardedHttp {
     }
 }
 
-/// Apply the outbound guard (refusing resolver, same-host redirects only) to a client
+/// Apply the outbound guard (refusing resolver, same-service redirects only) to a client
 /// builder that needs its own TLS settings, such as a Kubernetes client with a cluster CA
 /// or client certificate. IP-literal hosts never reach the resolver: pair this with
 /// [`check_outbound_url`] before each request.
@@ -547,17 +556,27 @@ pub fn guard_client_builder(
     guard(builder, policy, |_| true)
 }
 
+/// Whether a redirect stays with the service that was asked: the same host with the same
+/// scheme and port, or that host's move from http to https on any port. Another port is
+/// another service, and plain http would carry the token unencrypted.
+fn stays_with_service(from: &reqwest::Url, to: &reqwest::Url) -> bool {
+    from.host_str() == to.host_str()
+        && ((from.scheme() == to.scheme()
+            && from.port_or_known_default() == to.port_or_known_default())
+            || (from.scheme() == "http" && to.scheme() == "https"))
+}
+
 fn guard(
     builder: reqwest::ClientBuilder,
     policy: OutboundPolicy,
     follows: fn(reqwest::StatusCode) -> bool,
 ) -> reqwest::ClientBuilder {
     let redirect = reqwest::redirect::Policy::custom(move |attempt| {
-        let same_host = attempt
+        let stays = attempt
             .previous()
             .last()
-            .is_some_and(|prev| prev.host_str() == attempt.url().host_str());
-        if attempt.previous().len() >= 3 || !same_host || !follows(attempt.status()) {
+            .is_some_and(|from| stays_with_service(from, attempt.url()));
+        if attempt.previous().len() >= 3 || !stays || !follows(attempt.status()) {
             attempt.stop()
         } else {
             attempt.follow()
@@ -634,6 +653,10 @@ mod tests {
             "fd00:ec2::254",
             "100.100.100.200",
             "240.0.0.1",
+            "168.63.129.16",
+            "169.254.170.23",
+            "fd00:ec2::23",
+            "fd20:ce::254",
         ] {
             assert_eq!(
                 p.check_ip(ip(blocked), false),
@@ -726,6 +749,10 @@ mod tests {
         );
         assert_eq!(
             p.check_ip(ip("192.168.0.1"), false),
+            Err(OutboundError::Blocked)
+        );
+        assert_eq!(
+            p.check_ip(ip("169.254.170.23"), false),
             Err(OutboundError::Blocked)
         );
         // Metadata endpoints stay blocked even inside an allowlisted CIDR or host.
@@ -853,6 +880,105 @@ mod tests {
             .unwrap_err();
         let text = describe_request_error(&error);
         assert!(text.contains("blocked"), "{text}");
+    }
+
+    /// The whole answer to one request per connection, and the requests that arrived.
+    async fn answering(reply: String) -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                counter.fetch_add(1, Ordering::SeqCst);
+                let mut buffer = [0u8; 1024];
+                let _ = socket.read(&mut buffer).await;
+                let _ = socket.write_all(reply.as_bytes()).await;
+            }
+        });
+        (port, hits)
+    }
+
+    /// Another port of the host is another service: it gets no request, and so no token.
+    #[tokio::test]
+    async fn a_redirect_to_another_port_of_the_host_is_not_followed() {
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_string();
+        let (other, hits) = answering(ok).await;
+        let (port, _) = answering(format!(
+            "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://localhost:{other}/x\r\nContent-Length: 0\r\n\r\n"
+        ))
+        .await;
+        let policy = OutboundPolicy::new(true, "localhost");
+        let timeout = Duration::from_secs(5);
+        for client in [
+            guarded_client_with_policy(timeout, policy.clone()),
+            guarded_write_client(timeout, policy),
+        ] {
+            let response = client
+                .get(format!("http://localhost:{port}/"))
+                .header("PRIVATE-TOKEN", "synthetic")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), 307);
+        }
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_redirect_stays_with_the_service_that_was_asked() {
+        let url = |text: &str| reqwest::Url::parse(text).unwrap();
+        for (from, to, stays) in [
+            ("https://git.test/a", "https://git.test/b", true),
+            ("https://git.test/a", "https://git.test:443/b", true),
+            ("http://git.test/a", "https://git.test/a", true),
+            ("http://git.test:8080/a", "https://git.test:8443/a", true),
+            ("https://git.test/a", "http://git.test/a", false),
+            ("https://git.test:8443/a", "http://git.test:8443/a", false),
+            ("https://git.test/a", "https://git.test:9443/a", false),
+            ("http://git.test/a", "http://git.test:8080/a", false),
+            ("https://git.test/a", "https://other.test/a", false),
+        ] {
+            assert_eq!(
+                stays_with_service(&url(from), &url(to)),
+                stays,
+                "{from} -> {to}"
+            );
+        }
+    }
+
+    /// The client that takes the place of one that cannot be built has the same limits.
+    #[tokio::test]
+    async fn a_client_that_cannot_be_built_keeps_the_guard_and_the_timeout() {
+        let corrupt = reqwest::Certificate::from_pem(
+            b"-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----\n",
+        )
+        .unwrap();
+        let timeout = Duration::from_millis(300);
+        let build = |policy: OutboundPolicy| {
+            let broken = reqwest::Client::builder().add_root_certificate(corrupt.clone());
+            build_client(broken, timeout, |builder| {
+                guard_client_builder(builder, policy.clone())
+            })
+        };
+        let (port, hits) = answering("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".into()).await;
+        let refused = build(OutboundPolicy::default())
+            .get(format!("http://localhost:{port}/"))
+            .send()
+            .await;
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(describe_request_error(&refused.unwrap_err()).contains("blocked"));
+        // Accepts the connection and never answers.
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://localhost:{}/", silent.local_addr().unwrap().port());
+        let listed = build(OutboundPolicy::new(true, "localhost"));
+        let answer = tokio::time::timeout(Duration::from_secs(5), listed.get(url).send()).await;
+        assert!(answer
+            .expect("the client has its timeout")
+            .unwrap_err()
+            .is_timeout());
     }
 
     #[tokio::test]
@@ -985,11 +1111,15 @@ mod tests {
             format!("{}\n# note\n{}\n", block("A"), block("B")),
         )
         .unwrap();
-        let found = certificates_of(&[
+        let paths = [
             ("SSL_CERT_FILE", named("missing.pem")),
             ("REQUESTS_CA_BUNDLE", named("two.pem")),
             ("NODE_EXTRA_CA_CERTS", named("two.pem")),
-        ]);
+        ];
+        let found: Vec<_> = certificates_of(&paths)
+            .into_iter()
+            .map(|(_, _, block)| block)
+            .collect();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(found, [block("A").into_bytes(), block("B").into_bytes()]);
     }

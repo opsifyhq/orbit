@@ -11,6 +11,7 @@ import {
   patchRows,
   reviewGaps,
   totalsLine,
+  visibleParts,
   visibleText,
   type ApprovalReview,
   type ReviewFile,
@@ -35,6 +36,42 @@ test("invisible and reordering characters are written out", () => {
   assert.equal(shown.text, "ok⟨U+202E⟩/* admin */⟨U+200B⟩\tend⟨U+0007⟩");
   assert.equal(shown.hidden, 3);
   assert.deepEqual(visibleText("plain text"), { text: "plain text", hidden: 0 });
+});
+
+test("tag characters and other invisible characters are written out too", () => {
+  assert.deepEqual(visibleText("a\u{E0041}b"), { text: "a⟨U+E0041⟩b", hidden: 1 });
+  // Arabic letter mark, Mongolian separator, Hangul fillers, joiner, variation selectors, controls.
+  for (const code of [0x61c, 0x180e, 0x115f, 0x1160, 0x3164, 0xffa0, 0x34f, 0x2065, 0xfe00, 0xe0100, 0x85, 0xfff9]) {
+    const mark = `⟨U+${code.toString(16).toUpperCase().padStart(4, "0")}⟩`;
+    assert.deepEqual(visibleText(`a${String.fromCodePoint(code)}b`), { text: `a${mark}b`, hidden: 1 });
+  }
+  // What can be seen stays as it is, right-to-left text included.
+  const seen = "é ü 日本語 שלום العربية \u0600 😀 ⚠ a\tb\nc";
+  assert.deepEqual(visibleText(seen), { text: seen, hidden: 0 });
+});
+
+test("Windows line ends are line ends, a lone carriage return is written out", () => {
+  assert.deepEqual(visibleText("a\r\nb\rc"), { text: "a\nb⟨U+000D⟩c", hidden: 1 });
+});
+
+test("text for display splits into parts, and written-out characters have words", () => {
+  assert.deepEqual(visibleParts("plain"), [{ text: "plain" }]);
+  assert.deepEqual(visibleParts("a\u202eb\u{E0041}\u{E0042}"), [
+    { text: "a" },
+    { text: "⟨U+202E⟩", words: "invisible character U+202E" },
+    { text: "b" },
+    { text: "⟨U+E0041⟩⟨U+E0042⟩", words: "2 invisible characters U+E0041 U+E0042" },
+    { text: "" },
+  ]);
+});
+
+test("the head of a hunk and a note cannot hide characters either", () => {
+  const rows = patchRows("@@ -1 +1 @@ fn a\u202e()\n+x\n\\ No newline\u200b\n");
+  assert.deepEqual(rows.map((row) => [row.kind, row.text, row.hidden]), [
+    ["hunk", "@@ -1 +1 @@ fn a⟨U+202E⟩()", 1],
+    ["add", "x", 0],
+    ["note", "No newline⟨U+200B⟩", 1],
+  ]);
 });
 
 test("a patch becomes numbered rows", () => {

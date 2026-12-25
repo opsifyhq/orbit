@@ -233,7 +233,7 @@ pub const WORKER_TOOL_CATALOG: &[CatalogWorkerTool] = &[
         risk: WorkerToolRisk::Infrastructure,
         binaries: &["kubectl"],
         suggested_approval_regex: Some(
-            r"^\s*kubectl\b.*\b(apply|create|delete|patch|replace|scale|drain|cordon|edit|rollout)\b",
+            r"\bkubectl\s(.*\b(apply|create|delete|patch|replace|scale|autoscale|expose|drain|cordon|uncordon|edit|rollout)\b|(.*\s)?(run|exec|label|annotate|taint|set|cp)\s)",
         ),
     },
     CatalogWorkerTool {
@@ -245,7 +245,7 @@ pub const WORKER_TOOL_CATALOG: &[CatalogWorkerTool] = &[
         risk: WorkerToolRisk::Infrastructure,
         binaries: &["helm"],
         suggested_approval_regex: Some(
-            r"^\s*helm\b.*\b(install|upgrade|uninstall|delete|rollback)\b",
+            r"\bhelm\s.*\b(install|upgrade|uninstall|delete|rollback)\b",
         ),
     },
     CatalogWorkerTool {
@@ -256,7 +256,7 @@ pub const WORKER_TOOL_CATALOG: &[CatalogWorkerTool] = &[
         license: "MPL-2.0",
         risk: WorkerToolRisk::Infrastructure,
         binaries: &["tofu"],
-        suggested_approval_regex: Some(r"^\s*tofu\b.*\b(apply|destroy|import|state)\b"),
+        suggested_approval_regex: Some(r"\btofu\s.*\b(apply|destroy|import|state)\b"),
     },
 ];
 
@@ -356,21 +356,47 @@ mod tests {
                     "kubectl apply -f app.yaml",
                     "kubectl -n prod delete pod web-1",
                     "kubectl scale deploy/web --replicas=0",
+                    "cd deploy && kubectl delete ns prod",
+                    "KUBECONFIG=x kubectl apply -f a.yaml",
+                    "sudo /usr/local/bin/kubectl -n prod exec web-1 -- sh",
+                    "kubectl run debug --image=busybox",
+                    "kubectl label node a gpu=true",
+                    "kubectl annotate pod web-1 a=b",
+                    "kubectl taint nodes a k=v:NoSchedule",
+                    "kubectl set image deploy/web web=web:2",
+                    "kubectl cp a web-1:/tmp/a",
+                    "kubectl uncordon a",
+                    "kubectl expose deploy web",
+                    "kubectl autoscale deploy web --max=9",
                 ],
                 &[
                     "kubectl get pods -A",
+                    "kubectl get pods -l run=web",
+                    "cat docs/kubectl/apply.md",
                     "kubectl describe deploy web",
                     "kubectl logs web-1",
                 ],
             ),
             (
                 "helm",
-                &["helm upgrade --install web ./chart", "helm uninstall web"],
-                &["helm list -A", "helm template web ./chart"],
+                &[
+                    "helm upgrade --install web ./chart",
+                    "helm uninstall web",
+                    "sudo helm uninstall web",
+                ],
+                &[
+                    "helm list -A",
+                    "helm template web ./chart",
+                    "cat deploy/helm/install.md",
+                ],
             ),
             (
                 "tofu",
-                &["tofu apply -auto-approve", "tofu destroy"],
+                &[
+                    "tofu apply -auto-approve",
+                    "tofu destroy",
+                    "cd infra; tofu apply",
+                ],
                 &["tofu plan", "tofu validate"],
             ),
         ];
@@ -456,7 +482,8 @@ mod tests {
             );
             assert!(valid_slug(tool.slug));
             if let Some(regex) = tool.suggested_approval_regex {
-                assert!(regex.starts_with('^'), "{regex}");
+                // Not anchored: `cd x && <tool> ...` counts too.
+                assert!(regex.starts_with(&format!(r"\b{}\s", tool.slug)), "{regex}");
             }
         }
     }

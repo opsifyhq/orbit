@@ -5,12 +5,12 @@ use uuid::Uuid;
 use crate::models::{AccessTeam, TeamMember};
 use crate::{Store, StoreError, StoreResult};
 
-/// Team-visible resources owned by one access team, per table (ADR 0011).
+/// Resources owned by one access team, per table (ADR 0011), whatever their visibility.
 macro_rules! team_owned_counts_sql {
     ($($table:literal),+) => {
         concat!($(
             "SELECT '", $table, "' AS resource, count(*) AS n FROM ", $table,
-            " WHERE org_id = $1 AND owner_team_id = $2 AND visibility = 'team' UNION ALL "
+            " WHERE org_id = $1 AND owner_team_id = $2 UNION ALL "
         ),+, "SELECT 'none', 0::bigint WHERE false")
     };
 }
@@ -104,8 +104,9 @@ impl Store {
     }
 
     /// Delete an access team. Refused with a `Conflict` that counts what still belongs to
-    /// the team while any resource is team-visible and owned by it: the FK would otherwise
-    /// null `owner_team_id` and leave those resources visible only to their owner.
+    /// the team while it owns any resource: the FK would otherwise null `owner_team_id`,
+    /// which hides a team-visible or private resource from the team or its lead, and shows
+    /// an organization-visible one to everybody when team isolation is on.
     pub async fn delete_access_team(&self, org_id: Uuid, team_id: Uuid) -> StoreResult<()> {
         let mut tx = self.pool.begin().await?;
         // Row lock: concurrent inserts referencing the team take FOR KEY SHARE on it.
@@ -131,7 +132,7 @@ impl Store {
             .collect();
         if !blocking.is_empty() {
             return Err(StoreError::Conflict(format!(
-                "team still owns team-visible resources ({}); move or delete them first",
+                "team still owns resources ({}); move or delete them first",
                 blocking.join(", ")
             )));
         }

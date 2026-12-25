@@ -27,6 +27,7 @@ use orbit_domain::delivery::{
     ExpectedDelivery, RemotePull, WriteFact,
 };
 use orbit_domain::work::{CodeHost, CodeHostKind};
+use orbit_security::body::BodyError;
 use orbit_store::bound_delivery::BoundWriteRow;
 use orbit_store::github_delivery::GithubDeliveryVerification;
 use orbit_store::TeamRun;
@@ -89,7 +90,10 @@ async fn get(client: &reqwest::Client, url: &str, token: &str) -> Result<Answer,
         .get("x-next-page")
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| !value.trim().is_empty());
-    let body = response.json().await.unwrap_or(Value::Null);
+    let body = match orbit_security::body::json(response).await {
+        Err(error @ BodyError::TooLarge) => return Err(format!("GitLab: {error}.")),
+        body => body.unwrap_or(Value::Null),
+    };
     Ok(Answer {
         status,
         next_page,

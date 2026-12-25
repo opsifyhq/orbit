@@ -268,13 +268,17 @@ pub(crate) async fn load_agent_detail(
     let spec = parse_spec(&version)?;
     let triggers = state
         .store
-        .list_triggers(auth.org_id, Some(agent.id), None)
+        .list_triggers(auth.org_id, Some(agent.id), Some(&access.store_access()))
         .await?;
     let triggers = triggers::trigger_views(state, auth.org_id, &access, triggers).await?;
-    let (executions, _, _) = state
-        .store
-        .list_executions(auth.org_id, 5, None, None, Some(agent.id), None, None)
-        .await?;
+    let mut executions = Vec::new();
+    if auth.can(orbit_security::Permission::ExecutionsRead) {
+        (executions, _, _) = state
+            .store
+            .list_executions(auth.org_id, 5, None, None, Some(agent.id), None, None)
+            .await?;
+        executions::hide_starter(auth, &mut executions);
+    }
 
     Ok(AgentDetail {
         id: agent.id,

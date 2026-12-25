@@ -22,6 +22,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ACCESS_ROUTES, BUILTIN_ORG_ROLES, orgRoleLabel } from "@/lib/access";
 import { api } from "@/lib/api";
 import { unwrap, useMeta } from "@/lib/queries";
+import { changedSignInSettings, signInForm, type SignInForm } from "@/lib/sign-in-settings";
 import { errorMessage, type components } from "@orbit/api-client";
 
 type OidcSettings = components["schemas"]["OidcSettings"];
@@ -156,23 +157,28 @@ function OidcSettingsEditor({
   onSaved: (at: Date) => void;
 }) {
   const queryClient = useQueryClient();
-  const [issuer, setIssuer] = useState(loaded.issuer ?? "");
-  const [clientId, setClientId] = useState(loaded.clientId ?? "");
-  const [redirectUri, setRedirectUri] = useState(loaded.redirectUri ?? "");
-  const [scopes, setScopes] = useState(loaded.scopes || "openid profile email");
-  const [audience, setAudience] = useState(loaded.audience ?? "");
-  const [jwksUrl, setJwksUrl] = useState(loaded.jwksUrl ?? "");
-  const [autoProvision, setAutoProvision] = useState(loaded.autoProvision ?? true);
-  const [defaultRole, setDefaultRole] = useState(loaded.defaultRole || "viewer");
-  const [emailClaim, setEmailClaim] = useState(loaded.emailClaim || "email");
+  // From when the form opened, not from a later read: that would make an old field an edit.
+  const [initial, setInitial] = useState(() => signInForm(loaded));
+  const [issuer, setIssuer] = useState(initial.issuer);
+  const [clientId, setClientId] = useState(initial.clientId);
+  const [redirectUri, setRedirectUri] = useState(initial.redirectUri);
+  const [scopes, setScopes] = useState(initial.scopes);
+  const [audience, setAudience] = useState(initial.audience);
+  const [jwksUrl, setJwksUrl] = useState(initial.jwksUrl);
+  const [autoProvision, setAutoProvision] = useState(initial.autoProvision);
+  const [defaultRole, setDefaultRole] = useState(initial.defaultRole);
+  const [emailClaim, setEmailClaim] = useState(initial.emailClaim);
   const [issuerError, setIssuerError] = useState<string | null>(null);
 
   const saveSettings = useMutation({
-    mutationFn: async (edited: Partial<OidcSettings>) =>
-      // Send the whole loaded object with the edits on top, so fields this form does not
-      // render (role claim, group/team mappings, sync) are never reset by a save.
-      unwrap(await api.PUT("/api/v1/settings/oidc", { body: { settings: { ...loaded, ...edited } } })),
-    onSuccess: (saved) => {
+    mutationFn: async (edited: SignInForm) =>
+      unwrap(
+        await api.PUT("/api/v1/settings/oidc", {
+          body: { settings: changedSignInSettings(initial, edited) },
+        }),
+      ),
+    onSuccess: (saved, edited) => {
+      setInitial(edited);
       queryClient.setQueryData(oidcQueryKey, saved);
       onSaved(new Date());
       toast.success("Sign-in settings saved");
@@ -197,8 +203,6 @@ function OidcSettingsEditor({
       autoProvision,
       defaultRole,
       emailClaim,
-      // `requireMappedGroup` and the other unrendered fields ride along from the loaded
-      // object (see saveSettings); they are edited in Access → Policy.
     });
   }
 

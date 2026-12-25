@@ -829,7 +829,8 @@ The OpenCode, Pi and Claude Code adapters share the same supervisor, so their be
   redirecting those writes elsewhere on the host.
 - **Repository harness files** (`services/worker/src/harness_files.rs`). After checkout and
   before ORBIT writes its own files, the worker removes what a harness would load as code
-  from the workspace root and every checked-out repository: `.opencode/` plugins, tools,
+  from the workspace root, every checked-out repository and, when OpenCode starts in a
+  `workspaceSubdir`, that directory and its parents: `.opencode/` plugins, tools,
   agents, modes, `package.json` and `node_modules`, `.opencode/opencode.json(c)`,
   `opencode.jsonc`, and `.pi/extensions`, `.pi/settings.json` and `.pi/mcp.json`. A
   symlinked `.opencode` or `.pi` is unlinked. From a repository `opencode.json` only
@@ -837,7 +838,9 @@ The OpenCode, Pi and Claude Code adapters share the same supervisor, so their be
   are kept (`plugin`, `agent`, `formatter`, `lsp`, `provider`, `mcp` and others are
   dropped). Skills, commands and prompts stay. The removals are reported as one execution
   event and are never staged by `repo.commit`, so they do not reach the repository; an
-  agent therefore cannot commit changes to those paths either. A long-running instance
+  agent therefore cannot commit changes to those paths either. `repo.commit` also leaves
+  out what ORBIT writes itself (`AGENTS.md`, `opencode.json`, skills and policy hooks), at
+  the top of the repository and in the `workspaceSubdir`. A long-running instance
   never has a checkout: each turn replaces only the agent definitions, and the other files
   are removed before its harness starts.
 - **Environment scrubbing** (`process_env.rs`). The harness does not inherit the worker's
@@ -930,9 +933,11 @@ What is enforced for native tools today:
     actions outside its own bindings; each materialized subagent's `permissions` list
     allows its own tools and denies every other connector tool in the execution. Actions
     are OpenCode's `<server>_<tool>` names (`orbit_<tool>`), exact names rather than
-    wildcards so one alias cannot shadow another. OpenCode v2.4.3 loads these rules
-    (`opencode debug agents`); the V2 permission documentation defines matching and
-    last-match-wins ordering.
+    wildcards so one alias cannot shadow another. The V2 permission documentation defines
+    matching and last-match-wins ordering. What was seen is that OpenCode 2.4.3 loads
+    these rules (`opencode debug agents`). Not verified: that the pinned 2.3.0 does, and
+    that either version refuses a call by them. ORBIT does not check the version, and the
+    broker serves the call when OpenCode lets it through.
 - OpenCode's `execute` tool (code mode) runs model-written JavaScript in a confined
   runtime: no file system, process or timers, and of the modules tried only `crypto`
   loads. The `execute` call itself is not put to `/policy` and has no effect of its

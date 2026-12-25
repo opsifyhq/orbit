@@ -1926,7 +1926,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "description": "Client-generated key for this run, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409.",
+            "description": "Client-generated key for this run, at most 200 bytes (a longer key is a 422). Takes precedence over the `idempotencyKey` body field. A repeated key returns the run created by the first request (200); reusing it for a different team is a 409. Keys starting with `team:`, `trigger:`, `runtime:`, `rerun:` or `work:` are reserved and return 422.",
             "required": false,
             "schema": {
               "type": [
@@ -22693,7 +22693,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Multiple agent targets. Takes precedence over the legacy `agentId`."
+            "description": "Multiple agent targets. Takes precedence over the legacy `agentId`. On update, `[]`\nremoves them; a null `agentId` does not."
           },
           "botToken": {
             "type": [
@@ -29138,7 +29138,7 @@
           },
           "reference": {
             "type": "string",
-            "description": "The name/slug as written in the document."
+            "description": "The name/slug as written in the document. When several resources that the caller can\nsee have it, a note in brackets says so."
           }
         }
       },
@@ -30303,7 +30303,8 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "The worker's setup. Empty, like `isolation` and `profileHandsOutToken`, when the\ncaller may not see that setup."
           },
           "profileHandsOutToken": {
             "type": "boolean",

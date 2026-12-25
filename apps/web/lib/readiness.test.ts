@@ -105,6 +105,11 @@ test("a worker that may not take the work says why and what to change", () => {
     "It does not run the opencode harness.",
   );
   assert.match(workerReason({ ...worker, profileHandsOutToken: true }, "gitlab"), /gives the agent a GitLab token/);
+  // The API names no setup, and so no cause in it, to somebody who may not see that setup.
+  assert.match(
+    workerReason({ ...worker, profile: null, missingGuarantees: ["broker_only_writes"] }, "gitlab"),
+    /who manages its setup/,
+  );
   const found = workerReason(
     {
       ...worker,

@@ -96,6 +96,28 @@ async fn upgrade(url: String) {
     .await
     .unwrap();
 
+    // An organization-wide output, and one of an agent that is deleted after the upgrade.
+    let (leaving, wide, targeted) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    sqlx::query("INSERT INTO agents (id, org_id, slug, name) VALUES ($1, $2, 'gone', 'Gone')")
+        .bind(leaving)
+        .bind(org)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (id, name, agents) in [(wide, "all", vec![]), (targeted, "one", vec![leaving])] {
+        sqlx::query(
+            "INSERT INTO outputs (id, org_id, name, kind, agent_ids, events, secret_ref)
+             VALUES ($1, $2, $3, 'webhook', $4, '{succeeded}', 'output/none')",
+        )
+        .bind(id)
+        .bind(org)
+        .bind(name)
+        .bind(agents)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
     // One piece of work: a run, its queue item and its one execution.
     struct Work {
         run: Uuid,
@@ -419,6 +441,11 @@ async fn upgrade(url: String) {
     for table in ["bound_write_receipts", "bound_delivery_verifications"] {
         assert_eq!(snapshot(table).await, json!([]), "{table}");
     }
+
+    // Deleting an agent takes its own output along and leaves the organization-wide one.
+    store.delete_agent(org, leaving).await.unwrap();
+    assert!(store.get_output(org, targeted).await.is_err());
+    assert!(store.get_output(org, wide).await.is_ok());
 
     // The current store reads the old rows, and each run's contract decodes as the
     // kind it was: a GitHub snapshot, a binding of its own attempt, or none.

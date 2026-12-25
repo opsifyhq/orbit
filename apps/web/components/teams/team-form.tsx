@@ -15,6 +15,7 @@ import {
   type ResourceAccessHandle,
   type ResourceSubmit,
 } from "@/components/resource-access-fields";
+import { DocLink } from "@/components/access/policy/doc-link";
 import { APPROVAL_MODE_CHOICES } from "@/components/agents/approval-mode";
 import { ScheduleEditor } from "@/components/schedule-editor";
 import { SkillPicker } from "@/components/skill-picker";
@@ -513,7 +514,9 @@ export function TeamForm({
       return;
     }
     // Access is stored separately; the parent commits it after the team itself is saved.
-    const commitAccess = async (id?: string) => (await accessRef.current?.save(id)) ?? true;
+    // Read now: leaving during the save empties the ref, and the choice would be lost without a word.
+    const accessHandle = accessRef.current;
+    const commitAccess = async (id?: string) => (await accessHandle?.save(id)) ?? true;
     await onSubmit(toInput(draft), commitAccess);
   }
 
@@ -1298,12 +1301,22 @@ export function TeamForm({
               />
             </div>
             {draft.mode === "native" ? (
-              <CheckboxField
-                title="Give helper agents their own connectors"
-                description="Each helper uses the connections bound on its own agent, with tools named by alias (for example kubernetes_prod_pods_list). Bind shared connections on the agents with unique aliases; team connections above stay shared by every helper. Off keeps the previous behaviour, where helper connectors are ignored."
-                checked={draft.nativeSubagentConnections}
-                onChange={(event) => set("nativeSubagentConnections", event.target.checked)}
-              />
+              <div className="space-y-2">
+                <CheckboxField
+                  title="Give helper agents their own connectors"
+                  description="Each helper uses the connections bound on its own agent, with tools named by alias (for example kubernetes_prod_pods_list). Bind shared connections on the agents with unique aliases; team connections above stay shared by every helper. When this is off, a team with a helper that binds connectors is refused."
+                  checked={draft.nativeSubagentConnections}
+                  onChange={(event) => set("nativeSubagentConnections", event.target.checked)}
+                />
+                {draft.nativeSubagentConnections ? (
+                  <Callout tone="warning" title="Do not rely on this to keep a helper away from a connection">
+                    It was not verified with the OpenCode version in the worker images. Any agent in the team may be
+                    able to use every connection bound in it. Put agents that must stay apart in a team that
+                    runs as “{TEAM_MODE_WORDS.pipeline.title}”.{" "}
+                    <DocLink doc="guide/agent-teams#helper-connectors-in-a-native-team" />
+                  </Callout>
+                ) : null}
+              </div>
             ) : null}
             <div className="space-y-2">
               <p className="text-sm font-medium">Worker variables</p>

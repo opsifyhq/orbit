@@ -9,7 +9,6 @@ import {
   deliveryStatus,
   eventsLabel,
   linkReplaces,
-  outputInput,
   outputProblem,
   outputState,
   s3EndpointIssue,
@@ -81,14 +80,6 @@ test("delivery status and reason read plainly", () => {
   assert.equal(deliveryReason({ status: "failed", responseStatus: 404, error: "webhook returned HTTP 404" }), "HTTP 404");
   assert.equal(deliveryReason({ status: "pending", responseStatus: null, error: "timed out" }), "timed out");
   assert.equal(deliveryReason({ status: "succeeded", responseStatus: 200, error: null }), null);
-});
-
-test("outputInput carries every field and leaves the webhook URL out", () => {
-  const input = outputInput(base, { enabled: false });
-  assert.equal(input.enabled, false);
-  assert.equal(input.teamId, "t1");
-  assert.equal(input.template, "Ping");
-  assert.equal("webhookUrl" in input, false);
 });
 
 test("a two-part credential is complete or left alone", () => {

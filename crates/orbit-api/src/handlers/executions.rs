@@ -144,11 +144,19 @@ fn status_filter(raw: Option<&str>) -> Result<Option<String>, ApiError> {
 }
 
 /// A run names who started it only to someone who may see the organization's people: a
-/// custom role can read runs without that.
-fn hide_starter(auth: &AuthContext, runs: &mut [ExecutionRecord]) {
+/// custom role can read runs without that. The input of a run started by hand names them too.
+pub(super) fn hide_starter(auth: &AuthContext, runs: &mut [ExecutionRecord]) {
     if !auth.can(Permission::MembersRead) {
         for run in runs {
             run.requested_by_email = None;
+            if let Some(source) = run.input.pointer_mut("/provenance/source") {
+                if source
+                    .as_str()
+                    .is_some_and(|source| source.starts_with("user:"))
+                {
+                    *source = "user".into();
+                }
+            }
         }
     }
 }
@@ -389,23 +397,14 @@ pub async fn execute_agent(
     // Keys the platform generates for its own executions share the per-organization
     // namespace. A caller must not be able to claim one, which would both replay another
     // agent's execution and make the platform's own insert look like a replay (#322).
-    if let Some(key) = &idempotency_key {
-        if is_reserved_idempotency_key(key) {
-            return Err(ApiError::validation(vec![
-                orbit_domain::ValidationIssue::new(
-                    "idempotencyKey",
-                    "keys starting with team:, trigger:, runtime:, rerun: or work: are reserved for ORBIT",
-                ),
-            ]));
-        }
-    }
+    refuse_reserved_idempotency_key(idempotency_key.as_deref())?;
 
     // Idempotent replay returns the existing execution before any quota/concurrency
     // checks so retried client requests never observe a spurious 429. It only replays an
     // execution of this agent: the caller's access was checked for this agent, not for
     // whichever execution happens to carry the key (#322).
     if let Some(key) = &idempotency_key {
-        if let Some(existing) = state
+        if let Some(mut existing) = state
             .store
             .get_execution_by_idempotency_key(auth.org_id, key)
             .await?
@@ -415,6 +414,7 @@ pub async fn execute_agent(
                     "this idempotency key was already used for another execution",
                 ));
             }
+            hide_starter(&auth, std::slice::from_mut(&mut existing));
             return Ok((StatusCode::ACCEPTED, Json(existing)));
         }
     }
@@ -452,7 +452,7 @@ pub async fn execute_agent(
 
     // maxConcurrentExecutions and the hourly quota are checked under the agent's lock
     // together with the insert, so parallel requests cannot all pass the count (#433).
-    let execution = crate::preflight::create_execution_within_agent_limits(
+    let mut execution = crate::preflight::create_execution_within_agent_limits(
         &state,
         orbit_store::executions::NewExecution {
             org_id: auth.org_id,
@@ -532,6 +532,7 @@ pub async fn execute_agent(
     )
     .await;
 
+    hide_starter(&auth, std::slice::from_mut(&mut execution));
     Ok((StatusCode::ACCEPTED, Json(execution)))
 }
 
@@ -540,11 +541,20 @@ pub async fn execute_agent(
 const RESERVED_IDEMPOTENCY_PREFIXES: [&str; 5] =
     ["team:", "trigger:", "runtime:", "rerun:", "work:"];
 
-fn is_reserved_idempotency_key(key: &str) -> bool {
-    let key = key.trim_start().to_ascii_lowercase();
-    RESERVED_IDEMPOTENCY_PREFIXES
+pub(super) fn refuse_reserved_idempotency_key(key: Option<&str>) -> Result<(), ApiError> {
+    let key = key.unwrap_or_default().trim_start().to_ascii_lowercase();
+    if RESERVED_IDEMPOTENCY_PREFIXES
         .iter()
         .any(|prefix| key.starts_with(prefix))
+    {
+        return Err(ApiError::validation(vec![
+            orbit_domain::ValidationIssue::new(
+                "idempotencyKey",
+                "keys starting with team:, trigger:, runtime:, rerun: or work: are reserved for ORBIT",
+            ),
+        ]));
+    }
+    Ok(())
 }
 
 #[utoipa::path(post, path = "/api/v1/executions/{execution_id}/cancel", tag = "executions", responses((status = 200, body = ExecutionRecord)))]
@@ -555,7 +565,7 @@ pub async fn cancel_execution(
 ) -> Result<Json<ExecutionRecord>, ApiError> {
     auth.require(Permission::ExecutionsCancel)?;
     require_execution_use(&state, &auth, execution_id).await?;
-    let execution = state
+    let mut execution = state
         .store
         .request_execution_cancel(auth.org_id, execution_id)
         .await?;
@@ -578,6 +588,7 @@ pub async fn cancel_execution(
         serde_json::json!({}),
     )
     .await;
+    hide_starter(&auth, std::slice::from_mut(&mut execution));
     Ok(Json(execution))
 }
 
@@ -602,6 +613,10 @@ pub async fn stream_execution_events(
     let org_id = auth.org_id;
     let store = state.store.clone();
     let shutdown = state.shutdown.clone();
+    let as_json = move |mut execution: ExecutionRecord| {
+        hide_starter(&auth, std::slice::from_mut(&mut execution));
+        serde_json::to_string(&execution).unwrap_or_default()
+    };
     let stream = async_stream::stream! {
         let mut last = after_seq;
         let mut snapshot_sent = false;
@@ -617,11 +632,10 @@ pub async fn stream_execution_events(
             } else {
                 match store.get_execution(org_id, execution_id).await {
                     Ok(execution) => {
-                        yield Ok(Event::default()
-                            .event("snapshot")
-                            .data(serde_json::to_string(&execution).unwrap_or_default()));
+                        let status = ExecutionStatus::parse(&execution.status);
+                        yield Ok(Event::default().event("snapshot").data(as_json(execution)));
                         snapshot_sent = true;
-                        Ok(ExecutionStatus::parse(&execution.status))
+                        Ok(status)
                     }
                     Err(err) => Err(err),
                 }
@@ -663,9 +677,7 @@ pub async fn stream_execution_events(
 
             if status.is_some_and(|status| status.is_terminal()) {
                 yield Ok(match store.get_execution(org_id, execution_id).await {
-                    Ok(execution) => Event::default()
-                        .event("done")
-                        .data(serde_json::to_string(&execution).unwrap_or_default()),
+                    Ok(execution) => Event::default().event("done").data(as_json(execution)),
                     Err(err) => Event::default().event("error").data(
                         serde_json::json!({ "message": ApiError::from(err).message }).to_string(),
                     ),
@@ -748,11 +760,12 @@ pub async fn rerun_execution(
     let idempotency_key = super::rerun_key(original.id, key.as_deref());
     // A repeated request gets its run before the quota, which that run may have used up.
     if key.is_some() {
-        if let Some(existing) = state
+        if let Some(mut existing) = state
             .store
             .get_execution_by_idempotency_key(auth.org_id, &idempotency_key)
             .await?
         {
+            hide_starter(&auth, std::slice::from_mut(&mut existing));
             return Ok((StatusCode::ACCEPTED, Json(existing)));
         }
     }
@@ -768,7 +781,7 @@ pub async fn rerun_execution(
     if let Some(object) = input.as_object_mut() {
         object.insert("rerunOf".into(), serde_json::json!(original.id));
     }
-    let execution = crate::preflight::create_execution_within_agent_limits(
+    let mut execution = crate::preflight::create_execution_within_agent_limits(
         &state,
         orbit_store::executions::NewExecution {
             org_id: auth.org_id,
@@ -833,5 +846,6 @@ pub async fn rerun_execution(
         serde_json::json!({ "rerunOf": original.id }),
     )
     .await;
+    hide_starter(&auth, std::slice::from_mut(&mut execution));
     Ok((StatusCode::ACCEPTED, Json(execution)))
 }

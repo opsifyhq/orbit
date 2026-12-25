@@ -15,8 +15,8 @@ use orbit_domain::{
     ToolPolicyRule,
 };
 
-use crate::body::BodyError;
 use crate::client::WorkerClient;
+use orbit_security::body::BodyError;
 
 pub struct HydratedContext {
     pub payload: Value,
@@ -297,7 +297,7 @@ pub async fn hydrate(
 /// The body of a successful search. One that cannot be read is an error, not an empty result.
 async fn search_answer(response: reqwest::Response) -> Result<Value, HarnessError> {
     let status = response.status();
-    let body: Value = match crate::body::json(response).await {
+    let body: Value = match orbit_security::body::json(response).await {
         Ok(body) => body,
         Err(error) if status.is_success() || matches!(error, BodyError::TooLarge) => {
             return Err(HarnessError::new(

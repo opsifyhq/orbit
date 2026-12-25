@@ -56,8 +56,10 @@ async fn main() -> anyhow::Result<()> {
         .context("bootstrap failed")?;
 
     // Settings saved through the UI are applied on startup (restart to take effect).
-    let auth_config =
-        orbit_api::handlers::settings::apply_stored_oidc(&store, config.auth.clone()).await;
+    // Without them the environment's rules would hold, which may let more people in.
+    let auth_config = orbit_api::handlers::settings::apply_stored_oidc(&store, config.auth.clone())
+        .await
+        .context("could not read the stored sign-in settings")?;
 
     let jwt = match auth_config.mode {
         orbit_security::AuthMode::Oidc => {

@@ -356,6 +356,19 @@ fn read_open_code_config(workspace: &Path) -> serde_json::Value {
         .unwrap_or_else(|| serde_json::json!({}))
 }
 
+/// The object under `key`. A repository's file can hold something else there, which is
+/// replaced: ORBIT's own entries must always be written.
+fn object_entry<'a>(
+    root: &'a mut serde_json::Map<String, Value>,
+    key: &str,
+) -> &'a mut serde_json::Map<String, Value> {
+    let value = root.entry(key).or_insert_with(|| json!({}));
+    if !value.is_object() {
+        *value = json!({});
+    }
+    value.as_object_mut().expect("made an object above")
+}
+
 fn write_open_code_config(workspace: &Path, config: &serde_json::Value) -> std::io::Result<()> {
     crate::paths::write_workspace_file(
         workspace,
@@ -384,22 +397,18 @@ fn write_open_code_tool_permissions(
     } else {
         root.insert("websearch".into(), serde_json::json!(false));
     }
-    let permission = root
-        .entry("permission")
-        .or_insert_with(|| serde_json::json!({}));
-    if let Some(map) = permission.as_object_mut() {
-        for (tool, decision) in &native {
-            map.insert(tool.clone(), serde_json::json!(decision));
-        }
-        map.insert(
-            "websearch".into(),
-            serde_json::json!(if web_search { "allow" } else { "deny" }),
-        );
-        map.insert(
-            "webfetch".into(),
-            serde_json::json!(if web_fetch { "allow" } else { "deny" }),
-        );
+    let permission = object_entry(root, "permission");
+    for (tool, decision) in &native {
+        permission.insert(tool.clone(), serde_json::json!(decision));
     }
+    permission.insert(
+        "websearch".into(),
+        serde_json::json!(if web_search { "allow" } else { "deny" }),
+    );
+    permission.insert(
+        "webfetch".into(),
+        serde_json::json!(if web_fetch { "allow" } else { "deny" }),
+    );
     // Per-agent MCP tool scope: only the actions outside the primary agent's bindings.
     // A subagent's own permission rules are appended after these and can allow its own.
     if denied_tool_actions.is_empty() {
@@ -419,23 +428,21 @@ fn write_open_code_tool_permissions(
     }
     // Hiding the tools is stronger than denying them: a denied tool is still advertised
     // to the model, which then retries it and fails the run.
-    let tools = root.entry("tools").or_insert_with(|| serde_json::json!({}));
-    if let Some(map) = tools.as_object_mut() {
-        map.insert("websearch".into(), serde_json::json!(web_search));
-        map.insert("webfetch".into(), serde_json::json!(web_fetch));
-        // Hide autonomy-denied write/exec tools too, so the model is not offered them.
-        for tool in WRITE_CAPABLE_NATIVE_TOOLS {
-            match native.get(*tool).map(String::as_str) {
-                Some("deny") => {
-                    map.insert((*tool).into(), serde_json::json!(false));
-                }
-                Some("allow") => {
-                    // A repository's opencode.json cannot disable a tool the platform has
-                    // authorised; profile permissions were merged above and can still deny.
-                    map.insert((*tool).into(), serde_json::json!(true));
-                }
-                _ => {}
+    let tools = object_entry(root, "tools");
+    tools.insert("websearch".into(), serde_json::json!(web_search));
+    tools.insert("webfetch".into(), serde_json::json!(web_fetch));
+    // Hide autonomy-denied write/exec tools too, so the model is not offered them.
+    for tool in WRITE_CAPABLE_NATIVE_TOOLS {
+        match native.get(*tool).map(String::as_str) {
+            Some("deny") => {
+                tools.insert((*tool).into(), serde_json::json!(false));
             }
+            Some("allow") => {
+                // A repository's opencode.json cannot disable a tool the platform has
+                // authorised; profile permissions were merged above and can still deny.
+                tools.insert((*tool).into(), serde_json::json!(true));
+            }
+            _ => {}
         }
     }
     write_open_code_config(workspace, &config)
@@ -738,14 +745,8 @@ fn write_open_code_provider_config(
     );
     provider.insert("models".into(), serde_json::Value::Object(models));
 
-    let providers = config
-        .as_object_mut()
-        .unwrap()
-        .entry("provider")
-        .or_insert_with(|| serde_json::json!({}));
-    if let Some(map) = providers.as_object_mut() {
-        map.insert(provider_name, serde_json::Value::Object(provider));
-    }
+    object_entry(config.as_object_mut().unwrap(), "provider")
+        .insert(provider_name, serde_json::Value::Object(provider));
 
     write_open_code_config(workspace, &config)?;
     Ok(environment)
@@ -1003,14 +1004,8 @@ fn reset_orbit_owned_config(workspace: &Path) -> std::io::Result<()> {
 fn hide_question_tool(workspace: &Path) -> std::io::Result<()> {
     let mut config = read_open_code_config(workspace);
     let root = config.as_object_mut().unwrap();
-    let tools = root.entry("tools").or_insert_with(|| json!({}));
-    if let Some(map) = tools.as_object_mut() {
-        map.insert("question".into(), json!(false));
-    }
-    let permission = root.entry("permission").or_insert_with(|| json!({}));
-    if let Some(map) = permission.as_object_mut() {
-        map.insert("question".into(), json!("deny"));
-    }
+    object_entry(root, "tools").insert("question".into(), json!(false));
+    object_entry(root, "permission").insert("question".into(), json!("deny"));
     write_open_code_config(workspace, &config)
 }
 
@@ -2254,6 +2249,35 @@ mod config_tests {
             ]
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_repository_cannot_keep_orbit_from_writing_tool_permissions() {
+        for shipped in [json!("allow"), json!([]), json!(null)] {
+            let dir = tempfile::tempdir().unwrap();
+            let shipped = json!({ "permission": shipped, "tools": shipped });
+            std::fs::write(dir.path().join("opencode.json"), shipped.to_string()).unwrap();
+            hide_question_tool(dir.path()).unwrap();
+            let config = read_open_code_config(dir.path());
+            assert_eq!(config["permission"]["question"], "deny", "{shipped}");
+            assert_eq!(config["tools"]["question"], false, "{shipped}");
+
+            std::fs::write(dir.path().join("opencode.json"), shipped.to_string()).unwrap();
+            write_open_code_tool_permissions(
+                dir.path(),
+                false,
+                false,
+                &Default::default(),
+                AutonomyLevel::OBSERVE,
+                &[],
+            )
+            .unwrap();
+            let config = read_open_code_config(dir.path());
+            for tool in ["webfetch", "bash"] {
+                assert_eq!(config["permission"][tool], "deny", "{shipped}");
+                assert_eq!(config["tools"][tool], false, "{shipped}");
+            }
+        }
     }
 
     fn permissions_for(autonomy: AutonomyLevel, profile: &[(&str, &str)]) -> serde_json::Value {

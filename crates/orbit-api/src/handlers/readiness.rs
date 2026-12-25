@@ -17,7 +17,7 @@ use orbit_domain::guarantees::{
 };
 use orbit_domain::work::CodeHostKind;
 use orbit_domain::PolicyDecision;
-use orbit_security::{AuthContext, Permission};
+use orbit_security::{body::BodyError, AuthContext, Permission};
 use orbit_store::{models::WorkerProfile, StoreError};
 use serde::Serialize;
 use std::collections::HashMap;
@@ -100,6 +100,8 @@ pub struct WorkerReadiness {
     pub worker_id: String,
     pub version: Option<String>,
     pub live: bool,
+    /// The worker's setup. Empty, like `isolation` and `profileHandsOutToken`, when the
+    /// caller may not see that setup.
     pub profile: Option<String>,
     /// Live, served by the queue, and nothing below is missing.
     pub eligible: bool,
@@ -566,6 +568,13 @@ pub async fn get_readiness(
             Some(id) => setups.profile(&state, auth.org_id, id).await?,
             None => None,
         };
+        // As in the list of workers: a setup is described to those who may see it.
+        let visible = match &profile {
+            Some(setup) => {
+                access.can_view(setup.owner_user_id, setup.owner_team_id, &setup.visibility)
+            }
+            None => access.is_privileged(),
+        };
         let declared: Option<WorkerGuarantees> = worker
             .guarantees
             .clone()
@@ -611,6 +620,7 @@ pub async fn get_readiness(
         let isolation: Vec<orbit_contracts::IsolationFinding> = worker
             .isolation
             .clone()
+            .filter(|_| visible)
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_default();
         view.workers.push(WorkerReadiness {
@@ -622,7 +632,7 @@ pub async fn get_readiness(
             worker_id: worker.worker_id,
             version: worker.version,
             live,
-            profile: profile.map(|profile| profile.name),
+            profile: profile.filter(|_| visible).map(|profile| profile.name),
             missing_guarantees,
             declaration: WorkerGuarantees::age(declared.as_ref()),
             missing_tools,
@@ -630,7 +640,7 @@ pub async fn get_readiness(
                 .into_iter()
                 .filter(|finding| finding.code_hosts.iter().any(|h| h == host.as_str()))
                 .collect(),
-            profile_hands_out_token: hands_out,
+            profile_hands_out_token: hands_out && visible,
         });
     }
     view.workers
@@ -883,7 +893,12 @@ async fn probe(
             )
         }
     }
-    let body: serde_json::Value = response.json().await.unwrap_or_default();
+    let body: serde_json::Value = match orbit_security::body::json(response).await {
+        Err(error @ BodyError::TooLarge) => {
+            return view("unreadable", None, format!("{name}: {error}."))
+        }
+        body => body.unwrap_or_default(),
+    };
     if group {
         let id = body["id"].as_u64().filter(|id| *id > 0);
         let path = body["full_path"].as_str().filter(|path| !path.is_empty());

@@ -36,3 +36,17 @@ export function resourceSaveOutcome(options: {
     href: `${href}/edit`,
   };
 }
+
+/**
+ * Saves an item and then the access chosen for it, new or not. The access is a request of its
+ * own, so it can be refused when the item is saved: `accessSaved` is false only then.
+ * `access` is the handle itself, not a ref: leaving during the save empties the ref, and the
+ * choice would be lost without a word. Null when the page has no access fields.
+ */
+export async function saveThenAccess<T extends { id: string }>(
+  save: () => Promise<T>,
+  access: { save: (id: string) => Promise<boolean> } | null,
+): Promise<{ item: T; accessSaved: boolean }> {
+  const item = await save();
+  return { item, accessSaved: (await access?.save(item.id)) ?? true };
+}

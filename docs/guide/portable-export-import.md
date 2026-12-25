@@ -310,6 +310,12 @@ The identity used for conflicts is: agent, provider, worker setup, team: `metada
 skill: `spec.slug`; connection: connector + name; tool policy: agent + name; trigger:
 agent + kind + config.
 
+Several agents, and several teams, can have one name. Only those you may see count, and
+archived agents never do. If you can manage exactly one of them, an update changes that one;
+if you can manage several, the document is `invalid` and nothing is written: rename the
+others first. A reference to a name that several agents or teams have is unresolved, and the
+report says so.
+
 ### Validation and the report
 
 Before anything is written every document is parsed, checked against the schema of its

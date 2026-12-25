@@ -30,10 +30,15 @@ pub async fn dashboard_summary(
     auth.require(Permission::AgentsRead)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let scope = access.store_access();
-    let summary = state
+    let mut summary = state
         .store
         .dashboard_summary(auth.org_id, Some(&scope))
         .await?;
+    // The counts are of agents and their work; the runs themselves have their own permission.
+    if !auth.can(Permission::ExecutionsRead) {
+        summary.recent_executions.clear();
+    }
+    super::executions::hide_starter(&auth, &mut summary.recent_executions);
     let usage = state
         .store
         .usage_rollup(auth.org_id, 14, Some(&scope))

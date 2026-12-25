@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
+import { VisibleText } from "@/components/ui/visible-text";
 import { approvalTitle, gitReview } from "@/lib/approval-arguments";
 import { whoDecides } from "@/lib/role-can";
 import { endedEarly } from "@/lib/git-review";
@@ -316,13 +317,13 @@ function ApprovalsQueue() {
                       className="block max-w-full truncate text-left text-sm font-medium underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       aria-label={`${approvalTitle(approval.requestedAction)}: show what was decided`}
                     >
-                      {approvalTitle(approval.requestedAction)}
+                      <VisibleText>{approvalTitle(approval.requestedAction)}</VisibleText>
                     </button>
                     <p
                       className="line-clamp-4 break-words text-[13px] text-muted-foreground"
                       title={formatDateTime(approval.decidedAt ?? approval.createdAt)}
                     >
-                      {decisionLine(approval)}
+                      <VisibleText>{decisionLine(approval)}</VisibleText>
                     </p>
                   </div>
                   <Link
@@ -357,8 +358,8 @@ function ApprovalsQueue() {
         {opened ? (
           <DialogContent className="max-w-2xl">
             <DialogHeader>
-              <DialogTitle>{approvalTitle(opened.requestedAction)}</DialogTitle>
-              <DialogDescription>{decisionLine(opened)}</DialogDescription>
+              <DialogTitle><VisibleText>{approvalTitle(opened.requestedAction)}</VisibleText></DialogTitle>
+              <DialogDescription><VisibleText>{decisionLine(opened)}</VisibleText></DialogDescription>
             </DialogHeader>
             <div className="max-h-[60dvh] overflow-y-auto">
               <ApprovalDetails approval={opened} />
@@ -401,7 +402,7 @@ function DecisionDialog({
           <DialogTitle>{approving ? "Approve this action?" : "Reject this action?"}</DialogTitle>
           <DialogDescription>
             <ActionSubject approval={approval} />
-            <span className="mb-2 block">Asked by {approval.agentName}</span>
+            <span className="mb-2 block">Asked by <VisibleText>{approval.agentName}</VisibleText></span>
             {approving
               ? `The agent goes ahead straight away (${effectLabel(action.effect).toLowerCase()}). This cannot be undone here.`
               : "The agent is told no and carries on without it. This cannot be undone here."}
@@ -459,14 +460,14 @@ function ApprovalCard({
     <Card className="border-warning/40">
       <div className="flex flex-col gap-4 p-4 sm:p-5">
         <div className="min-w-0">
-          <p className="text-[15px] font-semibold">{approvalTitle(approval.requestedAction)}</p>
+          <p className="break-words text-[15px] font-semibold"><VisibleText>{approvalTitle(approval.requestedAction)}</VisibleText></p>
           <p className="mt-0.5 text-[13px] text-muted-foreground">
             Asked by{" "}
             <Link
               href={`/executions/${approval.executionId}`}
               className="font-medium text-foreground underline-offset-4 hover:underline"
             >
-              {approval.agentName}
+              <VisibleText>{approval.agentName}</VisibleText>
             </Link>
             {approval.teamRunId ? (
               <>

@@ -679,7 +679,18 @@ impl InstanceSupervisor {
         } = request;
 
         if slot.is_none() {
-            crate::harness_files::remove_instance_harness_files(&entry.workspace, false).await;
+            let harness_dir = crate::harness_files::harness_directory(
+                adapter.descriptor().kind.as_str(),
+                &harness_config,
+                &entry.workspace,
+            )
+            .await?;
+            crate::harness_files::remove_instance_harness_files(
+                &entry.workspace,
+                &harness_dir,
+                false,
+            )
+            .await;
             let instance = adapter
                 .start_instance(InstanceRequest {
                     instance_id: runtime_id,

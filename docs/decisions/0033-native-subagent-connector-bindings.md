@@ -47,11 +47,15 @@ for leases, grants, policy, approvals, audit and redaction. OpenCode enforces th
 before a call: its V2 `permissions` rules match MCP tool actions as `<server>_<tool>`
 (`orbit_<tool>` for the ORBIT server). The primary agent's `opencode.json` denies actions
 outside its bindings; each helper's agent file allows its own actions and denies every
-other connector tool in the execution. OpenCode v2.4.3 loads these permission rules (`opencode debug agents` shows them on the
-primary and helper agents); the V2 permission documentation defines matching for
+other connector tool in the execution. The V2 permission documentation defines matching for
 `<server>_<tool>` actions and last-match-wins ordering. The repository's contract tests pin
 the generated rules. If a pinned OpenCode version cannot enforce this, the configuration
 must fail closed; no split relies on the model obeying instructions.
+
+Evidence so far: OpenCode 2.4.3 loads these rules (`opencode debug agents` shows them on the
+primary and helper agents). The worker images pin 2.3.0, for which nothing was verified, and
+there is no version check that fails closed. Still to do: a test with a scripted model in
+which a helper on the pinned version calls a tool outside its bindings and is refused.
 
 Autonomy and approvals stay at execution/team level; the binding's capability allowlist
 and connection scope limit what each tool can do, and tool calls/approvals name the

@@ -211,3 +211,31 @@ async fn private_ca_is_trusted_from_the_bundle_and_rotation_follows_the_file() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// One certificate that cannot be read is left out; the others in the bundle count.
+#[tokio::test]
+async fn a_corrupt_certificate_does_not_hide_the_others() {
+    let dir = std::env::temp_dir().join(format!("orbit-ca-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let Some(ca) = issue(&dir, "good") else {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the openssl command is needed to make test certificates"
+        );
+        eprintln!("skipped: the openssl command is not available to make test certificates");
+        return;
+    };
+    let port = serve(&dir, "good").await;
+    let good = std::fs::read_to_string(&ca).unwrap();
+    let bundle = dir.join("bundle.crt");
+    for corrupt in ["AAAA", "not base64"] {
+        let block = format!("-----BEGIN CERTIFICATE-----\n{corrupt}\n-----END CERTIFICATE-----\n");
+        std::fs::write(&bundle, format!("{block}{good}{block}")).unwrap();
+        assert_eq!(
+            fetch(&client(Some(&bundle)), port).await,
+            Ok(200),
+            "{corrupt}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
