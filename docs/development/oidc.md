@@ -190,8 +190,13 @@ first save starts from it: the stored row then holds those values, group and tea
 mappings included, and later changes to the environment variables no longer apply to the
 fields it holds. The exceptions are `groupRoles`, `teamGroups` and `syncRoles`: as long as one
 is empty (or `false`) and nobody has sent it, the environment's value counts, and `GET` shows
-it. When the stored `issuer` is empty, the environment's configuration is used, with those of
-these three fields that somebody sent.
+it. When the stored `issuer` is empty and the environment configures sign-in, the
+environment's configuration is used, with those of these three fields that somebody sent,
+and with `requireMappedGroup: true` when a group or team mapping that somebody sent names at
+least one group. `GET` then shows what is used and not the other stored values, and a save
+starts from what `GET` shows: it stores the issuer with it, so it applies at the next start.
+Releases up to 0.46.0 showed the stored values there, which were not in effect; at its
+start the API logs a warning when a stored `requireMappedGroup: true` is not in effect.
 
 An API that cannot read the stored settings when it starts stops with an error, so that it
 never runs with other sign-in rules than you saved. A stored value that is not valid, which
@@ -200,7 +205,8 @@ configuration is used.
 
 `PUT /api/v1/settings/oidc` is a merge: only the fields present in `settings` change, and
 absent fields (role claim, `groupRoles`, `teamGroups`, `autoCreateTeams`,
-`requireMappedGroup`, `syncRoles`) keep their stored value. The merged result is validated
+`requireMappedGroup`, `syncRoles`) keep their stored value, or what `GET` shows when the
+stored row has no issuer. The merged result is validated
 before it is stored (422 and no change on error). To clear a mapping, send it explicitly,
 for example `"groupRoles": {}`: it then stays cleared, also when the environment has one.
 

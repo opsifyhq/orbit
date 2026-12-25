@@ -43,7 +43,8 @@ settings" Scopes, Audience, JWKS URL and Identity claim. Choose **Save sign-in s
 The settings are stored by ORBIT and merged over the environment values **when the API
 starts**, and only when the API runs in OIDC mode (`ORBIT_AUTH_MODE=oidc`). Saving does not
 switch sign-in to OIDC by itself and does not change a running API: restart the API to apply
-saved settings. A saved issuer left empty keeps the environment's settings. See
+saved settings. A saved issuer left empty keeps the environment's settings: the page then
+shows those, and saving from it stores them with the issuer. See
 [Single sign-on](../development/oidc.md) and
 [group to team sync](../development/oidc-team-sync.md). OIDC role mappings accept only the
 built-in roles; the group mappings themselves are edited under

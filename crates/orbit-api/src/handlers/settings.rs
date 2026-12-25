@@ -87,8 +87,10 @@ fn oidc_sent(row: &serde_json::Value, field: &str) -> bool {
 
 /// Overlay the keys present in `patch` onto the stored settings object and parse the
 /// result. Absent keys keep their stored value or, when nothing is stored yet, the
-/// defaults `GET /api/v1/settings/oidc` shows ([`oidc_defaults`] of `env`). Errors
-/// describe the first malformed field.
+/// defaults `GET /api/v1/settings/oidc` shows ([`oidc_defaults`] of `env`). A stored row
+/// that is not in effect ([`follows_environment`]) counts as nothing stored: its values
+/// were not shown, so a save must not bring them into effect (#1022). Errors describe
+/// the first malformed field.
 fn merge_oidc_settings(
     stored: Option<serde_json::Value>,
     patch: serde_json::Value,
@@ -98,8 +100,8 @@ fn merge_oidc_settings(
         return Err(ValidationIssue::new("settings", "must be an object"));
     };
     let mut merged = match stored {
-        Some(serde_json::Value::Object(map)) => map,
-        _ => match serde_json::to_value(oidc_defaults(env)) {
+        Some(serde_json::Value::Object(map)) if !follows_environment(map.get("issuer"), env) => map,
+        shown => match serde_json::to_value(oidc_settings_or_defaults(shown, env)) {
             Ok(serde_json::Value::Object(map)) => map,
             _ => serde_json::Map::new(),
         },
@@ -129,7 +131,8 @@ pub async fn get_oidc(
 /// is stored or the stored value does not parse. Every field has a serde default, so
 /// parsing `{}` in place of "nothing stored" gave empty scopes and claims and
 /// `autoProvision: false`, not these defaults. An empty mapping that nobody sent shows the
-/// one of the environment, which is in effect ([`merge_stored_oidc`]).
+/// one of the environment, which is in effect ([`merge_stored_oidc`]). So does every
+/// value of a row without an issuer, of which sign-in uses next to nothing (#1022).
 fn oidc_settings_or_defaults(
     stored: Option<serde_json::Value>,
     env: Option<&orbit_security::OidcConfig>,
@@ -141,6 +144,9 @@ fn oidc_settings_or_defaults(
     let Ok(mut settings) = serde_json::from_value::<OidcSettings>(row.clone()) else {
         return defaults;
     };
+    if follows_environment(row.get("issuer"), env) {
+        return oidc_defaults(stored_over_environment(env.cloned(), row).as_ref());
+    }
     if settings.group_roles.is_empty() && !oidc_sent(&row, "groupRoles") {
         settings.group_roles = defaults.group_roles;
     }
@@ -151,6 +157,19 @@ fn oidc_settings_or_defaults(
         settings.sync_roles |= defaults.sync_roles;
     }
     settings
+}
+
+/// Whether sign-in follows the environment in spite of a stored row: the row has no
+/// issuer, and the environment configures sign-in. Without either there is no sign-in
+/// to follow, and the row is what somebody is still filling in.
+fn follows_environment(
+    issuer: Option<&serde_json::Value>,
+    env: Option<&orbit_security::OidcConfig>,
+) -> bool {
+    env.is_some()
+        && issuer
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|issuer| issuer.trim().is_empty())
 }
 
 /// The OIDC settings in effect when nothing is stored: the configuration from the
@@ -499,7 +518,21 @@ pub async fn apply_stored_oidc(
         return Ok(auth);
     }
     Ok(match store.get_platform_setting("oidc").await? {
-        Some(row) => merge_stored_oidc(auth, row),
+        Some(row) => {
+            let wanted = row["requireMappedGroup"] == true;
+            let auth = merge_stored_oidc(auth, row);
+            if wanted
+                && auth
+                    .oidc
+                    .as_ref()
+                    .is_some_and(|oidc| !oidc.require_mapped_group)
+            {
+                tracing::warn!(
+                    "the saved sign-in settings require a mapped group, but they have no issuer and no mapping of their own, so the requirement is not in effect; turn it on again under Settings → Access → Policy"
+                );
+            }
+            auth
+        }
         None => auth,
     })
 }
@@ -508,6 +541,16 @@ fn merge_stored_oidc(
     mut auth: orbit_security::AuthConfig,
     row: serde_json::Value,
 ) -> orbit_security::AuthConfig {
+    auth.oidc = stored_over_environment(auth.oidc.take(), row);
+    auth
+}
+
+/// The sign-in configuration with the stored `row` over the environment's: what a start
+/// uses, and what the settings page shows for a row without an issuer.
+fn stored_over_environment(
+    env: Option<orbit_security::OidcConfig>,
+    row: serde_json::Value,
+) -> Option<orbit_security::OidcConfig> {
     let stored = match serde_json::from_value::<OidcSettings>(row.clone()) {
         Ok(stored) => stored,
         Err(error) => {
@@ -515,14 +558,14 @@ fn merge_stored_oidc(
                 error = %crate::extract::redact_values(&error.to_string()),
                 "the stored sign-in settings cannot be read; the environment's are used"
             );
-            return auth;
+            return env;
         }
     };
     let has_issuer = !stored.issuer.trim().is_empty();
-    if !has_issuer && auth.oidc.is_none() {
-        return auth;
+    if !has_issuer && env.is_none() {
+        return env;
     }
-    let mut oidc = auth.oidc.clone().unwrap_or(orbit_security::OidcConfig {
+    let mut oidc = env.unwrap_or(orbit_security::OidcConfig {
         issuer: String::new(),
         audience: String::new(),
         jwks_url: String::new(),
@@ -581,9 +624,18 @@ fn merge_stored_oidc(
     }
     // Without an issuer the environment's settings hold, except the mappings above that
     // somebody set or cleared: the page for them does not show whether there is an issuer.
+    // The requirement on that page counts with them, as it only makes sign-in stricter
+    // (#1022). Not without a mapping saved there: it was never in effect then, and at an
+    // upgrade it would refuse everybody whose group only the row's unused mappings name.
     if !has_issuer {
-        auth.oidc = Some(oidc);
-        return auth;
+        let mapped_here = |field: &str, empty: bool| oidc_sent(&row, field) && !empty;
+        if stored.require_mapped_group
+            && (mapped_here("groupRoles", stored.group_roles.is_empty())
+                || mapped_here("teamGroups", stored.team_groups.is_empty()))
+        {
+            oidc.require_mapped_group = true;
+        }
+        return Some(oidc);
     }
     oidc.issuer = stored.issuer.trim().to_string();
     if !stored.audience.trim().is_empty() {
@@ -636,8 +688,7 @@ fn merge_stored_oidc(
         oidc.require_verified_email = true;
     }
     tracing::info!(issuer = %oidc.issuer, "applied OIDC settings from the database");
-    auth.oidc = Some(oidc);
-    auth
+    Some(oidc)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, utoipa::ToSchema)]
@@ -1146,6 +1197,165 @@ mod verified_email_tests {
                 vec![("ops".to_string(), orbit_domain::UserRole::Viewer)]
             );
         }
+    }
+
+    /// The environment of the tests below: every value differs from the built-in default
+    /// and from [`stale_row`].
+    fn environment() -> AuthConfig {
+        let mut auth = auth(Some(false));
+        let env = auth.oidc.as_mut().unwrap();
+        env.audience = "orbit-api".into();
+        env.scopes = vec!["openid".into(), "email".into()];
+        env.auto_provision = false;
+        env.default_role = orbit_domain::UserRole::Operator;
+        env.role_claim = "roles".into();
+        env.email_claim = "preferred_username".into();
+        env.group_roles = vec![("admins".into(), orbit_domain::UserRole::Admin)];
+        env.team_groups = vec![("ops".into(), "platform".into(), "member".into())];
+        auth
+    }
+
+    /// A row as older releases could store it on a first save: no issuer, and a value
+    /// for every field.
+    fn stale_row() -> serde_json::Value {
+        serde_json::json!({
+            "issuer": "", "clientId": "stale-client", "redirectUri": "https://stale.example/cb",
+            "scopes": "openid stale", "audience": "stale-audience",
+            "jwksUrl": "https://stale.example/jwks", "autoProvision": true,
+            "defaultRole": "admin", "roleClaim": "stale-roles", "emailClaim": "stale-email",
+            "groupRoles": { "stale": "owner" }, "teamGroups": { "stale": "stale:lead" },
+            "autoCreateTeams": true, "requireMappedGroup": true, "syncRoles": true,
+            "requireVerifiedEmail": true,
+        })
+    }
+
+    /// #1022: the page showed the values of a row without an issuer, which sign-in does
+    /// not use. What it shows is what sign-in uses, field by field.
+    #[test]
+    fn a_row_without_an_issuer_shows_what_sign_in_uses() {
+        let auth = environment();
+        let env = auth.oidc.clone();
+        for sent in [serde_json::json!([]), serde_json::json!(OIDC_CLEARABLE)] {
+            let mut row = stale_row();
+            row[OIDC_SENT_KEY] = sent.clone();
+            let used = merge_stored_oidc(auth.clone(), row.clone()).oidc.unwrap();
+            let shown = oidc_settings_or_defaults(Some(row), env.as_ref());
+            assert_eq!(shown.issuer, used.issuer, "sent {sent}");
+            assert_eq!(shown.client_id, used.client_id);
+            assert_eq!(shown.redirect_uri, used.redirect_uri);
+            assert_eq!(shown.scopes, used.scopes.join(" "));
+            assert_eq!(shown.audience, used.audience);
+            assert_eq!(shown.jwks_url, used.jwks_url);
+            assert_eq!(shown.auto_provision, used.auto_provision, "sent {sent}");
+            assert_eq!(shown.default_role, used.default_role.as_str());
+            assert_eq!(shown.role_claim, used.role_claim);
+            assert_eq!(shown.email_claim, used.email_claim);
+            let roles: Vec<_> = shown.group_roles.iter().collect();
+            let used_roles: Vec<_> = used
+                .group_roles
+                .iter()
+                .map(|(g, r)| (g, r.as_str()))
+                .collect();
+            assert_eq!(
+                roles
+                    .iter()
+                    .map(|(g, r)| (*g, r.as_str()))
+                    .collect::<Vec<_>>(),
+                used_roles,
+                "sent {sent}"
+            );
+            assert_eq!(
+                shown
+                    .team_groups
+                    .iter()
+                    .map(|(g, v)| format!("{g}={v}"))
+                    .collect::<Vec<_>>(),
+                used.team_groups
+                    .iter()
+                    .map(|(g, t, r)| format!("{g}={t}:{r}"))
+                    .collect::<Vec<_>>(),
+                "sent {sent}"
+            );
+            assert_eq!(
+                shown.auto_create_teams, used.auto_create_teams,
+                "sent {sent}"
+            );
+            assert_eq!(
+                shown.require_mapped_group, used.require_mapped_group,
+                "sent {sent}"
+            );
+            assert_eq!(shown.sync_roles, used.sync_roles, "sent {sent}");
+            assert_eq!(shown.require_verified_email, used.require_verified_email);
+        }
+    }
+
+    /// A save onto such a row goes on from what the page showed, so the values nobody
+    /// saw never come into effect, and what was saved does at the next start.
+    #[test]
+    fn a_save_onto_a_row_without_an_issuer_starts_from_what_is_in_effect() {
+        let auth = environment();
+        let env = auth.oidc.as_ref();
+        let before = merge_stored_oidc(auth.clone(), stale_row()).oidc.unwrap();
+        let shown = oidc_settings_or_defaults(Some(stale_row()), env);
+        let merged = merge_oidc_settings(
+            Some(stale_row()),
+            serde_json::json!({ "scopes": "openid" }),
+            env,
+        )
+        .unwrap();
+        assert!(changed_oidc_trust_fields(Some(&shown), &merged, env).is_empty());
+        let after = merge_stored_oidc(auth.clone(), serde_json::to_value(&merged).unwrap())
+            .oidc
+            .unwrap();
+        assert_eq!(after.scopes, vec!["openid".to_string()]);
+        let mut expected = before.clone();
+        expected.scopes = after.scopes.clone();
+        assert_eq!(format!("{after:?}"), format!("{expected:?}"));
+
+        // Turning the requirement on now takes effect, and counts as the change it is.
+        let required = merge_oidc_settings(
+            Some(stale_row()),
+            serde_json::json!({ "requireMappedGroup": true }),
+            env,
+        )
+        .unwrap();
+        assert_eq!(
+            changed_oidc_trust_fields(Some(&shown), &required, env),
+            vec!["requireMappedGroup"]
+        );
+        let after = merge_stored_oidc(auth, serde_json::to_value(&required).unwrap())
+            .oidc
+            .unwrap();
+        assert!(after.require_mapped_group && !after.auto_provision);
+    }
+
+    /// A saved requirement counts without an issuer when a mapping saved with it does:
+    /// it only makes sign-in stricter. With the environment's mappings alone it stays
+    /// off, as it was: nobody may have a group mapped there.
+    #[test]
+    fn a_saved_requirement_counts_with_a_saved_mapping() {
+        let required = |row: serde_json::Value| {
+            merge_stored_oidc(environment(), row)
+                .oidc
+                .unwrap()
+                .require_mapped_group
+        };
+        for issuer in ["https://idp.example", ""] {
+            let mut row = serde_json::json!({
+                "issuer": issuer, "requireMappedGroup": true, "groupRoles": { "ops": "viewer" },
+            });
+            row[OIDC_SENT_KEY] = serde_json::json!(["groupRoles"]);
+            assert!(required(row.clone()), "issuer {issuer:?}");
+            row["groupRoles"] = serde_json::json!({});
+            row["teamGroups"] = serde_json::json!({ "ops": "platform:member" });
+            row[OIDC_SENT_KEY] = serde_json::json!(["teamGroups"]);
+            assert!(required(row), "issuer {issuer:?}");
+        }
+        assert!(!required(stale_row()));
+        let mut cleared = stale_row();
+        cleared["groupRoles"] = serde_json::json!({});
+        cleared[OIDC_SENT_KEY] = serde_json::json!(["groupRoles"]);
+        assert!(!required(cleared));
     }
 
     /// An API that cannot read the saved sign-in rules must not start without them.
