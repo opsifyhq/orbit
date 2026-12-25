@@ -1,8 +1,8 @@
 # 0019 — Freeze the expected result of GitHub queue work
 
-Accepted for intent capture (#654). Runtime enforcement, including label and retry
-decisions, is pending #658. **Current success and done labels still follow the
-existing outcome logic.** This field grants no permissions and provides no
+Status: accepted and implemented (#654, #658). For a run with a policy, the
+[delivery result](#delivery-result-658) decides labels and retries. A run without one
+keeps the outcome logic. This field grants no permissions and provides no
 read-only sandbox. Continue enforcing autonomy and connector permissions.
 
 ## Decision

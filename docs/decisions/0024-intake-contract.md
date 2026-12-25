@@ -1,6 +1,6 @@
 # 0024 — One intake contract for watches, polls, queues and webhooks
 
-Status: proposed (#568). Builds on [ADR 0022](0022-observation-without-idle-model-calls.md),
+Status: accepted (#568). Builds on [ADR 0022](0022-observation-without-idle-model-calls.md),
 which decided that observation is not execution and that every source ends in one
 idempotent admission. This record is the contract of that path.
 
@@ -332,8 +332,8 @@ permission and no transition implies a notification was delivered.
   write are one transaction.
 - Batches of one source are admitted one after the other, deliveries included. Sources
   do not wait for each other.
-- Nothing in this release reads a source through this contract. It is stored here and
-  can be handed over by a worker, and is used once #745 and #746 land.
+- The worker's opt-in Deployment observer, on the Kubernetes namespace reader below, is the
+  one source read through this contract. Inbound events (#746) are not built.
 
 ## Kubernetes namespace reader
 

@@ -1,6 +1,6 @@
 # 0029 — Typed artifacts, stored once with where they came from
 
-Status: proposed (#740). Builds on [ADR 0027](0027-step-data-handoff.md) (typed
+Status: accepted (#740). Builds on [ADR 0027](0027-step-data-handoff.md) (typed
 data between workflow steps), [ADR 0026](0026-work-ledger.md) (the work ledger)
 and [ADR 0028](0028-completion-decisions.md) (completion decisions).
 

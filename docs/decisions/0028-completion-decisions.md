@@ -1,6 +1,6 @@
 # 0028 — Completion is decided from records and kept
 
-Status: proposed (#741). Builds on [ADR 0023](0023-work-contracts.md) (work
+Status: accepted (#741). Builds on [ADR 0023](0023-work-contracts.md) (work
 contracts and their evaluators) and [ADR 0026](0026-work-ledger.md) (the work
 ledger). The delivery result of a code goal ([ADR 0019](0019-github-completion.md),
 [ADR 0020](0020-shared-delivery-contracts.md)) is unchanged.

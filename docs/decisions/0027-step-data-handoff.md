@@ -1,6 +1,6 @@
 # 0027 — Typed data between workflow steps
 
-Status: proposed (#610). Extends [ADR 0015](0015-team-workflows.md) (workflow steps,
+Status: accepted (#610). Extends [ADR 0015](0015-team-workflows.md) (workflow steps,
 outcomes and the `report_outcome` tool).
 
 ## Context

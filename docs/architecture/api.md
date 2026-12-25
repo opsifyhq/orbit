@@ -248,8 +248,8 @@ Used only by workers and the launcher-managed execution plane:
 `memory/{list,store}`, `runtimes/{id}/instance/{lease,renew,release}` (the
 [instance lease](runtime-contract.md#the-instance-lease) of a continuous runtime), and
 `intake/batches` with `intake/sources/{id}/{lease,renew,release,checkpoint}` (what a
-reader reports, [ADR 0024](../decisions/0024-intake-contract.md#over-the-worker-api); no
-reader uses them yet).
+reader reports, [ADR 0024](../decisions/0024-intake-contract.md#over-the-worker-api); the
+opt-in Deployment observer uses them).
 
 `audit` accepts only the tool broker's action names (`orbit_contracts::WORKER_AUDIT_ACTIONS`:
 `tool.call.executed`, `tool.call.failed`, `tool.call.approval_requested`,
