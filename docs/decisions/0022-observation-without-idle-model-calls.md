@@ -1,8 +1,10 @@
 # 0022 — Observe continuously without calling a model while nothing happens
 
-Status: proposed (#556), written on the maintainer's behalf. It records the decisions
-that #568 (source contracts) and #743 (persistence) build on. Nothing in this ADR is
-implemented in the product; the evidence is a proof of concept in a test.
+Status: accepted (#556), partly implemented, written on the maintainer's behalf. It records
+the decisions that #568 (source contracts) and #743 (persistence) build on. The worker's
+opt-in Deployment observer works this way
+([ADR 0024](0024-intake-contract.md#kubernetes-namespace-reader)); push intake (#746) is
+not built. The evidence below is a proof of concept in a test.
 
 ## Context
 

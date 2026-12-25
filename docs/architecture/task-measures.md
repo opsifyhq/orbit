@@ -131,7 +131,8 @@ a version name, a currency, the moment from which it applies and, per
 `provider/model`, a basis and two amounts in millionths of the currency per
 million tokens. A stored line is never changed; a new price is a new version, and
 an execution uses the line for its model with the latest `effectiveFrom` at or
-before the execution was created.
+before the execution was created. Cached input counts at the input price, so with a
+provider that charges less for it the real cost is lower.
 
 | Basis | Meaning | In the sums |
 | --- | --- | --- |

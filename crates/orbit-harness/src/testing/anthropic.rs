@@ -199,16 +199,17 @@ impl ScriptedModel {
                 ),
                 None => (json!({ "type": "text", "text": "DONE" }), "end_turn"),
             };
-            message_reply(body, content, stop)
+            message_reply(body, content, stop, (0, 0))
         });
         Self { url, requests }
     }
 }
 
 /// The Messages API answer with one content block, streamed when the request asks for a
-/// stream. Reports 11 input and 7 output tokens.
-fn message_reply(body: &Value, content: Value, stop: &str) -> Reply {
-    let usage = json!({ "input_tokens": 11, "output_tokens": 7, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0 });
+/// stream. Reports 11 input and 7 output tokens, and `cached` as read from and written to
+/// the prompt cache.
+fn message_reply(body: &Value, content: Value, stop: &str, cached: (i64, i64)) -> Reply {
+    let usage = json!({ "input_tokens": 11, "output_tokens": 7, "cache_creation_input_tokens": cached.1, "cache_read_input_tokens": cached.0 });
     let message = json!({
         "id": "msg_standin", "type": "message", "role": "assistant",
         "model": body["model"], "content": [content.clone()],
@@ -264,6 +265,7 @@ pub struct Rule {
     delay: std::time::Duration,
     calls: Vec<(String, Value)>,
     answer: String,
+    cached: (i64, i64),
 }
 
 impl Rule {
@@ -274,6 +276,7 @@ impl Rule {
             delay: std::time::Duration::ZERO,
             calls: Vec::new(),
             answer: "DONE".to_string(),
+            cached: (0, 0),
         }
     }
 
@@ -292,6 +295,12 @@ impl Rule {
     /// The final answer to the message.
     pub fn answer(mut self, text: &str) -> Self {
         self.answer = text.to_string();
+        self
+    }
+
+    /// Report this many tokens read from and written to the prompt cache with every answer.
+    pub fn cached(mut self, read: i64, write: i64) -> Self {
+        self.cached = (read, write);
         self
     }
 }
@@ -342,10 +351,20 @@ impl ScriptedModel {
                 .rev()
                 .find_map(|(index, message)| user_text(message).map(|text| (index, text)));
             let Some((index, text)) = latest else {
-                return message_reply(body, json!({ "type": "text", "text": "DONE" }), "end_turn");
+                return message_reply(
+                    body,
+                    json!({ "type": "text", "text": "DONE" }),
+                    "end_turn",
+                    (0, 0),
+                );
             };
             let Some(rule) = rules.iter().find(|rule| text.contains(&rule.when)) else {
-                return message_reply(body, json!({ "type": "text", "text": "DONE" }), "end_turn");
+                return message_reply(
+                    body,
+                    json!({ "type": "text", "text": "DONE" }),
+                    "end_turn",
+                    (0, 0),
+                );
             };
             let results = messages[index..]
                 .iter()
@@ -362,11 +381,13 @@ impl ScriptedModel {
                     body,
                     json!({ "type": "tool_use", "id": format!("toolu_{:04}", messages.len()), "name": tool, "input": input }),
                     "tool_use",
+                    rule.cached,
                 ),
                 None => message_reply(
                     body,
                     json!({ "type": "text", "text": rule.answer }),
                     "end_turn",
+                    rule.cached,
                 ),
             }
         });

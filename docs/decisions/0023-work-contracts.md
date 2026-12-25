@@ -1,6 +1,6 @@
 # 0023 — A work contract that does not need a repository
 
-Status: proposed (#737). Stands beside [ADR 0019](0019-github-completion.md) and
+Status: accepted (#737). Stands beside [ADR 0019](0019-github-completion.md) and
 [ADR 0020](0020-shared-delivery-contracts.md), which stay in force for the
 records they define.
 

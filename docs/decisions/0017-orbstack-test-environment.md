@@ -1,6 +1,6 @@
 # 0017 — OrbStack as the local test environment on macOS
 
-- Status: Proposed
+- Status: Accepted and implemented (`make k8s-up`, `scripts/orbstack/`).
 - Date: 2026-12-08
 
 ## Context

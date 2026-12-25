@@ -3413,7 +3413,13 @@ async fn terminal_launch_cannot_regress_and_error_is_kept() {
         )
         .await
         .unwrap();
-    // A status-only update must not clear the error.
+    // The next check cannot tell yet: the error stays.
+    let starting = store
+        .update_worker_launch(org, launch.id, "starting", None, None, None, false, false)
+        .await
+        .unwrap();
+    assert_eq!(starting.error.as_deref(), Some("warn"));
+    // A check that finds the worker running, with nothing to say, ends the error.
     let running = store
         .update_worker_launch(
             org,
@@ -3428,12 +3434,28 @@ async fn terminal_launch_cannot_regress_and_error_is_kept() {
         .await
         .unwrap();
     assert_eq!(running.status, "running");
-    assert_eq!(running.error.as_deref(), Some("warn"));
+    assert_eq!(running.error, None);
+    // What a check says while it runs is shown until a check no longer says it.
+    let hinted = store
+        .update_worker_launch(
+            org,
+            launch.id,
+            "running",
+            None,
+            None,
+            Some("restarted earlier"),
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(hinted.error.as_deref(), Some("restarted earlier"));
     // Every status check reports running again; the worker started only once.
     let checked = store
         .update_worker_launch(org, launch.id, "running", None, None, None, true, false)
         .await
         .unwrap();
+    assert_eq!(checked.error, None);
     assert!(running.started_at.is_some());
     assert_eq!(checked.started_at, running.started_at);
     let stopped = store

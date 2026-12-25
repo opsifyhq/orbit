@@ -1,6 +1,6 @@
 # 0025 — Owned responsibilities
 
-Status: proposed (#738). Builds on [ADR 0023](0023-work-contracts.md) (the work
+Status: accepted (#738). Builds on [ADR 0023](0023-work-contracts.md) (the work
 contract an occurrence becomes) and [ADR 0024](0024-intake-contract.md) (the
 sources a responsibility may later occur by).
 
@@ -103,7 +103,7 @@ it does not know), so going back needs the database restored.
 | Cadence | Enforced: it is the schedule |
 | Subjects, goal, evidence, actions | Validated as a work contract when written. Enforced for the one kind that runs, a delivered report (ADR 0026); otherwise nothing runs |
 | Budgets, escalation, retention | Validated and stored. Attempts for each occurrence and minutes for each attempt are applied to work that runs. Admission counts started occurrences across versions by scheduled date in the frozen cadence timezone (UTC by default). One occurrence consumes one slot across all scopes and retries. Missed and refused ticks consume none. Concurrent dispatchers serialize the check per responsibility. Excess ticks are skipped with `daily_budget_exhausted`. Notifications and history removal remain unimplemented. Escalation targets must exist when a version is written |
-| Occurs by a source | Validated and stored. No source exists, so it cannot occur |
+| Occurs by a source | Enforced for the health investigation of one Deployment, whose source is the worker's Deployment observer. Any other is validated and stored, and cannot occur |
 
 ## API
 

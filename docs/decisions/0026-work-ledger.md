@@ -1,6 +1,6 @@
 # 0026 — One ledger for work
 
-Status: proposed (#739). Builds on [ADR 0023](0023-work-contracts.md) (what a
+Status: accepted (#739). Builds on [ADR 0023](0023-work-contracts.md) (what a
 piece of work is asked to do), [ADR 0022](0022-observation-without-idle-model-calls.md)
 (one open piece of work for a resource) and [ADR 0025](0025-owned-responsibilities.md)
 (the occurrences that are the first source).
