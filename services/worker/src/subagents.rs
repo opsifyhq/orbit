@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use orbit_domain::AutonomyLevel;
+use orbit_domain::{AutonomyLevel, AutonomyPolicy};
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -20,6 +20,53 @@ fn slug(value: &str) -> String {
         }
     }
     out.trim_matches('-').to_string()
+}
+
+/// The helpers of a native Agent Team, as the execution input lists them.
+fn native_subagents(input: &Value) -> &[Value] {
+    input
+        .get("team")
+        .filter(|team| team.get("mode").and_then(Value::as_str) == Some("native"))
+        .and_then(|team| team.get("subagents"))
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// The name of a helper's file, which is also what OpenCode calls the agent.
+fn agent_name(subagent: &Value) -> String {
+    slug(
+        subagent
+            .get("slug")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| subagent.get("name").and_then(Value::as_str))
+            .unwrap_or("subagent"),
+    )
+}
+
+/// The helpers whose own autonomy is stricter than the run's, by the name OpenCode gives
+/// them, each with the stricter of the two (#1023). The control plane sends a helper's
+/// own policy as `autonomy`; a helper without one follows the run, as all of them did.
+pub fn stricter_helpers(input: &Value, run: AutonomyPolicy) -> BTreeMap<String, AutonomyPolicy> {
+    let mut helpers = BTreeMap::new();
+    for subagent in native_subagents(input) {
+        let Some(own) = subagent
+            .get("autonomy")
+            .and_then(|own| serde_json::from_value::<AutonomyPolicy>(own.clone()).ok())
+        else {
+            continue;
+        };
+        let policy = run.stricter_of(&own);
+        let name = agent_name(subagent);
+        if policy != run && !name.is_empty() {
+            // Two helpers that end up with one name share the stricter policy.
+            helpers
+                .entry(name)
+                .and_modify(|known: &mut AutonomyPolicy| *known = known.stricter_of(&policy))
+                .or_insert(policy);
+        }
+    }
+    helpers
 }
 
 /// Primary-agent system instruction describing available native subagents.
@@ -87,31 +134,21 @@ pub async fn materialize(
     web: WebTools,
     connector_tools: &[(String, String)],
 ) -> anyhow::Result<Vec<String>> {
-    let Some(team) = input.get("team") else {
-        return Ok(Vec::new());
-    };
-    if team.get("mode").and_then(Value::as_str) != Some("native") {
-        return Ok(Vec::new());
-    }
-    let Some(subagents) = team.get("subagents").and_then(Value::as_array) else {
-        return Ok(Vec::new());
-    };
-    if subagents.is_empty() {
-        return Ok(Vec::new());
-    }
+    // Only the level decides the rules below; the broker applies the whole policy.
+    let helpers = stricter_helpers(
+        input,
+        AutonomyPolicy::new(autonomy.level(), orbit_domain::ApprovalMode::Auto),
+    );
     let directory = std::path::Path::new(".opencode/agents");
     let mut names = Vec::new();
-    for subagent in subagents {
-        let name = subagent
-            .get("slug")
-            .and_then(Value::as_str)
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| subagent.get("name").and_then(Value::as_str))
-            .unwrap_or("subagent");
-        let file = slug(name);
+    for subagent in native_subagents(input) {
+        let file = agent_name(subagent);
         if file.is_empty() {
             continue;
         }
+        let own = helpers.get(&file).map_or(autonomy, |policy| {
+            AutonomyLevel::from_level(policy.level).unwrap_or(AutonomyLevel::OBSERVE)
+        });
         let description = subagent
             .get("description")
             .and_then(Value::as_str)
@@ -132,16 +169,16 @@ pub async fn materialize(
         // A subagent uses its own permission set. Without one, OpenCode stops at its
         // interactive default and the child never gets shell/edit/write, even when the
         // primary is L4. The ORBIT policy plugin still checks every call; these rules only
-        // let the child reach that hook.
+        // let the child reach that hook. A helper whose own level is below the run's is
+        // checked there at its own level (#1023); one that may not write at all is also
+        // not offered the tools for it.
         let mut rules = String::new();
-        if autonomy >= AutonomyLevel::AUTONOMOUS {
+        if autonomy >= AutonomyLevel::AUTONOMOUS || own <= AutonomyLevel::RECOMMEND {
             rules.push_str("  - action: \"*\"\n");
             rules.push_str("    resource: \"*\"\n");
             rules.push_str("    effect: allow\n");
-        } else if autonomy <= AutonomyLevel::RECOMMEND {
-            rules.push_str("  - action: \"*\"\n");
-            rules.push_str("    resource: \"*\"\n");
-            rules.push_str("    effect: allow\n");
+        }
+        if own <= AutonomyLevel::RECOMMEND {
             rules.push_str("  - action: edit\n");
             rules.push_str("    resource: \"*\"\n");
             rules.push_str("    effect: deny\n");
@@ -290,6 +327,72 @@ mod tests {
         assert!(!delegation.contains(own));
         let _ = tokio::fs::remove_dir_all(dir).await;
     }
+    /// #1023: only a helper whose own autonomy is stricter than the run's is listed, with
+    /// the stricter of the two, under the name of its file.
+    #[test]
+    fn only_stricter_helpers_are_listed() {
+        use orbit_domain::ApprovalMode::{Always, Auto};
+        let input = json!({ "team": { "mode": "native", "subagents": [
+            { "name": "Read Only", "autonomy": { "level": 1, "approvalMode": "auto" } },
+            { "slug": "careful", "autonomy": { "level": 4, "approvalMode": "always" } },
+            { "slug": "same", "autonomy": { "level": 4, "approvalMode": "auto" } },
+            { "slug": "older-control-plane" }
+        ]}});
+        let run = AutonomyPolicy::new(4, Auto);
+        let helpers = stricter_helpers(&input, run);
+        assert_eq!(
+            helpers.into_iter().collect::<Vec<_>>(),
+            [
+                ("careful".to_string(), AutonomyPolicy::new(4, Always)),
+                ("read-only".to_string(), AutonomyPolicy::new(1, Auto)),
+            ]
+        );
+        // Never looser than the run, and nothing outside a native team.
+        let strict_run = AutonomyPolicy::new(1, Always);
+        assert!(stricter_helpers(&input, strict_run).is_empty());
+        let pipeline = json!({ "team": { "mode": "pipeline", "subagents": [
+            { "slug": "reader", "autonomy": { "level": 1 } }
+        ]}});
+        assert!(stricter_helpers(&pipeline, run).is_empty());
+    }
+
+    /// #1023: a helper that may not write is not offered the tools for it, whatever the
+    /// run's level. The other helpers of the same run keep the run's rules.
+    #[tokio::test]
+    async fn a_stricter_helper_gets_its_own_rules() {
+        let dir = std::env::temp_dir().join(format!("orbit-subagents-{}", Uuid::now_v7()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let input = json!({ "team": { "mode": "native", "subagents": [
+            { "slug": "reader", "autonomy": { "level": 1 } },
+            { "slug": "preparer", "autonomy": { "level": 3 } },
+            { "slug": "writer", "autonomy": { "level": 4 } }
+        ]}});
+        let deny = "  - action: edit\n    resource: \"*\"\n    effect: deny\n  - action: shell\n    resource: \"*\"\n    effect: deny\n";
+        let allow = "  - action: \"*\"\n    resource: \"*\"\n    effect: allow\n";
+        for run in [AutonomyLevel::AUTONOMOUS, AutonomyLevel::PREPARE] {
+            materialize(&input, &dir, &BTreeMap::new(), run, WEB_ON, &[])
+                .await
+                .unwrap();
+            let file = |name: &str| {
+                std::fs::read_to_string(dir.join(format!(".opencode/agents/{name}.md"))).unwrap()
+            };
+            assert!(
+                file("reader").contains(&format!("{allow}{deny}")),
+                "{run:?}"
+            );
+            for name in ["preparer", "writer"] {
+                assert!(!file(name).contains("effect: deny"), "{name} at {run:?}");
+                // The broker decides each call of `preparer` at its own level.
+                assert_eq!(
+                    file(name).contains(allow),
+                    run == AutonomyLevel::AUTONOMOUS,
+                    "{name} at {run:?}"
+                );
+            }
+        }
+        let _ = tokio::fs::remove_dir_all(dir).await;
+    }
+
     #[tokio::test]
     async fn subagent_permissions_follow_autonomy() {
         let dir = std::env::temp_dir().join(format!("orbit-subagents-{}", Uuid::now_v7()));

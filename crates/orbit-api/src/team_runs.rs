@@ -506,7 +506,7 @@ impl AutonomyClamp {
 
 /// The fixed team policy a step execution carries, resolved against the **current** policy
 /// of every agent it governs: the step agent, and for a native team every subagent too,
-/// because subagents inherit the primary execution's policy. `None` when the team does not
+/// because a fixed policy is one policy for the whole run. `None` when the team does not
 /// fix autonomy. An agent whose policy cannot be read fails the step.
 pub(crate) async fn effective_team_autonomy(
     state: &AppState,

@@ -3411,6 +3411,141 @@ async fn native_subagent_connectors_are_opt_in_and_reach_the_worker_context() {
     );
 }
 
+/// #1023: the worker gets each native helper's own autonomy, as this run would apply it to
+/// a step agent. It gives a helper the stricter of that and the run's.
+#[tokio::test]
+async fn the_worker_gets_each_native_helpers_own_autonomy() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner: Uuid = sqlx::query_scalar("SELECT id FROM users WHERE org_id = $1 LIMIT 1")
+        .bind(app.org_id)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    let mut steps = Vec::new();
+    for (name, autonomy) in [
+        ("Level lead", json!({ "level": 4, "approvalMode": "auto" })),
+        (
+            "Level reader",
+            json!({ "level": 1, "approvalMode": "auto" }),
+        ),
+        (
+            "Level careful",
+            json!({ "level": 3, "approvalMode": "always" }),
+        ),
+    ] {
+        let mut agent = definition();
+        agent["metadata"]["name"] = json!(name);
+        agent["spec"]["harness"] = json!({ "type": "opencode" });
+        agent["spec"]["autonomy"] = autonomy;
+        let agent: orbit_domain::AgentDefinition = serde_json::from_value(agent).unwrap();
+        let (agent, _) = app
+            .store
+            .create_agent(app.org_id, Some(owner), &agent)
+            .await
+            .unwrap();
+        steps.push(json!({ "agentId": agent.id }));
+    }
+    let issued = orbit_security::issue_worker_token();
+    let token = app
+        .store
+        .create_worker_token(
+            app.org_id,
+            None,
+            "helper-autonomy-test",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    // (the team's autonomy, the run's, the reader's, the careful helper's)
+    for (team, run, reader, careful) in [
+        (
+            json!(null),
+            json!({ "level": 4, "approvalMode": "auto" }),
+            json!({ "level": 1, "approvalMode": "auto" }),
+            json!({ "level": 3, "approvalMode": "always" }),
+        ),
+        // A fixed team level reaches a helper as it reaches a step agent.
+        (
+            json!({ "mode": "fixed", "level": 1, "approvalMode": "always" }),
+            json!({ "level": 1, "approvalMode": "always" }),
+            json!({ "level": 1, "approvalMode": "always" }),
+            json!({ "level": 1, "approvalMode": "always" }),
+        ),
+    ] {
+        let (status, created) = send(
+            &app.router,
+            post(
+                "/api/v1/agent-teams",
+                json!({ "name": format!("Levels {team}"), "mode": "native",
+                        "harness": "opencode", "steps": steps, "autonomy": team }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let (status, detail) = send(
+            &app.router,
+            post(
+                &format!(
+                    "/api/v1/agent-teams/{}/runs",
+                    created["id"].as_str().unwrap()
+                ),
+                json!({ "task": "native run" }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{detail}");
+        let execution_id: Uuid = detail["steps"][0]["executionId"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        app.store
+            .claim_execution(execution_id, "native-worker")
+            .await
+            .unwrap();
+        app.store
+            .bind_execution_worker_token(execution_id, token.id)
+            .await
+            .unwrap();
+        let (status, context) = send(
+            &app.router,
+            worker_request(
+                "GET",
+                &format!("/api/v1/worker/executions/{execution_id}/context"),
+                &issued.token,
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{context}");
+        // The worker applies the run's own values to the first agent the same way.
+        let mut first: orbit_domain::AutonomySpec =
+            serde_json::from_value(context["spec"]["autonomy"].clone()).unwrap();
+        orbit_domain::apply_run_autonomy(&mut first, &context["execution"]["input"]);
+        assert_eq!(
+            json!(orbit_domain::AutonomyPolicy::of(&first)),
+            run,
+            "{team}"
+        );
+        let helpers = &context["execution"]["input"]["team"]["subagents"];
+        assert_eq!(helpers[0]["autonomy"], reader, "{team}: {helpers}");
+        assert_eq!(helpers[1]["autonomy"], careful, "{team}: {helpers}");
+        // Only the worker is told: the stored run input does not carry it.
+        let stored = app
+            .store
+            .get_execution(app.org_id, execution_id)
+            .await
+            .unwrap();
+        assert!(stored.input["team"]["subagents"][0]
+            .get("autonomy")
+            .is_none());
+    }
+}
+
 /// The platform names its own runs with these keys. A caller who took one first would be
 /// answered as the platform.
 #[tokio::test]

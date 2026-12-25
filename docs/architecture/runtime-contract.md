@@ -882,7 +882,8 @@ harness tool call ──► worker broker /policy or /tools/call
   hands them to the broker, which it starts for every OpenCode, Pi and Claude Code
   execution, with or without rules or a connector binding.
 - `POST /policy` on the loopback broker (bearer: execution-scoped broker token) is the
-  adapter hook for native tools: request `{ tool, arguments, argumentsHash? }` (legacy
+  adapter hook for native tools: request `{ tool, arguments, argumentsHash?, origin?,
+  agent? }` (`origin` and `agent` are described below; legacy
   `capability`/`effect`/`connection` are ignored; the effect is derived from the tool name,
   unknown tools count as `write`, and autonomy plus approval mode are applied through
   `evaluate_capability`). The response is the decision with `ruleId`, `ruleName`, `reason`,
@@ -939,6 +940,38 @@ What is enforced for native tools today:
     these rules (`opencode debug agents`). Not verified: that the pinned 2.3.0 does, and
     that either version refuses a call by them. ORBIT does not check the version, and the
     broker serves the call when OpenCode lets it through.
+  - OpenCode helpers keep their own autonomy (#1023). The worker context carries each
+    native helper's own level and approval mode (`input.team.subagents[].autonomy`, after
+    the run's approval override and a fixed team autonomy, as for a step agent). The
+    broker decides the calls of a helper whose own policy is stricter than the run's with
+    the stricter of the two. The first agent, a helper that is no stricter and OpenCode's
+    built-in agents keep the run's.
+    - The plugin sends OpenCode's name of the calling agent with every check (`"agent"`,
+      the name of the helper's file under `.opencode/agents/`). OpenCode is trusted to
+      name the agent; the decision is the broker's.
+    - An ORBIT tool is checked when it is called, and the MCP bridge does not say who
+      calls. OpenCode asks its own permission before every MCP call, also one made from
+      code, and the plugin answers by telling `/policy` the tool, the arguments and the
+      agent. The broker decides the next `/tools/call` with that tool and those arguments
+      (within 60 seconds) for that agent.
+    - Where a run has a stricter helper, a check or call that names nobody is decided as
+      the strictest helper's, and a call that a helper and another agent announce at the
+      same time is the helper's first. Both only refuse more.
+    - A helper at level 1 or 2 also gets no edit and shell tools in its agent file, and
+      `experimental.subagent_depth` is written as 1 (OpenCode's default), so a helper
+      cannot start a helper with another autonomy.
+    - Two tests run this against the real program. `every_check_names_the_agent_that_calls`:
+      a helper's own tool, an ORBIT tool it calls from code and a fetch from code each
+      name the helper; every ORBIT tool call is announced once, just before it, with the
+      arguments the broker then gets; and the helper a helper tries to start never runs.
+      `opencode_helpers_keep_their_own_level_at_this_broker`: with the worker's own
+      broker and bridge, under a first agent at level 4 a helper at level 1 writes no
+      file and no note and still reads, and the note of a helper at level 3 waits for a
+      person. Seen with 2.4.2 on macOS arm64; CI runs both with the pinned version.
+    - In 2.3.0 a model can change a session's agent only from the parent session, by
+      continuing the child with another agent. A helper has no child sessions.
+    - The level limits a helper's own calls. It does not limit what the first agent does
+      with the helper's answer, and the agents share one workspace.
 - OpenCode's `execute` tool (code mode) runs model-written JavaScript in a confined
   runtime: no file system, process or timers, and of the modules tried only `crypto`
   loads. The `execute` call itself is not put to `/policy` and has no effect of its
