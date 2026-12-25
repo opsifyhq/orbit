@@ -667,8 +667,27 @@ async fn validate_team_request(
         )
         .await?,
     );
+    let stored = match editing {
+        Some(id) => Some(
+            state
+                .store
+                .get_agent_team(auth.org_id, id)
+                .await?
+                .definition,
+        ),
+        None => None,
+    };
+    // A run uses these with the instructions of whoever saved the team, for a runner who
+    // may use more than that person: attaching one takes use access, as a model provider
+    // below does (#1024). What the team already has was allowed when it was attached.
+    let attached = |field: &str, id: Uuid| {
+        stored
+            .as_ref()
+            .and_then(|definition| definition[field].as_array())
+            .is_some_and(|ids| ids.iter().any(|value| value == &serde_json::json!(id)))
+    };
     for connection_id in &body.connection_ids {
-        match state
+        let issue = match state
             .store
             .get_connection(auth.org_id, *connection_id)
             .await
@@ -678,41 +697,48 @@ async fn validate_team_request(
                     connection.owner_user_id,
                     connection.owner_team_id,
                     &connection.visibility,
-                ) => {}
+                ) =>
+            {
+                (!attached("connectionIds", *connection_id)
+                    && !access.can_use(
+                        connection.owner_user_id,
+                        connection.owner_team_id,
+                        &connection.visibility,
+                    ))
+                .then(|| format!("you cannot use connection '{}'", connection.name))
+            }
             // One the caller cannot view is reported exactly like a missing one.
-            _ => issues.push(ValidationIssue::new(
-                "connectionIds",
-                format!("unknown connection '{connection_id}'"),
-            )),
-        }
+            _ => Some(format!("unknown connection '{connection_id}'")),
+        };
+        issues.extend(issue.map(|message| ValidationIssue::new("connectionIds", message)));
     }
     for mapping_id in &body.env_mapping_ids {
-        let viewable = match state.store.get_env_mapping(auth.org_id, *mapping_id).await {
-            Ok(mapping) => access.can_view(
-                mapping.owner_user_id,
-                mapping.owner_team_id,
-                &mapping.visibility,
-            ),
-            Err(_) => false,
+        let issue = match state.store.get_env_mapping(auth.org_id, *mapping_id).await {
+            Ok(mapping)
+                if access.can_view(
+                    mapping.owner_user_id,
+                    mapping.owner_team_id,
+                    &mapping.visibility,
+                ) =>
+            {
+                (!attached("envMappingIds", *mapping_id)
+                    && !access.can_use(
+                        mapping.owner_user_id,
+                        mapping.owner_team_id,
+                        &mapping.visibility,
+                    ))
+                .then(|| format!("you cannot use environment mapping '{}'", mapping.name))
+            }
+            _ => Some(format!("unknown environment mapping '{mapping_id}'")),
         };
-        if !viewable {
-            issues.push(ValidationIssue::new(
-                "envMappingIds",
-                format!("unknown environment mapping '{mapping_id}'"),
-            ));
-        }
+        issues.extend(issue.map(|message| ValidationIssue::new("envMappingIds", message)));
     }
     // The rule of an agent's model, for the models the team sets over it. A provider the
     // team already names was allowed when it was set.
-    let named_before: std::collections::HashSet<String> = match editing {
-        Some(id) => {
-            let stored = state.store.get_agent_team(auth.org_id, id).await?;
-            model_providers(&stored.definition)
-                .map(|(_, name)| name)
-                .collect()
-        }
-        None => Default::default(),
-    };
+    let named_before: std::collections::HashSet<String> = stored
+        .as_ref()
+        .map(|definition| model_providers(definition).map(|(_, name)| name).collect())
+        .unwrap_or_default();
     let requested = serde_json::json!({
         "model": body.model,
         "steps": body.steps.iter().map(|step| serde_json::json!({ "model": step.model })).collect::<Vec<_>>(),

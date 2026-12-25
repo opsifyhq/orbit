@@ -359,6 +359,9 @@ Admin and Operator roles do not have `settings:write` ([roles](rbac.md)).
 ## Team connections and worker variable sets
 
 A team can attach `connectionIds` and `envMappingIds` directly in the Agent Team editor.
+Attaching one takes **use** access to it, as a run with it does: seeing it is not enough
+(`you cannot use connection '…'`). What a team already has stays when somebody without
+that access edits the rest of the team.
 Team connections are validated against visibility and merged into every step's grant set
 (capabilities come from the connection scopes, or read-only manifest defaults). Team
 worker variable sets are resolved into the execution environment for every step. This

@@ -2267,6 +2267,155 @@ async fn agent_writes_reject_connector_bindings_without_connections() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
+/// #1024: attaching a connection or an environment mapping to an Agent Team takes use
+/// access, as a run with it does. View access was enough, so a team viewer could attach
+/// what somebody with more access then ran. What the team already has stays.
+#[tokio::test]
+async fn attaching_to_a_team_requires_use_not_just_view() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, "attach-alice@test.local").await;
+    app.store
+        .create_custom_role(
+            app.org_id,
+            "Team editor",
+            &[
+                "agents:read".into(),
+                "connections:read".into(),
+                "settings:read".into(),
+                "settings:write".into(),
+            ],
+        )
+        .await
+        .unwrap();
+    let viola = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "attach-viola@test.local",
+            "Viola",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, viola.id, "Team editor")
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, viola.id, "viola").await;
+    let team = access_team(&app, "attach-team").await;
+    app.store
+        .upsert_team_member(team, viola.id, "viewer")
+        .await
+        .unwrap();
+
+    let agent = bound_agent(&app, alice.id, None, None).await;
+    let connection = webhook_connection(&app, "Attach hook", alice.id).await;
+    let hidden = webhook_connection(&app, "Attach hidden hook", alice.id).await;
+    let mapping = app
+        .store
+        .create_env_mapping(app.org_id, Some(alice.id), "Attach env", "", &json!([]))
+        .await
+        .unwrap()
+        .id;
+    for (table, id) in [
+        ("agents", agent),
+        ("connections", connection),
+        ("env_mappings", mapping),
+    ] {
+        app.store
+            .set_resource_visibility(app.org_id, table, id, "team", Some(team))
+            .await
+            .unwrap();
+    }
+
+    let body = |extra: Value| {
+        let mut body = json!({ "name": "Attach team", "steps": [{ "agentId": agent }] });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    for (field, id, message) in [
+        (
+            "connectionIds",
+            connection,
+            "you cannot use connection 'Attach hook'".to_string(),
+        ),
+        (
+            "envMappingIds",
+            mapping,
+            "you cannot use environment mapping 'Attach env'".to_string(),
+        ),
+        // One the caller cannot see still reads like a missing one.
+        (
+            "connectionIds",
+            hidden,
+            format!("unknown connection '{hidden}'"),
+        ),
+    ] {
+        let (status, answer) = send(
+            &app.router,
+            auth_post("/api/v1/agent-teams", &token, body(json!({ field: [id] }))),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field}: {answer}"
+        );
+        assert_eq!(answer["error"]["details"][0]["path"], field, "{answer}");
+        assert_eq!(answer["error"]["details"][0]["message"], message);
+    }
+
+    // Without them the viewer may save the team, and so with what it already has.
+    let (status, answer) = send(
+        &app.router,
+        auth_post("/api/v1/agent-teams", &token, body(json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let id: Uuid = answer["id"].as_str().unwrap().parse().unwrap();
+    let mut definition = app
+        .store
+        .get_agent_team(app.org_id, id)
+        .await
+        .unwrap()
+        .definition;
+    definition["connectionIds"] = json!([connection]);
+    definition["envMappingIds"] = json!([mapping]);
+    sqlx::query("UPDATE agent_teams SET definition = $1 WHERE id = $2")
+        .bind(&definition)
+        .bind(id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let path = format!("/api/v1/agent-teams/{id}");
+    let (status, answer) = send(
+        &app.router,
+        auth_patch(&path, &token, json!({ "description": "edited" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["definition"]["connectionIds"], json!([connection]));
+    assert_eq!(answer["definition"]["envMappingIds"], json!([mapping]));
+
+    // Taken off, it is a new attachment again.
+    let (status, _) = send(
+        &app.router,
+        auth_patch(&path, &token, json!({ "connectionIds": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, answer) = send(
+        &app.router,
+        auth_patch(&path, &token, json!({ "connectionIds": [connection] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+}
+
 #[tokio::test]
 async fn cancel_and_team_runs_require_use_not_just_view() {
     let Some(app) = test_app(true).await else {
