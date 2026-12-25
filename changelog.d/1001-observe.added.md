@@ -1,0 +1,1 @@
+- Bind a read-only Deployment observer to one duty version and admit sustained readiness failures once across reader takeovers.

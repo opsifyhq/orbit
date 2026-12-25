@@ -474,6 +474,14 @@ pub fn build_router(state: AppState) -> Router {
             patch(handlers::triggers::update_trigger).delete(handlers::triggers::delete_trigger),
         )
         .route(
+            "/api/v1/responsibilities/{responsibility_id}/observe-deployment",
+            post(handlers::incidents::observe_deployment),
+        )
+        .route(
+            "/api/v1/incidents/deployments/{source}",
+            get(handlers::incidents::deployment_progress),
+        )
+        .route(
             "/api/v1/incidents",
             get(handlers::incidents::list_incidents),
         )
@@ -886,6 +894,10 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/worker/connections/{connection_id}",
             get(handlers::worker_api::connection),
+        )
+        .route(
+            "/api/v1/worker/intake/sources/{source_id}/deployment",
+            post(handlers::worker_intake::deployment),
         )
         .route(
             "/api/v1/worker/intake/sources/{source_id}/lease",

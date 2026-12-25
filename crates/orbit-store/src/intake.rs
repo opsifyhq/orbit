@@ -362,6 +362,13 @@ impl Store {
             Order::Delivery { id } => (None, Some(id.clone())),
         };
 
+        if descriptor.kind == "kubernetes.deployment.v1"
+            && !crate::deployment_duties::accepts(&mut tx, &batch).await?
+        {
+            return Ok(Admitted::Refused(BatchRefusal::Malformed(
+                "inactive duty, stale sample or wrong Deployment".into(),
+            )));
+        }
         let mut stored = Stored::default();
         let mut named: BTreeSet<String> = BTreeSet::new();
         let mut accepted = Vec::with_capacity(batch.records.len());
@@ -541,6 +548,9 @@ impl Store {
             .bind(sequence)
             .execute(&mut *tx)
             .await?;
+            if descriptor.kind == "kubernetes.deployment.v1" && !opened.is_empty() {
+                crate::deployment_duties::enqueue(&mut tx, batch.source).await?;
+            }
         }
         if !stored.rejected.is_empty() {
             let places: Vec<i32> = stored

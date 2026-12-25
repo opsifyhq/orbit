@@ -1,9 +1,5 @@
 //! The execution plane's side of intake (#743, ADR 0024): a source's lease and admission
 //! over the worker API.
-//!
-//! Nothing in this release reads a source, so only the tests use this. #745 is the first
-//! reader.
-#![cfg_attr(not(test), allow(dead_code))]
 
 use async_trait::async_trait;
 use orbit_contracts::intake::{

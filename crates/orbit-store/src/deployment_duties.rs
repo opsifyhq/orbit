@@ -1,0 +1,137 @@
+//! A single immutable registration connects a version to its source. No observed
+//! name, label, event body or agent output can select the duty or its credentials.
+use crate::{intake::IntakeWorker, Store, StoreError, StoreResult};
+use orbit_contracts::{
+    intake::Batch,
+    operations::readiness::{descriptor, ObservationLease, Target, Window},
+    responsibility::ResponsibilitySpec,
+};
+use sqlx::{types::Json, Postgres, Transaction};
+use uuid::Uuid;
+
+impl Store {
+    pub async fn deployment_version(&self, org: Uuid, source: Uuid) -> StoreResult<(Uuid, i32)> {
+        sqlx::query_as("SELECT responsibility_id,version FROM active_deployment_duties WHERE org_id=$1 AND source_id=$2")
+            .bind(org).bind(source).fetch_optional(&self.pool).await?
+            .ok_or_else(||StoreError::NotFound("deployment duty".into()))
+    }
+
+    pub async fn bind_deployment(
+        &self,
+        org: Uuid,
+        id: Uuid,
+        version: i32,
+        profile: Uuid,
+    ) -> StoreResult<Uuid> {
+        let mut tx = self.pool.begin().await?;
+        let (spec,digest):(serde_json::Value,String)=sqlx::query_as(
+        "SELECT v.spec,v.digest FROM responsibilities r JOIN responsibility_versions v ON v.responsibility_id=r.id
+         WHERE r.org_id=$1 AND r.id=$2 AND r.current_version=$3 AND v.version=$3 AND r.state='active'
+         AND EXISTS(SELECT 1 FROM worker_profiles WHERE id=$4 AND org_id=$1) FOR SHARE OF r")
+        .bind(org).bind(id).bind(version).bind(profile).fetch_optional(&mut *tx).await?
+        .ok_or_else(||StoreError::NotFound("active duty or profile".into()))?;
+        let spec = ResponsibilitySpec::parse(&spec)
+            .map_err(|_| StoreError::Invalid("invalid duty".into()))?;
+        let (source,target)=Target::from_spec(&spec).filter(|_|spec.tenant==org && spec.digest()==digest)
+        .ok_or_else(||StoreError::Invalid("require a versioned Deployment health investigation with one scoped connection".into()))?;
+        let desc = descriptor();
+        let added = sqlx::query(
+            "INSERT INTO intake_sources(id,org_id,worker_profile_id,kind,descriptor)
+        VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
+        )
+        .bind(source)
+        .bind(org)
+        .bind(profile)
+        .bind(&desc.kind)
+        .bind(Json(&desc))
+        .execute(&mut *tx)
+        .await?;
+        if added.rows_affected() == 1 {
+            sqlx::query("INSERT INTO deployment_duties(source_id,org_id,responsibility_id,version,profile_id,connection_id,target)
+             VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
+            .bind(source).bind(org).bind(id).bind(version).bind(profile).bind(target.connection).bind(Json(&target)).execute(&mut *tx).await?;
+        }
+        let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM active_deployment_duties WHERE source_id=$1 AND org_id=$2 AND responsibility_id=$3 AND version=$4 AND profile_id=$5)")
+        .bind(source).bind(org).bind(id).bind(version).bind(profile).fetch_one(&mut *tx).await?;
+        if !ok {
+            return Err(StoreError::Conflict(
+                "source already bound or connection scope denied".into(),
+            ));
+        }
+        tx.commit().await?;
+        Ok(source)
+    }
+
+    pub async fn deployment_target(
+        &self,
+        w: &IntakeWorker,
+        source: Uuid,
+        request: &ObservationLease,
+    ) -> StoreResult<Target> {
+        let mut tx = self.pool.begin().await?;
+        let (target,):(Json<Target>,)=sqlx::query_as(
+        "SELECT d.target FROM active_deployment_duties d JOIN intake_sources s ON s.id=d.source_id
+         WHERE s.id=$1 AND s.org_id=$2 AND d.profile_id=$3 AND s.lease_token_id=$4 AND s.generation=$5
+         AND s.lease_until>clock_timestamp() FOR UPDATE OF s")
+        .bind(source).bind(w.org_id).bind(w.profile_id).bind(w.token_id).bind(request.generation as i64)
+        .fetch_optional(&mut *tx).await?.ok_or_else(||StoreError::NotFound("active observation lease".into()))?;
+        if let Some(fault) = request.failure {
+            sqlx::query("UPDATE deployment_duties SET last_fault=$2::jsonb #>> '{}',fault_at=clock_timestamp() WHERE source_id=$1")
+            .bind(source).bind(Json(fault)).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        Ok(target.0)
+    }
+
+    pub async fn deployment_progress(
+        &self,
+        org: Uuid,
+        source: Uuid,
+    ) -> StoreResult<serde_json::Value> {
+        sqlx::query_scalar("SELECT jsonb_build_object(
+            'responsibility',d.responsibility_id,'version',d.version,'sequence',s.sequence,
+            'active',EXISTS(SELECT FROM active_deployment_duties a WHERE a.source_id=s.id),
+            'lastSample',s.last_admitted_at,'lastFailure',d.last_fault,'failureAt',d.fault_at,
+            'stale',(s.lease_until IS NULL OR s.lease_until<=now() OR s.last_admitted_at IS NULL
+                OR s.last_admitted_at<now()-interval '10 seconds' OR coalesce(d.fault_at>=s.last_admitted_at,false)),
+            'gaps',(SELECT count(*) FROM intake_gaps WHERE source_id=s.id),
+            'history',coalesce((SELECT jsonb_agg(x) FROM (SELECT incident_id,owner_id,reason,deadline,attempts,admitted_at,
+                (SELECT i.occurrence FROM incidents i WHERE i.id=incident_id) AS occurrence
+            FROM deployment_investigations WHERE source_id=s.id ORDER BY admitted_at DESC LIMIT 50)x),'[]'))
+            FROM deployment_duties d JOIN intake_sources s ON s.id=d.source_id WHERE s.org_id=$1 AND s.id=$2")
+        .bind(org).bind(source).fetch_optional(&self.pool).await?.ok_or_else(||StoreError::NotFound("deployment duty".into()))
+    }
+}
+
+pub(crate) async fn accepts(
+    tx: &mut Transaction<'_, Postgres>,
+    batch: &Batch,
+) -> StoreResult<bool> {
+    let row: Option<(Json<Target>, Option<Json<Window>>, bool)> = sqlx::query_as(
+        "SELECT d.target,r.payload->'window',s.lease_until>clock_timestamp() AND EXISTS(
+         SELECT FROM active_deployment_duties a WHERE a.source_id=s.id)
+     FROM deployment_duties d JOIN intake_sources s ON s.id=d.source_id
+     LEFT JOIN intake_records r ON r.source_id=s.id AND r.key=d.target->>'uid' WHERE s.id=$1",
+    )
+    .bind(batch.source)
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.is_none_or(|(target, previous, live)| {
+        live && target.accepts(batch, previous.map(|w| w.0), chrono::Utc::now().timestamp())
+    }))
+}
+
+pub(crate) async fn enqueue(tx: &mut Transaction<'_, Postgres>, source: Uuid) -> StoreResult<()> {
+    sqlx::query("INSERT INTO deployment_investigations(incident_id,source_id,owner_id,reason,deadline)
+    SELECT i.id,d.source_id,d.owner_user_id,
+      CASE WHEN EXISTS(SELECT FROM deployment_investigations p WHERE p.source_id=d.source_id
+                AND p.reason='sustained_failure' AND p.admitted_at>now()-interval '300 seconds') THEN 'cooldown'
+           WHEN (SELECT count(*) FROM deployment_investigations p WHERE p.source_id=d.source_id
+                AND p.reason='sustained_failure' AND p.admitted_at>now()-interval '24 hours')>=d.daily_limit THEN 'budget_exhausted'
+           ELSE 'sustained_failure' END,clock_timestamp()+interval '180 seconds'
+    FROM active_deployment_duties d JOIN incidents i USING(source_id)
+    JOIN intake_openings o USING(source_id,key,occurrence)
+    WHERE d.source_id=$1 AND o.closed_at IS NULL ON CONFLICT DO NOTHING")
+    .bind(source).execute(&mut **tx).await?;
+    Ok(())
+}

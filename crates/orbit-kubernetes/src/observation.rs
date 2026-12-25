@@ -1,7 +1,7 @@
 //! One immutable source scope per reader. No cluster-wide API calls.
 use super::*;
 mod deployment;
-pub use deployment::DeploymentReader;
+pub use deployment::{DeploymentReader, OwnedReplicas};
 use orbit_contracts::intake::{
     Acknowledgement, Durable, IntakeMode, Position, Read, ReadError, Record, RecordKind,
     Redelivery, Revision, Revisions, Scope, SourceDescriptor, SourceReader,

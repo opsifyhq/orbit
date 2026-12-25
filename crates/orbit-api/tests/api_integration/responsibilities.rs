@@ -645,3 +645,168 @@ async fn what_the_owner_may_do_is_checked_when_written_and_for_every_occurrence(
         .unwrap();
     assert_eq!(audited.len(), 8);
 }
+
+#[tokio::test]
+async fn a_bound_deployment_opens_one_investigation_across_takeover() {
+    use orbit_contracts::intake::{
+        Admission, Admitted, Batch, Order, Position, Record, Revision, Scope,
+        INTAKE_CONTRACT_VERSION,
+    };
+    use orbit_contracts::operations::readiness::{ObservationLease, ReadFailure};
+    use orbit_store::intake::IntakeWorker;
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let token = token_for(&app.store, app.org_id, owner.id, "observe").await;
+    let source = Uuid::now_v7();
+    let profile = d2_profile(&app, "reader").await;
+    let connector = app
+        .store
+        .get_connector_by_slug(app.org_id, "kubernetes")
+        .await
+        .unwrap()
+        .unwrap();
+    let config = json!({"apiServer":"https://k8s.example.test:6443","namespaces":["shop"],"allowedResources":["deployments"]});
+    let connection = app
+        .store
+        .create_connection(
+            app.org_id,
+            connector.id,
+            "readiness",
+            &config,
+            &[],
+            None,
+            Some(owner.id),
+        )
+        .await
+        .unwrap();
+    let mut spec: Value = serde_json::from_str(include_str!(
+        "../../../orbit-contracts/tests/fixtures/responsibility-v1/health-investigation.json"
+    ))
+    .unwrap();
+    spec["tenant"] = json!(app.org_id);
+    spec["owner"] = json!(owner.id);
+    spec["subjects"][0]["resource"]["tenant"] = json!(app.org_id);
+    spec["actor"] = json!({"kind":"agent","id":app.agent_id});
+    spec["occurs"]["source"] = json!(source);
+    spec["connections"] = json!([connection.id]);
+    spec["escalation"]["notify"][0]["id"] = json!(owner.id);
+    let uid = spec["subjects"][0]["resource"]["uid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (status, created) = create(&app, &token, spec).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = id_of(&created);
+    let path = format!("/api/v1/responsibilities/{id}/observe-deployment");
+    for _ in 0..2 {
+        let (status, body) = send(
+            &app.router,
+            auth_post(&path, &token, json!({"version":1,"profileId":profile})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body, json!(source));
+    }
+    let w = IntakeWorker {
+        org_id: app.org_id,
+        profile_id: Some(profile),
+        token_id: Uuid::now_v7(),
+    };
+    let take = |who| app.store.acquire_intake_lease(&w, source, who, 60);
+    let lease = take("first").await.unwrap().unwrap().0;
+    assert!(take("second").await.unwrap().is_none());
+    let now = chrono::Utc::now().timestamp();
+    let sample = |generation, after, at: i64, since: i64, namespace: &str| Batch {
+        contract: INTAKE_CONTRACT_VERSION,
+        tenant: app.org_id,
+        source,
+        scope: Scope::Changes,
+        order: Order::Reader { generation, after },
+        gap: None,
+        checkpoint: Some(Position(at.to_string())),
+        omitted: vec![],
+        records: vec![Record::State {
+            key: uid.clone(),
+            revision: Revision::Opaque {
+                value: at.to_string(),
+            },
+            present: true,
+            attention: at - since >= 30,
+            payload: json!({"kind":"Deployment","uid":uid,"name":"checkout","namespace":namespace,
+ "readiness":{"generation":1,"observedGeneration":1,"desired":2,"available":0},
+ "window":{"at":at,"since":since,"generation":1,"degraded":true}}),
+        }],
+    };
+    let api = app.store.intake_for_worker(w);
+    for invalid in [
+        sample(lease.generation, 0, now - 30, now - 30, "shop"),
+        sample(lease.generation, 0, now, now - 30, "shop"),
+        sample(lease.generation, 0, now, now, "other"),
+    ] {
+        assert!(matches!(
+            api.admit(invalid).await.unwrap(),
+            Admitted::Refused(_)
+        ));
+    }
+    assert!(api
+        .admit(sample(lease.generation, 0, now - 5, now - 5, "shop"))
+        .await
+        .unwrap()
+        .durable());
+    // Advance the stored start of the failure without a wall-clock sleep.
+    sqlx::query("UPDATE intake_records SET payload=jsonb_set(payload::jsonb,'{window,since}',to_jsonb($2::bigint))::json WHERE source_id=$1")
+ .bind(source).bind(now-30).execute(app.store.pool()).await.unwrap();
+    assert!(app
+        .store
+        .release_intake_lease(&w, source, lease.generation)
+        .await
+        .unwrap());
+    let next = take("second").await.unwrap().unwrap().0;
+    assert!(matches!(
+        api.admit(sample(lease.generation, 1, now, now - 30, "shop"))
+            .await
+            .unwrap(),
+        Admitted::Fenced { .. }
+    ));
+    let alert = sample(next.generation, 1, now, now - 30, "shop");
+    let (a, b) = tokio::join!(api.admit(alert.clone()), api.admit(alert));
+    assert!(a.unwrap().durable() && b.unwrap().durable());
+    let target = app
+        .store
+        .deployment_target(
+            &w,
+            source,
+            &ObservationLease {
+                generation: next.generation,
+                failure: Some(ReadFailure::Denied),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(target.uid, uid);
+    let (status, view) = send(
+        &app.router,
+        auth_get(&format!("/api/v1/incidents/deployments/{source}"), &token),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["history"].as_array().unwrap().len(), 1);
+    assert_eq!(view["history"][0]["reason"], "sustained_failure");
+    assert_eq!(view["lastFailure"], "denied");
+    assert_eq!(view["stale"], true);
+    assert_eq!(act(&app, &token, id, "pause").await.0, StatusCode::OK);
+    assert!(app
+        .store
+        .deployment_target(
+            &w,
+            source,
+            &ObservationLease {
+                generation: next.generation,
+                failure: None
+            }
+        )
+        .await
+        .is_err());
+}

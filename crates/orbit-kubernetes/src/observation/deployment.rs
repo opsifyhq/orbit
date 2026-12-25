@@ -54,12 +54,7 @@ impl DeploymentReader {
 #[async_trait::async_trait]
 impl SourceReader for DeploymentReader {
     fn descriptor(&self) -> SourceDescriptor {
-        SourceDescriptor {
-            kind: "kubernetes.deployment.v1".into(),
-            modes: vec![IntakeMode::ScheduledRead],
-            redelivery: Redelivery::Never,
-            ..self.reader.descriptor()
-        }
+        orbit_contracts::operations::readiness::descriptor()
     }
 
     async fn acknowledge(&mut self, _: Durable<'_>) -> Result<(), ReadError> {
@@ -144,4 +139,116 @@ impl SourceReader for DeploymentReader {
             scope: Scope::Changes,
         })
     }
+}
+
+/// One namespace snapshot. Missing coverage fails the join rather than implying
+/// the absence of warnings. Never correlate by name, pod prefix or labels.
+pub struct OwnedReplicas {
+    pub sets: Vec<String>,
+    pub pods: Vec<(String, String)>,
+    pub warnings: usize,
+}
+
+fn join(
+    uid: &str,
+    namespace: &str,
+    sets: &[Value],
+    pods: &[Value],
+    warnings: &[Value],
+) -> OwnedReplicas {
+    let here = |v: &Value| v["namespace"] == namespace;
+    let sets: Vec<_> = sets
+        .iter()
+        .filter(|v| here(v) && v["kind"] == "ReplicaSet" && v["deploymentUid"] == uid)
+        .filter_map(|v| v["uid"].as_str().map(str::to_owned))
+        .collect();
+    let pods: Vec<_> = pods
+        .iter()
+        .filter(|v| {
+            here(v) && v["kind"] == "Pod" && sets.iter().any(|id| v["replicaSetUid"] == *id)
+        })
+        .filter_map(|v| {
+            Some((
+                v["name"].as_str()?.to_owned(),
+                v["uid"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    let warnings = warnings
+        .iter()
+        .filter(|v| {
+            here(v)
+                && v["kind"] == "Event"
+                && (v["subjectUid"] == uid
+                    || sets.iter().any(|id| v["subjectUid"] == *id)
+                    || pods.iter().any(|(_, id)| v["subjectUid"] == *id))
+        })
+        .count();
+    OwnedReplicas {
+        sets,
+        pods,
+        warnings,
+    }
+}
+
+impl DeploymentReader {
+    /// At most three pages of 50 objects. The caller must report unavailable
+    /// coverage for a denied, truncated or malformed list.
+    pub async fn owned_replicas(&self, connection: Uuid) -> Result<OwnedReplicas, ReadError> {
+        let mut lists = Vec::new();
+        for resource in [Resource::ReplicaSets, Resource::Pods, Resource::Warnings] {
+            let mut reader = NamespaceReader::new(
+                self.reader.client.clone(),
+                connection,
+                &self.reader.namespace,
+                resource,
+                "",
+            )?;
+            let Read::Records {
+                records,
+                scope: Scope::Snapshot { last: true, .. },
+                ..
+            } = reader.read(None, 50).await?
+            else {
+                return Err(ReadError("incomplete coverage".into()));
+            };
+            lists.push(
+                records
+                    .into_iter()
+                    .filter_map(|r| match r {
+                        Record::State {
+                            present: true,
+                            payload,
+                            ..
+                        } => Some(payload),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        Ok(join(
+            &self.uid,
+            &self.reader.namespace,
+            &lists[0],
+            &lists[1],
+            &lists[2],
+        ))
+    }
+}
+
+#[test]
+fn same_names_do_not_join_unrelated_warnings() {
+    let sets = [json!({"namespace":"n","kind":"ReplicaSet","uid":"r","deploymentUid":"d"})];
+    let pods = [
+        json!({"namespace":"n","kind":"Pod","uid":"p","name":"api","replicaSetUid":"r"}),
+        json!({"namespace":"n","kind":"Pod","uid":"old","name":"api","replicaSetUid":"gone"}),
+    ];
+    let events = [
+        json!({"namespace":"n","kind":"Event","subjectUid":"p"}),
+        json!({"namespace":"n","kind":"Event","subjectUid":"old"}),
+        json!({"namespace":"other","kind":"Event","subjectUid":"p"}),
+    ];
+    let owned = join("d", "n", &sets, &pods, &events);
+    assert_eq!((owned.pods.len(), owned.warnings), (1, 1));
+    assert_eq!(join("replacement", "n", &sets, &pods, &events).warnings, 0);
 }
