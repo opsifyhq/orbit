@@ -20,6 +20,7 @@ import { Field } from "@/components/ui/field";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
+import { VisibleText } from "@/components/ui/visible-text";
 import {
   changeKeys,
   decideProposal,
@@ -112,8 +113,8 @@ export default function ChangeProposalPage() {
     <div className="space-y-6">
       <PageHeader
         back={{ href: "/changes", label: "Changes" }}
-        title={title}
-        description={proposal.reason || undefined}
+        title={<VisibleText>{title}</VisibleText>}
+        description={proposal.reason ? <VisibleText>{proposal.reason}</VisibleText> : undefined}
         meta={
           <>
             <Badge variant={STATUS_VARIANT[proposal.status] ?? "secondary"}>
@@ -229,7 +230,7 @@ export default function ChangeProposalPage() {
             <CardContent>
               <DescriptionList
                 items={[
-                  { label: kind === "agent" ? "Agent" : "Skill", value: resourceName },
+                  { label: kind === "agent" ? "Agent" : "Skill", value: <VisibleText>{resourceName}</VisibleText> },
                   { label: "Proposed against", value: `Version ${proposal.baseVersion}` },
                   { label: "Current version", value: `Version ${currentVersion}` },
                   { label: "Author", value: proposal.authorEmail ?? "unknown" },
@@ -237,7 +238,7 @@ export default function ChangeProposalPage() {
                     label: "Made with",
                     value: proposal.authorType === "api_token" ? "API token" : "Signed-in user",
                   },
-                  ...(proposal.client ? [{ label: "Client", value: proposal.client, mono: true }] : []),
+                  ...(proposal.client ? [{ label: "Client", value: <VisibleText>{proposal.client}</VisibleText>, mono: true }] : []),
                   { label: "Proposed", value: formatDateTime(proposal.createdAt) },
                 ]}
               />

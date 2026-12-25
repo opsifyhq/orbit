@@ -93,6 +93,7 @@ numbers that sit in columns or update in place.
 | `useConfirm` | `ui/confirm.tsx` | Replaces `window.confirm`. Title asks the question, button names the action, focus starts on Cancel |
 | `DropdownMenu` | `ui/dropdown-menu.tsx` | Overflow actions. Destructive items last, after a separator |
 | `Markdown` | `ui/markdown.tsx` | Agent answers and other model-written text, including messages in the execution timeline (folded past ~14 lines). Raw HTML is never interpreted |
+| `VisibleText` | `ui/visible-text.tsx` | Text someone else wrote that a person reads before they approve it: arguments, titles, reasons, diff lines. Invisible and text-reordering characters are written out as `⟨U+202E⟩`, with words for a screen reader. For a plain string (`aria-label`, `title`) use `visibleText()` from `lib/git-review.ts` |
 | `TagList` | `ui/tag-list.tsx` | A short row of tags; the rest fold behind "+N more". Use instead of a comma-joined value |
 | `SkillPicker` | `skill-picker.tsx` | Choosing skills: fixed-height scrolling list, search past six items, an "All / Selected" filter, descriptions cleaned and clamped to two lines |
 | `Skeleton` | `ui/skeleton.tsx` | Loading placeholder shaped like what will appear |

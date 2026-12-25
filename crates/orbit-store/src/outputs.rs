@@ -33,13 +33,16 @@ impl Store {
         )
     }
 
+    /// The targets are part of the row's one write: without agents and team it is an output
+    /// of every run in the organization. The legacy `agent_id` column stays empty, so that
+    /// deleting one target agent does not delete an output that has others.
     #[allow(clippy::too_many_arguments)]
     pub async fn create_output(
         &self,
         org_id: Uuid,
         name: &str,
         kind: &str,
-        agent_id: Option<Uuid>,
+        agent_ids: &[Uuid],
         team_id: Option<Uuid>,
         events: &[String],
         secret_ref: &str,
@@ -51,10 +54,10 @@ impl Store {
     ) -> StoreResult<Output> {
         sqlx::query_as::<_, Output>(
             r#"
-            INSERT INTO outputs (id, org_id, name, kind, agent_id, team_id, events, secret_ref,
+            INSERT INTO outputs (id, org_id, name, kind, agent_ids, team_id, events, secret_ref,
                                  template, telegram_chat_id, telegram_message_thread_id, enabled,
-                                 agent_ids, config)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                                 config)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
             RETURNING *
             "#,
         )
@@ -62,7 +65,7 @@ impl Store {
         .bind(org_id)
         .bind(name)
         .bind(kind)
-        .bind(agent_id)
+        .bind(agent_ids)
         .bind(team_id)
         .bind(events)
         .bind(secret_ref)
@@ -70,7 +73,6 @@ impl Store {
         .bind(telegram_chat_id)
         .bind(telegram_message_thread_id)
         .bind(enabled)
-        .bind(agent_id.map(|id| vec![id]).unwrap_or_default())
         .bind(config)
         .fetch_one(&self.pool)
         .await
@@ -84,7 +86,7 @@ impl Store {
         id: Uuid,
         name: &str,
         kind: &str,
-        agent_id: Option<Uuid>,
+        agent_ids: &[Uuid],
         team_id: Option<Uuid>,
         events: &[String],
         secret_ref: Option<&str>,
@@ -94,13 +96,12 @@ impl Store {
         enabled: bool,
         config: &serde_json::Value,
     ) -> StoreResult<Output> {
-        // The row and its config in one statement: a failure cannot leave an S3 output
-        // with its settings from another kind or with `{}` (#390).
+        // The row, its targets and its config in one statement: a failure cannot leave an
+        // S3 output with its settings from another kind or with `{}` (#390).
         sqlx::query_as::<_, Output>(
             r#"
             UPDATE outputs
-            SET name = $3, kind = $4, agent_id = $5, team_id = $6, events = $7,
-                agent_ids = CASE WHEN $5::uuid IS NOT NULL THEN ARRAY[$5] ELSE agent_ids END,
+            SET name = $3, kind = $4, agent_id = NULL, agent_ids = $5, team_id = $6, events = $7,
                 secret_ref = COALESCE($8, secret_ref), template = $9,
                 telegram_chat_id = $10, telegram_message_thread_id = $11, enabled = $12,
                 config = $13,
@@ -115,7 +116,7 @@ impl Store {
         .bind(id)
         .bind(name)
         .bind(kind)
-        .bind(agent_id)
+        .bind(agent_ids)
         .bind(team_id)
         .bind(events)
         .bind(secret_ref)
@@ -127,26 +128,6 @@ impl Store {
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| StoreError::of_named(error, "output", name))?
-        .ok_or_else(|| StoreError::NotFound("output".into()))
-    }
-
-    /// Replace the agent targets for an output. The legacy `agent_id` column is cleared:
-    /// deleting any one target agent must not cascade-delete a multi-target output.
-    pub async fn set_output_agent_ids(
-        &self,
-        org_id: Uuid,
-        id: Uuid,
-        agent_ids: &[Uuid],
-    ) -> StoreResult<Output> {
-        sqlx::query_as::<_, Output>(
-            "UPDATE outputs SET agent_ids = $3, agent_id = NULL, updated_at = now() \
-             WHERE org_id = $1 AND id = $2 RETURNING *",
-        )
-        .bind(org_id)
-        .bind(id)
-        .bind(agent_ids)
-        .fetch_optional(&self.pool)
-        .await?
         .ok_or_else(|| StoreError::NotFound("output".into()))
     }
 
@@ -383,33 +364,49 @@ impl Store {
     }
 
     /// The most recent deliveries of one output, newest first, with the task (and agent)
-    /// of the run each one reports on.
+    /// of the run each one reports on. A run that `access` may not see (its agent, or its
+    /// team for a team run) is left out of its row: an output can have several agents.
     pub async fn list_output_deliveries(
         &self,
         org_id: Uuid,
         output_id: Uuid,
         limit: i64,
+        access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<OutputDelivery>> {
-        Ok(sqlx::query_as::<_, OutputDelivery>(
-            r#"
-            SELECT d.id, d.output_id, COALESCE(d.execution_id, p.execution_id) AS execution_id, d.team_run_id,
-                   d.approval_id, d.status, d.attempts,
+        let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
+        let agent_ok = crate::dashboard::visible("a");
+        let team_ok = crate::dashboard::visible("tm");
+        Ok(
+            sqlx::query_as::<_, OutputDelivery>(sqlx::AssertSqlSafe(format!(
+                r#"
+            SELECT d.id, d.output_id, d.approval_id, d.status, d.attempts,
                    d.response_status, d.last_error, d.next_attempt_at, d.created_at, d.updated_at,
-                   COALESCE(e.input->>'task', t.input->>'task') AS task, e.agent_name
+                   CASE WHEN {agent_ok} THEN e.id END AS execution_id,
+                   CASE WHEN {agent_ok} THEN e.agent_name END AS agent_name,
+                   CASE WHEN {team_ok} THEN t.id END AS team_run_id,
+                   COALESCE(CASE WHEN {agent_ok} THEN e.input->>'task' END,
+                            CASE WHEN {team_ok} THEN t.input->>'task' END) AS task
             FROM output_deliveries d
             LEFT JOIN approvals p ON p.id = d.approval_id
             LEFT JOIN executions e ON e.id = COALESCE(d.execution_id, p.execution_id)
+            LEFT JOIN agents a ON a.id = e.agent_id
             LEFT JOIN team_runs t ON t.id = d.team_run_id
-            WHERE d.org_id = $1 AND d.output_id = $2
+            LEFT JOIN agent_teams tm ON tm.id = t.team_id
+            WHERE d.org_id = $1 AND d.output_id = $6
             ORDER BY d.created_at DESC, d.id DESC
-            LIMIT $3
-            "#,
+            LIMIT $7
+            "#
+            )))
+            .bind(org_id)
+            .bind(privileged)
+            .bind(user_id)
+            .bind(&team_ids)
+            .bind(isolation)
+            .bind(output_id)
+            .bind(limit.clamp(1, 200))
+            .fetch_all(&self.pool)
+            .await?,
         )
-        .bind(org_id)
-        .bind(output_id)
-        .bind(limit.clamp(1, 200))
-        .fetch_all(&self.pool)
-        .await?)
     }
 
     /// The newest delivery of every output in the organisation that has one.

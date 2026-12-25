@@ -120,7 +120,7 @@ pub(super) async fn make_output_of(
             app.org_id,
             &format!("hook-{}", Uuid::now_v7()),
             kind,
-            None,
+            &[],
             team,
             &["succeeded".to_string(), "failed".to_string()],
             &secret_ref,
@@ -163,7 +163,7 @@ async fn s3_output_uploads_one_signed_object() {
             app.org_id,
             &format!("s3-{}", Uuid::now_v7()),
             "s3",
-            None,
+            &[],
             None,
             &["succeeded".to_string()],
             &secret_ref,
@@ -1153,6 +1153,84 @@ async fn delivery_history_shows_results_and_hides_runs_from_members() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// An output of two agents names a run only to somebody who may see that run's agent.
+#[tokio::test]
+async fn delivery_history_names_only_runs_the_caller_may_see() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    let owner = owner_user(&app).await;
+    let shared = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    make_private(&app.store, app.org_id, "agents", app.agent_id, owner.id).await;
+    share_org(&app, "agents", shared).await;
+    let (status, output) = send(
+        &app.router,
+        post(
+            "/api/v1/outputs",
+            json!({ "name": format!("two-{}", Uuid::now_v7()), "kind": "webhook",
+                    "agentIds": [app.agent_id, shared], "webhookUrl": hook.url }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{output}");
+    assert_eq!(output["agentIds"], json!([app.agent_id, shared]));
+    // Written at once: a row without its targets is, for that moment, an output of
+    // every agent.
+    assert_eq!(output["createdAt"], output["updatedAt"]);
+    let hidden = finished_execution(&app).await;
+    let seen = seed_execution(&app.store, app.org_id, shared).await;
+    end_execution(&raw_pool().await, seen, "failed").await;
+    deliver_pending(&app.state).await;
+
+    let path = format!(
+        "/api/v1/outputs/{}/deliveries",
+        output["id"].as_str().unwrap()
+    );
+    let ids = |body: &Value| {
+        let mut ids: Vec<Option<String>> = body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                assert_eq!(row["executionId"].is_null(), row["task"].is_null(), "{row}");
+                assert_eq!(row["executionId"].is_null(), row["agentName"].is_null());
+                row["executionId"].as_str().map(str::to_string)
+            })
+            .collect();
+        ids.sort();
+        ids
+    };
+    let (_, body) = send(&app.router, get(&path)).await;
+    let mut both = vec![Some(hidden.to_string()), Some(seen.to_string())];
+    both.sort();
+    assert_eq!(ids(&body), both, "{body}");
+
+    let fx = d2_fixture(&app).await;
+    let (status, body) = send(&app.router, auth_get(&path, &fx.mallory_token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), vec![None, Some(seen.to_string())], "{body}");
+
+    // Reading settings alone does not show runs.
+    let scoped = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "settings-only",
+        &["settings:read"],
+    )
+    .await;
+    let (status, body) = send(&app.router, auth_get(&path, &scoped)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(ids(&body), vec![None, None], "{body}");
+
+    // Without any agent the caller may see, the output is not there.
+    make_private(&app.store, app.org_id, "agents", shared, owner.id).await;
+    let (status, body) = send(&app.router, auth_get(&path, &fx.mallory_token)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
 // ---------------------------------------------------------------------------
 // Output delivery (#112, restored by #191)
 // ---------------------------------------------------------------------------
@@ -1275,7 +1353,7 @@ async fn output_webhook_urls_are_validated_on_create_and_update() {
             app.org_id,
             "Patchable hook",
             "webhook",
-            None,
+            &[],
             None,
             &["succeeded".to_string()],
             &secret_ref,
@@ -1387,4 +1465,50 @@ async fn a_waiting_approval_is_announced_once_and_only_when_asked_for() {
     }
     assert_eq!(rows(&app, announces.id).await[1].0, "skipped");
     assert_eq!(hook.count(), before);
+}
+
+/// Every output answers `agentId: null`, so a client that sends back what it read does not
+/// widen the target. `agentIds: []` does, and naming a team replaces the agents.
+#[tokio::test]
+async fn a_null_agent_does_not_widen_an_output_to_every_agent() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, output) = send(
+        &app.router,
+        post(
+            "/api/v1/outputs",
+            json!({ "name": format!("o-{}", Uuid::now_v7()), "kind": "webhook",
+                    "agentIds": [app.agent_id], "webhookUrl": "http://10.0.0.5/hook" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{output}");
+    let path = format!("/api/v1/outputs/{}", output["id"].as_str().unwrap());
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let kept = json!([app.agent_id]);
+    for (patch, agents, team) in [
+        (
+            json!({ "agentId": null, "enabled": false }),
+            &kept,
+            Value::Null,
+        ),
+        (
+            json!({ "agentId": null, "teamId": null }),
+            &kept,
+            Value::Null,
+        ),
+        (json!({ "agentIds": [] }), &json!([]), Value::Null),
+        (json!({ "agentId": app.agent_id }), &kept, Value::Null),
+        (
+            json!({ "agentId": null, "teamId": team }),
+            &json!([]),
+            json!(team),
+        ),
+    ] {
+        let (status, body) = send(&app.router, patch_json(&path, patch.clone())).await;
+        assert_eq!(status, StatusCode::OK, "{patch}: {body}");
+        assert_eq!(&body["agentIds"], agents, "{patch}: {body}");
+        assert_eq!(body["teamId"], team, "{patch}: {body}");
+    }
 }

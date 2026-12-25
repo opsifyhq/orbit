@@ -7,7 +7,7 @@ use crate::{Store, StoreResult};
 
 /// Standard visibility predicate (see `access::binds`) for rows aliased `alias`.
 /// Expects `$2..$5` = privileged, user id, team ids, team isolation.
-fn visible(alias: &str) -> String {
+pub(crate) fn visible(alias: &str) -> String {
     format!(
         "($2::bool OR {a}.owner_user_id = $3 \
            OR CASE WHEN $5::bool AND {a}.owner_team_id IS NOT NULL \

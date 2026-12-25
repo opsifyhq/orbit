@@ -160,7 +160,7 @@ metadata endpoint:
 |---|---|---|
 | Loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`) | blocked | yes, via `ORBIT_OUTBOUND_ALLOWED_HOSTS` |
 | Private ranges (RFC 1918, CGNAT `100.64.0.0/10`, IPv6 ULA) | **allowed** (self-hosted model servers and GitLab usually live there) | block with `ORBIT_OUTBOUND_ALLOW_PRIVATE=false` |
-| Cloud metadata (`169.254.169.254`, `169.254.170.2`, `100.100.100.200`, `fd00:ec2::254`), unspecified, multicast, broadcast, reserved | blocked | never |
+| Cloud metadata and platform services (`169.254.169.254`, `169.254.170.2`, `169.254.170.23`, `168.63.129.16`, `100.100.100.200`, `fd00:ec2::254`, `fd00:ec2::23`, `fd20:ce::254`), unspecified, multicast, broadcast, reserved | blocked | never |
 
 - `ORBIT_OUTBOUND_ALLOW_PRIVATE` (default `true`): set `false` for a strict, internet-only
   deployment.
@@ -175,7 +175,9 @@ metadata endpoint:
   [Network and trust](../development/disconnected-kubernetes.md#network-and-trust).
 - Helm: `outbound.mode`, `outbound.allowPrivate` and `outbound.allowedHosts`.
 - Host names are resolved and every resulting address is checked, also at connection time
-  (so DNS rebinding does not bypass it). Redirects are followed only within the same host.
+  (so DNS rebinding does not bypass it). Redirects are followed only within the same host and
+  port, or from `http` to `https` on that host, because the credential goes with them. Set
+  the final address when a server redirects to another port.
 - Failures are reported as a category (`blocked`, `dns`, `connect`, `tls`, `status N`),
   not the raw error. A blocked target shows `endpoint refused (blocked)`. What to do is in
   [An address is refused by the outbound policy](troubleshooting.md#an-address-is-refused-by-the-outbound-policy).

@@ -8,19 +8,38 @@ export type ReviewFile = components["schemas"]["ReviewFile"];
 export type ReviewCheck = components["schemas"]["ReviewCheck"];
 
 /**
- * Characters that change how a line reads without showing: controls, zero-width
- * characters and the bidirectional overrides that can reorder source text on screen.
+ * Characters that change how text reads without showing: controls, zero-width and other
+ * invisible characters (Unicode tags and variation selectors too) and the bidirectional
+ * marks that can reorder text on screen.
  */
-const INVISIBLE = /[\u0000-\u0008\u000b-\u001f\u007f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g;
+const INVISIBLE =
+  /[\p{Default_Ignorable_Code_Point}\u0000-\u0008\u000b-\u001f\u007f-\u009f\u2028\u2029\ufff9-\ufffb]/gu;
 
-/** The text with every invisible character written out as ⟨U+XXXX⟩. */
+/**
+ * The text with every invisible character written out as ⟨U+XXXX⟩. Every text that someone
+ * reads before they approve goes through here.
+ */
 export function visibleText(text: string): { text: string; hidden: number } {
   let hidden = 0;
-  const shown = text.replace(INVISIBLE, (char) => {
+  const shown = text.replace(/\r\n/g, "\n").replace(INVISIBLE, (char) => {
     hidden += 1;
-    return `⟨U+${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}⟩`;
+    return `⟨U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}⟩`;
   });
   return { text: shown, hidden };
+}
+
+/** The visible text in parts: `words` says a run of written-out characters to a screen reader. */
+export function visibleParts(text: string): Array<{ text: string; words?: string }> {
+  // With a group in the pattern, `split` puts what it matched at the odd places.
+  const parts = visibleText(text).text.split(/((?:⟨U\+[0-9A-F]{4,6}⟩)+)/);
+  return parts.map((part, index) => {
+    if (index % 2 === 0) return { text: part };
+    const codes = part.slice(1, -1).split("⟩⟨");
+    return {
+      text: part,
+      words: `${codes.length === 1 ? "invisible character" : `${codes.length} invisible characters`} ${codes.join(" ")}`,
+    };
+  });
 }
 
 const GENERATED_NAMES = new Set([
@@ -75,7 +94,7 @@ export function patchRows(patch: string): PatchRow[] {
     if (hunk) {
       oldLine = Number(hunk[1]);
       newLine = Number(hunk[2]);
-      rows.push({ kind: "hunk", text: line, hidden: 0 });
+      rows.push({ kind: "hunk", ...visibleText(line) });
       continue;
     }
     const shown = visibleText(line.slice(1));
@@ -84,7 +103,7 @@ export function patchRows(patch: string): PatchRow[] {
     } else if (line.startsWith("-")) {
       rows.push({ kind: "del", oldLine: oldLine++, ...shown });
     } else if (line.startsWith("\\")) {
-      rows.push({ kind: "note", text: line.slice(2), hidden: 0 });
+      rows.push({ kind: "note", ...visibleText(line.slice(2)) });
     } else {
       rows.push({ kind: "context", oldLine: oldLine++, newLine: newLine++, ...shown });
     }

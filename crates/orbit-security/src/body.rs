@@ -1,12 +1,13 @@
-//! Bounded reads of code host and connector API answers. A remote answer is read up
-//! to [`MAX_RESPONSE_BYTES`]; a larger one is an error that names the bound instead of
-//! filling the worker's memory or passing for an empty answer.
+//! Bounded reads of the answers of servers a tenant names: model providers, code hosts and
+//! other connectors. An answer is read up to [`MAX_RESPONSE_BYTES`]; a larger one is an
+//! error that names the bound instead of filling the process's memory or passing for an
+//! empty answer.
 
 /// Far above any answer these clients ask for (lists are paged at 20 items).
-pub(crate) const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug)]
-pub(crate) enum BodyError {
+pub enum BodyError {
     TooLarge,
     Read(reqwest::Error),
     Invalid,
@@ -46,11 +47,17 @@ async fn bytes(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>,
 }
 
 /// The JSON body of `response`, read up to [`MAX_RESPONSE_BYTES`].
-pub(crate) async fn json<T: serde::de::DeserializeOwned>(
+pub async fn json<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
 ) -> Result<T, BodyError> {
     let bytes = bytes(response, MAX_RESPONSE_BYTES).await?;
     serde_json::from_slice(&bytes).map_err(|_| BodyError::Invalid)
+}
+
+/// The body of `response` as text, read up to [`MAX_RESPONSE_BYTES`].
+pub async fn text(response: reqwest::Response) -> Result<String, BodyError> {
+    let bytes = bytes(response, MAX_RESPONSE_BYTES).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[cfg(test)]

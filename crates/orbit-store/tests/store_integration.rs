@@ -1888,7 +1888,7 @@ async fn team_output_enqueue_uses_the_partial_unique_index() {
             org,
             &format!("team-output-{}", uuid::Uuid::now_v7()),
             "webhook",
-            None,
+            &[],
             Some(team.id),
             &["succeeded".to_string()],
             "secret://output/team",
@@ -1967,7 +1967,7 @@ async fn archiving_a_delivered_run_does_not_deliver_it_again() {
                     org,
                     &format!("{name}-{}", uuid::Uuid::now_v7()),
                     "webhook",
-                    agent,
+                    agent.as_slice(),
                     team,
                     &["succeeded".to_string()],
                     "secret://output/archived",
@@ -2118,7 +2118,7 @@ async fn output_delivery_history_lists_newest_first_with_the_run_task() {
             org,
             &format!("history-{}", uuid::Uuid::now_v7()),
             "webhook",
-            None,
+            &[],
             Some(team.id),
             &["succeeded".to_string()],
             "secret://output/history",
@@ -2135,7 +2135,7 @@ async fn output_delivery_history_lists_newest_first_with_the_run_task() {
             org,
             &format!("quiet-{}", uuid::Uuid::now_v7()),
             "slack",
-            None,
+            &[],
             Some(team.id),
             &["failed".to_string()],
             "secret://output/quiet",
@@ -2196,7 +2196,7 @@ async fn output_delivery_history_lists_newest_first_with_the_run_task() {
     .unwrap();
 
     let history = store
-        .list_output_deliveries(org, output.id, 20)
+        .list_output_deliveries(org, output.id, 20, None)
         .await
         .unwrap();
     assert_eq!(history.len(), 2);
@@ -2211,7 +2211,7 @@ async fn output_delivery_history_lists_newest_first_with_the_run_task() {
     assert_eq!(history[1].task.as_deref(), Some("first"));
     assert_eq!(
         store
-            .list_output_deliveries(org, output.id, 1)
+            .list_output_deliveries(org, output.id, 1, None)
             .await
             .unwrap()
             .len(),
@@ -2221,7 +2221,7 @@ async fn output_delivery_history_lists_newest_first_with_the_run_task() {
     // Another organisation sees nothing.
     let (other_org, _) = seed_org(&store).await;
     assert!(store
-        .list_output_deliveries(other_org, output.id, 20)
+        .list_output_deliveries(other_org, output.id, 20, None)
         .await
         .unwrap()
         .is_empty());
@@ -2252,7 +2252,7 @@ async fn delivery_parts_resume_and_pruning_keep_live_rows() {
             org,
             "parts-resume",
             "telegram",
-            Some(agent.id),
+            &[agent.id],
             None,
             &["succeeded".into()],
             "secret://output/parts-resume",
@@ -2467,7 +2467,7 @@ async fn env_mappings_and_outputs_round_trip() {
             org,
             "Slack release",
             "slack",
-            None,
+            &[],
             None,
             &["succeeded".to_string(), "failed".to_string()],
             "secret://output/test",
@@ -5464,7 +5464,7 @@ async fn worker_cancel_poll_reads_only_the_bound_token_row() {
 }
 
 #[tokio::test]
-async fn deleting_an_access_team_is_blocked_while_it_owns_team_visible_resources() {
+async fn deleting_an_access_team_is_blocked_while_it_owns_resources() {
     let Some(store) = test_store().await else {
         return;
     };
@@ -5477,25 +5477,25 @@ async fn deleting_an_access_team_is_blocked_while_it_owns_team_visible_resources
         .create_agent(org, Some(user), &definition("Team Owned Agent"))
         .await
         .unwrap();
-    store
-        .set_resource_visibility(org, "agents", agent.id, "team", Some(team.id))
-        .await
-        .unwrap();
-    let err = store
-        .delete_access_team(org, team.id)
-        .await
-        .expect_err("team owns a team-visible agent");
-    match err {
-        orbit_store::StoreError::Conflict(message) => {
-            assert!(message.contains("1 agents"), "{message}")
+    // Whatever the visibility: the owning team also decides who sees a private resource
+    // (its lead) and, with team isolation, one that the organization may see.
+    for visibility in ["team", "private", "org"] {
+        store
+            .set_resource_visibility(org, "agents", agent.id, visibility, Some(team.id))
+            .await
+            .unwrap();
+        match store.delete_access_team(org, team.id).await {
+            Err(orbit_store::StoreError::Conflict(message)) => {
+                assert!(message.contains("1 agents"), "{visibility}: {message}")
+            }
+            other => panic!("{visibility}: expected conflict, got {other:?}"),
         }
-        other => panic!("expected conflict, got {other:?}"),
+        assert!(store.get_access_team(org, team.id).await.is_ok());
     }
-    assert!(store.get_access_team(org, team.id).await.is_ok());
 
-    // Once the resource is moved to org visibility the team can go.
+    // Once the resource has another owner the team can go.
     store
-        .set_resource_visibility(org, "agents", agent.id, "org", Some(team.id))
+        .set_resource_visibility(org, "agents", agent.id, "org", None)
         .await
         .unwrap();
     store.delete_access_team(org, team.id).await.unwrap();
@@ -5540,10 +5540,38 @@ async fn hard_deleting_an_agent_removes_its_history_but_not_team_run_history() {
             org,
             &format!("agent-output-{}", uuid::Uuid::now_v7()),
             "webhook",
-            Some(agent.id),
+            &[agent.id],
             None,
             &["succeeded".to_string()],
             &secret_ref,
+            None,
+            None,
+            None,
+            true,
+            &serde_json::json!({}),
+        )
+        .await
+        .unwrap();
+    // An organization-wide output has no targets either, and is not this agent's.
+    let wide_ref = format!("output/{}", uuid::Uuid::now_v7());
+    store
+        .put_secret(
+            Some(org),
+            &wide_ref,
+            &SecretValue::new("https://hook.example/all"),
+            "t",
+        )
+        .await
+        .unwrap();
+    let wide = store
+        .create_output(
+            org,
+            &format!("org-output-{}", uuid::Uuid::now_v7()),
+            "webhook",
+            &[],
+            None,
+            &["succeeded".to_string()],
+            &wide_ref,
             None,
             None,
             None,
@@ -5557,6 +5585,8 @@ async fn hard_deleting_an_agent_removes_its_history_but_not_team_run_history() {
     assert!(store.get_agent(org, agent.id).await.is_err());
     assert!(store.get_execution(org, execution.id).await.is_err());
     assert!(store.get_secret_value(&secret_ref).await.unwrap().is_none());
+    assert!(store.get_output(org, wide.id).await.is_ok());
+    assert!(store.get_secret_value(&wide_ref).await.unwrap().is_some());
 
     // Agent referenced by a team run step: refused with a clear conflict, nothing deleted.
     let (blocked, blocked_version) = store
@@ -5622,7 +5652,7 @@ async fn output_webhook_secret_is_removed_with_its_output_and_on_replacement() {
             org,
             &format!("secret-output-{}", uuid::Uuid::now_v7()),
             "webhook",
-            None,
+            &[],
             None,
             &["succeeded".to_string()],
             &first,
@@ -5640,7 +5670,7 @@ async fn output_webhook_secret_is_removed_with_its_output_and_on_replacement() {
             output.id,
             &output.name,
             "webhook",
-            None,
+            &[],
             None,
             &["succeeded".to_string()],
             Some(&second),

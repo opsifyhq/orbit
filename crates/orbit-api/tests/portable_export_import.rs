@@ -1670,3 +1670,194 @@ async fn an_update_import_keeps_a_stored_gateway_header() {
         dry.text
     );
 }
+
+async fn member_of(env: &Env, org: &Org, name: &str, role: UserRole) -> Org {
+    let user = env
+        .store
+        .ensure_user(org.id, &format!("{name}@test.local"), name, role)
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_api_token();
+    env.store
+        .create_api_token(
+            org.id,
+            user.id,
+            name,
+            &issued.prefix,
+            &issued.hash,
+            &[],
+            None,
+        )
+        .await
+        .unwrap();
+    Org {
+        id: org.id,
+        user_id: user.id,
+        token: issued.token,
+    }
+}
+
+fn plain_agent(name: &str, instructions: &str) -> Value {
+    json!({
+        "apiVersion": "orbit.io/v1", "kind": "Agent",
+        "metadata": { "name": name },
+        "spec": { "harness": { "type": "mock" }, "model": { "management": "harness" },
+                  "instructions": { "system": instructions } }
+    })
+}
+
+/// Names of agents are not unique. An import takes the one its author can see, says so when
+/// there are several, and does not tell that a hidden or archived one exists.
+#[tokio::test]
+async fn an_import_finds_agents_by_name_among_those_the_caller_can_see() {
+    let Some(env) = env().await else { return };
+    let owner = owner_org(&env, "twins").await;
+    let first = member_of(&env, &owner, "twins-first", UserRole::Operator).await;
+    let second = member_of(&env, &owner, "twins-second", UserRole::Operator).await;
+    let mine = |body: &Value| Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
+    let private = |org: &Org, id: Uuid| {
+        let (store, org_id, user_id) = (env.store.clone(), org.id, org.user_id);
+        async move {
+            store
+                .assign_resource_owner(org_id, "agents", id, user_id)
+                .await
+                .unwrap();
+            store
+                .set_resource_visibility(org_id, "agents", id, "private", None)
+                .await
+                .unwrap();
+        }
+    };
+    // The older one is hidden from `second`.
+    let hidden = create(&env, &first, "/api/v1/agents", plain_agent("Twin", "first")).await;
+    private(&first, mine(&hidden)).await;
+    let document = plain_agent("Twin", "imported").to_string();
+
+    let reply = call(&env, import_request(&second, "", &document, "twin.json")).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text);
+    let own = mine(&reply.json()["items"][0]);
+    private(&second, own).await;
+    let reply = call(
+        &env,
+        import_request(&second, "?mode=update", &document, "twin.json"),
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    assert_eq!(mine(&reply.json()["items"][0]), own);
+
+    // A reference finds the visible one as well.
+    let policy = json!({
+        "apiVersion": "orbit.io/v1", "kind": "ToolPolicy", "metadata": { "name": "careful" },
+        "spec": { "agent": "Twin", "action": "deny", "matcher": { "tool": "x" } }
+    })
+    .to_string();
+    let plan = |org: &Org, content: &str| {
+        let request = import_request(org, "?dryRun=true&mode=upsert", content, "plan.json");
+        call(&env, request)
+    };
+    let admin = member_of(&env, &owner, "twins-owner", UserRole::Owner).await;
+    env.store
+        .set_agent_status(owner.id, own, orbit_domain::AgentStatus::Archived)
+        .await
+        .unwrap();
+    let report = plan(&admin, &policy).await.json();
+    assert_eq!(report["items"][0]["status"], "ok", "{report}");
+    // An archived agent of the name is neither updated nor in the way.
+    let report = plan(&second, &document).await.json();
+    assert_eq!(report["items"][0]["action"], "create", "{report}");
+
+    // Two that the caller can see: which one is meant is not guessed.
+    env.store
+        .set_agent_status(owner.id, own, orbit_domain::AgentStatus::Active)
+        .await
+        .unwrap();
+    let report = plan(&admin, &document).await.json();
+    assert_eq!(report["items"][0]["status"], "invalid", "{report}");
+    let message = report["items"][0]["issues"][0]["message"].as_str().unwrap();
+    assert!(message.contains("several agents"), "{message}");
+    let report = plan(&admin, &policy).await.json();
+    assert_eq!(
+        report["items"][0]["status"], "unresolved_references",
+        "{report}"
+    );
+    let reference = &report["items"][0]["unresolvedReferences"][0]["reference"];
+    assert!(reference.as_str().unwrap().contains("several"), "{report}");
+}
+
+/// A variable set that the caller cannot see is a missing one in an import, too.
+#[tokio::test]
+async fn an_import_does_not_resolve_a_hidden_variable_set() {
+    let Some(env) = env().await else { return };
+    let owner = owner_org(&env, "sets").await;
+    let mapping = env
+        .store
+        .create_env_mapping(
+            owner.id,
+            Some(owner.user_id),
+            "hidden-set",
+            "",
+            &json!([{ "envVar": "A", "value": "b" }]),
+        )
+        .await
+        .unwrap();
+    env.store
+        .set_resource_visibility(owner.id, "env_mappings", mapping.id, "private", None)
+        .await
+        .unwrap();
+    let setup = json!({
+        "apiVersion": "orbit.io/v1", "kind": "WorkerProfile",
+        "metadata": { "name": "setup" },
+        "spec": { "harnessKind": "mock", "envMappings": ["hidden-set"] }
+    })
+    .to_string();
+    let other = new_org(&env, "sets-other", UserRole::Owner, &[]).await;
+    // The same organization, with the settings permission and without the owner role.
+    env.store
+        .create_custom_role(
+            owner.id,
+            "Settings",
+            &["settings:read".into(), "settings:write".into()],
+        )
+        .await
+        .unwrap();
+    let reader = member_of(&env, &owner, "sets-reader", UserRole::Viewer).await;
+    env.store
+        .set_user_role_name(owner.id, reader.user_id, "Settings")
+        .await
+        .unwrap();
+    for (org, expected) in [
+        (&owner, "ok"),
+        (&reader, "unresolved_references"),
+        (&other, "unresolved_references"),
+    ] {
+        let reply = call(
+            &env,
+            import_request(org, "?dryRun=true", &setup, "setup.json"),
+        )
+        .await;
+        let report = reply.json();
+        assert_eq!(report["items"][0]["status"], expected, "{}", reply.text);
+    }
+}
+
+/// Emphasis in instructions looks like a YAML alias and is not one.
+#[tokio::test]
+async fn instructions_with_emphasis_survive_export_and_import() {
+    let Some(env) = env().await else { return };
+    let source = owner_org(&env, "emphasis").await;
+    let text = "Use the tools, *never* guess.";
+    let agent = create(
+        &env,
+        &source,
+        "/api/v1/agents",
+        plain_agent("Emphasis", text),
+    )
+    .await;
+    let yaml = export_yaml(&env, &source, "agents", agent["id"].as_str().unwrap()).await;
+    let target = owner_org(&env, "emphasis-target").await;
+    let reply = call(&env, import_request(&target, "", &yaml, "agent.yaml")).await;
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.text);
+    let id = reply.json()["items"][0]["id"].as_str().unwrap().to_string();
+    let imported = call(&env, get(&target, &format!("/api/v1/agents/{id}"))).await;
+    assert_eq!(imported.json()["spec"]["instructions"]["system"], text);
+}

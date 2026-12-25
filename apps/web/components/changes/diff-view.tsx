@@ -4,6 +4,7 @@ import { useState } from "react";
 import { ChevronRight, FileText } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { VisibleText } from "@/components/ui/visible-text";
 import { sideBySide, visibleIndexes, type SideCell } from "@/lib/diff-rows";
 import type { ChangeDiff, DiffFile } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -64,7 +65,7 @@ function FileDiff({ file, defaultOpen }: { file: DiffFile; defaultOpen: boolean 
           className={cn("h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")}
         />
         <FileText className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate font-mono text-xs">{file.path}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-xs"><VisibleText>{file.path}</VisibleText></span>
         <Badge variant={STATUS_VARIANT[file.status] ?? "secondary"}>{file.status}</Badge>
         {file.tooLarge ? null : (
           <span className="tabular shrink-0 text-xs">
@@ -124,7 +125,7 @@ function Unified({ file }: { file: DiffFile }) {
                   {line.newLine ?? ""}
                 </td>
                 <td className="w-4 select-none align-top text-muted-foreground">{MARK[line.op]}</td>
-                <td className="whitespace-pre-wrap break-all pr-3">{line.text || " "}</td>
+                <td className="whitespace-pre-wrap break-all pr-3"><VisibleText>{line.text || " "}</VisibleText></td>
               </tr>
             );
           })}
@@ -151,7 +152,7 @@ function Cell({ cell }: { cell: SideCell | null }) {
           cell ? LINE_TONE[cell.op] : "bg-subtle",
         )}
       >
-        {cell ? cell.text || " " : ""}
+        <VisibleText>{cell ? cell.text || " " : ""}</VisibleText>
       </td>
     </>
   );

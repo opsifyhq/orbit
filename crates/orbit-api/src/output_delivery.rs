@@ -365,8 +365,8 @@ pub async fn send_telegram_with_progress(
         })?;
         let status = response.status();
         if !status.is_success() {
-            let body = response.text().await.unwrap_or_default();
-            let description = serde_json::from_str::<serde_json::Value>(&body)
+            let description = orbit_security::body::json::<serde_json::Value>(response)
+                .await
                 .ok()
                 .and_then(|value| {
                     value

@@ -233,7 +233,8 @@ pub(super) async fn prepare(
         change,
     });
     if !merge_request {
-        crate::git::review::snapshot(&root, &mut proposal, &state.cancel).await?;
+        crate::git::review::snapshot(&root, &state.harness_dir, &mut proposal, &state.cancel)
+            .await?;
     }
     anyhow::ensure!(proposal.valid(), "proposal unavailable");
     Ok(proposal)

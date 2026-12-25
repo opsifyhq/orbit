@@ -258,7 +258,10 @@ async fn repository_url(
     repo: &str,
     policy: &orbit_security::OutboundPolicy,
 ) -> anyhow::Result<String> {
-    let url = unchecked_repository_url(connection, repo)?;
+    // As the URL standard writes it, so git names the server as `apply_git_auth` does.
+    let url = reqwest::Url::parse(&unchecked_repository_url(connection, repo)?)
+        .map_err(|error| anyhow::anyhow!("the connection's clone URL is not valid: {error}"))?
+        .to_string();
     if policy.is_allowlist_only() {
         orbit_security::check_outbound_url(&url, policy)
             .await
@@ -332,6 +335,57 @@ pub(crate) async fn ensure_safe_repo_config(
     Ok(())
 }
 
+/// The same refusal for every repository nested in `workspace`, at any depth: a submodule,
+/// or a repository that `git add` would make one. `git add` and `git commit` look for
+/// changes inside them, with the configuration found there.
+pub(crate) async fn ensure_safe_nested_repositories(
+    workspace: &Path,
+    cancel: &CancellationToken,
+) -> anyhow::Result<()> {
+    let mut seen = std::collections::HashSet::new();
+    let mut pending = vec![workspace.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        // A link can lead back to a directory that is done.
+        if !seen.insert(std::fs::canonicalize(&dir)?) {
+            continue;
+        }
+        if dir != workspace {
+            ensure_safe_repo_config(&dir, cancel).await?;
+        }
+        for listing in [&["--stage"][..], &["--others", "--exclude-standard"]] {
+            let mut command = git_command(&dir);
+            command.args(["ls-files", "-z"]).args(listing);
+            let output = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "ls-files").await?;
+            if !output.status.success() {
+                anyhow::bail!(
+                    "could not list nested repositories: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
+            }
+            for entry in output.stdout.split(|byte| *byte == 0) {
+                // `160000 <commit> 0<tab><path>` names a submodule. Of the untracked
+                // files only a repository is listed as a directory, `<path>/`.
+                let nested = if listing == ["--stage"] {
+                    entry
+                        .strip_prefix(b"160000 ")
+                        .and_then(|rest| rest.splitn(2, |byte| *byte == b'\t').nth(1))
+                } else {
+                    entry.strip_suffix(b"/")
+                };
+                let Some(nested) = nested else { continue };
+                let nested = std::str::from_utf8(nested)
+                    .map_err(|_| anyhow::anyhow!("a nested repository has an unreadable name"))?;
+                let nested = dir.join(nested);
+                // Without `.git` it is an empty directory: the submodule is not fetched.
+                if nested.join(".git").exists() {
+                    pending.push(nested);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn commit_command(workspace: &Path, message: &str) -> Command {
     let mut command = git_command(workspace);
     command.args([
@@ -347,13 +401,67 @@ fn commit_command(workspace: &Path, message: &str) -> Command {
     command
 }
 
-/// Push to an explicit URL. The workspace's `remote.*` config is agent-writable, so the
-/// push target must never be taken from it (#301).
-fn push_command(workspace: &Path, url: &str, branch: &str, source: &str) -> Command {
+/// A new bare repository that only knows where the objects of `workspace` are. A push runs
+/// here and not in the workspace: there the agent, or a process it left running, can write
+/// configuration that sends git, and the token with it, somewhere else (a remote named
+/// after the push URL, a submodule that is pushed along, a rewritten URL). Removed on drop.
+async fn push_repository(
+    workspace: &Path,
+    cancel: &CancellationToken,
+) -> anyhow::Result<tempfile::TempDir> {
     let mut command = git_command(workspace);
+    command.args([
+        "rev-parse",
+        "--show-object-format",
+        "--path-format=absolute",
+        "--git-path",
+        "objects",
+        "--git-path",
+        "shallow",
+    ]);
+    let found = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "rev-parse").await?;
+    let paths = String::from_utf8(found.stdout)?;
+    let mut paths = paths.lines();
+    let (true, Some(format), Some(objects), Some(shallow)) = (
+        found.status.success(),
+        paths.next(),
+        paths.next(),
+        paths.next(),
+    ) else {
+        anyhow::bail!("the workspace is not a git repository");
+    };
+
+    let repository = tempfile::Builder::new()
+        .prefix("orbit-git-push-")
+        .tempdir()?;
+    let mut command = git_command(repository.path());
+    // Without a template: no hooks, whatever the image installs.
+    command
+        .args(["init", "--quiet", "--bare", "--template="])
+        .arg(format!("--object-format={format}"));
+    let init = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "init").await?;
+    anyhow::ensure!(
+        init.status.success(),
+        "could not prepare the push: {}",
+        String::from_utf8_lossy(&init.stderr).trim()
+    );
+    let info = repository.path().join("objects/info");
+    std::fs::create_dir_all(&info)?;
+    std::fs::write(info.join("alternates"), format!("{objects}\n"))?;
+    // A checkout is a shallow clone: git must know where its history ends.
+    if Path::new(shallow).is_file() {
+        std::fs::copy(shallow, repository.path().join("shallow"))?;
+    }
+    Ok(repository)
+}
+
+/// Push one object to an explicit URL, from a [`push_repository`].
+fn push_command(repository: &Path, url: &str, branch: &str, source: &str) -> Command {
+    let mut command = git_command(repository);
     command.args([
         "push",
         "--no-verify",
+        "--no-recurse-submodules",
         url,
         &format!("{source}:refs/heads/{branch}"),
     ]);
@@ -395,12 +503,29 @@ fn unchecked_repository_url(connection: &WorkerConnection, repo: &str) -> anyhow
     Ok(format!("{}/{repo}.git", clone_base.trim_end_matches('/')))
 }
 
+/// What git runs to ask for a credential. Git names the server in its question, and only
+/// the connection's own gets an answer: the same host and port, over the same scheme or
+/// over https. A redirect to another server gets nothing.
+const ASKPASS_SCRIPT: &str = r#"#!/bin/sh
+host=${ORBIT_GIT_ORIGIN:?}
+host=${host#*://}
+case "$1" in
+  "Username for '$ORBIT_GIT_ORIGIN': " | "Username for 'https://$host': ")
+    printf '%s' "${ORBIT_GIT_USERNAME:-x-access-token}" ;;
+  "Password for '${ORBIT_GIT_ORIGIN%%://*}://"*"@$host': " | "Password for 'https://"*"@$host': ")
+    printf '%s' "$ORBIT_GIT_TOKEN" ;;
+  *)
+    echo "the connection's credential is only for $ORBIT_GIT_ORIGIN" >&2
+    exit 1 ;;
+esac
+"#;
+
 fn write_askpass() -> anyhow::Result<TempPath> {
     let mut file = tempfile::Builder::new()
         .prefix(".orbit-git-askpass-")
         .suffix(".sh")
         .tempfile()?;
-    file.write_all(b"#!/bin/sh\ncase \"$1\" in\n  Username*) printf '%s' \"${ORBIT_GIT_USERNAME:-x-access-token}\" ;;\n  Password*) printf '%s' \"$ORBIT_GIT_TOKEN\" ;;\nesac\n")?;
+    file.write_all(ASKPASS_SCRIPT.as_bytes())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -417,23 +542,28 @@ fn write_askpass() -> anyhow::Result<TempPath> {
 
 async fn stage_workspace_changes(
     workspace: &Path,
+    harness_dir: &Path,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
     ensure_safe_repo_config(workspace, cancel).await?;
     let mut command = git_command(workspace);
     command.args(["rev-parse", "--verify", "HEAD"]);
     let head = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "rev-parse").await?;
+    let generated: Vec<String> = generated_paths(workspace, harness_dir)
+        .into_iter()
+        .map(|(dir, name)| format!(":(top,literal){dir}{name}"))
+        .collect();
     let unstage = if head.status.success() {
         let mut command = git_command(workspace);
         command
             .args(["reset", "--quiet", "HEAD", "--"])
-            .args(ORBIT_GENERATED_PATHS);
+            .args(&generated);
         run_git(command, cancel, GIT_LOCAL_TIMEOUT, "reset").await?
     } else {
         let mut command = git_command(workspace);
         command
             .args(["rm", "--cached", "--ignore-unmatch", "-r", "--"])
-            .args(ORBIT_GENERATED_PATHS);
+            .args(&generated);
         run_git(command, cancel, GIT_LOCAL_TIMEOUT, "rm").await?
     };
     if !unstage.status.success() {
@@ -443,8 +573,9 @@ async fn stage_workspace_changes(
         );
     }
 
+    ensure_safe_nested_repositories(workspace, cancel).await?;
     let mut command = git_command(workspace);
-    add_workspace_args(&mut command);
+    add_workspace_args(&mut command, workspace, harness_dir);
     let add = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "add").await?;
     if !add.status.success() {
         anyhow::bail!(
@@ -455,23 +586,61 @@ async fn stage_workspace_changes(
     Ok(())
 }
 
-pub(crate) fn add_workspace_args(command: &mut Command) {
+pub(crate) fn add_workspace_args(command: &mut Command, workspace: &Path, harness_dir: &Path) {
     command.args(["add", "-A", "--", "."]);
-    for path in ORBIT_GENERATED_PATHS {
+    for (dir, name) in generated_paths(workspace, harness_dir) {
         // Git treats even literal exclusions as explicitly requested ignored
-        // files. A single-character class matches the same root path without
+        // files. A single-character class matches the same path without
         // requesting it. Glob mode needs a separate match for descendants.
-        let (first, rest) = path.split_at(1); // static ASCII paths above
-        let pattern = format!(":(top,exclude,glob)[{first}]{rest}");
+        let (first, rest) = name.split_at(1); // static ASCII paths above
+        let mut pattern = String::from(":(top,exclude,glob)");
+        for (index, c) in dir.char_indices() {
+            // The first one always: a pattern that starts with the plain name of a
+            // submodule makes git refuse the whole command.
+            if index == 0 || matches!(c, '*' | '?' | '[' | '\\') {
+                pattern.push('\\');
+            }
+            pattern.push(c);
+        }
+        pattern.push_str(&format!("[{first}]{rest}"));
         command.arg(&pattern).arg(format!("{pattern}/**"));
     }
 }
 
-fn apply_git_auth(command: &mut Command, askpass: &Path, username: &str) {
+/// What `repo.commit` leaves out of the repository at `root`, as (directory, name): ORBIT's
+/// files at the top and where the harness starts, and between the two only what is removed
+/// from a checkout, so that an `AGENTS.md` there stays the agent's to change.
+fn generated_paths(root: &Path, harness_dir: &Path) -> Vec<(String, &'static str)> {
+    let mut paths: Vec<(String, &'static str)> = ORBIT_GENERATED_PATHS
+        .iter()
+        .map(|name| (String::new(), *name))
+        .collect();
+    let down = crate::harness_files::directories_down_to(root, harness_dir);
+    for (index, dir) in down.iter().enumerate() {
+        let names = ORBIT_GENERATED_PATHS.iter().filter(|name| {
+            index == 0
+                || **name == "opencode.json"
+                || crate::harness_files::REMOVED_PATHS.contains(name)
+        });
+        paths.extend(names.map(|name| (format!("{}/", dir.display()), *name)));
+    }
+    paths
+}
+
+/// Let git ask `askpass` for the credential of `url`'s server.
+fn apply_git_auth(
+    command: &mut Command,
+    askpass: &Path,
+    url: &str,
+    username: &str,
+) -> anyhow::Result<()> {
+    let origin = reqwest::Url::parse(url)?.origin().ascii_serialization();
     command
         .env("GIT_ASKPASS", askpass)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("ORBIT_GIT_ORIGIN", origin)
         .env("ORBIT_GIT_USERNAME", username);
+    Ok(())
 }
 
 fn git_username(connection: &WorkerConnection) -> String {
@@ -734,12 +903,12 @@ async fn checkout_repository(
         &orbit_security::OutboundPolicy::from_env(),
     )
     .await?;
-    command.arg(url).arg(".");
+    command.arg(&url).arg(".");
     if let Some(token) = &token {
         command.env("ORBIT_GIT_TOKEN", token);
     }
     if let Some(askpass) = &askpass {
-        apply_git_auth(&mut command, askpass.as_ref(), &username);
+        apply_git_auth(&mut command, askpass.as_ref(), &url, &username)?;
     }
     let output = run_git(command, cancel, GIT_CLONE_TIMEOUT, "clone").await?;
     if !output.status.success() {
@@ -785,10 +954,11 @@ async fn run_git(
 /// A commit is local, so the connection token is not given to git here (#301).
 pub async fn commit(
     workspace: &Path,
+    harness_dir: &Path,
     message: &str,
     cancel: &CancellationToken,
 ) -> anyhow::Result<Value> {
-    stage_workspace_changes(workspace, cancel).await?;
+    stage_workspace_changes(workspace, harness_dir, cancel).await?;
     let command = commit_command(workspace, message);
     let output = run_git(command, cancel, GIT_LOCAL_TIMEOUT, "commit").await?;
     if !output.status.success() {
@@ -821,8 +991,9 @@ fn failed_commit(stdout: &[u8], stderr: &[u8]) -> anyhow::Result<Value> {
 ///
 /// The target is built from the connection and the repository that was checked out
 /// (`repository`, else the execution input or the connection default), validated against
-/// the connection's allowlist, and passed to git explicitly. The workspace's own
-/// `remote.*` and `url.*` config cannot redirect the push or the token (#301).
+/// the connection's allowlist, and passed to git explicitly. Git runs in a repository of
+/// its own ([`push_repository`]), so nothing in the workspace's config can redirect the
+/// push or the token (#301).
 #[allow(clippy::too_many_arguments)]
 pub async fn push(
     client: &WorkerClient,
@@ -831,6 +1002,7 @@ pub async fn push(
     repository: Option<&str>,
     input: &Value,
     workspace: &Path,
+    harness_dir: &Path,
     branch: &str,
     // Commit recorded in the write receipt. Without it HEAD is resolved here, once.
     pinned: Option<&str>,
@@ -870,7 +1042,7 @@ pub async fn push(
                 && branch == proposal.branch,
             "push destination changed"
         );
-        review::recheck(workspace, reviewed, cancel).await?;
+        review::recheck(workspace, harness_dir, reviewed, cancel).await?;
         anyhow::ensure!(
             pinned.is_none_or(|sha| sha == proposal.head),
             "push commit changed"
@@ -900,10 +1072,10 @@ pub async fn push(
     )
     .await?;
     let askpass = write_askpass()?;
-    let mut command = push_command(workspace, &url, branch, &source);
-    command.env("GIT_NO_REPLACE_OBJECTS", "1");
+    let repository = push_repository(workspace, cancel).await?;
+    let mut command = push_command(repository.path(), &url, branch, &source);
     command.env("ORBIT_GIT_TOKEN", &token);
-    apply_git_auth(&mut command, askpass.as_ref(), &username);
+    apply_git_auth(&mut command, askpass.as_ref(), &url, &username)?;
     // The words of a refusal are read below.
     command.env("LC_ALL", "C");
     // From here the push may have reached the remote.
@@ -1307,7 +1479,7 @@ mod tests {
         plant_script(&workspace.join(".git/hooks/pre-commit"), &marker);
         plant_script(&workspace.join(".git/hooks/commit-msg"), &marker);
         std::fs::write(workspace.join("a.txt"), "hello\n").unwrap();
-        stage_workspace_changes(&workspace, &CancellationToken::new())
+        stage_workspace_changes(&workspace, &workspace, &CancellationToken::new())
             .await
             .unwrap();
         let output = commit_command(&workspace, "test commit")
@@ -1337,7 +1509,7 @@ mod tests {
             &["config", "core.fsmonitor", &script.display().to_string()],
         );
         std::fs::write(workspace.join("a.txt"), "hello\n").unwrap();
-        stage_workspace_changes(&workspace, &CancellationToken::new())
+        stage_workspace_changes(&workspace, &workspace, &CancellationToken::new())
             .await
             .unwrap();
         let output = commit_command(&workspace, "fsmonitor")
@@ -1362,7 +1534,7 @@ mod tests {
         );
         std::fs::write(workspace.join(".gitattributes"), "* filter=evil\n").unwrap();
         std::fs::write(workspace.join("a.txt"), "hello\n").unwrap();
-        let err = stage_workspace_changes(&workspace, &CancellationToken::new())
+        let err = stage_workspace_changes(&workspace, &workspace, &CancellationToken::new())
             .await
             .unwrap_err();
         assert!(err.to_string().contains("filter.evil.clean"), "{err}");
@@ -1373,6 +1545,60 @@ mod tests {
                 .is_err()
         );
         let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    /// Git looks for changes inside a nested repository with that repository's own
+    /// configuration, so its filters are refused like the workspace's.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_filter_in_a_nested_repository_is_refused_and_does_not_run() {
+        let cancel = CancellationToken::new();
+        let save = |dir: &Path, paths: &str| {
+            git(dir, &["add", "--", paths]);
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+            git(dir, &[&identity[..], &["commit", "-qm", "x"]].concat());
+        };
+        // A tracked submodule, one inside another, and a repository not yet added.
+        for (nested, tracked) in [("dep", true), ("dep/inner", true), ("dep", false)] {
+            let workspace = init_repo("nested-filter");
+            let marker = workspace.join("filter-ran");
+            let script = workspace.join("filter.sh");
+            plant_script(&script, &marker);
+            save(&workspace, "filter.sh");
+            let mut dirs = vec![workspace.clone()];
+            for part in nested.split('/') {
+                let dir = dirs.last().unwrap().join(part);
+                std::fs::create_dir_all(&dir).unwrap();
+                git(&dir, &["init", "--quiet"]);
+                std::fs::write(dir.join("file"), "before\n").unwrap();
+                save(&dir, "file");
+                dirs.push(dir);
+            }
+            if tracked {
+                for pair in dirs.windows(2).rev() {
+                    let name = pair[1].file_name().unwrap().to_str().unwrap();
+                    save(&pair[0], name);
+                }
+                // Without programs of its own it does not stand in the way.
+                stage_workspace_changes(&workspace, &workspace, &cancel)
+                    .await
+                    .unwrap();
+            }
+
+            let dir = dirs.last().unwrap();
+            git(
+                dir,
+                &["config", "filter.x.clean", &script.display().to_string()],
+            );
+            std::fs::write(dir.join(".gitattributes"), "* filter=x\n").unwrap();
+            // As long as before, so git has to read it to see a change.
+            std::fs::write(dir.join("file"), "after!\n").unwrap();
+            let result = commit(&workspace, &workspace, "change", &cancel).await;
+            assert!(!marker.exists(), "{nested} {tracked}: the filter ran");
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("filter.x.clean"), "{error}");
+            let _ = std::fs::remove_dir_all(workspace);
+        }
     }
 
     /// A local HTTP listener that answers every request with a Basic 401 and records
@@ -1512,6 +1738,7 @@ mod tests {
             Some("acme/allowed"),
             &serde_json::json!({}),
             &workspace,
+            &workspace,
             "orbit/test",
             None,
             None,
@@ -1524,9 +1751,258 @@ mod tests {
             "the rewritten origin must not be contacted"
         );
         assert!(
-            !legit_seen.lock().unwrap().is_empty(),
-            "the connection's host is the push target"
+            legit_seen.lock().unwrap().contains(&true),
+            "the connection's host is the push target, and gets the credential"
         );
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[cfg(unix)]
+    async fn push_to_allowed(
+        client: &WorkerClient,
+        connection_id: uuid::Uuid,
+        workspace: &Path,
+    ) -> anyhow::Result<Value> {
+        push(
+            client,
+            uuid::Uuid::now_v7(),
+            connection_id,
+            Some("acme/allowed"),
+            &serde_json::json!({}),
+            workspace,
+            workspace,
+            "orbit/test",
+            None,
+            None,
+            &CancellationToken::new(),
+        )
+        .await
+    }
+
+    /// Git looks an URL up as the name of a remote first, so the workspace could give the
+    /// push URL itself another destination.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn push_ignores_a_remote_named_after_the_push_url() {
+        let (legit, legit_seen) = recording_git_host().await;
+        let (other, other_seen) = recording_git_host().await;
+        let (client, connection_id) = fake_connection_api(&legit).await;
+        for key in ["url", "pushurl"] {
+            let workspace = committed_repo("push-remote-name");
+            git(
+                &workspace,
+                &[
+                    "config",
+                    &format!("remote.{legit}/acme/allowed.git.{key}"),
+                    &format!("{other}/x.git"),
+                ],
+            );
+            legit_seen.lock().unwrap().clear();
+            assert!(push_to_allowed(&client, connection_id, &workspace)
+                .await
+                .is_err());
+            assert!(other_seen.lock().unwrap().is_empty(), "{key} was followed");
+            assert!(
+                legit_seen.lock().unwrap().contains(&true),
+                "the connection's host gets the push, with the credential"
+            );
+            let _ = std::fs::remove_dir_all(workspace);
+        }
+    }
+
+    /// A host that takes the credential and names an empty repository, so git goes on to
+    /// what it does before it sends objects. Records each request that sends objects.
+    #[cfg(unix)]
+    async fn empty_git_host() -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use axum::{extract::Request, http::StatusCode, response::IntoResponse};
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = sent.clone();
+        let app = axum::Router::new().fallback(move |request: Request| {
+            let record = record.clone();
+            async move {
+                if !request.headers().contains_key("authorization") {
+                    let ask = [("www-authenticate", "Basic realm=\"x\"")];
+                    return (StatusCode::UNAUTHORIZED, ask).into_response();
+                }
+                if request.method() == "POST" {
+                    record.lock().unwrap().push(request.uri().to_string());
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                let line = |text: String| format!("{:04x}{text}", text.len() + 4);
+                let refs = format!(
+                    "{} capabilities^{{}}\0report-status delete-refs\n",
+                    "0".repeat(40)
+                );
+                let body =
+                    line("# service=git-receive-pack\n".into()) + "0000" + &line(refs) + "0000";
+                let kind = "application/x-git-receive-pack-advertisement";
+                ([("content-type", kind)], body).into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        (host, sent)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn push_does_not_push_submodules() {
+        let (legit, legit_sent) = empty_git_host().await;
+        let (other, other_seen) = recording_git_host().await;
+        let (client, connection_id) = fake_connection_api(&legit).await;
+        let workspace = committed_repo("push-submodule");
+        let commit = |dir: &Path| {
+            git(
+                dir,
+                &[
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@t",
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    "x",
+                ],
+            );
+        };
+        let dep = workspace.join("dep");
+        std::fs::create_dir_all(&dep).unwrap();
+        git(&dep, &["init", "--quiet"]);
+        commit(&dep);
+        git(
+            &dep,
+            &["remote", "add", "origin", &format!("{other}/x.git")],
+        );
+        git(&dep, &["config", "push.default", "current"]);
+        // Git only pushes a submodule that is ahead of what its remote had.
+        git(&dep, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        commit(&dep);
+        std::fs::write(
+            workspace.join(".gitmodules"),
+            format!("[submodule \"dep\"]\n\tpath = dep\n\turl = {other}/x.git\n"),
+        )
+        .unwrap();
+        git(&workspace, &["add", "-A"]);
+        commit(&workspace);
+        git(
+            &workspace,
+            &["config", "push.recurseSubmodules", "on-demand"],
+        );
+
+        let error = push_to_allowed(&client, connection_id, &workspace)
+            .await
+            .unwrap_err();
+        assert!(
+            other_seen.lock().unwrap().is_empty(),
+            "a submodule was pushed: {error}"
+        );
+        assert_eq!(
+            *legit_sent.lock().unwrap(),
+            ["/acme/allowed.git/git-receive-pack"],
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sha256_repository_can_be_pushed() {
+        let workspace = init_repo("push-sha256");
+        std::fs::remove_dir_all(workspace.join(".git")).unwrap();
+        git(&workspace, &["init", "--quiet", "--object-format=sha256"]);
+        std::fs::write(workspace.join("file"), "x").unwrap();
+        git(&workspace, &["add", "file"]);
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+        git(
+            &workspace,
+            &[&identity[..], &["commit", "-qm", "x"]].concat(),
+        );
+        let head = git(&workspace, &["rev-parse", "HEAD"]).stdout;
+        let head = String::from_utf8(head).unwrap();
+
+        let repository = push_repository(&workspace, &CancellationToken::new())
+            .await
+            .unwrap();
+        let kind = git(repository.path(), &["cat-file", "-t", head.trim()]).stdout;
+        assert_eq!(kind, b"commit\n");
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    /// A push from the separate repository transfers the commit, also from a shallow
+    /// checkout whose remote has moved on, whatever the workspace's config says by then.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_push_from_a_shallow_checkout_arrives_whatever_the_workspace_config_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+        let commit = |repo: &Path, text: &str| {
+            std::fs::write(repo.join("file"), text).unwrap();
+            git(repo, &["add", "file"]);
+            git(repo, &[&identity[..], &["commit", "-qm", text]].concat());
+        };
+        let remote = dir.path().join("remote");
+        std::fs::create_dir_all(&remote).unwrap();
+        git(&remote, &["init", "--quiet"]);
+        commit(&remote, "one");
+        commit(&remote, "two");
+        let url = format!("file://{}", remote.display());
+        git(dir.path(), &["clone", "-q", "--depth", "1", &url, "work"]);
+        commit(&remote, "three");
+        let workspace = dir.path().join("work");
+        commit(&workspace, "mine");
+        let cancel = CancellationToken::new();
+        let sha = head_sha(&workspace, &cancel).await.unwrap();
+
+        let repository = push_repository(&workspace, &cancel).await.unwrap();
+        let elsewhere = format!("file://{}/elsewhere", dir.path().display());
+        git(
+            &workspace,
+            &["config", &format!("remote.{url}.url"), &elsewhere],
+        );
+        git(
+            &workspace,
+            &["config", &format!("url.{elsewhere}.insteadOf"), &url],
+        );
+        let output = push_command(repository.path(), &url, "orbit/test", &sha)
+            // The worker refuses local remotes; this test has no other.
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let arrived = git(&remote, &["rev-parse", "refs/heads/orbit/test"]).stdout;
+        assert_eq!(String::from_utf8(arrived).unwrap().trim(), sha);
+        git(&remote, &["fsck", "--connectivity-only"]);
+    }
+
+    /// The host may send git on to another one; the token stays behind.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_redirect_to_another_host_gets_no_credential() {
+        use axum::{extract::Request, response::Redirect};
+        let (other, other_seen) = recording_git_host().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let legit = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(move |request: Request| {
+            let to = format!("{other}{}", request.uri());
+            async move { Redirect::temporary(&to) }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (client, connection_id) = fake_connection_api(&legit).await;
+        let workspace = committed_repo("push-redirect");
+        let error = push_to_allowed(&client, connection_id, &workspace)
+            .await
+            .unwrap_err();
+        let seen = other_seen.lock().unwrap().clone();
+        assert!(!seen.is_empty(), "git follows the redirect: {error}");
+        assert!(!seen.contains(&true), "the token went to another host");
         let _ = std::fs::remove_dir_all(workspace);
     }
 
@@ -1554,6 +2030,7 @@ mod tests {
             Some("acme/allowed"),
             &serde_json::json!({}),
             &workspace,
+            &workspace,
             "orbit/test",
             None,
             None,
@@ -1572,6 +2049,7 @@ mod tests {
             connection_id,
             Some("acme/other"),
             &serde_json::json!({}),
+            &workspace,
             &workspace,
             "orbit/test",
             None,
@@ -1756,12 +2234,12 @@ mod tests {
             }
             let cancel = CancellationToken::new();
             assert_eq!(
-                commit(root, "unchanged", &cancel).await.unwrap()["status"],
+                commit(root, root, "unchanged", &cancel).await.unwrap()["status"],
                 "no_changes"
             );
             std::fs::write(root.join("colour.sh"), "blue").unwrap();
             assert_eq!(
-                commit(root, "fix", &cancel).await.unwrap()["status"],
+                commit(root, root, "fix", &cancel).await.unwrap()["status"],
                 "committed"
             );
             assert_eq!(
@@ -1820,13 +2298,114 @@ mod tests {
         std::fs::write(&source, "pub fn change() {}\n").unwrap();
         git(&workspace, &["add", "-A"]);
 
-        stage_workspace_changes(&workspace, &CancellationToken::new())
+        stage_workspace_changes(&workspace, &workspace, &CancellationToken::new())
             .await
             .unwrap();
 
         let staged = git(&workspace, &["diff", "--cached", "--name-only"]);
         let paths = String::from_utf8(staged.stdout).unwrap();
         assert_eq!(paths.lines().collect::<Vec<_>>(), ["src/change.rs"]);
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    /// The harness can start in a subdirectory of the repository: ORBIT's files are there,
+    /// and what was removed on the way down is not a change of the agent either.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn staging_omits_generated_files_where_the_harness_starts() {
+        let cancel = CancellationToken::new();
+        // The repository is the workspace, or one directory of it. `[x]` and `*` are
+        // names here, not patterns.
+        for (repository, subdir) in [("", "pkgs/app"), ("web", "pkgs/[x]*"), ("", "link")] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join(repository);
+            std::fs::create_dir_all(&root).unwrap();
+            git(&root, &["init", "--quiet"]);
+            let app = if subdir == "link" {
+                std::os::unix::fs::symlink("pkgs/app", root.join("link")).unwrap();
+                "pkgs/app"
+            } else {
+                subdir
+            };
+            let write = |rel: &str, text: &str| {
+                let path = root.join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            };
+            write(&format!("{app}/AGENTS.md"), "theirs\n");
+            write(&format!("{app}/.opencode/plugins/theirs.ts"), "theirs\n");
+            write("pkgs/.opencode/plugins/theirs.ts", "theirs\n");
+            write("pkgs/AGENTS.md", "theirs\n");
+            write("pkgs/other/AGENTS.md", "theirs\n");
+            git(&root, &["add", "-A"]);
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+            git(&root, &[&identity[..], &["commit", "-qm", "x"]].concat());
+
+            let settings = serde_json::json!({
+                "workspaceSubdir": Path::new(repository).join(subdir),
+            });
+            let harness_dir =
+                crate::harness_files::harness_directory("opencode", &settings, dir.path())
+                    .await
+                    .unwrap();
+            let input = if repository.is_empty() {
+                serde_json::json!({})
+            } else {
+                serde_json::json!({ "payload": { "repositories": [
+                    { "repository": "acme/web", "path": repository }
+                ]}})
+            };
+            crate::harness_files::remove_repository_harness_files(dir.path(), &input, &harness_dir)
+                .await;
+            for file in [
+                "AGENTS.md",
+                "opencode.json",
+                ".opencode/plugins/orbit-policy.ts",
+            ] {
+                write(&format!("{app}/{file}"), "ORBIT's\n");
+            }
+            write(&format!("{app}/source.txt"), "change\n");
+            // An agent may be asked to change these.
+            write("pkgs/AGENTS.md", "change\n");
+            write("pkgs/other/AGENTS.md", "change\n");
+
+            stage_workspace_changes(&root, &harness_dir, &cancel)
+                .await
+                .unwrap();
+            let staged = git(&root, &["diff", "--cached", "--name-only", "-z"]).stdout;
+            let staged = String::from_utf8(staged).unwrap();
+            let source = format!("{app}/source.txt");
+            let mut expected = vec!["pkgs/AGENTS.md", "pkgs/other/AGENTS.md", &source];
+            expected.sort();
+            assert_eq!(
+                staged.split_terminator('\0').collect::<Vec<_>>(),
+                expected,
+                "{repository} {subdir}"
+            );
+        }
+    }
+
+    /// A subdirectory inside a submodule that was not fetched is an ordinary directory.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_harness_inside_an_absent_submodule_does_not_stop_a_commit() {
+        let cancel = CancellationToken::new();
+        let workspace = init_repo("absent-submodule");
+        let link = format!("160000,{},dep", "1".repeat(40));
+        git(&workspace, &["update-index", "--add", "--cacheinfo", &link]);
+        let identity = ["-c", "user.name=t", "-c", "user.email=t@example.test"];
+        git(
+            &workspace,
+            &[&identity[..], &["commit", "-qm", "x"]].concat(),
+        );
+        std::fs::create_dir_all(workspace.join("dep")).unwrap();
+        std::fs::write(workspace.join("dep/AGENTS.md"), "ORBIT's\n").unwrap();
+        std::fs::write(workspace.join("source.txt"), "change\n").unwrap();
+        commit(&workspace, &workspace.join("dep"), "change", &cancel)
+            .await
+            .unwrap();
+        let changed = git(&workspace, &["diff", "--name-only", "HEAD^", "HEAD"]).stdout;
+        assert_eq!(changed, b"source.txt\n");
         let _ = std::fs::remove_dir_all(workspace);
     }
 
@@ -1853,12 +2432,13 @@ mod tests {
         let removed = crate::harness_files::remove_repository_harness_files(
             &workspace,
             &serde_json::json!({}),
+            &workspace,
         )
         .await;
         assert_eq!(removed.len(), 2, "{removed:?}");
         std::fs::write(workspace.join("README.md"), "changed\n").unwrap();
 
-        stage_workspace_changes(&workspace, &CancellationToken::new())
+        stage_workspace_changes(&workspace, &workspace, &CancellationToken::new())
             .await
             .unwrap();
 
@@ -1882,7 +2462,7 @@ mod tests {
         std::fs::write(&source, "pub fn change() {}\n").unwrap();
         git(&workspace, &["add", "-A"]);
 
-        stage_workspace_changes(&workspace, &CancellationToken::new())
+        stage_workspace_changes(&workspace, &workspace, &CancellationToken::new())
             .await
             .unwrap();
 
@@ -1911,7 +2491,8 @@ mod cleanup_tests {
         let mut busy = 0;
         let output = loop {
             match std::process::Command::new(askpass_path)
-                .arg("Password for 'https://git.example.com':")
+                .arg("Password for 'https://x-access-token@git.example.com': ")
+                .env("ORBIT_GIT_ORIGIN", "https://git.example.com")
                 .env("ORBIT_GIT_TOKEN", "test-token")
                 .output()
             {
@@ -1930,6 +2511,75 @@ mod cleanup_tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&output.stdout), "test-token");
+    }
+
+    /// Git's question names the server; only the connection's own gets an answer.
+    #[cfg(unix)]
+    #[test]
+    fn askpass_answers_only_for_the_connections_server() {
+        let ask = |origin: Option<&str>, question: &str| {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args(["-c", ASKPASS_SCRIPT, "askpass", question]);
+            command
+                .env_remove("ORBIT_GIT_ORIGIN")
+                .env("ORBIT_GIT_USERNAME", "bot")
+                .env("ORBIT_GIT_TOKEN", "test-token");
+            if let Some(origin) = origin {
+                command.env("ORBIT_GIT_ORIGIN", origin);
+            }
+            let output = command.output().unwrap();
+            let answer = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(output.status.success(), !answer.is_empty(), "{question}");
+            (!answer.is_empty()).then_some(answer)
+        };
+        let https = Some("https://git.example.com");
+        let http = Some("http://git.example.com:3000");
+        for (origin, question, answer) in [
+            (https, "Username for 'https://git.example.com': ", "bot"),
+            (
+                https,
+                "Password for 'https://bot@git.example.com': ",
+                "test-token",
+            ),
+            (
+                https,
+                "Password for 'https://bot%40corp@git.example.com': ",
+                "test-token",
+            ),
+            (http, "Username for 'http://git.example.com:3000': ", "bot"),
+            (
+                http,
+                "Password for 'http://bot@git.example.com:3000': ",
+                "test-token",
+            ),
+            // The server moved the client to https.
+            (
+                http,
+                "Password for 'https://bot@git.example.com:3000': ",
+                "test-token",
+            ),
+        ] {
+            assert_eq!(ask(origin, question).as_deref(), Some(answer), "{question}");
+        }
+        for (origin, question) in [
+            (https, "Username for 'https://other.example.com': "),
+            (https, "Password for 'https://bot@other.example.com': "),
+            (
+                https,
+                "Password for 'https://bot@git.example.com.other.test': ",
+            ),
+            (
+                https,
+                "Password for 'https://git.example.com@other.example.com': ",
+            ),
+            (https, "Password for 'https://bot@git.example.com:8443': "),
+            (https, "Password for 'http://bot@git.example.com': "),
+            (http, "Password for 'http://bot@git.example.com': "),
+            (None, "Password for 'https://bot@git.example.com': "),
+            (None, "Password for 'https://bot@': "),
+        ] {
+            assert_eq!(ask(origin, question), None, "{origin:?} {question}");
+        }
     }
 
     #[test]
@@ -2022,7 +2672,7 @@ mod cleanup_tests {
         let dir = tempfile::tempdir().unwrap();
         let cancel = CancellationToken::new();
         cancel.cancel();
-        let error = stage_workspace_changes(dir.path(), &cancel)
+        let error = stage_workspace_changes(dir.path(), dir.path(), &cancel)
             .await
             .unwrap_err();
         assert_eq!(error.downcast_ref::<GitAbort>(), Some(&GitAbort::Cancelled));

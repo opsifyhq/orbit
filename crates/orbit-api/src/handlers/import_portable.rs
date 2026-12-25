@@ -99,7 +99,8 @@ impl Ref {
             Ref::Connection => Some("connections"),
             Ref::Provider => Some("providers"),
             Ref::WorkerProfile => Some("worker_profiles"),
-            Ref::Connector | Ref::EnvMapping => None,
+            Ref::EnvMapping => Some("env_mappings"),
+            Ref::Connector => None,
         }
     }
 }
@@ -129,40 +130,47 @@ impl Resolver<'_> {
         }
     }
 
-    async fn lookup(&self, reference: Ref, key: &str) -> Option<Uuid> {
+    /// What the reference can mean: only resources the caller may see.
+    async fn lookup(&self, reference: Ref, key: &str) -> Vec<Uuid> {
         let store = &self.state.store;
-        let found = match reference {
-            Ref::Connector => store
-                .get_connector_by_slug(self.org_id, key)
-                .await
-                .ok()
-                .flatten()
-                .map(|connector| connector.id),
-            Ref::Connection => {
-                let (connector, name) = key.split_once('/')?;
-                store
+        let found = match (reference, reference.resource()) {
+            (Ref::Connection, _) => match key.split_once('/') {
+                Some((connector, name)) => store
                     .find_connection_id(self.org_id, connector, name)
                     .await
-                    .ok()
-                    .flatten()
+                    .map(Vec::from_iter),
+                None => return Vec::new(),
+            },
+            (_, Some(resource)) => {
+                store
+                    .find_resource_ids_by_key(self.org_id, resource, key)
+                    .await
             }
-            Ref::EnvMapping => store
-                .find_resource_id_by_key(self.org_id, "env_mappings", key)
+            (_, None) => store
+                .get_connector_by_slug(self.org_id, key)
                 .await
-                .ok()
-                .flatten(),
-            other => store
-                .find_resource_id_by_key(self.org_id, other.resource()?, key)
-                .await
-                .ok()
-                .flatten(),
-        }?;
-        if let Some(resource) = reference.resource() {
-            if !self.visible(resource, found).await {
-                return None;
+                .map(|connector| {
+                    connector
+                        .map(|connector| connector.id)
+                        .into_iter()
+                        .collect()
+                }),
+        }
+        .unwrap_or_default();
+        match reference.resource() {
+            Some(resource) => self.only_visible(resource, found).await,
+            None => found,
+        }
+    }
+
+    async fn only_visible(&self, resource: &str, ids: Vec<Uuid>) -> Vec<Uuid> {
+        let mut visible = Vec::new();
+        for id in ids {
+            if self.visible(resource, id).await {
+                visible.push(id);
             }
         }
-        Some(found)
+        visible
     }
 
     /// Resolve a reference. Unresolved ones are recorded and a nil id is returned.
@@ -173,13 +181,20 @@ impl Resolver<'_> {
         path: &str,
         unresolved: &mut Vec<UnresolvedReference>,
     ) -> Uuid {
-        if let Some(id) = self.lookup(reference, key).await {
+        let found = self.lookup(reference, key).await;
+        if let [id] = found[..] {
             return id;
         }
-        if !(self.lenient && self.provided.contains(&(reference, key.to_string()))) {
+        if !found.is_empty()
+            || !(self.lenient && self.provided.contains(&(reference, key.to_string())))
+        {
             unresolved.push(UnresolvedReference {
                 kind: reference.label().into(),
-                reference: key.into(),
+                reference: if found.is_empty() {
+                    key.into()
+                } else {
+                    format!("{key} (several have this name)")
+                },
                 path: path.into(),
             });
         }
@@ -999,9 +1014,11 @@ async fn translate(
 async fn stored_provider_config(resolver: &Resolver<'_>, name: &str) -> Option<Value> {
     let store = &resolver.state.store;
     let id = store
-        .find_resource_id_by_key(resolver.org_id, "providers", name)
+        .find_resource_ids_by_key(resolver.org_id, "providers", name)
         .await
-        .ok()??;
+        .ok()?
+        .into_iter()
+        .next()?;
     let provider = store.get_provider(resolver.org_id, id).await.ok()?;
     resolver
         .access
@@ -1095,27 +1112,48 @@ fn provided_ref(kind: PortableKind, doc: &PortableDocument) -> Option<(Ref, Stri
     }
 }
 
-async fn existing_id(
-    state: &AppState,
-    org_id: Uuid,
+/// The resource a document would change. More than one is possible for agents and agent
+/// teams, whose names are not unique.
+async fn existing_ids(
+    resolver: &Resolver<'_>,
     kind: PortableKind,
     doc: &PortableDocument,
     translated: &Translated,
-) -> Result<Option<Uuid>, ApiError> {
+) -> Result<Vec<Uuid>, ApiError> {
+    let (state, org_id) = (resolver.state, resolver.org_id);
     let store = &state.store;
-    Ok(match translated {
-        Translated::Agent(_)
-        | Translated::Provider(_)
-        | Translated::WorkerProfile(_)
-        | Translated::Team(_) => {
-            store
-                .find_resource_id_by_key(org_id, kind.resource(), doc.metadata.name.trim())
-                .await?
+    let resource = kind.resource();
+    let one = match translated {
+        // Not told about one the caller cannot see: creating another is allowed. Of those
+        // the caller can see, one they manage is the one they mean.
+        Translated::Agent(_) | Translated::Team(_) => {
+            let named = store
+                .find_resource_ids_by_key(org_id, resource, doc.metadata.name.trim())
+                .await?;
+            let visible = resolver.only_visible(resource, named).await;
+            let owners = store
+                .resource_ownerships(org_id, resource, &visible)
+                .await?;
+            let managed: Vec<Uuid> = visible
+                .iter()
+                .copied()
+                .filter(|id| {
+                    owners
+                        .get(id)
+                        .is_some_and(|(user, team, _)| resolver.access.can_manage(*user, *team))
+                })
+                .collect();
+            return Ok(if managed.is_empty() { visible } else { managed });
+        }
+        Translated::Provider(_) | Translated::WorkerProfile(_) => {
+            return Ok(store
+                .find_resource_ids_by_key(org_id, resource, doc.metadata.name.trim())
+                .await?)
         }
         Translated::Skill(request) => {
-            store
-                .find_resource_id_by_key(org_id, "skills", &request.slug)
-                .await?
+            return Ok(store
+                .find_resource_ids_by_key(org_id, resource, &request.slug)
+                .await?)
         }
         Translated::Connection(request) => {
             store
@@ -1133,7 +1171,7 @@ async fn existing_id(
         }
         Translated::Trigger(request) => {
             let Some(agent_id) = request.agent_id.filter(|id| !id.is_nil()) else {
-                return Ok(None);
+                return Ok(Vec::new());
             };
             store
                 .list_triggers(org_id, Some(agent_id), None)
@@ -1142,7 +1180,8 @@ async fn existing_id(
                 .find(|trigger| trigger.kind == request.kind && trigger.config == request.config)
                 .map(|trigger| trigger.id)
         }
-    })
+    };
+    Ok(one.into_iter().collect())
 }
 
 struct Planned {
@@ -1188,7 +1227,8 @@ async fn plan_document(
     };
     let mut existing = None;
     if let (Some(translated), true) = (&translated, found.issues.is_empty()) {
-        existing = existing_id(state, auth.org_id, kind, &doc, translated).await?;
+        let matches = existing_ids(&resolver, kind, &doc, translated).await?;
+        existing = matches.first().copied();
         match (existing, mode) {
             (Some(_), ImportMode::Create) => {
                 report.status = ImportItemStatus::Conflict;
@@ -1207,6 +1247,16 @@ async fn plan_document(
                     .resource_ownership(auth.org_id, kind.resource(), id)
                     .await?;
                 access.require_manage(kind.resource(), owner_user, owner_team, &visibility)?;
+                if matches.len() > 1 {
+                    let kinds = kind.resource().replace('_', " ");
+                    found.issue(
+                        "metadata.name",
+                        format!(
+                            "several {kinds} are named '{}'; rename all but the one to update",
+                            natural_key(kind, &doc)
+                        ),
+                    );
+                }
                 update_checks(state, auth.org_id, translated, id, &mut found).await?;
                 report.action = Some(ImportAction::Update);
             }

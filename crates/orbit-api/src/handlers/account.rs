@@ -231,11 +231,15 @@ pub async fn create_user(
     check_role_grant(&state, &auth, role_name, None).await?;
     if !body.teams.is_empty() {
         state.require_feature(orbit_security::FEATURE_TEAMS)?;
+        // The same rights as changing the members of a team that exists.
         for grant in &body.teams {
-            state
-                .store
-                .get_access_team(auth.org_id, grant.team_id)
-                .await?;
+            let (_, access) =
+                super::access_teams::load_visible_team(&state, &auth, grant.team_id).await?;
+            super::access_teams::require_team_manage(
+                &access,
+                grant.team_id,
+                super::access_teams::MEMBERS_REFUSAL,
+            )?;
         }
     }
     // A new active user takes a seat: hold the licence lock until the row exists.

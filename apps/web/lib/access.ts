@@ -289,3 +289,21 @@ export function roleAbilityTable(): { action: string; permission: string; can: R
     ) as Record<BuiltinOrgRole, boolean>,
   }));
 }
+
+/** The choice "No owning team" in the dialog; an empty choice leaves the owner as it is. */
+export const NO_OWNER_TEAM = "__none";
+
+/**
+ * The request for "Change access" on a selection. It names only what the person chose, so
+ * the API keeps the rest of each item. Null when there is nothing to save yet.
+ */
+export function bulkAccessChange(ids: string[], visibility: string, owner: string) {
+  const team = owner === NO_OWNER_TEAM ? "" : owner;
+  if (!ids.length || (!visibility && !owner) || (visibility === "team" && !team)) return null;
+  return {
+    ids,
+    ...(visibility ? { visibility } : {}),
+    ...(team ? { ownerTeamId: team } : {}),
+    ...(owner === NO_OWNER_TEAM ? { clearOwnerTeam: true } : {}),
+  };
+}

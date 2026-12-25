@@ -4,7 +4,7 @@
 //! `serde_norway` fork under the same dependency name. This module also rejects anchors
 //! and aliases before parsing, so a small document cannot expand into a large value.
 
-use serde::de::DeserializeOwned;
+use serde::de::{Deserialize, DeserializeOwned};
 
 /// Larger imports are rejected before the parser sees them.
 pub const MAX_YAML_BYTES: usize = 1024 * 1024;
@@ -30,32 +30,27 @@ pub fn validate(input: &str) -> Result<(), String> {
             MAX_YAML_BYTES
         ));
     }
-    if has_anchor_or_alias(input) {
-        return Err("YAML anchors and aliases are not allowed in imports".into());
-    }
-    Ok(())
+    refuse_aliases(input)
 }
 
-fn has_anchor_or_alias(input: &str) -> bool {
-    let bytes = input.as_bytes();
-    for (index, byte) in bytes.iter().enumerate() {
-        if !matches!(byte, b'&' | b'*') {
-            continue;
-        }
-        let next = bytes.get(index + 1).copied();
-        if !next.is_some_and(|next| next.is_ascii_alphanumeric() || matches!(next, b'_' | b'-')) {
-            continue;
-        }
-        let previous = bytes[..index]
-            .iter()
-            .rev()
-            .find(|byte| !byte.is_ascii_whitespace())
-            .copied();
-        if previous.is_none() || matches!(previous, Some(b'[' | b'{' | b',' | b':' | b'-' | b'?')) {
-            return true;
+/// Refuse a document with an anchor or an alias. Whether `*name` is one or plain text only
+/// the parser knows, so it reads a copy with `*` for every `&`: an anchor is then an alias
+/// too, every alias is unknown, and text stays text. Nothing can expand in that copy.
+fn refuse_aliases(input: &str) -> Result<(), String> {
+    if !input.contains(['&', '*']) {
+        return Ok(());
+    }
+    for document in serde_yaml::Deserializer::from_str(&input.replace('&', "*")) {
+        if let Err(error) = serde::de::IgnoredAny::deserialize(document) {
+            let error = error.to_string();
+            return Err(if error.contains("unknown anchor") {
+                "YAML anchors and aliases are not allowed in imports".into()
+            } else {
+                format!("could not be read without YAML anchors and aliases: {error}")
+            });
         }
     }
-    false
+    Ok(())
 }
 
 #[cfg(test)]
@@ -67,6 +62,36 @@ mod tests {
         assert!(validate(&"x".repeat(MAX_YAML_BYTES + 1)).is_err());
         assert!(validate("base: &base\n  a: 1\ncopy: *base\n").is_err());
         assert!(validate("task: report *all* results\n").is_ok());
+    }
+
+    #[test]
+    fn text_that_looks_like_an_alias_is_accepted() {
+        for text in [
+            "instructions: |\n  Use the tools, *never* guess.\n  - *bold* text\n",
+            "instructions: |\n  char *p = &buf; use(&buf, *buf);\n",
+            "a: \"&x\"\nb: \"*x\"\n",
+            "url: http://h/?a=1&b=2\nglob: '*b'\n",
+            "a: 1 # &x and *x\n",
+            "one: '&x'\n---\ntwo: '*x'\n",
+        ] {
+            assert_eq!(validate(text), Ok(()), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_alias_is_refused_wherever_it_stands() {
+        for text in [
+            "a: !!seq &a [x, x]\nb:\n- # c\n  *a\n",
+            "a: &a [x, x]\nb: [*a,*a]\n",
+            "\u{feff}&a x: *a\n",
+            "a: &a x\n*a : b\n",
+            "one: 1\n---\na: &a x\nb: *a\n",
+            "a: &a [x]\r\nb: !!seq *a\r\n",
+            "metadata: &unused\n  name: x\n",
+        ] {
+            let error = validate(text).unwrap_err();
+            assert!(error.contains("aliases"), "{error}: {text}");
+        }
     }
 
     #[test]

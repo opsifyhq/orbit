@@ -43,7 +43,7 @@ fn default_member_role() -> String {
 
 /// Load a team only when the caller is an org owner/admin or a member of that team.
 /// Everyone else gets the same 404 as a missing team: membership is not public.
-async fn load_visible_team(
+pub(super) async fn load_visible_team(
     state: &AppState,
     auth: &AuthContext,
     team_id: Uuid,
@@ -59,7 +59,7 @@ async fn load_visible_team(
 /// Team membership and access changes are reserved for leads and org owners/admins.
 /// Renaming or deleting a team also needs `settings:write`, checked by its handler, so
 /// there `refusal` names an Owner (the built-in Admin lacks `settings:write`).
-fn require_team_manage(
+pub(super) fn require_team_manage(
     access: &AccessScope,
     team_id: Uuid,
     refusal: &'static str,
@@ -76,7 +76,7 @@ fn require_team_manage(
     }
 }
 
-const MEMBERS_REFUSAL: &str =
+pub(super) const MEMBERS_REFUSAL: &str =
     "only team leads and organization owners/admins can change team access";
 /// Renaming or deleting a team changes who can see and use its resources (#324).
 const TEAM_REFUSAL: &str = "only an Owner or the team's leads can change or delete a team";

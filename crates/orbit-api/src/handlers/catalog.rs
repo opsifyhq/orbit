@@ -645,9 +645,16 @@ async fn probe_endpoint(
 
     match result {
         Ok(response) if response.status().is_success() => {
-            let models: Vec<String> = response
-                .json::<serde_json::Value>()
-                .await
+            let body = orbit_security::body::json::<serde_json::Value>(response).await;
+            if let Err(error @ orbit_security::body::BodyError::TooLarge) = &body {
+                return ProviderProbeResponse {
+                    ok: false,
+                    latency_ms,
+                    models: vec![],
+                    error: Some(error.to_string()),
+                };
+            }
+            let models: Vec<String> = body
                 .ok()
                 .and_then(|value| {
                     value.get("data").and_then(|d| d.as_array()).map(|items| {
@@ -1853,6 +1860,24 @@ pub async fn list_workers(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A provider that answers with more than ORBIT reads is not a working one, and its
+    /// answer does not fill the memory of the API.
+    #[tokio::test]
+    async fn a_provider_test_reads_no_more_than_the_bound() {
+        let base = crate::test_server::oversized().await;
+        let policy = orbit_security::OutboundPolicy::new(true, "127.0.0.1");
+        let probe = probe_endpoint(
+            ProviderKind::OpenAiCompatible,
+            &json!({ "baseUrl": base }),
+            None,
+            &policy,
+        )
+        .await;
+        assert!(!probe.ok);
+        let error = probe.error.unwrap();
+        assert!(error.contains("larger than 8 MiB"), "{error}");
+    }
 
     /// A GitHub connection without a `baseUrl` is checked where its runs go. The policy
     /// lists no host, so the check ends before it leaves the machine.

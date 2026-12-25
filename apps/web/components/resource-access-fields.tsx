@@ -33,6 +33,8 @@ const VISIBILITY_OPTIONS = [
 export type ResourceAccessHandle = {
   /** Flush pending access edits for an existing or just-created resource. */
   save: (resourceId?: string) => Promise<boolean>;
+  /** Why the pending edits cannot be saved yet, to ask before the resource itself is saved. */
+  problem: () => string | null;
 };
 
 /**
@@ -105,11 +107,14 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
     onDirtyChange?.(changed);
   }, [changed, onDirtyChange]);
 
+  const pending = enabled && canShare.allowed && changed && !licenseLoading;
+  const problem = pending && visibility === "team" && !teamId ? "Choose the access team that owns this resource" : null;
+
   /** One place for both the explicit button and the parent form's deferred commit. */
   async function commit(id = resourceId): Promise<boolean> {
-    if (!enabled || !canShare.allowed || !id || !changed || licenseLoading) return true;
-    if (visibility === "team" && !teamId) {
-      toast.error("Choose the access team that owns this resource");
+    if (!pending || !id) return true;
+    if (problem) {
+      toast.error(problem);
       return false;
     }
     try {
@@ -132,8 +137,8 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
 
   useImperativeHandle(
     ref,
-    () => ({ save: (id?: string) => commit(id) }),
-    [commit],
+    () => ({ save: (id?: string) => commit(id), problem: () => problem }),
+    [commit, problem],
   );
 
   if (!license.data) {

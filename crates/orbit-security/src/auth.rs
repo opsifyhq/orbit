@@ -395,7 +395,8 @@ pub struct OidcIdentity {
     pub email: Option<String>,
     #[serde(default)]
     pub name: Option<String>,
-    /// The `email_verified` claim when the token carries one (`None` when absent).
+    /// The `email_verified` claim when the token carries one. `None` when it is absent, or
+    /// `true` while [`Self::email`] is not the address in the `email` claim.
     #[serde(default)]
     pub email_verified: Option<bool>,
     /// Values of the configured role claim (groups/roles).
@@ -524,6 +525,8 @@ impl JwtValidator {
         validation.set_audience(&[self.audience.as_str()]);
         validation.leeway = self.clock_skew;
         validation.validate_exp = true;
+        // The library checks an `aud` that is there and passes a token without one.
+        validation.set_required_spec_claims(&["exp", "iss", "aud"]);
 
         let data = decode::<RawClaims>(token, &key, &validation)
             .map_err(|_| SecurityError::Unauthorized)?;
@@ -535,13 +538,19 @@ impl JwtValidator {
             "preferred_username" => claims.preferred_username.clone(),
             other => claim_values(claims.extra.get(other)).into_iter().next(),
         }
-        .or(claims.email);
+        .or_else(|| claims.email.clone());
+        // `email_verified: true` vouches for the `email` claim, not for the value of another
+        // claim, which people may be able to choose themselves.
+        let same_address = email.as_deref().map(str::to_lowercase)
+            == claims.email.as_deref().map(str::to_lowercase);
+        let email_verified = parse_email_verified(claims.email_verified.as_ref())
+            .filter(|verified| !verified || same_address);
         Ok(OidcIdentity {
             subject: claims.sub,
             issuer: claims.iss,
             email,
             name: claims.name.or(claims.preferred_username),
-            email_verified: parse_email_verified(claims.email_verified.as_ref()),
+            email_verified,
             groups,
         })
     }
@@ -1005,16 +1014,8 @@ mod tests {
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    /// jsonwebtoken 10+ requires an explicitly selected crypto provider. Without
-    /// `rust_crypto`/`aws_lc_rs`, validation compiles but panics or fails at runtime.
-    #[tokio::test]
-    async fn a_real_rs256_token_validates() {
-        use jsonwebtoken::{encode, EncodingKey, Header};
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let jwks = r#"{"keys":[{"kty":"RSA","kid":"test-key","use":"sig","alg":"RS256","n":"wZglssB_JLvkbi8PoIDwzrIGAcT2iSp3W-qZ0MdVKdmZ7vAl6xZqV7WLBwb9wLGpGPVXo0WqTmeRgWwKeQAQ9WG1VpD0_z5ZAkAWWO68wtz7BItVWTO7B5W-w9oyTIsDw8j6RfI_xxgGkaxvdN09UGVxhOiZWjVhm2ibhJzyV_mpk8PZgqvs3wXf5TwwoOndtkNlkaSh9fc48WUljG68dg1NMXcXa6dHHcpXSA4ru5saqaMWHFvA26tgp_6ClyXUG7yMibXE-pD0QfD66h_mJWmdi57KL6DCp6IF8GXsO0LQ5m1TwOpbD5O6_ohDGUo9h3e3a9zdutgSBzlEyqwhGw","e":"AQAB"}]}"#;
-        let pem = r#"-----BEGIN PRIVATE KEY-----
+    const JWKS: &str = r#"{"keys":[{"kty":"RSA","kid":"test-key","use":"sig","alg":"RS256","n":"wZglssB_JLvkbi8PoIDwzrIGAcT2iSp3W-qZ0MdVKdmZ7vAl6xZqV7WLBwb9wLGpGPVXo0WqTmeRgWwKeQAQ9WG1VpD0_z5ZAkAWWO68wtz7BItVWTO7B5W-w9oyTIsDw8j6RfI_xxgGkaxvdN09UGVxhOiZWjVhm2ibhJzyV_mpk8PZgqvs3wXf5TwwoOndtkNlkaSh9fc48WUljG68dg1NMXcXa6dHHcpXSA4ru5saqaMWHFvA26tgp_6ClyXUG7yMibXE-pD0QfD66h_mJWmdi57KL6DCp6IF8GXsO0LQ5m1TwOpbD5O6_ohDGUo9h3e3a9zdutgSBzlEyqwhGw","e":"AQAB"}]}"#;
+    const SIGNING_KEY: &str = r#"-----BEGIN PRIVATE KEY-----
 MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQDBmCWywH8ku+Ru
 Lw+ggPDOsgYBxPaJKndb6pnQx1Up2Znu8CXrFmpXtYsHBv3AsakY9VejRapOZ5GB
 bAp5ABD1YbVWkPT/PlkCQBZY7rzC3PsEi1VZM7sHlb7D2jJMiwPDyPpF8j/HGAaR
@@ -1042,6 +1043,13 @@ mf0LprqCOuUtTGYLVxeY4qZiYiz2/OchZ1zON30CgYBeHr1aZsYBrUd+Z+yyaiob
 WS9k6Wf6/M0mbsQAfczPYGX0+Ofd1LGL0tl6fNlMOAG0kkzkidGuF/LbTqr6p/1J
 4TLveODGZiUyrNOJsKm43Q==
 -----END PRIVATE KEY-----"#;
+
+    /// A validator whose key set is [`JWKS`], and whether that set was read.
+    async fn validator_with_keys(
+        config: impl FnOnce(&mut OidcConfig),
+    ) -> (JwtValidator, std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/jwks", listener.local_addr().unwrap());
         let served = std::sync::Arc::new(AtomicBool::new(false));
@@ -1055,31 +1063,100 @@ WS9k6Wf6/M0mbsQAfczPYGX0+Ofd1LGL0tl6fNlMOAG0kkzkidGuF/LbTqr6p/1J
             let _ = socket.read(&mut buffer).await;
             let response = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                jwks.len(),
-                jwks
+                JWKS.len(),
+                JWKS
             );
             let _ = socket.write_all(response.as_bytes()).await;
         });
-        let validator = JwtValidator::new(&oidc_config(&url)).unwrap();
-        let claims = serde_json::json!({
+        let mut settings = oidc_config(&url);
+        config(&mut settings);
+        (JwtValidator::new(&settings).unwrap(), served)
+    }
+
+    /// `claims` on top of a valid token's, signed with [`SIGNING_KEY`]; `null` leaves one out.
+    fn signed_token(claims: serde_json::Value) -> String {
+        use jsonwebtoken::{encode, EncodingKey, Header};
+        let mut all = serde_json::json!({
             "sub": "user-1",
             "iss": "https://idp.test",
             "aud": "orbit",
             "exp": chrono::Utc::now().timestamp() + 300,
             "email": "user@example.com"
         });
+        for (name, value) in claims.as_object().unwrap() {
+            all[name] = value.clone();
+        }
+        all.as_object_mut()
+            .unwrap()
+            .retain(|_, value| !value.is_null());
         let mut header = Header::new(Algorithm::RS256);
         header.kid = Some("test-key".into());
-        let token = encode(
+        encode(
             &header,
-            &claims,
-            &EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap(),
+            &all,
+            &EncodingKey::from_rsa_pem(SIGNING_KEY.as_bytes()).unwrap(),
         )
-        .unwrap();
-        let identity = validator.validate(&token).await.unwrap();
+        .unwrap()
+    }
+
+    /// jsonwebtoken 10+ requires an explicitly selected crypto provider. Without
+    /// `rust_crypto`/`aws_lc_rs`, validation compiles but panics or fails at runtime.
+    #[tokio::test]
+    async fn a_real_rs256_token_validates() {
+        let (validator, served) = validator_with_keys(|_| {}).await;
+        let identity = validator
+            .validate(&signed_token(serde_json::json!({})))
+            .await
+            .unwrap();
         assert_eq!(identity.subject, "user-1");
         assert_eq!(identity.email.as_deref(), Some("user@example.com"));
-        assert!(served.load(Ordering::SeqCst));
+        assert!(served.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// A token that names no audience was not issued for ORBIT, however well it is signed.
+    #[tokio::test]
+    async fn a_token_for_nobody_or_for_another_client_is_refused() {
+        let (validator, _) = validator_with_keys(|_| {}).await;
+        for audience in [
+            serde_json::Value::Null,
+            serde_json::json!("other-client"),
+            serde_json::json!([]),
+        ] {
+            let token = signed_token(serde_json::json!({ "aud": audience }));
+            assert!(
+                matches!(
+                    validator.validate(&token).await,
+                    Err(SecurityError::Unauthorized)
+                ),
+                "audience {audience}"
+            );
+        }
+        let several = signed_token(serde_json::json!({ "aud": ["other-client", "orbit"] }));
+        assert!(validator.validate(&several).await.is_ok());
+    }
+
+    /// `email_verified` is a statement about the `email` claim. It says nothing about the
+    /// value of another claim the operator uses as the identity.
+    #[tokio::test]
+    async fn email_verified_counts_only_for_the_verified_address() {
+        let (validator, _) = validator_with_keys(|config| config.email_claim = "name".into()).await;
+        for (name, verified, expected) in [
+            (Some("invited@example.com"), true, None),
+            (Some("invited@example.com"), false, Some(false)),
+            (Some("User@Example.com"), true, Some(true)),
+            // Without the configured claim the address is the `email` claim itself.
+            (None, true, Some(true)),
+        ] {
+            let token = signed_token(serde_json::json!({
+                "name": name,
+                "email_verified": verified,
+            }));
+            let identity = validator.validate(&token).await.unwrap();
+            assert_eq!(
+                identity.email_verified, expected,
+                "name {name:?}, verified {verified}"
+            );
+        }
     }
 
     /// An identity provider that stops answering does not hold up people whose key is

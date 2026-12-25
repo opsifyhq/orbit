@@ -91,7 +91,7 @@ export default function AccessTeamsPage() {
     const ok = await confirm({
       title: `Delete access team ${team.name}?`,
       description:
-        "Its members lose access to resources it owns with Team visibility; those resources are left with no owning access team. This cannot be undone.",
+        "A team that still owns agents, connections or other resources cannot be deleted: move or delete those first. Its members lose their membership. This cannot be undone.",
       confirmLabel: "Delete access team",
       destructive: true,
     });

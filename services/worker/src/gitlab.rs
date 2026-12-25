@@ -6,7 +6,7 @@
 use orbit_contracts::CallError;
 use serde_json::{json, Value};
 
-use crate::body::BodyError;
+use orbit_security::body::BodyError;
 
 #[derive(Clone)]
 pub struct GitLabClientConfig {
@@ -299,10 +299,12 @@ async fn call(
     if !status.is_success() {
         return Err(ReviewError::Refused(status));
     }
-    crate::body::json(response)
+    orbit_security::body::json(response)
         .await
         .map_err(|error| match error {
-            crate::body::BodyError::TooLarge => ReviewError::Unanswered(format!("GitLab: {error}")),
+            orbit_security::body::BodyError::TooLarge => {
+                ReviewError::Unanswered(format!("GitLab: {error}"))
+            }
             _ => ReviewError::Unanswered("unreadable GitLab response".into()),
         })
 }
@@ -755,7 +757,7 @@ pub async fn invoke(
         )
     })?;
     let status = response.status();
-    let body: Value = match crate::body::json(response).await {
+    let body: Value = match orbit_security::body::json(response).await {
         Ok(body) => body,
         Err(error) if status.is_success() || matches!(error, BodyError::TooLarge) => {
             return Err(CallError::answered(

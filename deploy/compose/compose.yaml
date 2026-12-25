@@ -79,6 +79,9 @@ services:
       ORBIT_NATS_URL: nats://nats:4222
       ORBIT_CORS_ORIGINS: ${ORBIT_CORS_ORIGINS:-http://localhost:3000}
       ORBIT_PUBLIC_BASE_URL: ${ORBIT_PUBLIC_BASE_URL:-http://localhost:8080}
+      ORBIT_OUTBOUND_MODE:
+      ORBIT_OUTBOUND_ALLOW_PRIVATE:
+      ORBIT_OUTBOUND_ALLOWED_HOSTS:
       # The web container proxies browser traffic; believe its X-Forwarded-For.
       ORBIT_TRUSTED_PROXIES: ${ORBIT_TRUSTED_PROXIES:-172.16.0.0/12}
       ORBIT_WORKER_API_URL: http://api:8080
@@ -114,6 +117,9 @@ services:
       ORBIT_WORKER_POLL_MS: ${ORBIT_WORKER_POLL_MS:-500}
       ORBIT_WORKER_CONCURRENCY: ${ORBIT_WORKER_CONCURRENCY:-4}
       ORBIT_WORKSPACE_ROOT: /tmp/orbit-workspaces
+      ORBIT_OUTBOUND_MODE:
+      ORBIT_OUTBOUND_ALLOW_PRIVATE:
+      ORBIT_OUTBOUND_ALLOWED_HOSTS:
       ORBIT_LOG_FORMAT: ${ORBIT_LOG_FORMAT:-text}
     networks: [workers]
     depends_on:
@@ -144,6 +150,10 @@ services:
       # Prefer local builds (orbit-worker:dev, orbit-worker-opencode:dev, orbit-worker-pi:dev)
       # over pulling published images; an empty target strips the prefix.
       ORBIT_LAUNCHER_IMAGE_ALIASES: ${ORBIT_LAUNCHER_IMAGE_ALIASES:-ghcr.io/opsifyhq/orbit/=}
+      # The launcher gives them to the workers it starts.
+      ORBIT_OUTBOUND_MODE:
+      ORBIT_OUTBOUND_ALLOW_PRIVATE:
+      ORBIT_OUTBOUND_ALLOWED_HOSTS:
       ORBIT_LOG_FORMAT: ${ORBIT_LOG_FORMAT:-text}
     # The image runs as UID 10001; it needs the group that owns the Docker socket.
     # Docker Desktop exposes the socket to group 0; on Linux set DOCKER_GID to

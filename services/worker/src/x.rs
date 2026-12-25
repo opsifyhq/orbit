@@ -89,9 +89,9 @@ pub async fn invoke(
         })?;
 
     let status = response.status();
-    let body: Value = match crate::body::json(response).await {
+    let body: Value = match orbit_security::body::json(response).await {
         Ok(body) => body,
-        Err(error @ crate::body::BodyError::TooLarge) => {
+        Err(error @ orbit_security::body::BodyError::TooLarge) => {
             return Err(CallError::answered(
                 status.as_u16(),
                 format!("X API returned {status}, but {error}"),

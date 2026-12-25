@@ -161,7 +161,8 @@ when it names the connection's stored credential). These are the same ones that 
 being removed. Ones you cannot see are counted, not named; responsibilities are named
 without a link.
 
-Select rows to change their access in bulk. Only rows in the current view are changed.
+Select rows to change their access in bulk. Only rows in the current view are changed, and
+only in what you choose: visibility and owning team stay as they are until you pick another.
 
 Once you have a connection, the catalogue folds into **Connect another service** under the
 list. Its count is the number of services agents can use.

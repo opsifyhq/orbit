@@ -56,7 +56,8 @@ Extracted path keys: `path`, `file_path`, `filePath`, `paths`, `files`, `file`,
 `workingDirectory`, `old_path`, `oldPath`, `new_path`, `newPath`, `src`, `dst`, `source`,
 `dest`. `pattern` is a path only for `glob`/`find`/`ls`/`list`; for `grep` it is a content
 regex and is ignored. For `deny`/`require_approval` rules, path-like strings (containing
-`/`, or starting with `~` or `..`) under any other key are inspected as well. An `allow`
+`/`, or starting with `~` or `..`) under any other key are inspected as well, and so is
+every word of a command: `/etc/**` matches `cat /etc/shadow`. An `allow`
 rule needs a path under one of the keys above, and every string under these keys or a
 key whose last word is `path`, `file`, `dir`, `directory`, `folder`, `cwd` or `root`
 (such as `notebook_path` or `targetDir`), at any depth, must match too. Text such as
@@ -65,7 +66,10 @@ key whose last word is `path`, `file`, `dir`, `directory`, `folder`, `cwd` or `r
 
 **Limits.** `commandRegex` is a best-effort filter over the command text, not a sandbox:
 shell quoting, variables, `eval`, scripts and command substitution can express the same
-operation in ways a regex does not match. Paths are normalized lexically (symlinks are not
+operation in ways a regex does not match. The same holds for `pathGlob` in a command: a
+path that the shell puts together (from a variable, a wildcard or after `cd`) is not seen,
+and a word that only looks like a path (in a message, or a file written with `cat <<EOF`)
+counts as one. Paths are normalized lexically (symlinks are not
 resolved). Use harness sandboxing and the autonomy level for hard guarantees.
 
 ## Precedence

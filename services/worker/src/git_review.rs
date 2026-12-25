@@ -113,6 +113,7 @@ pub(crate) async fn default_base(root: &Path, cancel: &CancellationToken) -> Str
 
 pub(crate) async fn snapshot<P: Reviewed>(
     root: &Path,
+    harness_dir: &Path,
     proposal: &mut P,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
@@ -123,7 +124,7 @@ pub(crate) async fn snapshot<P: Reviewed>(
     if commit {
         p.branch = inspect(root, &["symbolic-ref", "--short", "HEAD"], cancel).await?;
         anyhow::ensure!(branch_name(&p.branch), "invalid local branch");
-        stage_workspace_changes(root, cancel).await?;
+        stage_workspace_changes(root, harness_dir, cancel).await?;
     }
     let tree = inspect(root, &["write-tree"], cancel).await?;
     if !commit {
@@ -171,6 +172,7 @@ pub(crate) async fn snapshot<P: Reviewed>(
 
 pub(crate) async fn recheck<P: Reviewed>(
     root: &Path,
+    harness_dir: &Path,
     p: &P,
     cancel: &CancellationToken,
 ) -> anyhow::Result<()> {
@@ -182,7 +184,7 @@ pub(crate) async fn recheck<P: Reviewed>(
         "HEAD or staged tree changed"
     );
     let mut current = p.clone();
-    snapshot(root, &mut current, cancel).await?;
+    snapshot(root, harness_dir, &mut current, cancel).await?;
     anyhow::ensure!(current == *p, "reviewed change is stale");
     Ok(())
 }
@@ -504,11 +506,12 @@ pub(crate) async fn evidence<P: Reviewed>(
 /// the named ref so a changed HEAD cannot silently become the parent or destination.
 pub(crate) async fn commit<P: Reviewed>(
     root: &Path,
+    harness_dir: &Path,
     proposal: &P,
     message: &str,
     cancel: &CancellationToken,
 ) -> anyhow::Result<Value> {
-    recheck(root, proposal, cancel).await?;
+    recheck(root, harness_dir, proposal, cancel).await?;
     let p = proposal.git();
     anyhow::ensure!(p.operation == "repo.commit", "wrong proposal");
     let id = inspect(
@@ -571,19 +574,19 @@ mod tests {
         let mut p = proposal(uuid::Uuid::now_v7());
         let file = root.join("tracked.txt");
         std::fs::write(&file, "first").unwrap();
-        snapshot(&root, &mut p, &cancel).await.unwrap();
+        snapshot(&root, &root, &mut p, &cancel).await.unwrap();
         assert_eq!(p.paths, ["tracked.txt"]);
         assert!(!serde_json::to_string(&p).unwrap().contains("first"));
         std::fs::write(&file, "later").unwrap();
         git(&root, &["add", "."]);
-        assert!(commit(&root, &p, "message", &cancel).await.is_err());
+        assert!(commit(&root, &root, &p, "message", &cancel).await.is_err());
         assert_eq!(object(&root, "HEAD", &cancel).await.unwrap(), p.head);
         std::fs::write(&file, "first").unwrap();
         git(&root, &["add", "."]);
-        let result = commit(&root, &p, "message", &cancel).await.unwrap();
+        let result = commit(&root, &root, &p, "message", &cancel).await.unwrap();
         assert_eq!(result["tree"], p.tree);
         assert_eq!(object(&root, "HEAD^{tree}", &cancel).await.unwrap(), p.tree);
-        assert!(commit(&root, &p, "message", &cancel).await.is_err());
+        assert!(commit(&root, &root, &p, "message", &cancel).await.is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
     #[tokio::test]
@@ -597,8 +600,10 @@ mod tests {
         p.branch = "orbit/12".into();
         git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         std::fs::write(root.join("tracked"), "change").unwrap();
-        crate::git::commit(&root, "fix", &cancel).await.unwrap();
-        snapshot(&root, &mut p, &cancel).await.unwrap();
+        crate::git::commit(&root, &root, "fix", &cancel)
+            .await
+            .unwrap();
+        snapshot(&root, &root, &mut p, &cancel).await.unwrap();
         let config = serde_json::json!({"cloneBaseUrl":url,"allowedRepositories":["acme/allowed"]});
         let input = Value::Null;
         let reviewed = Proposal::V1(p.clone());
@@ -609,6 +614,7 @@ mod tests {
                 id,
                 Some(repo),
                 &input,
+                &root,
                 &root,
                 branch,
                 None,
@@ -727,7 +733,7 @@ mod tests {
         let mut p = proposal(uuid::Uuid::now_v7());
         p.operation = "repo.push".into();
         p.branch = "orbit/1".into();
-        snapshot(&root, &mut p, &cancel).await.unwrap();
+        snapshot(&root, &root, &mut p, &cancel).await.unwrap();
         let secrets = ["tok-1234567890".to_string(), "short".to_string()];
         let evidence = evidence(&root, &p, &secrets, &cancel).await.unwrap();
         assert!(evidence.valid_for(&p));
@@ -839,7 +845,7 @@ mod tests {
         write("dep", b"now a file\n");
         write("kept.txt", b"one\n2\nthree\nfour\n");
         let mut staged = proposal(uuid::Uuid::now_v7());
-        snapshot(&root, &mut staged, &cancel).await.unwrap();
+        snapshot(&root, &root, &mut staged, &cancel).await.unwrap();
         let shown = super::evidence(&root, &staged, &[], &cancel).await.unwrap();
         assert_eq!(
             (shown.base.as_str(), shown.target.as_str()),

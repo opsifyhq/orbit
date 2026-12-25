@@ -55,6 +55,14 @@ sed 's/$/=from-env-file/' <<<"$names" > "$settings"
 missing=$(render --env-file "$settings" | jq -r --arg names "$names" '
   .services.api.environment as $env | [$names | split("\n")[] | select($env[.] != "from-env-file")] | join(", ")')
 [[ -z "$missing" ]] || fail "Compose does not pass these settings to the API: $missing"
+# The outbound policy reaches everything that calls another server.
+names=$(printf 'ORBIT_OUTBOUND_%s\n' MODE ALLOW_PRIVATE ALLOWED_HOSTS)
+sed 's/$/=from-env-file/' <<<"$names" > "$settings"
+missing=$(ORBIT_OPENCODE_WORKER_TOKEN=placeholder ORBIT_PI_WORKER_TOKEN=placeholder \
+  render --env-file "$settings" -f deploy/compose/compose.harnesses.yaml | jq -r --arg names "$names" '
+  .services as $s | [("api", "worker", "launcher", "worker-opencode", "worker-pi") as $service |
+    ($names | split("\n")[]) | select($s[$service].environment[.] != "from-env-file") | $service + " " + .] | join(", ")')
+[[ -z "$missing" ]] || fail "Compose does not pass on the outbound policy: $missing"
 render --env-file .env.example | jq -e '
   .services as $s |
   $s.api.environment.ORBIT_DEV_USER_NAME == "ORBIT Developer" and

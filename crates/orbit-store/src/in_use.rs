@@ -236,7 +236,7 @@ async fn agent_cascade(
             ));
         }
     }
-    // Same rule as `orbit_remove_agent_from_outputs` (migration 0062) and the legacy
+    // Same rule as `orbit_remove_agent_from_outputs` (migration 0140) and the legacy
     // `outputs.agent_id` cascade.
     let outputs: Vec<(String, bool)> = sqlx::query_as(
         r#"

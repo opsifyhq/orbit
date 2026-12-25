@@ -3410,3 +3410,97 @@ async fn native_subagent_connectors_are_opt_in_and_reach_the_worker_context() {
         json!([])
     );
 }
+
+/// The platform names its own runs with these keys. A caller who took one first would be
+/// answered as the platform.
+#[tokio::test]
+async fn a_team_run_cannot_take_a_key_of_the_platform() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let team = make_team(&app, vec![app.agent_id], json!({})).await;
+    let path = format!("/api/v1/agent-teams/{team}/runs");
+    for key in ["team:x", "Trigger:x", " runtime:x", "rerun:x", "work:x"] {
+        for request in [
+            post(&path, json!({ "task": "go", "idempotencyKey": key })),
+            post_with_headers(
+                &path,
+                json!({ "task": "go" }),
+                &[("idempotency-key", key.trim())],
+            ),
+        ] {
+            let (status, body) = send(&app.router, request).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{key}: {body}");
+            assert_eq!(body["error"]["details"][0]["path"], "idempotencyKey");
+        }
+    }
+    let runs: i64 = sqlx::query_scalar("SELECT count(*) FROM team_runs WHERE team_id = $1")
+        .bind(team)
+        .fetch_one(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(runs, 0);
+}
+
+/// A team names only model providers its author can use, wherever it names them. One that
+/// was there before does not block another change.
+#[tokio::test]
+async fn a_team_names_only_providers_its_author_can_use() {
+    let Some(f) = provider_fixture().await else {
+        return;
+    };
+    let app = &f.app;
+    let fx = d2_fixture(app).await;
+    share_org(app, "agents", app.agent_id).await;
+    let hidden = json!({ "provider": f.provider_name, "model": "m" });
+    let team = |extra: Value| {
+        let mut body = json!({ "name": format!("Team {}", Uuid::now_v7()), "mode": "pipeline",
+                               "steps": [{ "agentId": app.agent_id }] });
+        for (key, value) in extra.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        body
+    };
+    let node = json!({ "id": "one", "name": "One", "agentId": app.agent_id, "model": hidden });
+    for (extra, path) in [
+        (json!({ "model": hidden }), "model.provider"),
+        (
+            json!({ "steps": [{ "agentId": app.agent_id, "model": hidden }] }),
+            "steps[0].model.provider",
+        ),
+        (
+            json!({ "mode": "workflow", "steps": [],
+                    "workflow": { "nodes": [node], "edges": [workflow_edge("start", "one", "always", None)] } }),
+            "workflow.nodes[0].model.provider",
+        ),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            auth_post(
+                "/api/v1/agent-teams",
+                &fx.mallory_token,
+                team(extra.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {body}");
+        assert_eq!(body["error"]["details"][0]["path"], path, "{body}");
+        let (status, body) = send(&app.router, post("/api/v1/agent-teams", team(extra))).await;
+        assert_eq!(status, StatusCode::CREATED, "{path}: {body}");
+    }
+
+    let (status, own) = send(
+        &app.router,
+        auth_post("/api/v1/agent-teams", &fx.mallory_token, team(json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{own}");
+    let path = format!("/api/v1/agent-teams/{}", own["id"].as_str().unwrap());
+    let edit = |body: Value| auth_patch(&path, &fx.mallory_token, body);
+    let (status, body) = send(&app.router, edit(json!({ "model": hidden }))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = send(&app.router, patch_json(&path, json!({ "model": hidden }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = send(&app.router, edit(json!({ "description": "new" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

@@ -5926,15 +5926,7 @@ async fn worker_facing_paths_still_receive_env_values_and_resolved_secrets() {
     let router = build_router(state);
 
     let secret_ref = format!("test/env-{}", Uuid::now_v7());
-    app.store
-        .put_secret(
-            Some(app.org_id),
-            &secret_ref,
-            &orbit_security::SecretValue::new("resolved-secret-value"),
-            "t",
-        )
-        .await
-        .unwrap();
+    provider_secret(&app, &secret_ref, "resolved-secret-value").await;
     let (status, created) = send(
         &router,
         post(
@@ -6008,15 +6000,7 @@ async fn worker_env_refuses_a_mapping_it_cannot_resolve() {
         return;
     };
     let secret_ref = format!("test/env-gone-{}", Uuid::now_v7());
-    app.store
-        .put_secret(
-            Some(app.org_id),
-            &secret_ref,
-            &orbit_security::SecretValue::new("soon-deleted-value"),
-            "t",
-        )
-        .await
-        .unwrap();
+    provider_secret(&app, &secret_ref, "soon-deleted-value").await;
     let (status, created) = send(
         &app.router,
         post(
@@ -6084,15 +6068,7 @@ async fn worker_env_refuses_a_disabled_profile() {
         return;
     };
     let secret_ref = format!("test/env-disabled-{}", Uuid::now_v7());
-    app.store
-        .put_secret(
-            Some(app.org_id),
-            &secret_ref,
-            &orbit_security::SecretValue::new("disabled-profile-value"),
-            "t",
-        )
-        .await
-        .unwrap();
+    provider_secret(&app, &secret_ref, "disabled-profile-value").await;
     let (status, created) = send(
         &app.router,
         post(

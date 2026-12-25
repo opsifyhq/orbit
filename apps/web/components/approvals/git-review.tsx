@@ -9,6 +9,7 @@ import { Callout } from "@/components/ui/callout";
 import { CheckboxField } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { VisibleText } from "@/components/ui/visible-text";
 import { api } from "@/lib/api";
 import {
   checkView,
@@ -100,7 +101,7 @@ export function GitReview({
     <section aria-label="Proposed change" className="min-w-0 space-y-4 text-sm">
       {review ? (
         <>
-          <p>{decisionSentence(review)}</p>
+          <p><VisibleText>{decisionSentence(review)}</VisibleText></p>
           {stale ? (
             <Callout tone="danger" title="This request can no longer be approved">
               The run, its policy, the connection or the target changed after the agent asked: {stale}. Reject
@@ -137,7 +138,7 @@ export function GitReview({
             <Callout tone="warning" title="This change is not shown in full here">
               <ul className="list-disc space-y-0.5 pl-4">
                 {gaps.slice(0, 8).map((gap) => (
-                  <li key={gap}>{gap}</li>
+                  <li key={gap}><VisibleText>{gap}</VisibleText></li>
                 ))}
                 {gaps.length > 8 ? <li>{gaps.length - 8} more files are not shown in full.</li> : null}
               </ul>
@@ -211,7 +212,7 @@ function Facts({ review }: { review: ApprovalReview }) {
       {rows.map(([label, value]) => (
         <div key={label} className="contents">
           <dt className="text-muted-foreground">{label}</dt>
-          <dd className="break-words">{value}</dd>
+          <dd className="break-words">{typeof value === "string" ? <VisibleText>{value}</VisibleText> : value}</dd>
         </div>
       ))}
     </dl>
@@ -250,7 +251,7 @@ function Checks({ review }: { review: ApprovalReview }) {
                 <li key={check.check} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13px]">
                   <Badge variant={view.tone}>{view.label}</Badge>
                   <code className="break-all font-mono text-xs">
-                    {check.command ? check.command.join(" ") : check.check}
+                    <VisibleText>{check.command ? check.command.join(" ") : check.check}</VisibleText>
                   </code>
                   <span className="text-muted-foreground">
                     {view.detail}
@@ -323,13 +324,13 @@ function FileDiff({ file }: { file: ReviewFile }) {
       : null,
     file.change === "deleted" && !file.patch ? "The file is removed." : null,
     file.patch === "" ? "The content is unchanged." : null,
-  ].filter(Boolean);
+  ].filter((note) => note !== null);
   return (
     <li className="overflow-hidden rounded-lg border bg-card">
       <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
         <summary className="flex min-h-10 cursor-pointer flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 hover:bg-muted/50">
           <Badge variant={change.variant}>{change.label}</Badge>
-          <span className="min-w-0 flex-1 basis-40 break-all font-mono text-xs">{name}</span>
+          <span className="min-w-0 flex-1 basis-40 break-all font-mono text-xs"><VisibleText>{file.path}</VisibleText></span>
           {gap ? <Badge variant="warning">Not shown in full</Badge> : null}
           <span className="tabular text-xs text-muted-foreground">
             {typeof file.additions === "number" ? (
@@ -348,7 +349,7 @@ function FileDiff({ file }: { file: ReviewFile }) {
               <div className="space-y-1 px-3 py-2 text-[13px] text-muted-foreground">
                 {gap ? <p className="text-warning">{gap}</p> : null}
                 {notes.map((note) => (
-                  <p key={note}>{note}</p>
+                  <p key={note}><VisibleText>{note}</VisibleText></p>
                 ))}
               </div>
             ) : null}
@@ -379,7 +380,7 @@ function FileDiff({ file }: { file: ReviewFile }) {
                       <span className="w-5 shrink-0 select-none text-center">
                         {row.kind === "add" ? "+" : row.kind === "del" ? "−" : ""}
                       </span>
-                      <span className="whitespace-pre pr-3">{row.text}</span>
+                      <span className="whitespace-pre pr-3"><VisibleText>{row.text}</VisibleText></span>
                     </div>
                   ))}
                 </div>

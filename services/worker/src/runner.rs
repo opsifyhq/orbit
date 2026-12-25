@@ -872,11 +872,24 @@ async fn run_execution_inner(
 
     // Before ORBIT writes its own harness files: a checkout must not add plugins, tools or
     // agent definitions that the harness would load as code (#428).
+    let settings = harness_settings(&spec, harness_kind.as_str());
+    let harness_dir =
+        match crate::harness_files::harness_directory(harness_kind.as_str(), &settings, &workspace)
+            .await
+        {
+            Ok(dir) => dir,
+            Err(error) => return fail_execution(&state, &execution, error).await,
+        };
     let removed = if instance.is_some() {
-        crate::harness_files::remove_instance_harness_files(&workspace, true).await;
+        crate::harness_files::remove_instance_harness_files(&workspace, &harness_dir, true).await;
         Vec::new()
     } else {
-        crate::harness_files::remove_repository_harness_files(&workspace, &execution.input).await
+        crate::harness_files::remove_repository_harness_files(
+            &workspace,
+            &execution.input,
+            &harness_dir,
+        )
+        .await
     };
     if !removed.is_empty() {
         append_event(
@@ -1104,12 +1117,7 @@ async fn run_execution_inner(
 
     // Add the MCP bridge details to the harness config. This stays in memory only; the
     // execution-scoped token is invalid as soon as the broker is dropped.
-    let mut harness_config = spec
-        .harness_config
-        .get(harness_kind.as_str())
-        .cloned()
-        .or_else(|| spec.harness.as_ref().map(|harness| harness.config.clone()))
-        .unwrap_or_else(|| serde_json::json!({}));
+    let mut harness_config = harness_settings(&spec, harness_kind.as_str());
     // The agent spec is author-controlled. Settings that choose what the worker executes
     // or that bypass the policy hook belong to the platform, not the agent (#303). The API
     // rejects them on save; agents saved earlier have them removed here.
@@ -1239,6 +1247,7 @@ async fn run_execution_inner(
             context.bound_check_plan.as_ref(),
         ),
         root: &workspace,
+        harness_dir: &harness_dir,
         checkout: checkout_connection,
         cancel: &cancel,
         pause: &pause,
@@ -1821,6 +1830,15 @@ async fn append_event(
     {
         tracing::error!(%error, "failed to persist execution event");
     }
+}
+
+/// The agent's settings for the harness `kind`.
+pub(crate) fn harness_settings(spec: &orbit_domain::AgentSpec, kind: &str) -> serde_json::Value {
+    spec.harness_config
+        .get(kind)
+        .cloned()
+        .or_else(|| spec.harness.as_ref().map(|harness| harness.config.clone()))
+        .unwrap_or_else(|| serde_json::json!({}))
 }
 
 /// Remove platform-only settings (`orbit_contracts::PLATFORM_ONLY_HARNESS_SETTINGS`) from

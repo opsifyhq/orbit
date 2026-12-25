@@ -69,7 +69,9 @@ client the caller reported (`User-Agent`; informational, not proven).
 **Review → Changes** lists proposals by status, and its tab shows the number waiting. **Review**
 is in the sidebar only for people who can decide. Everyone else finds a waiting
 proposal on the page of the agent or skill it changes. A proposal page shows the comparison with its base version and, for those who
-may decide, **Approve** and **Reject** with an optional note. The author can **Withdraw** it.
+may decide, **Approve** and **Reject** with an optional note. The author can **Withdraw** it. In
+the reason and the comparison, characters that you cannot see or that change the direction of
+the text are written out as `⟨U+202E⟩`.
 
 Approving creates the next version in one transaction:
 

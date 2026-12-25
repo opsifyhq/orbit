@@ -1,4 +1,4 @@
-import type { OutputDelivery, OutputInput, OutputView } from "./outputs";
+import type { OutputDelivery, OutputView } from "./outputs";
 
 /** Pure helpers for showing outputs; no runtime imports, so `node --test` can load it. */
 
@@ -147,24 +147,6 @@ export function linkReplaces(output: OutputScope, scope: "agent" | "team"): stri
   if (scope === "agent") return null;
   const agents = outputAgentIds(output).length;
   return agents ? `${agents} ${agents === 1 ? "agent" : "agents"}` : "every agent";
-}
-
-/** The body of an update that changes nothing but what is given. The webhook URL is left out, which keeps it. */
-export function outputInput(output: OutputView, patch: Partial<OutputInput> = {}): OutputInput {
-  return {
-    name: output.name,
-    kind: output.kind,
-    agentId: output.agentId ?? null,
-    teamId: output.teamId ?? null,
-    events: output.events,
-    config: output.config ?? {},
-    ...(output.kind === "telegram"
-      ? { chatId: output.chatId ?? "", messageThreadId: output.messageThreadId ?? null }
-      : {}),
-    template: output.template ?? null,
-    enabled: output.enabled,
-    ...patch,
-  };
 }
 
 /**

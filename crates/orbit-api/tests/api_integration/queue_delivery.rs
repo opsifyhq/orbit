@@ -16178,3 +16178,62 @@ async fn saving_overlapping_sources_checks_the_reported_instance() {
         }
     }
 }
+
+/// Readiness names the setup of a worker, and what that worker can reach, only to somebody
+/// who may see the setup. The list of workers does the same.
+#[tokio::test]
+async fn readiness_does_not_describe_a_worker_setup_the_caller_cannot_see() {
+    let Some(app) = test_app_allowing_loopback().await else {
+        return;
+    };
+    let gitlab = GitlabIntentFixture::start().await;
+    let read = json!({"version":"v1","goal":{"kind":"read_only"}});
+    let (team, _) = gitlab.team(&app, Some(&read)).await;
+    share_org(&app, "agent_teams", team).await;
+    let fx = d2_fixture(&app).await;
+    sqlx::query("UPDATE worker_profiles SET env_mappings = '[]', allow_glab = true WHERE id = $1")
+        .bind(fx.profile_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let issued = orbit_security::issue_worker_token();
+    app.store
+        .create_worker_token(
+            app.org_id,
+            Some(fx.profile_id),
+            "team-a-worker",
+            &issued.prefix,
+            &issued.hash,
+            &[],
+        )
+        .await
+        .unwrap();
+    let worker = format!("team-a-worker-{}", Uuid::now_v7());
+    heartbeat_declaring(
+        &app,
+        &issued.token,
+        &worker,
+        &["git"],
+        Some(current_guarantees()),
+        json!([{ "kind": "glab_login", "codeHosts": ["gitlab"], "location": "~/.config/glab-cli/config.yml" }]),
+    )
+    .await;
+    let path = format!("/api/v1/agent-teams/{team}/readiness");
+    for (request, visible) in [
+        (get(&path), true),
+        (auth_get(&path, &fx.mallory_token), false),
+    ] {
+        let (status, body) = send(&app.router, request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let row = body["workers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["workerId"] == worker)
+            .unwrap();
+        assert_eq!(row["profile"] == "Team A worker", visible, "{row}");
+        assert_eq!(row["profile"].is_null(), !visible, "{row}");
+        assert_eq!(row["isolation"] != json!([]), visible, "{row}");
+        assert_eq!(row["profileHandsOutToken"], visible, "{row}");
+    }
+}

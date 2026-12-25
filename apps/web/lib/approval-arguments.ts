@@ -3,12 +3,13 @@
 // middle named, plus `argumentsBytes` and `argumentsTruncated`. Approvals created by older
 // workers carry a string cut at 4000 bytes and no flag: any string is treated as truncated.
 
+import { visibleText } from "./git-review.ts";
 import { capabilityLabel } from "./presentation.ts";
 
 export type ApprovalArguments = {
   /** The arguments as an object, for the summary rows; empty when truncated. */
   args: Record<string, unknown>;
-  /** Text for the full-arguments view. */
+  /** Text for the full-arguments view, with invisible characters written out. */
   text: string;
   truncated: boolean;
   /** Size of the original serialised arguments, when the worker reported it. */
@@ -23,11 +24,11 @@ export function approvalArguments(action: {
   const bytes = typeof action.argumentsBytes === "number" ? action.argumentsBytes : undefined;
   const raw = action.arguments;
   if (typeof raw === "string") {
-    return { args: {}, text: raw, truncated: true, bytes };
+    return { args: {}, text: visibleText(raw).text, truncated: true, bytes };
   }
   const args =
     raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  const text = raw === undefined || raw === null ? "" : JSON.stringify(raw, null, 2);
+  const text = raw === undefined || raw === null ? "" : visibleText(JSON.stringify(raw, null, 2)).text;
   return { args, text, truncated: action.argumentsTruncated === true, bytes };
 }
 
@@ -41,7 +42,8 @@ export function truncationNotice(value: ApprovalArguments): string | null {
 /** A summary-row value, cut with a visible marker when it is longer than `limit` characters. */
 export function rowValue(value: unknown, limit = 1000): string {
   const text = String(value);
-  return text.length <= limit ? text : `${text.slice(0, limit)}… (truncated; see Full arguments)`;
+  const shown = visibleText(text.slice(0, limit)).text;
+  return text.length <= limit ? shown : `${shown}… (truncated; see Full arguments)`;
 }
 
 /**
@@ -87,6 +89,31 @@ const KNOWN_CAPABILITIES = new Set([
 ]);
 
 /**
+ * The repository or project a call names, read as the worker reads it: an agent can send the
+ * other code host's name too, and that one has no effect. Empty when it names none.
+ */
+function namedRepository(args: Record<string, unknown>, connector: string | undefined): string {
+  const text = (key: string) => (typeof args[key] === "string" ? (args[key] as string) : "");
+  if (connector === "gitlab") return text("project") || text("projectId");
+  if (connector === "github") {
+    const [owner, repo] = [text("owner"), text("repo")];
+    if (owner || repo) return owner && repo ? `${owner}/${repo}` : "";
+    return text("repository").includes("/") ? text("repository") : "";
+  }
+  return [args.owner, args.repo ?? args.project].filter(Boolean).join("/");
+}
+
+function issueNumber(args: Record<string, unknown>, connector: string | undefined): unknown {
+  return connector === "gitlab" ? (args.iid ?? args.number) : args.number;
+}
+
+/** A field an update sets, also when it takes away what was there. */
+function setTo(value: unknown): unknown {
+  if (Array.isArray(value)) return value.join(", ") || "(none)";
+  return value === "" ? "(empty)" : value;
+}
+
+/**
  * The summary rows of an approval request: where the action happens and what it carries,
  * in words, so two requests for different targets never look the same. A capability
  * without rows of its own lists its plain arguments (text, numbers, yes or no); nested
@@ -96,6 +123,7 @@ export function actionRows(
   capability: string | undefined,
   args: Record<string, unknown>,
   resolved: boolean,
+  connector?: string,
 ): Array<[string, string]> {
   const rows: Array<[string, string]> = [];
   const push = (label: string, value: unknown, limit?: number) => {
@@ -105,8 +133,12 @@ export function actionRows(
   };
   // Where it happens comes first: the same action on another repository is another decision.
   // A reviewed Git change shows the repository the broker resolved instead (#659, #697).
-  const repository = [args.owner, args.repo ?? args.project].filter(Boolean).join("/");
+  const gitlab = connector === "gitlab";
+  const repository = namedRepository(args, connector);
   if (!resolved) push("repository", repository);
+  if (!resolved && !repository && (gitlab || connector === "github") && capability?.startsWith("issues.")) {
+    push("repository", "Not named, so the connection's default");
+  }
   if (capability === "repo.commit") push("message", args.message);
   if (capability === "repo.push") push("branch", args.branch);
   if (capability === "pulls.create") {
@@ -114,32 +146,36 @@ export function actionRows(
     push("head", args.head);
     push("base", args.base);
     push("draft", args.draft);
+    push("description", args.body, 300);
   }
   if (capability === "merge_requests.create") {
     push("title", args.title);
     push("source branch", args.sourceBranch ?? args.source_branch);
     push("target branch", args.targetBranch ?? args.target_branch);
     push("draft", args.draft);
+    push("description", args.description ?? args.body, 300);
   }
-  if (capability?.startsWith("issues.")) push("number", args.number);
+  if (capability?.startsWith("issues.")) push("number", issueNumber(args, connector));
   if (capability === "issues.update" || capability === "issues.create") {
     // The title tells two requests apart: two new issues have no number yet.
     push("title", args.title, 300);
-    push("state", args.state);
-    push("labels", Array.isArray(args.labels) ? args.labels.join(", ") : args.labels);
-    push("assignees", Array.isArray(args.assignees) ? args.assignees.join(", ") : args.assignees);
+    push("state", gitlab ? args.state_event : args.state);
+    push("labels", setTo(args.labels));
+    push("assignees", setTo(gitlab ? args.assigneeIds : args.assignees));
+    if (gitlab) push("confidential", args.confidential);
+    push("description", setTo(gitlab ? args.description : args.body), 300);
   }
   if (capability === "issues.comment") push("body", args.body);
   if (capability && KNOWN_CAPABILITIES.has(capability)) return rows;
 
   // Any other action: its plain arguments, so the channel, address or name is in view.
-  const inRepository = new Set(repository ? ["owner", "repo", "project"] : []);
+  const inRepository = new Set(repository ? ["owner", "repo", "project", ...(gitlab ? ["projectId"] : [])] : []);
   const shown = new Set(rows.map(([label]) => label));
   for (const [key, value] of Object.entries(args)) {
     if (rows.length >= 8) break;
     if (inRepository.has(key) || shown.has(key)) continue;
     if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
-      push(humanKey(key), value, 300);
+      push(visibleText(humanKey(key)).text, value, 300);
     }
   }
   return rows;
@@ -155,8 +191,13 @@ function humanKey(key: string): string {
 
 /** What a request asks for, in a few words: "Comment on issue #42". */
 export function approvalTitle(requestedAction: unknown): string {
-  const action = (requestedAction ?? {}) as { capability?: string; arguments?: unknown };
+  return visibleText(actionTitle(requestedAction)).text;
+}
+
+function actionTitle(requestedAction: unknown): string {
+  const action = (requestedAction ?? {}) as { capability?: string; connector?: string; arguments?: unknown };
   const args = approvalArguments(action).args;
+  const number = issueNumber(args, action.connector);
   switch (action.capability) {
     case "repo.commit":
       return `Commit changes${args.message ? `: ${String(args.message).slice(0, 80)}` : ""}`;
@@ -167,9 +208,9 @@ export function approvalTitle(requestedAction: unknown): string {
     case "merge_requests.create":
       return `Open merge request${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
     case "issues.comment":
-      return `Comment on issue${args.number ? ` #${args.number}` : ""}`;
+      return `Comment on issue${number ? ` #${number}` : ""}`;
     case "issues.update":
-      return `Update issue${args.number ? ` #${args.number}` : ""}`;
+      return `Update issue${number ? ` #${number}` : ""}`;
     case "issues.create":
       return `Create issue${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
     default:

@@ -26,7 +26,8 @@ pub struct OutputRequest {
     pub kind: String,
     #[serde(default)]
     pub agent_id: Option<Uuid>,
-    /// Multiple agent targets. Takes precedence over the legacy `agentId`.
+    /// Multiple agent targets. Takes precedence over the legacy `agentId`. On update, `[]`
+    /// removes them; a null `agentId` does not.
     #[serde(default)]
     pub agent_ids: Vec<Uuid>,
     #[serde(default)]
@@ -342,6 +343,9 @@ async fn output_target_visible(
             }
         }
     }
+    if !output.agent_ids.is_empty() {
+        return false;
+    }
     if let Some(team_id) = output.team_id {
         return match state.store.get_agent_team(auth.org_id, team_id).await {
             Ok(team) => access.can_view(team.owner_user_id, team.owner_team_id, &team.visibility),
@@ -408,17 +412,29 @@ pub async fn deliveries(
     if !access.is_privileged() && !output_target_visible(&state, &auth, &access, &output).await {
         return Err(ApiError::not_found("output"));
     }
-    // An agent or team output only reports on runs of a target the caller can see. An
-    // organization-wide one reports on every agent's runs, so only an admin sees which.
-    let with_run =
-        access.is_privileged() || !output.agent_ids.is_empty() || output.team_id.is_some();
+    // The store leaves out a run the caller cannot see. An organization-wide output
+    // reports on every agent's runs, so only an admin sees which.
+    let named = access.is_privileged() || !output.agent_ids.is_empty() || output.team_id.is_some();
     let rows = state
         .store
-        .list_output_deliveries(auth.org_id, output_id, crate::paging::MAX_PAGE_LIMIT)
+        .list_output_deliveries(
+            auth.org_id,
+            output_id,
+            crate::paging::MAX_PAGE_LIMIT,
+            Some(&access.store_access()),
+        )
         .await?;
     let items: Vec<OutputDeliveryView> = rows
         .into_iter()
-        .map(|delivery| OutputDeliveryView::from_delivery(delivery, with_run))
+        .map(|delivery| {
+            // The permission the run's own page asks for.
+            let page = if delivery.team_run_id.is_some() {
+                Permission::HarnessesRead
+            } else {
+                Permission::ExecutionsRead
+            };
+            OutputDeliveryView::from_delivery(delivery, named && auth.can(page))
+        })
         .collect();
     Ok(Json(Page::from_window(items, &query, 50)?))
 }
@@ -488,7 +504,7 @@ pub async fn create(
             auth.org_id,
             &name,
             kind.as_str(),
-            body.agent_id,
+            &target_agents,
             body.team_id,
             &events,
             &secret_ref,
@@ -509,10 +525,6 @@ pub async fn create(
             return Err(error.into());
         }
     };
-    let output = state
-        .store
-        .set_output_agent_ids(auth.org_id, output.id, &target_agents)
-        .await?;
     audit::record(
         &state,
         &auth,
@@ -570,9 +582,12 @@ pub async fn update(
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let existing = load_managed_output(&state, &auth, &access, output_id).await?;
     // A target is either one agent (`agentId`) or several (`agentIds`). A partial patch
-    // that sets one must clear the other, or the stored target would win.
+    // that sets one must clear the other, or the stored target would win. A null `agentId`
+    // is what every output answers: it clears the agents only when a team replaces them.
+    let names = |key: &str| patch.get(key).is_some_and(|value| !value.is_null());
     let patch_sets_agent_ids = patch.get("agentIds").is_some();
-    let patch_sets_agent_id = patch.get("agentId").is_some();
+    let patch_sets_agent_id =
+        names("agentId") || (patch.get("agentId").is_some() && names("teamId"));
     let mut merged = merge_patch(
         stored_output_request(&existing),
         patch,
@@ -656,7 +671,7 @@ pub async fn update(
             output_id,
             &name,
             kind.as_str(),
-            body.agent_id,
+            &target_agents,
             body.team_id,
             &events,
             secret_ref.as_deref(),
@@ -678,10 +693,6 @@ pub async fn update(
             return Err(error.into());
         }
     };
-    let output = state
-        .store
-        .set_output_agent_ids(auth.org_id, output.id, &target_agents)
-        .await?;
     audit::record(
         &state,
         &auth,

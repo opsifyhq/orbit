@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use orbit_domain::ValidationIssue;
+use orbit_security::body::BodyError;
 
 fn default_claim_label() -> String {
     "agent-in-progress".into()
@@ -533,10 +534,12 @@ pub(crate) async fn http_json(
         .await
         .map_err(|error| anyhow::anyhow!("connector request failed: {error}"))?;
     let status = response.status();
-    let payload: serde_json::Value = response
-        .json()
-        .await
-        .unwrap_or_else(|_| serde_json::json!({ "message": "empty response" }));
+    let payload: serde_json::Value = match orbit_security::body::json(response).await {
+        Err(error @ BodyError::TooLarge) if status.is_success() => {
+            anyhow::bail!("connector request failed: {error}")
+        }
+        payload => payload.unwrap_or_else(|_| serde_json::json!({ "message": "empty response" })),
+    };
     if !status.is_success() {
         let message = payload
             .get("message")
@@ -787,12 +790,20 @@ async fn fetch_page(
     let throttled = status == reqwest::StatusCode::TOO_MANY_REQUESTS
         || (status == reqwest::StatusCode::FORBIDDEN
             && (retry_after.is_some() || exhausted.as_deref() == Some("0")));
-    let payload: serde_json::Value = response.json().await.unwrap_or(serde_json::Value::Null);
+    let payload = orbit_security::body::json(response).await;
     if throttled {
         return Err(PageError::Throttled(
             retry_after.and_then(|seconds| seconds.trim().parse().ok()),
         ));
     }
+    let payload: serde_json::Value = match payload {
+        Err(error @ BodyError::TooLarge) if status.is_success() => {
+            return Err(PageError::Failed(format!(
+                "connector request failed: {error}"
+            )))
+        }
+        payload => payload.unwrap_or(serde_json::Value::Null),
+    };
     if !status.is_success() {
         let message = payload
             .get("message")
@@ -1171,6 +1182,23 @@ pub async fn comment_gitlab(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A code host's answer larger than ORBIT reads is an error that says so, not an issue
+    /// or a page without content.
+    #[tokio::test]
+    async fn an_oversized_answer_is_an_error() {
+        let base = crate::test_server::oversized().await;
+        let client = orbit_security::GuardedHttp::new(
+            std::time::Duration::from_secs(20),
+            orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
+        );
+        let item = http_json(&client, reqwest::Method::GET, &base, None, None, "github").await;
+        let error = item.unwrap_err().to_string();
+        assert!(error.contains("larger than 8 MiB"), "{error}");
+        let page = fetch_page(&client, &base, None, "github").await;
+        let error = page.unwrap_err().to_string();
+        assert!(error.contains("larger than 8 MiB"), "{error}");
+    }
 
     #[test]
     fn github_request_encodes_labels_and_repository() {

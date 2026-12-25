@@ -84,6 +84,8 @@ struct BrokerState {
     client: WorkerClient,
     execution: ExecutionRecord,
     workspace: std::path::PathBuf,
+    /// Where the harness starts, and ORBIT's files for it are.
+    harness_dir: std::path::PathBuf,
     autonomy: AutonomyLevel,
     approval_mode: ApprovalMode,
     /// Connector bindings with tools, at most one per connector type (#307).
@@ -1227,6 +1229,12 @@ async fn start_with_http(
         client,
         execution: execution.clone(),
         workspace: workspace.to_path_buf(),
+        harness_dir: crate::harness_files::harness_directory(
+            &execution.harness_kind,
+            &crate::runner::harness_settings(spec, &execution.harness_kind),
+            workspace,
+        )
+        .await?,
         autonomy,
         approval_mode: spec.autonomy.approval_mode,
         bindings,
@@ -1741,13 +1749,16 @@ async fn carry_out(state: &BrokerState, call: &ReadyCall) -> axum::response::Res
                 Some(message) if reviewed.is_some() => {
                     crate::git::review::commit(
                         &workspace,
+                        &state.harness_dir,
                         reviewed.expect("checked"),
                         message,
                         &state.cancel,
                     )
                     .await
                 }
-                Some(message) => crate::git::commit(&workspace, message, &state.cancel).await,
+                Some(message) => {
+                    crate::git::commit(&workspace, &state.harness_dir, message, &state.cancel).await
+                }
                 None => Err(anyhow::anyhow!("commit message is required")),
             }
         } else {
@@ -1765,6 +1776,7 @@ async fn carry_out(state: &BrokerState, call: &ReadyCall) -> axum::response::Res
                             .or(target_repository.as_deref()),
                         &state.execution.input,
                         &workspace,
+                        &state.harness_dir,
                         branch,
                         receipt
                             .as_ref()

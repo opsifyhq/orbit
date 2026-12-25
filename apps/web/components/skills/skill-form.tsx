@@ -345,7 +345,9 @@ export function SkillForm({
       return;
     }
     const extra = draft.extra.split(/\r?\n/).filter((line, i, all) => line.trim() !== "" || (i > 0 && i < all.length - 1));
-    const commitAccess = async (id?: string) => (await accessRef.current?.save(id)) ?? true;
+    // Read now: leaving during the save empties the ref, and the choice would be lost without a word.
+    const accessHandle = accessRef.current;
+    const commitAccess = async (id?: string) => (await accessHandle?.save(id)) ?? true;
     await target(
       {
         name: draft.name.trim(),

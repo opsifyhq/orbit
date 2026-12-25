@@ -333,8 +333,10 @@ async fn a_report_with_no_output_to_deliver_it_is_refused_before_anything_runs()
     // An output for another agent only: none covers this report's agent.
     let hook = start_hook().await;
     let other = make_output(&app, &hook, "webhook").await;
-    app.store
-        .set_output_agent_ids(app.org_id, other.id, &[app.agent_id])
+    sqlx::query("UPDATE outputs SET agent_ids = ARRAY[$2] WHERE id = $1")
+        .bind(other.id)
+        .bind(app.agent_id)
+        .execute(app.store.pool())
         .await
         .unwrap();
     let duty = admitted(&app, "Nowhere to go", 2).await;

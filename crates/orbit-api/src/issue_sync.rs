@@ -12,6 +12,7 @@ use orbit_contracts::issue_sync::{
     MarkerHold, SyncOperation, Writers,
 };
 use orbit_contracts::source_claim::LabelChange;
+use orbit_security::body::BodyError;
 use orbit_store::issue_sync::{IssueSyncRow, IssueSyncTarget, NewIssueSync, SentAs, SyncAttempt};
 use orbit_store::team_queue::TeamQueueItem;
 use orbit_store::TeamRun;
@@ -297,7 +298,10 @@ impl Remote<'_> {
         let response = request.send().await.map_err(|_| Failed::Unknown(None))?;
         let status = response.status();
         if status.is_success() {
-            return Ok(response.json().await.unwrap_or(Value::Null));
+            return match orbit_security::body::json(response).await {
+                Err(BodyError::TooLarge) => Err(Failed::Unknown(Some(status))),
+                body => Ok(body.unwrap_or(Value::Null)),
+            };
         }
         Err(
             if status.is_client_error() && status != StatusCode::REQUEST_TIMEOUT {

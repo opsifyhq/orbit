@@ -10,6 +10,7 @@ import { Callout } from "@/components/ui/callout";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { useConfirm } from "@/components/ui/confirm";
 import { Skeleton } from "@/components/ui/skeleton";
+import { VisibleText } from "@/components/ui/visible-text";
 import { changeKeys } from "@/lib/changes";
 import { request } from "@/lib/http";
 import { queryKeys } from "@/lib/query-keys";
@@ -86,13 +87,13 @@ export function SelfLearningProposals({ resourceType, resourceId }: { resourceTy
                   <Badge variant={p.status === "applied" ? "success" : p.status === "rejected" ? "destructive" : "secondary"}>{p.status}</Badge>
                   <span className="text-xs text-muted-foreground">base v{p.baseVersion} · {p.confidence} confidence · {p.risk} risk · saves ~{p.estimatedToolCallsSaved} calls / ~{p.estimatedTokensSaved} tokens · {relativeTime(p.createdAt)}</span>
                 </div>
-                <p className="text-[13px]">{p.rationale}</p>
+                <p className="text-[13px]"><VisibleText>{p.rationale}</VisibleText></p>
                 <details className="text-[13px]">
                   <summary className="cursor-pointer font-medium">Evidence and proposed text</summary>
-                  <pre className="mt-2 max-h-40 overflow-auto rounded border bg-muted/40 p-2 text-xs">{JSON.stringify(p.evidence)}</pre>
+                  <pre className="mt-2 max-h-40 overflow-auto rounded border bg-muted/40 p-2 text-xs"><VisibleText>{JSON.stringify(p.evidence) ?? ""}</VisibleText></pre>
                   <div className="mt-2 grid gap-2 md:grid-cols-2">
-                    <div><p className="text-xs font-medium text-muted-foreground">Before</p><pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded border bg-muted/40 p-2 text-xs">{p.beforeText}</pre></div>
-                    <div><p className="text-xs font-medium text-muted-foreground">After</p><pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded border bg-muted/40 p-2 text-xs">{p.afterText}</pre></div>
+                    <div><p className="text-xs font-medium text-muted-foreground">Before</p><pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded border bg-muted/40 p-2 text-xs"><VisibleText>{p.beforeText}</VisibleText></pre></div>
+                    <div><p className="text-xs font-medium text-muted-foreground">After</p><pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap rounded border bg-muted/40 p-2 text-xs"><VisibleText>{p.afterText}</VisibleText></pre></div>
                   </div>
                 </details>
                 {p.status !== "proposed" ? null : !mayDecide ? (

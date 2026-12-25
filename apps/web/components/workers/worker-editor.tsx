@@ -27,6 +27,7 @@ import { Status } from "@/components/ui/status";
 import { api } from "@/lib/api";
 import { ApiError } from "@/lib/api-error";
 import { partialAgents } from "@/lib/agent-list";
+import { saveThenAccess } from "@/lib/resource-save";
 import { launchWorkerProfile, stopWorkerLaunch } from "@/lib/launcher";
 import {
   queryKeys,
@@ -95,7 +96,9 @@ export function WorkerEditor({
   onCreated: (profile: WorkerProfile) => void;
 }) {
   const accessRef = useRef<ResourceAccessHandle>(null);
-  const editing = editor.profile;
+  // A new setup whose access was refused exists all the same: from then on this edits it.
+  const [created, setCreated] = useState<WorkerProfile | null>(null);
+  const editing = editor.profile ?? created;
   const attachMappingId = editor.attachMappingId ?? null;
   const queryClient = useQueryClient();
   const newHarness = editor.harness ?? DEFAULT_WORKER_FORM.harness;
@@ -287,41 +290,41 @@ export function WorkerEditor({
   const save = useMutation({
     mutationFn: async (applyNow: boolean) => {
       const body = buildProfileBody(values, editing);
-      if (editing) {
-        const profile = unwrap(
-          await api.PATCH("/api/v1/worker-profiles/{profile_id}", {
-            params: { path: { profile_id: editing.id } },
-            body,
-          }),
-        );
-        // Access is a separate write: only attempt it once the profile itself was saved.
-        const accessFailed = (await accessRef.current?.save()) === false;
-        // The profile is saved by now. A relaunch that fails is its own problem, reported
-        // as such, never as a failed save.
-        let relaunchError: string | null = null;
-        if (applyNow) {
-          try {
-            for (const item of activeProfileLaunches) {
-              await stopWorkerLaunch(item.id);
-            }
-            await launchWorkerProfile(editing.id);
-          } catch (error) {
-            relaunchError = errorMessage(error);
+      const { item: profile, accessSaved } = await saveThenAccess<WorkerProfile>(
+        async () =>
+          editing
+            ? unwrap(
+                await api.PATCH("/api/v1/worker-profiles/{profile_id}", {
+                  params: { path: { profile_id: editing.id } },
+                  body,
+                }),
+              )
+            : unwrap(await api.POST("/api/v1/worker-profiles", { body })),
+        accessRef.current,
+      );
+      // The profile is saved by now. A relaunch that fails is its own problem, reported
+      // as such, never as a failed save.
+      let relaunchError: string | null = null;
+      if (applyNow) {
+        try {
+          for (const item of activeProfileLaunches) {
+            await stopWorkerLaunch(item.id);
           }
+          await launchWorkerProfile(profile.id);
+        } catch (error) {
+          relaunchError = errorMessage(error);
         }
-        return { profile, accessFailed, relaunchError };
       }
-      const profile = unwrap(await api.POST("/api/v1/worker-profiles", { body }));
-      return { profile, accessFailed: false, relaunchError: null };
+      return { profile, accessSaved, relaunchError };
     },
-    onSuccess: ({ profile, accessFailed, relaunchError }, applyNow) => {
+    onSuccess: ({ profile, accessSaved, relaunchError }, applyNow) => {
       if (relaunchError) {
         toast.error("Setup saved, but the worker was not relaunched", {
           description: `${relaunchError.replace(/[.\s]+$/, "")}. Launch the setup again once that is fixed.`,
           duration: 12_000,
         });
-      } else if (accessFailed) {
-        toast.warning("Setup saved, but access could not be updated");
+      } else if (!accessSaved) {
+        toast.warning(`${editing ? "Setup saved" : "Setup created"}, but access could not be updated`);
       } else if (applyNow) {
         toast.success("Setup saved and worker relaunched");
       } else {
@@ -330,11 +333,17 @@ export function WorkerEditor({
           needsRelaunch ? { description: "Relaunch the worker to apply the new configuration." } : undefined,
         );
       }
-      leave();
       void queryClient.invalidateQueries({ queryKey: queryKeys.workerProfiles });
       void queryClient.invalidateQueries({ queryKey: queryKeys.workerLaunches });
       void queryClient.invalidateQueries({ queryKey: ["worker-profile-env-mappings"] });
-      if (!editing) onCreated(profile as WorkerProfile);
+      if (!accessSaved) {
+        // Stay with the choice, so saving again is all it takes.
+        if (!editing) setCreated(profile);
+        goToSection("sharing");
+        return;
+      }
+      leave();
+      if (!editor.profile) onCreated(profile);
     },
     onError: (error) => {
       // A validation failure names its fields: show each message on its field and open the
@@ -400,6 +409,13 @@ export function WorkerEditor({
       setAttempted(true);
       const first = SECTION_ORDER.find((id) => issues.some((issue) => issue.section === id));
       if (first) goToSection(first);
+      return;
+    }
+    // Known before anything is saved: a setup must not exist with other access than was chosen.
+    const accessProblem = accessRef.current?.problem();
+    if (accessProblem) {
+      toast.error(accessProblem);
+      goToSection("sharing");
       return;
     }
     if (needsRelaunch) {
@@ -519,6 +535,11 @@ export function WorkerEditor({
               {envMappingsReason}
             </Callout>
           ) : null}
+          {created ? (
+            <Callout tone="warning" title="The setup was created without the access you chose">
+              Everyone in the organization may see it until the access is saved. Your choice is still here: save again.
+            </Callout>
+          ) : null}
           {needsRelaunch ? (
             <Callout tone="warning" title="A running worker will not pick these changes up yet">
               {runningCount} {runningCount === 1 ? "launch is" : "launches are"} running on this setup.
@@ -593,7 +614,7 @@ export function WorkerEditor({
                 <ResourceAccessFields
                   ref={accessRef}
                   resource="worker_profiles"
-                  resourceId={editing?.id}
+                  resourceId={editor.profile?.id}
                   onDirtyChange={setAccessDirty}
                 />,
                 true,

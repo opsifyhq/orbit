@@ -267,7 +267,9 @@ export function ProviderForm({
       go(local[0].section);
       return;
     }
-    const commitAccess = async (id?: string) => (await accessRef.current?.save(id)) ?? true;
+    // Read now: leaving during the save empties the ref, and the choice would be lost without a word.
+    const accessHandle = accessRef.current;
+    const commitAccess = async (id?: string) => (await accessHandle?.save(id)) ?? true;
     await onSubmit({ ...draft, models }, commitAccess);
   }
 

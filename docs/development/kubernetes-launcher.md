@@ -75,7 +75,12 @@ Kubernetes 1.30 and later):
 |---|---|
 | `<ns>-<release>-launcher-secrets` | Secrets named `orbit-worker-<launch>-env`, of type `Opaque` |
 | `<ns>-<release>-launcher-names` | Pods, Deployments and Jobs named `orbit-worker-<launch>` (create and delete) |
-| `<ns>-<release>-launcher-workloads` | Pod specs whose `secretKeyRef`s name the workload's own `-env` Secret, whose Secret volumes are harness auth Secrets allowed by `launcher.authSecrets` or the CA bundle (never the platform Secret), with no `envFrom` Secrets, projected Secrets or tokens, hostPath, host namespaces, privileged containers or privilege escalation, and the default ServiceAccount without a mounted token |
+| `<ns>-<release>-launcher-workloads` | Pod specs whose `secretKeyRef`s name the workload's own `-env` Secret, whose only volumes are `emptyDir` and harness auth Secrets allowed by `launcher.authSecrets` or the CA bundle (never a platform Secret), with no `envFrom` Secrets, host namespaces, privileged containers or privilege escalation, the default ServiceAccount without a mounted token, and the labels `app.kubernetes.io/name: orbit-worker` and `orbit.launch-id` without an `app.kubernetes.io/instance` or `component`, so that no Service or NetworkPolicy takes the pod for another ORBIT component |
+
+The policies do not know other applications. A Service of another application in the same
+namespace that selects pods by labels of its own could still be matched, which is one more
+reason to give ORBIT a namespace of its own. The volume and label rules are checked by the
+chart's render tests, not yet by a run against a real API server.
 
 ### Installation ownership and permissions
 
@@ -185,7 +190,9 @@ The launcher adds `imagePullSecrets` to every pod it creates.
   saved and the launcher refuses them at launch, so a profile cannot send a worker and its
   token to another host. A profile saved with one before this rule can still be edited
   (the stored value is kept like any other env value) but does not launch until the env
-  is saved without it. In the pod env the profile's entries come first and the launcher's after
+  is saved without it. The launcher also refuses the outbound policy (`ORBIT_OUTBOUND_MODE`,
+  `ORBIT_OUTBOUND_ALLOW_PRIVATE`, `ORBIT_OUTBOUND_ALLOWED_HOSTS`): it hands its own on to
+  every worker it starts. In the pod env the profile's entries come first and the launcher's after
   them. Profile env that is not a map of names to strings also fails the launch.
 - A worker profile's `authSecretName` is mounted into the pod, so it is restricted to the
   installer's allowlist (`ORBIT_WORKER_AUTH_SECRETS` / `launcher.authSecrets`): a valid

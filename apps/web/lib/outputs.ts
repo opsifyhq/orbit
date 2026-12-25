@@ -1,7 +1,7 @@
 "use client";
 
-import { request } from "./http";
-import { outputAgentIds } from "./output-meta";
+import { request } from "./http.ts";
+import { outputAgentIds } from "./output-meta.ts";
 
 export type OutputKind = "slack" | "mattermost" | "webhook" | "telegram" | "s3" | "smtp";
 
@@ -109,11 +109,17 @@ export function createOutput(body: OutputInput): Promise<OutputView> {
   });
 }
 
-export function updateOutput(id: string, body: OutputInput): Promise<OutputView> {
+/** Changes what `body` names; the API keeps everything that is left out. */
+export function updateOutput(id: string, body: Partial<OutputInput>): Promise<OutputView> {
   return request<OutputView>(`/api/v1/outputs/${id}`, {
     method: "PATCH",
     body: JSON.stringify(body),
   });
+}
+
+/** Sends nothing else, so the notification stays for the same agents or team. */
+export function setOutputEnabled(id: string, enabled: boolean): Promise<OutputView> {
+  return updateOutput(id, { enabled });
 }
 
 export function deleteOutput(id: string): Promise<void> {

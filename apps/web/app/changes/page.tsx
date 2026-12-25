@@ -14,6 +14,7 @@ import { PageHeader } from "@/components/ui/page-header";
 import { ListCard, ListCount, ListRow, ListSkeleton, ROW_LINK } from "@/components/ui/resource-list";
 import { Segmented } from "@/components/ui/segmented";
 import { Skeleton } from "@/components/ui/skeleton";
+import { VisibleText } from "@/components/ui/visible-text";
 import { REVIEW_MODE_LABEL, STATUS_LABEL, STATUS_VARIANT, useChangeProposalPages, useChangeReview } from "@/lib/changes";
 import { useMe } from "@/lib/queries";
 import type { ChangeProposal } from "@/lib/types";
@@ -150,11 +151,11 @@ function ProposalRow({ proposal, mine }: { proposal: ChangeProposal; mine: boole
       name={
         <>
           <Link href={`/changes/${proposal.id}`} className={ROW_LINK}>
-            {proposal.resourceName ?? "Deleted resource"}
+            <VisibleText>{proposal.resourceName ?? "Deleted resource"}</VisibleText>
           </Link>
           <p className="mt-0.5 truncate text-[13px] text-muted-foreground">
             {proposal.resourceType === "agent" ? "Agent" : "Skill"} · {what} from version {proposal.baseVersion}
-            {proposal.reason ? ` · ${proposal.reason}` : ""}
+            <VisibleText>{proposal.reason ? ` · ${proposal.reason}` : ""}</VisibleText>
           </p>
         </>
       }

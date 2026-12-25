@@ -127,7 +127,7 @@ in-cluster launcher; the API mints a scoped token per launch and revokes it on s
 | `agentIds` | Allowlist when scope is `selected`. `selected` needs at least one agent: saving or importing it with none is a 422. A setup stored that way by an older release serves no agent and claims nothing until you choose agents or switch to `all` |
 | `authSecretName` | Existing Secret with harness auth (OpenCode/Pi). Must be allowed by the installer (`launcher.authSecrets`, default `orbit-opencode-auth*,orbit-pi-auth*`). Binding a new Secret needs `settings:write` and the owner or admin role, so in practice an Owner (the built-in Admin lacks `settings:write`); other setup editors can keep, clear or reuse a Secret already bound to a setup they manage. See [Kubernetes launcher](../development/kubernetes-launcher.md) |
 | `env` | Static env. Values are write-only: responses list names as `{ "NAME": { "hasValue": true } }` and never return a value |
-| `envMappings` | Connection/secret → env mappings (inline). References only (`envVar` plus `connectionId`, `secretKey` or `secretRef`); other keys are rejected |
+| `envMappings` | Connection/secret → env mappings (inline). References only (`envVar` plus `connectionId`, `secretKey` or `secretRef`); other keys are rejected. A connection or secret you may not use is a 422, except in a mapping the setup already has |
 | `envMappingIds` | Variable sets shared across setups; see [Worker variables](#worker-variables) |
 | `resources` | CPU/memory requests + limits and workspace size |
 | `replicas` | Fixed number of worker pods for a long-lived Kubernetes setup (1–20, default 1). Above 1 requires `target: kubernetes` and is ignored for single-execution Jobs; Docker and local setups must use 1 |
@@ -236,7 +236,9 @@ with them in `details`, path `usedBy`); detach it first.
   from a harness and starts it; **Advanced setup** opens the
   worker editor; **Import** loads a setup from YAML. The editor has the sections Runtime
   (which includes the harness auth secret), Agents, Permissions, Variables, Resources
-  and Access control, and asks before you leave with unsaved changes.
+  and Access control, and asks before you leave with unsaved changes. The access you choose
+  is saved right after the setup. If that is refused, the editor stays open, says so and
+  keeps your choice; saving again changes the same setup.
 - **Launch history**: launches that have ended, with a "History" / "Archived" switch.
   Each launch shows its status and, when it failed, the error. **Launch again** starts a
   fresh one and **Logs** shows its container log. An ended (stopped or failed) launch

@@ -18,7 +18,7 @@ provider-specific code is required beyond the issuer URL and client registration
 | Auto-provision | `ORBIT_OIDC_AUTO_PROVISION` | `true` (create users on first login) |
 | Default role | `ORBIT_OIDC_DEFAULT_ROLE` | `viewer` |
 | Role claim | `ORBIT_OIDC_ROLE_CLAIM` | `groups` |
-| Identity/email claim | `ORBIT_OIDC_EMAIL_CLAIM` | `email` (or `name`) |
+| Identity/email claim | `ORBIT_OIDC_EMAIL_CLAIM` | `email` (or `name`; see [Linking by email](#linking-by-email)) |
 | Group mappings | `ORBIT_OIDC_GROUP_ROLES` | `orbit-admins=admin,orbit-operators=operator` (or JSON) |
 | Sync roles | `ORBIT_OIDC_SYNC_ROLES` | `false` |
 | Team mappings | `ORBIT_OIDC_TEAM_GROUPS` | see [oidc-team-sync.md](oidc-team-sync.md) |
@@ -92,7 +92,9 @@ https://keycloak.example.com/realms/<realm>
 Set the same variables, with `ORBIT_OIDC_JWKS_URL` set to the realm's certificate
 endpoint (`<issuer>/protocol/openid-connect/certs`). ORBIT does not derive the JWKS URL
 from discovery. ORBIT’s API validates the JWT audience against `ORBIT_OIDC_AUDIENCE` and
-auto-provisions users when enabled.
+auto-provisions users when enabled. A token without an `aud` claim is refused. The web app
+sends the ID token, which always has one; a script that sends a Keycloak access token needs
+an audience mapper for the client.
 
 ## Group-based roles
 
@@ -158,6 +160,13 @@ existing user only when the token carries `email_verified: true`. Without it, an
 omits the claim and lets users choose their email would let anyone sign in as an invited
 user.
 
+`email_verified: true` says that the `email` claim is verified. With another
+`ORBIT_OIDC_EMAIL_CLAIM`, such as `name`, it counts only when that claim holds the same
+address as `email`; otherwise the token counts as one without `email_verified`. Invited
+people are then not linked at their first sign-in (`403`), unless you set
+`ORBIT_OIDC_REQUIRE_VERIFIED_EMAIL=false`. Do that only when your provider does not let
+people change that claim themselves.
+
 > **Upgrade note.** Before this default changed, a missing `email_verified` claim allowed
 > linking. If your IdP never sends the claim, invited users now get `403` on their first
 > login. Either make the IdP send `email_verified` (preferred), or set
@@ -179,13 +188,21 @@ confidential-client secrets in the deployment Secret.
 Until anything is stored, `GET` shows the `ORBIT_OIDC_*` configuration in effect, and the
 first save starts from it: the stored row then holds those values, group and team
 mappings included, and later changes to the environment variables no longer apply to the
-fields it holds.
+fields it holds. The exceptions are `groupRoles`, `teamGroups` and `syncRoles`: as long as one
+is empty (or `false`) and nobody has sent it, the environment's value counts, and `GET` shows
+it. When the stored `issuer` is empty, the environment's configuration is used, with those of
+these three fields that somebody sent.
+
+An API that cannot read the stored settings when it starts stops with an error, so that it
+never runs with other sign-in rules than you saved. A stored value that is not valid, which
+only an edit in the database can cause, is logged as an error, and the environment's
+configuration is used.
 
 `PUT /api/v1/settings/oidc` is a merge: only the fields present in `settings` change, and
 absent fields (role claim, `groupRoles`, `teamGroups`, `autoCreateTeams`,
 `requireMappedGroup`, `syncRoles`) keep their stored value. The merged result is validated
 before it is stored (422 and no change on error). To clear a mapping, send it explicitly,
-for example `"groupRoles": {}`.
+for example `"groupRoles": {}`: it then stays cleared, also when the environment has one.
 
 Changing whom ORBIT trusts for sign-in needs every permission (an Owner), not only
 `settings:write`: `issuer`, `jwksUrl`, `audience`, `clientId`, `redirectUri`,

@@ -13,6 +13,7 @@ use orbit_domain::delivery::{
     attempt_writes, verify_delivery, ConfirmedWrite, DeliveryVerdict, DeliveryVerification,
     ExpectedDelivery, RemotePull, WriteFact,
 };
+use orbit_security::body::BodyError;
 use orbit_store::github_delivery::{GithubDeliveryVerification, GithubWriteRow};
 use orbit_store::TeamRun;
 use serde_json::{json, Value};
@@ -204,7 +205,10 @@ async fn read_pulls(
         Err(_) => return unreadable("GitHub did not answer in time."),
     };
     let status = response.status();
-    let body: Value = response.json().await.unwrap_or(Value::Null);
+    let body: Value = match orbit_security::body::json(response).await {
+        Err(error @ BodyError::TooLarge) => return unreadable(&format!("GitHub: {error}.")),
+        body => body.unwrap_or(Value::Null),
+    };
     interpret(status, &body, &snapshot.repository)
 }
 

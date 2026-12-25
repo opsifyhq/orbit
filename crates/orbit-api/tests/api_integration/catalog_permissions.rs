@@ -5298,7 +5298,9 @@ async fn outputs_require_manage_on_their_target() {
     assert_eq!(multi["agentIds"].as_array().unwrap().len(), 2);
 
     // Retargeting my output to someone else's agent, or org-wide, is refused.
-    for target in [create(Some(team_agent), None), create(None, None)] {
+    let mut everyone = create(None, None);
+    everyone["agentIds"] = json!([]);
+    for target in [create(Some(team_agent), None), everyone] {
         let (status, _) = send(
             &app.router,
             auth_json("PATCH", &format!("/api/v1/outputs/{own_id}"), m, target),
@@ -9246,7 +9248,7 @@ async fn oidc_settings_start_from_the_environment() {
         team_groups: Vec::new(),
         auto_create_teams: false,
         require_mapped_group: false,
-        sync_roles: false,
+        sync_roles: true,
         require_verified_email: true,
         clock_skew_seconds: 60,
     });
@@ -9330,6 +9332,46 @@ async fn oidc_settings_start_from_the_environment() {
         .unwrap();
     assert_eq!(stored["autoProvision"], false, "{stored}");
     assert_eq!(stored["scopes"], "openid email profile", "{stored}");
+
+    // A row of an older release holds an empty value for what nobody sent: the environment's
+    // counts, so that is what is shown and what a change is measured against.
+    let legacy = json!({ "issuer": "https://idp.example.test", "audience": "orbit-api",
+                         "groupRoles": {}, "teamGroups": {}, "syncRoles": false });
+    app.store
+        .set_platform_setting("oidc", &legacy, None)
+        .await
+        .unwrap();
+    let mapped = json!({ "idp-admins": "admin" });
+    let (_, body) = send(&app.router, get(path)).await;
+    assert_eq!(
+        (&body["groupRoles"], &body["syncRoles"]),
+        (&mapped, &json!(true)),
+        "{body}"
+    );
+    let writes = |settings: Value| auth_json("PUT", path, &token, json!({ "settings": settings }));
+    let (status, body) = send(&app.router, writes(json!({ "syncRoles": false }))).await;
+    assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    let (status, body) = send(&app.router, writes(json!({ "scopes": "openid" }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["groupRoles"], mapped, "{body}");
+
+    // Cleared on purpose, it stays cleared, also after another change.
+    for settings in [
+        json!({ "groupRoles": {}, "syncRoles": false }),
+        json!({ "scopes": "openid email" }),
+    ] {
+        let (status, body) =
+            send(&app.router, anon_put(path, json!({ "settings": settings }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(
+            (&body["groupRoles"], &body["syncRoles"]),
+            (&json!({}), &json!(false)),
+            "{body}"
+        );
+        assert!(body.get("sentFields").is_none(), "{body}");
+        let (_, shown) = send(&app.router, get(path)).await;
+        assert_eq!(shown, body);
+    }
     clear().await;
 }
 
@@ -9363,12 +9405,13 @@ async fn team_author_without_manage(app: &TestApp) -> String {
 }
 
 async fn first_step_input(app: &TestApp, team_id: &str) -> Value {
+    first_step_of(app, team_id, json!({ "task": "autonomy run" })).await
+}
+
+async fn first_step_of(app: &TestApp, team_id: &str, run: Value) -> Value {
     let (status, detail) = send(
         &app.router,
-        post(
-            &format!("/api/v1/agent-teams/{team_id}/runs"),
-            json!({ "task": "autonomy run" }),
-        ),
+        post(&format!("/api/v1/agent-teams/{team_id}/runs"), run),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{detail}");
@@ -9650,5 +9693,285 @@ async fn a_provider_update_keeps_a_stored_credential_header() {
         .await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
         assert!(body.to_string().contains("Authorization: Bearer"), "{body}");
+    }
+}
+
+/// A worker setup hands its variables to a worker, so it may name only the connections and
+/// secrets that its author can use, like a reusable variable set.
+#[tokio::test]
+async fn a_worker_setup_names_only_credentials_its_author_can_use() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let fx = d2_fixture(&app).await;
+    let connection = webhook_connection(&app, "hidden", owner.id).await;
+    let secret = format!("connection/{}", Uuid::now_v7());
+    app.store
+        .put_secret(
+            Some(app.org_id),
+            &secret,
+            &orbit_security::SecretValue::new("not-for-everybody"),
+            "test",
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE connections SET credential_ref = $1 WHERE id = $2")
+        .bind(&secret)
+        .bind(connection)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let setup = |mappings: Value| {
+        json!({ "name": format!("setup-{}", Uuid::now_v7()), "harnessKind": "mock",
+                "envMappings": mappings })
+    };
+    let by_connection = json!([{ "envVar": "TAKEN", "connectionId": connection }]);
+    let by_secret = json!([{ "envVar": "TAKEN", "secretKey": secret }]);
+    for mappings in [&by_connection, &by_secret] {
+        let (status, body) = send(
+            &app.router,
+            auth_post(
+                "/api/v1/worker-profiles",
+                &fx.mallory_token,
+                setup(mappings.clone()),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"]["details"][0]["path"], "envMappings", "{body}");
+        // The owner of the connection may.
+        let (status, body) = send(
+            &app.router,
+            post("/api/v1/worker-profiles", setup(mappings.clone())),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+
+    // The same through an update, while what is stored already does not block other edits.
+    let (status, own) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/worker-profiles",
+            &fx.mallory_token,
+            setup(json!([])),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{own}");
+    let path = format!("/api/v1/worker-profiles/{}", own["id"].as_str().unwrap());
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &path,
+            &fx.mallory_token,
+            json!({ "envMappings": by_secret }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    sqlx::query("UPDATE worker_profiles SET env_mappings = $1 WHERE id = $2::uuid")
+        .bind(&by_secret)
+        .bind(own["id"].as_str().unwrap())
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &path,
+            &fx.mallory_token,
+            json!({ "name": format!("renamed-{}", Uuid::now_v7()) }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Adding a person to an access team needs the same rights as changing its members.
+#[tokio::test]
+async fn a_new_person_joins_only_teams_the_author_leads() {
+    let Some(app) = licensed_test_app().await else {
+        return;
+    };
+    let fx = d2_fixture(&app).await;
+    let role = app
+        .store
+        .get_user(app.org_id, fx.mallory.id)
+        .await
+        .unwrap()
+        .role;
+    let add = |email: String| {
+        auth_post(
+            "/api/v1/users",
+            &fx.mallory_token,
+            json!({ "email": email, "role": role,
+                    "teams": [{ "teamId": fx.team_a, "role": "lead" }] }),
+        )
+    };
+    let email = |name: &str| format!("{name}-{}@test.local", Uuid::now_v7());
+    // No member of the team: it is not found. A member who is no lead is refused.
+    for (membership, expected) in [
+        (None, StatusCode::NOT_FOUND),
+        (Some("member"), StatusCode::FORBIDDEN),
+    ] {
+        if let Some(role) = membership {
+            app.store
+                .upsert_team_member(fx.team_a, fx.mallory.id, role)
+                .await
+                .unwrap();
+        }
+        let person = email("refused");
+        let (status, body) = send(&app.router, add(person.clone())).await;
+        assert_eq!(status, expected, "{membership:?}: {body}");
+        let created = app.store.get_user_by_email(app.org_id, &person).await;
+        assert!(created.unwrap().is_none(), "{membership:?}");
+    }
+    app.store
+        .upsert_team_member(fx.team_a, fx.mallory.id, "lead")
+        .await
+        .unwrap();
+    let (status, body) = send(&app.router, add(email("welcome"))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+/// Runs are shown only with `executions:read`, also inside another answer, and who started
+/// one only with `members:read`.
+#[tokio::test]
+async fn an_agent_and_the_dashboard_show_runs_only_to_who_may_read_them() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    let run = new_execution(&app, app.agent_id).await;
+    end_execution(&raw_pool().await, run, "failed").await;
+    let token = |name: &'static str, scopes: &'static [&'static str]| {
+        token_with_scopes(&app.store, app.org_id, owner.id, name, scopes)
+    };
+    let agents = token("agents", &["agents:read"]).await;
+    let runs = token("runs", &["agents:read", "executions:read"]).await;
+    let people = token(
+        "people",
+        &["agents:read", "executions:read", "members:read"],
+    )
+    .await;
+    let agent = format!("/api/v1/agents/{}", app.agent_id);
+    for (path, token, count) in [
+        (agent.as_str(), &agents, 0),
+        (agent.as_str(), &runs, 1),
+        ("/api/v1/dashboard/summary", &agents, 0),
+        ("/api/v1/dashboard/summary", &runs, 1),
+    ] {
+        let (status, body) = send(&app.router, auth_get(path, token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let shown = body["summary"].get("recentExecutions");
+        let shown = shown.or(body.get("recentExecutions")).unwrap();
+        let shown = shown.as_array().unwrap();
+        assert_eq!(shown.len(), count, "{path}: {body}");
+    }
+    let stream = format!("/api/v1/executions/{run}/events/stream");
+    let list = "/api/v1/executions";
+    for path in [
+        agent.as_str(),
+        stream.as_str(),
+        list,
+        "/api/v1/dashboard/summary",
+    ] {
+        for (token, named) in [(&runs, false), (&people, true)] {
+            let (status, _, body) = send_raw(&app.router, auth_get(path, token)).await;
+            assert_eq!(status, StatusCode::OK);
+            let body = String::from_utf8(body).unwrap();
+            assert!(body.contains(&run.to_string()), "{body}");
+            assert_eq!(body.contains(&owner.email), named, "{path}: {body}");
+        }
+    }
+}
+
+/// An agent lists its triggers as the trigger list does: only those the caller may see.
+#[tokio::test]
+async fn an_agent_shows_only_the_triggers_the_caller_may_see() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let owner = owner_user(&app).await;
+    share_org(&app, "agents", app.agent_id).await;
+    let (status, trigger) = send(
+        &app.router,
+        post(
+            "/api/v1/triggers",
+            json!({ "agentId": app.agent_id, "kind": "schedule", "name": "hidden",
+                    "config": { "cron": "0 3 * * *" } }),
+        ),
+    )
+    .await;
+    assert!(status.is_success(), "{trigger}");
+    let id = Uuid::parse_str(trigger["id"].as_str().unwrap()).unwrap();
+    make_private(&app.store, app.org_id, "triggers", id, owner.id).await;
+    let reader = operator(&app, "trigger-reader@test.local").await;
+    let token = token_for(&app.store, app.org_id, reader.id, "reader").await;
+    let path = format!("/api/v1/agents/{}", app.agent_id);
+    let listed = |body: Value| {
+        body["triggers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|trigger| trigger["id"] == id.to_string())
+    };
+    let (_, body) = send(&app.router, get(&path)).await;
+    assert!(listed(body));
+    let (status, body) = send(&app.router, auth_get(&path, &token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!listed(body));
+}
+
+/// The helpers of a native team run inside the primary agent's execution, so that execution
+/// has the strictest approval mode of them all. An approval override does not lift it.
+#[tokio::test]
+async fn a_native_team_runs_with_the_strictest_approval_mode_of_its_agents() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let name = |role: &str| format!("{role} {}", Uuid::now_v7());
+    let primary = agent_with_autonomy(&app, &name("Primary"), json!({ "level": 4 })).await;
+    let helper = agent_with_autonomy(
+        &app,
+        &name("Helper"),
+        json!({ "level": 4, "approvalMode": "always" }),
+    )
+    .await;
+    for (steps, expected) in [
+        (json!([{ "agentId": primary }]), Value::Null),
+        (
+            json!([{ "agentId": primary }, { "agentId": helper }]),
+            json!("always"),
+        ),
+    ] {
+        let (status, team) = send(
+            &app.router,
+            post(
+                "/api/v1/agent-teams",
+                json!({ "name": name("Native"), "mode": "native", "harness": "opencode", "steps": steps,
+                        "autonomy": { "mode": "fixed", "level": 4 } }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{team}");
+        let execution = first_step_input(&app, team["id"].as_str().unwrap()).await;
+        let applied = &execution["input"]["teamAutonomy"];
+        assert_eq!(applied["level"], 4, "{execution}");
+        assert_eq!(applied["approvalMode"], expected, "{execution}");
+
+        let run = json!({ "task": "go", "autoApprove": true });
+        let execution = first_step_of(&app, team["id"].as_str().unwrap(), run).await;
+        let mut spec: orbit_domain::AutonomySpec =
+            serde_json::from_value(json!({ "level": 4, "approvalMode": "writes" })).unwrap();
+        orbit_domain::apply_run_autonomy(&mut spec, &execution["input"]);
+        let lifted = expected.is_null();
+        assert_eq!(
+            spec.approval_mode == orbit_domain::ApprovalMode::Auto,
+            lifted,
+            "{execution}"
+        );
     }
 }

@@ -573,11 +573,8 @@ fn log_format() -> String {
 
 /// Env values that must never appear in argv, Job/Deployment specs or logs: every
 /// worker-profile env value (which may carry provider keys) and, last, the worker token.
-fn docker_secret_env(
-    request: &LaunchRequest,
-    outbound_env: &[(String, String)],
-) -> anyhow::Result<Vec<(String, String)>> {
-    let mut env = profile_env(request, outbound_env)?;
+fn docker_secret_env(request: &LaunchRequest) -> anyhow::Result<Vec<(String, String)>> {
+    let mut env = profile_env(request)?;
     env.push((
         "ORBIT_WORKER_TOKEN".to_string(),
         request.worker_token.clone(),
@@ -593,12 +590,8 @@ fn valid_env_name(name: &str) -> bool {
 
 /// Worker-profile env as validated key/value pairs (`env` is an optional JSON object of
 /// strings; anything else, which an older API could store, fails the launch).
-/// A profile may not set the launcher's own worker variables, and while the launcher
-/// hands on an outbound policy, it may not set the policy variables either.
-fn profile_env(
-    request: &LaunchRequest,
-    outbound_env: &[(String, String)],
-) -> anyhow::Result<Vec<(String, String)>> {
+/// A profile may not set the launcher's own worker variables or the outbound policy.
+fn profile_env(request: &LaunchRequest) -> anyhow::Result<Vec<(String, String)>> {
     let mut env = BTreeMap::new();
     match &request.env {
         Value::Null => {}
@@ -624,7 +617,7 @@ fn profile_env(
             "worker setup env may not set {key}: the launcher sets it for the worker"
         );
         anyhow::ensure!(
-            outbound_env.is_empty() || !orbit_domain::is_outbound_policy_env(key),
+            !orbit_domain::is_outbound_policy_env(key),
             "worker setup env may not set {key}: the platform's outbound policy applies to every worker"
         );
     }
@@ -916,7 +909,7 @@ async fn launch_docker(state: &AppState, request: &LaunchRequest) -> anyhow::Res
         remove_expired_containers(state, docker_retention()).await;
     }
     args.extend(limit_args);
-    let secret_env = docker_secret_env(request, &state.outbound_env)?;
+    let secret_env = docker_secret_env(request)?;
     // Secret values travel in a 0600 env-file that is removed right after `docker run`
     // returns, never in argv (visible in `ps`) and never in the launcher's own logs.
     let env_file = EnvFile::write(request.launch_id, &secret_env)?;
@@ -1175,7 +1168,7 @@ fn kubernetes_env(
     secret_name: &str,
     outbound_env: &[(String, String)],
 ) -> anyhow::Result<(Vec<Value>, BTreeMap<String, String>)> {
-    let mut secret_env = docker_secret_env(request, outbound_env)?;
+    let mut secret_env = docker_secret_env(request)?;
     let token = secret_env.pop();
     let secret_ref = |key: &str| {
         json!({
@@ -2087,7 +2080,7 @@ mod credential_tests {
     #[test]
     fn env_file_is_private_contains_secrets_and_is_removed() {
         let req = request(json!({ "OPENAI_API_KEY": "sk-profile-secret" }), None);
-        let env = docker_secret_env(&req, &[]).unwrap();
+        let env = docker_secret_env(&req).unwrap();
         let file = EnvFile::write(req.launch_id, &env).unwrap();
         let path = file.path().to_path_buf();
         let contents = std::fs::read_to_string(&path).unwrap();
@@ -2106,10 +2099,10 @@ mod credential_tests {
     #[test]
     fn env_file_rejects_line_breaks_and_bad_names() {
         let bad_value = request(json!({ "A": "x\nINJECTED=1" }), None);
-        let env = docker_secret_env(&bad_value, &[]).unwrap();
+        let env = docker_secret_env(&bad_value).unwrap();
         assert!(EnvFile::write(bad_value.launch_id, &env).is_err());
         let bad_name = request(json!({ "A B": "x" }), None);
-        assert!(docker_secret_env(&bad_name, &[]).is_err());
+        assert!(docker_secret_env(&bad_name).is_err());
     }
 
     /// Profile env that is not a map of names to strings (an older API stored the request
@@ -2118,16 +2111,16 @@ mod credential_tests {
     #[test]
     fn profile_env_that_is_not_a_string_map_fails_the_launch() {
         let number = request(json!({ "OK": "x", "PORT": 8080917 }), None);
-        let error = docker_secret_env(&number, &[]).unwrap_err().to_string();
+        let error = docker_secret_env(&number).unwrap_err().to_string();
         assert!(error.contains("PORT"), "{error}");
         assert!(!error.contains("8080917"), "{error}");
         assert!(kubernetes_env(&number, "orbit-worker-x-env", &[]).is_err());
         let list = request(json!(["A=secret-in-a-list"]), None);
-        let error = docker_secret_env(&list, &[]).unwrap_err().to_string();
+        let error = docker_secret_env(&list).unwrap_err().to_string();
         assert!(!error.contains("secret-in-a-list"), "{error}");
         // No env at all is fine.
         for empty in [Value::Null, json!({})] {
-            let secret = docker_secret_env(&request(empty, None), &[]).unwrap();
+            let secret = docker_secret_env(&request(empty, None)).unwrap();
             assert_eq!(secret.len(), 1, "only the worker token");
         }
     }
@@ -2198,7 +2191,7 @@ mod credential_tests {
             "HOME",
         ] {
             let req = request(json!({ name: "http://elsewhere.example.test" }), None);
-            let error = docker_secret_env(&req, &[]).unwrap_err().to_string();
+            let error = docker_secret_env(&req).unwrap_err().to_string();
             assert!(error.contains(&format!("may not set {name}")), "{error}");
             assert!(!error.contains("elsewhere.example.test"), "{error}");
             assert!(kubernetes_env(&req, "orbit-worker-x-env", &[]).is_err());
@@ -2208,7 +2201,7 @@ mod credential_tests {
             json!({ "ORBIT_WORKER_INSTANCES": "2", "ORBIT_LOG_FORMAT": "json" }),
             None,
         );
-        assert_eq!(docker_secret_env(&tuning, &[]).unwrap().len(), 3);
+        assert_eq!(docker_secret_env(&tuning).unwrap().len(), 3);
     }
 
     /// Profile env comes first and the launcher's entries after it, with the worker token
@@ -2230,7 +2223,7 @@ mod credential_tests {
         assert_eq!(position("ORBIT_WORKER_TOKEN"), env.len() - 1);
         // The log format is only a default, which a profile may change.
         assert!(position("ORBIT_LOG_FORMAT") < profile);
-        let secret = docker_secret_env(&req, &[]).unwrap();
+        let secret = docker_secret_env(&req).unwrap();
         assert_eq!(secret.last().unwrap().0, "ORBIT_WORKER_TOKEN");
     }
 
@@ -2320,8 +2313,7 @@ mod credential_tests {
     }
 
     /// #707: the launcher's outbound policy reaches every worker it starts, on both
-    /// targets, and a profile cannot replace it. Without a policy on the launcher nothing
-    /// changes: no variable is added and a profile may set them as before.
+    /// targets, and a profile cannot replace it: the policy is the operator's.
     #[test]
     fn workers_get_the_launchers_outbound_policy_and_profiles_cannot_override_it() {
         let policy = vec![
@@ -2355,13 +2347,10 @@ mod credential_tests {
                 .contains("may not set ORBIT_OUTBOUND_MODE"),
             "{error}"
         );
-        assert!(docker_secret_env(&widened, &policy).is_err());
+        assert!(docker_secret_env(&widened).is_err());
 
-        let (env, _) = kubernetes_env(&widened, "orbit-worker-x-env", &[]).unwrap();
-        assert!(env
-            .iter()
-            .all(|e| e["name"] != "ORBIT_OUTBOUND_MODE" || e.get("valueFrom").is_some()));
-        assert!(docker_secret_env(&widened, &[]).is_ok());
+        // Nor may it set one on a launcher that has none.
+        assert!(kubernetes_env(&widened, "orbit-worker-x-env", &[]).is_err());
     }
 
     #[test]

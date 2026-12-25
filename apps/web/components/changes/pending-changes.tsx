@@ -4,6 +4,7 @@ import Link from "next/link";
 import { GitPullRequestArrow } from "lucide-react";
 
 import { Callout } from "@/components/ui/callout";
+import { VisibleText } from "@/components/ui/visible-text";
 import { useChangeProposals, type ChangeResource } from "@/lib/changes";
 
 const SHOWN = 3;
@@ -23,7 +24,7 @@ export function PendingChanges({ resource, id }: { resource: ChangeResource; id:
         {waiting.slice(0, SHOWN).map((change) => (
           <li key={change.id}>
             <Link href={`/changes/${change.id}`} className="break-words font-medium text-foreground underline underline-offset-2">
-              {change.reason?.trim() || "Open the proposed change"}
+              <VisibleText>{change.reason?.trim() || "Open the proposed change"}</VisibleText>
             </Link>
           </li>
         ))}

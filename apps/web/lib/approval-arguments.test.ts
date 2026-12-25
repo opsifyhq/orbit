@@ -121,6 +121,118 @@ test("creating or updating an issue shows its title", () => {
   ]);
 });
 
+test("a GitLab issue action names the project, the issue and what happens to it", () => {
+  const close = {
+    capability: "issues.update",
+    connector: "gitlab",
+    arguments: { project: "group/shop", iid: 7, state_event: "close" },
+  };
+  assert.equal(approvalTitle(close), "Update issue #7");
+  assert.deepEqual(actionRows(close.capability, close.arguments, false, close.connector), [
+    ["repository", "group/shop"],
+    ["number", "7"],
+    ["state", "close"],
+  ]);
+  const edit = { project: "group/shop", iid: 8, title: "New", description: "New text", labels: ["bug"], assigneeIds: [3, 4] };
+  assert.deepEqual(actionRows("issues.update", edit, false, "gitlab"), [
+    ["repository", "group/shop"],
+    ["number", "8"],
+    ["title", "New"],
+    ["labels", "bug"],
+    ["assignees", "3, 4"],
+    ["description", "New text"],
+  ]);
+  assert.deepEqual(
+    actionRows("issues.create", { project: "group/shop", title: "New", description: "Text", confidential: true }, false, "gitlab"),
+    [
+      ["repository", "group/shop"],
+      ["title", "New"],
+      ["confidential", "true"],
+      ["description", "Text"],
+    ],
+  );
+  const comment = { capability: "issues.comment", connector: "gitlab", arguments: { project: "group/shop", iid: 7, body: "Done" } };
+  assert.equal(approvalTitle(comment), "Comment on issue #7");
+  assert.deepEqual(actionRows("issues.comment", comment.arguments, false, "gitlab"), [
+    ["repository", "group/shop"],
+    ["number", "7"],
+    ["body", "Done"],
+  ]);
+});
+
+test("a name the code host does not read cannot stand in for the one it does", () => {
+  const args = { owner: "safe", repo: "safe", project: "group/shop", number: 1, iid: 7, state: "open", state_event: "close" };
+  assert.equal(approvalTitle({ capability: "issues.update", connector: "gitlab", arguments: args }), "Update issue #7");
+  assert.deepEqual(actionRows("issues.update", args, false, "gitlab"), [
+    ["repository", "group/shop"],
+    ["number", "7"],
+    ["state", "close"],
+  ]);
+  assert.equal(approvalTitle({ capability: "issues.update", connector: "github", arguments: args }), "Update issue #1");
+  assert.deepEqual(actionRows("issues.update", args, false, "github"), [
+    ["repository", "safe/safe"],
+    ["number", "1"],
+    ["state", "open"],
+  ]);
+});
+
+test("a call that names no repository says that the connection's default is used", () => {
+  const unnamed = ["repository", "Not named, so the connection's default"];
+  assert.deepEqual(actionRows("issues.comment", { iid: 7, body: "x" }, false, "gitlab")[0], unnamed);
+  // GitLab takes a project as text only, and GitHub needs the owner and the name.
+  assert.deepEqual(actionRows("issues.comment", { project: 12, iid: 7, body: "x" }, false, "gitlab")[0], unnamed);
+  assert.deepEqual(actionRows("issues.comment", { repo: "docs", number: 7, body: "x" }, false, "github")[0], unnamed);
+  assert.deepEqual(actionRows("issues.comment", { projectId: "12", iid: 7, body: "x" }, false, "gitlab")[0], ["repository", "12"]);
+  assert.deepEqual(actionRows("issues.comment", { repository: "acme/docs", number: 7, body: "x" }, false, "github")[0], [
+    "repository",
+    "acme/docs",
+  ]);
+});
+
+test("the text of an issue or request is in view, and so is what is taken away", () => {
+  assert.deepEqual(actionRows("issues.update", { owner: "acme", repo: "shop", number: 7, body: "Other text" }, false, "github"), [
+    ["repository", "acme/shop"],
+    ["number", "7"],
+    ["description", "Other text"],
+  ]);
+  assert.deepEqual(
+    actionRows("issues.update", { owner: "acme", repo: "shop", number: 7, body: "", labels: [], assignees: [] }, false, "github"),
+    [
+      ["repository", "acme/shop"],
+      ["number", "7"],
+      ["labels", "(none)"],
+      ["assignees", "(none)"],
+      ["description", "(empty)"],
+    ],
+  );
+  assert.deepEqual(actionRows("pulls.create", { title: "Fix", head: "a", base: "main", body: "Why" }, true, "github").at(-1), [
+    "description",
+    "Why",
+  ]);
+  assert.deepEqual(
+    actionRows("merge_requests.create", { title: "Fix", sourceBranch: "a", targetBranch: "main", description: "Why" }, true, "gitlab").at(-1),
+    ["description", "Why"],
+  );
+});
+
+test("no text of a request hides characters from the person who decides", () => {
+  const body = "Fine\u202e\r\nReally\u{E0041}";
+  const args = { owner: "acme", repo: "shop", number: 7, body };
+  assert.deepEqual(actionRows("issues.comment", args, false, "github").at(-1), ["body", "Fine⟨U+202E⟩\nReally⟨U+E0041⟩"]);
+  const { text, args: raw } = approvalArguments({ arguments: args });
+  assert.match(text, /Fine⟨U\+202E⟩\\r\\nReally⟨U\+E0041⟩/);
+  assert.equal(raw.body, body);
+  assert.equal(approvalArguments({ arguments: '{"body":"a\u200b…' }).text, '{"body":"a⟨U+200B⟩…');
+  assert.equal(rowValue("a\u202e"), "a⟨U+202E⟩");
+  assert.equal(
+    approvalTitle({ capability: "pulls.create", connector: "github", arguments: { title: "Fix\u202e it" } }),
+    "Open pull request: Fix⟨U+202E⟩ it",
+  );
+  assert.equal(approvalTitle({ capability: "repo.commit", arguments: { message: "a\u{E0041}" } }), "Commit changes: a⟨U+E0041⟩");
+  // An argument's name comes from the agent too.
+  assert.deepEqual(actionRows("posts.create", { "to\u200b": "x" }, false), [["to⟨U+200B⟩", "x"]]);
+});
+
 test("an unknown action on a repository does not repeat owner and repo", () => {
   const rows = actionRows("releases.create", { owner: "acme", repo: "shop", tag: "v1" }, false);
   assert.deepEqual(rows, [

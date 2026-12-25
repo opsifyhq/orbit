@@ -6,18 +6,19 @@ use uuid::Uuid;
 use crate::{Store, StoreError, StoreResult};
 
 impl Store {
-    /// Find a resource id by its portable natural key within an organisation.
+    /// Every resource with this portable natural key in an organisation, oldest first. The
+    /// names of agents and agent teams are not unique; an archived agent is left out.
     ///
     /// Keys: agents/providers/worker_profiles/agent_teams/env_mappings by `name`,
     /// skills by `slug`.
-    pub async fn find_resource_id_by_key(
+    pub async fn find_resource_ids_by_key(
         &self,
         org_id: Uuid,
         resource: &str,
         key: &str,
-    ) -> StoreResult<Option<Uuid>> {
+    ) -> StoreResult<Vec<Uuid>> {
         let (table, column) = match resource {
-            "agents" => ("agents", "name"),
+            "agents" => ("agents", "status <> 'archived' AND name"),
             "providers" => ("providers", "name"),
             "worker_profiles" => ("worker_profiles", "name"),
             "agent_teams" => ("agent_teams", "name"),
@@ -26,13 +27,13 @@ impl Store {
             other => return Err(StoreError::Invalid(format!("no natural key for '{other}'"))),
         };
         let query = format!(
-            "SELECT id FROM {table} WHERE org_id = $1 AND {column} = $2 ORDER BY created_at LIMIT 1"
+            "SELECT id FROM {table} WHERE org_id = $1 AND {column} = $2 ORDER BY created_at, id"
         );
         // The dynamic parts come only from the fixed allowlist above; keys are bound.
         Ok(sqlx::query_scalar::<_, Uuid>(sqlx::AssertSqlSafe(query))
             .bind(org_id)
             .bind(key)
-            .fetch_optional(&self.pool)
+            .fetch_all(&self.pool)
             .await?)
     }
 
