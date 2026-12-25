@@ -1,6 +1,8 @@
 //! Opt-in, one source per process. No harness, tools or general execution claims
 //! in the observer. The operator pins the entire target independently of the API.
+mod diagnose;
 use crate::{client::WorkerClient, intake::WorkerIntake};
+use orbit_contracts::operations::investigation::{Build, Claim, RESOURCES};
 use orbit_contracts::{
     intake::{turn, Lease, Turn, TurnError},
     operations::readiness::{ObservationLease, ReadFailure, Target},
@@ -16,6 +18,7 @@ struct Settings {
     target: Target,
     token_file: String,
     ca_file: Option<String>,
+    diagnosis: Option<Build>,
 }
 
 impl Settings {
@@ -30,7 +33,7 @@ impl Settings {
         KubernetesClientConfig::from_connection(
             &serde_json::json!({
                 "apiServer":self.target.server,"namespaces":[self.target.namespace],
-                "allowedResources":["deployments"],"caCert":ca,"timeoutSeconds":5
+                "allowedResources":if self.diagnosis.is_some(){&RESOURCES[..]}else{&["deployments"][..]},"caCert":ca,"timeoutSeconds":5
             }),
             Some(token.trim().into()),
         )
@@ -56,6 +59,7 @@ async fn check(
 
 async fn observe(client: &WorkerClient, api: &WorkerIntake, lease: &Lease, s: &Settings) {
     let target = &s.target;
+    let mut tasks = tokio::task::JoinSet::new();
     let mut caught_up = false;
     loop {
         if !matches!(api.renew(lease, caught_up).await, Ok(true))
@@ -65,7 +69,7 @@ async fn observe(client: &WorkerClient, api: &WorkerIntake, lease: &Lease, s: &S
         }
         let Ok(cfg) = s.client() else { return };
         let Ok(mut reader) = DeploymentReader::new(
-            cfg,
+            cfg.clone(),
             target.connection,
             &target.namespace,
             &target.name,
@@ -89,6 +93,25 @@ async fn observe(client: &WorkerClient, api: &WorkerIntake, lease: &Lease, s: &S
             }
             _ => return,
         }
+        if let Some(build) = &s.diagnosis {
+            if let Some(result) = tasks.try_join_next() {
+                if !matches!(result, Ok(Ok(()))) {
+                    tracing::warn!("diagnosis unavailable or delivery unconfirmed")
+                }
+            }
+            if tasks.is_empty() {
+                tasks.spawn(diagnose::run(
+                    client.clone(),
+                    cfg,
+                    target.clone(),
+                    lease.source,
+                    Claim {
+                        generation: lease.generation,
+                        build: build.clone(),
+                    },
+                ));
+            }
+        }
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
@@ -98,6 +121,10 @@ pub async fn run(client: WorkerClient, id: String) -> anyhow::Result<()> {
     let settings: Settings = serde_json::from_slice(&bytes)
         .map_err(|_| anyhow::anyhow!("invalid deployment settings"))?;
     settings.client()?;
+    anyhow::ensure!(
+        settings.diagnosis.as_ref().is_none_or(Build::valid),
+        "invalid diagnostic build identity"
+    );
     let api = WorkerIntake::new(client.clone(), id);
     let stop = crate::shutdown_signal();
     tokio::pin!(stop);

@@ -6812,13 +6812,10 @@
         "parameters": [
           {
             "name": "after",
-            "in": "path",
-            "required": true,
+            "in": "query",
+            "required": false,
             "schema": {
-              "type": [
-                "string",
-                "null"
-              ],
+              "type": "string",
               "format": "uuid"
             }
           }
@@ -6920,13 +6917,10 @@
         "parameters": [
           {
             "name": "after",
-            "in": "path",
-            "required": true,
+            "in": "query",
+            "required": false,
             "schema": {
-              "type": [
-                "integer",
-                "null"
-              ],
+              "type": "integer",
               "format": "int64"
             }
           },
@@ -7034,6 +7028,64 @@
                 }
               }
             }
+          },
+          "422": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "429": {
+            "$ref": "#/components/responses/ErrorResponse"
+          }
+        }
+      }
+    },
+    "/api/v1/incidents/{id}/report": {
+      "get": {
+        "tags": [
+          "incidents"
+        ],
+        "operationId": "diagnosis_receipt",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiagnosisReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "401": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "403": {
+            "$ref": "#/components/responses/ErrorResponse"
+          },
+          "404": {
+            "description": "No confirmed report",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "$ref": "#/components/responses/ErrorResponse"
           },
           "422": {
             "$ref": "#/components/responses/ErrorResponse"
@@ -19908,6 +19960,69 @@
           }
         }
       },
+      "DiagnosisReceipt": {
+        "type": "object",
+        "required": [
+          "runId",
+          "attemptId",
+          "source",
+          "targetUid",
+          "collector",
+          "worker",
+          "declaredBuild",
+          "observation",
+          "receiptId",
+          "recipientId",
+          "acceptedAt",
+          "digest",
+          "evidence",
+          "report"
+        ],
+        "properties": {
+          "acceptedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "attemptId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "collector": {
+            "type": "string"
+          },
+          "declaredBuild": {},
+          "digest": {
+            "type": "string"
+          },
+          "evidence": {},
+          "observation": {},
+          "receiptId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "recipientId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "report": {
+            "$ref": "#/components/schemas/Report"
+          },
+          "runId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "source": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "targetUid": {
+            "type": "string"
+          },
+          "worker": {
+            "type": "string"
+          }
+        }
+      },
       "DiffFile": {
         "type": "object",
         "required": [
@@ -26047,6 +26162,26 @@
           }
         }
       },
+      "Report": {
+        "type": "object",
+        "description": "`report` version 1: a title and sections of text.",
+        "required": [
+          "title",
+          "sections"
+        ],
+        "properties": {
+          "sections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReportSection"
+            }
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "ReportAcceptance": {
         "type": "object",
         "description": "Internal acceptance carries no report content and proves no external effect.",
@@ -26073,6 +26208,22 @@
             "format": "uuid"
           }
         }
+      },
+      "ReportSection": {
+        "type": "object",
+        "required": [
+          "heading",
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "heading": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "RepositorySpec": {
         "type": "object",

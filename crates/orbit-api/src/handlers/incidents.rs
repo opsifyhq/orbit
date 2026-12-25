@@ -21,10 +21,12 @@ fn require_review(auth: &AuthContext) -> Result<(), ApiError> {
 }
 
 #[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct IncidentQuery {
     pub after: Option<Uuid>,
 }
 #[derive(serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct HistoryQuery {
     pub after: Option<i64>,
 }
@@ -126,4 +128,36 @@ pub async fn deployment_progress(
     Ok(Json(
         state.store.deployment_progress(auth.org_id, source).await?,
     ))
+}
+
+#[derive(serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DiagnosisReceipt {
+    pub run_id: Uuid,
+    pub attempt_id: Uuid,
+    pub source: Uuid,
+    pub target_uid: String,
+    pub collector: String,
+    pub worker: String,
+    pub declared_build: serde_json::Value,
+    pub observation: serde_json::Value,
+    pub receipt_id: Uuid,
+    pub recipient_id: Uuid,
+    pub accepted_at: chrono::DateTime<chrono::Utc>,
+    pub digest: String,
+    pub evidence: serde_json::Value,
+    pub report: orbit_contracts::artifact::Report,
+}
+
+#[utoipa::path(get,path="/api/v1/incidents/{id}/report",tag="incidents",responses((status=200,body=DiagnosisReceipt),(status=404,description="No confirmed report")))]
+pub async fn diagnosis_receipt(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<DiagnosisReceipt>, ApiError> {
+    require_review(&auth)?;
+    let value = state.store.diagnosis_receipt(auth.org_id, id).await?;
+    serde_json::from_value(value)
+        .map(Json)
+        .map_err(|_| ApiError::internal("invalid stored receipt"))
 }

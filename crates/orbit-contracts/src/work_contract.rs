@@ -807,6 +807,7 @@ impl WorkContract {
                                 | "kubernetes.workloads.inventory"
                                 | "kubernetes.pods.revision_signals"
                                 | "kubernetes.pods.list"
+                                | "kubernetes.replicasets.list"
                                 | "kubernetes.pods.get"
                                 | "kubernetes.pods.logs"
                                 | "kubernetes.events.list"

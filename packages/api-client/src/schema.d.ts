@@ -1569,6 +1569,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/incidents/{id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["diagnosis_receipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/license": {
         parameters: {
             query?: never;
@@ -5128,6 +5144,28 @@ export interface components {
             id: string;
             name: string;
         };
+        DiagnosisReceipt: {
+            /** Format: date-time */
+            acceptedAt: string;
+            /** Format: uuid */
+            attemptId: string;
+            collector: string;
+            declaredBuild: unknown;
+            digest: string;
+            evidence: unknown;
+            observation: unknown;
+            /** Format: uuid */
+            receiptId: string;
+            /** Format: uuid */
+            recipientId: string;
+            report: components["schemas"]["Report"];
+            /** Format: uuid */
+            runId: string;
+            /** Format: uuid */
+            source: string;
+            targetUid: string;
+            worker: string;
+        };
         DiffFile: {
             /** Format: int32 */
             additions: number;
@@ -7371,6 +7409,11 @@ export interface components {
             repository: string;
             sha?: string | null;
         };
+        /** @description `report` version 1: a title and sections of text. */
+        Report: {
+            sections: components["schemas"]["ReportSection"][];
+            title: string;
+        };
         /** @description Internal acceptance carries no report content and proves no external effect. */
         ReportAcceptance: {
             /** Format: date-time */
@@ -7380,6 +7423,10 @@ export interface components {
             digest: string;
             /** Format: uuid */
             recipientId: string;
+        };
+        ReportSection: {
+            body: string;
+            heading: string;
         };
         RepositorySpec: {
             branch?: string | null;
@@ -12745,11 +12792,11 @@ export interface operations {
     };
     list_incidents: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                after: string | null;
+            query?: {
+                after?: string;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -12801,10 +12848,11 @@ export interface operations {
     };
     incident_history: {
         parameters: {
-            query?: never;
+            query?: {
+                after?: number;
+            };
             header?: never;
             path: {
-                after: number | null;
                 id: string;
             };
             cookie?: never;
@@ -12864,6 +12912,42 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+            422: components["responses"]["ErrorResponse"];
+            429: components["responses"]["ErrorResponse"];
+        };
+    };
+    diagnosis_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosisReceipt"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            /** @description No confirmed report */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            409: components["responses"]["ErrorResponse"];
             422: components["responses"]["ErrorResponse"];
             429: components["responses"]["ErrorResponse"];
         };

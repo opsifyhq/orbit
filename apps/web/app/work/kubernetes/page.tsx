@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { useCan } from "@/components/role-gate";
 import { Callout } from "@/components/ui/callout";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -13,6 +14,7 @@ import { useConnections } from "@/lib/queries";
 
 export default function NamespaceCheckPage() {
   const query = useConnections();
+  const review = useCan("audit:read");
   const options = query.data?.filter((c) => c.connectorSlug === "kubernetes") ?? [];
   const [id, select] = useState("");
   const [namespace, choose] = useState("");
@@ -27,6 +29,7 @@ export default function NamespaceCheckPage() {
         back={{ href: "/work", label: "Start work" }}
         description="Preview the saved permissions for a read-only Deployment assessment. This check stays in your browser and uses no model calls."
       />
+      {review.allowed && <Link className="inline-block underline" href="/work/kubernetes/incidents">Review incident reports</Link>}
       {query.isError ? <LoadError title="Could not load connections" query={query} /> :
         query.isPending ? <p role="status">Loading connections…</p> :
         !options.length ? <Callout tone="info" title="Kubernetes connection needed">

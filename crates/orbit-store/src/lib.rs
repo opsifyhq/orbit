@@ -44,6 +44,7 @@ pub mod checks;
 pub mod custom_roles;
 pub mod dashboard;
 pub mod deployment_duties;
+mod deployment_reports;
 pub mod env_mappings;
 pub mod executions;
 pub mod github_delivery;
