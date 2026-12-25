@@ -222,3 +222,47 @@ Use the responsibility pause and resume endpoints to stop and resume reads.
 An operator can take ownership and raise severity to critical in an incident
 transition. Resolution requires fresh sustained health for 45 seconds.
 An investigation request alone proves neither execution nor notification.
+
+### Deliver a read-only incident report
+
+The optional `readiness.v1` collector runs inside the observer worker. It
+does not run the assigned agent's model, code or tools. It has no write
+operation. Keep this option off for duties that require an agent harness,
+a different receiver, or a more detailed assessment.
+
+For this option use a dedicated service account with namespace-scoped GET and
+list on Deployments and pods, list on ReplicaSets and events, and GET on
+pods/log. Listing exposes namespace-wide metadata to the worker. Use an
+isolated namespace when that scope is too wide. Grant no Secret permission.
+The connection's explicit resources must include `deployments`, `replicasets`,
+`pods`, `pods/log` and `events`. Include each of the following read actions
+in the approved duty version with the `kubernetes.` prefix.
+
+- `deployments.get` and `deployments.inventory`
+- `replicasets.list`, `pods.list`, `pods.get` and `workloads.inventory`
+- `events.list` and `pods.revision_signals`
+
+The ReplicaSet allowance covers the fixed controller join only. It adds
+no generic tool. Configure the observer settings with a `diagnosis` object
+containing `revision` (40 hex characters) and `imageDigest` (`sha256:` and
+64 hex characters). These are declarations. Verify the running worker
+independently when qualifying a deployment. Leave the field absent for
+observation alone.
+
+One open incident permits one diagnostic run. A worker has 30 seconds per
+attempt and at most the duty's attempt budget, capped at three within 180
+seconds. Loss of lease, pause, revoked scope, stale data and confirmed health
+block new delivery. On a read failure the worker can return a partial
+assessment based on the admitted observation. It samples one owned container,
+checks identity around current and previous logs and retains only counts
+and fingerprints. The desired image reference and running image ID are
+different kinds of identifiers. Their fingerprints do not establish drift.
+Warning counts describe the returned list, not a causal or time correlation.
+
+Open **Start work → Check namespace access → Review incident reports**.
+The address for one incident is `/work/kubernetes/incidents/{id}`.
+The receipt endpoint is `GET /api/v1/incidents/{id}/report`. The control
+plane recomputes the content digest before returning a report from the
+internal owner inbox. A lost acknowledgement leaves delivery unknown until
+a matching receipt is read. A missing receipt never authorizes another
+notification or establishes that a human saw the report.

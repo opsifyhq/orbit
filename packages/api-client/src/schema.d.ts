@@ -5144,6 +5144,28 @@ export interface components {
             id: string;
             name: string;
         };
+        DiagnosisReceipt: {
+            /** Format: date-time */
+            acceptedAt: string;
+            /** Format: uuid */
+            attemptId: string;
+            collector: string;
+            declaredBuild: unknown;
+            digest: string;
+            evidence: unknown;
+            observation: unknown;
+            /** Format: uuid */
+            receiptId: string;
+            /** Format: uuid */
+            recipientId: string;
+            report: components["schemas"]["Report"];
+            /** Format: uuid */
+            runId: string;
+            /** Format: uuid */
+            source: string;
+            targetUid: string;
+            worker: string;
+        };
         DiffFile: {
             /** Format: int32 */
             additions: number;
@@ -7387,6 +7409,11 @@ export interface components {
             repository: string;
             sha?: string | null;
         };
+        /** @description `report` version 1: a title and sections of text. */
+        Report: {
+            sections: components["schemas"]["ReportSection"][];
+            title: string;
+        };
         /** @description Internal acceptance carries no report content and proves no external effect. */
         ReportAcceptance: {
             /** Format: date-time */
@@ -7396,6 +7423,10 @@ export interface components {
             digest: string;
             /** Format: uuid */
             recipientId: string;
+        };
+        ReportSection: {
+            body: string;
+            heading: string;
         };
         RepositorySpec: {
             branch?: string | null;
@@ -12761,11 +12792,11 @@ export interface operations {
     };
     list_incidents: {
         parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                after: string | null;
+            query?: {
+                after?: string;
             };
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -12817,10 +12848,11 @@ export interface operations {
     };
     incident_history: {
         parameters: {
-            query?: never;
+            query?: {
+                after?: number;
+            };
             header?: never;
             path: {
-                after: number | null;
                 id: string;
             };
             cookie?: never;
@@ -12900,7 +12932,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": Record<string, never>;
+                    "application/json": components["schemas"]["DiagnosisReceipt"];
                 };
             };
             400: components["responses"]["ErrorResponse"];

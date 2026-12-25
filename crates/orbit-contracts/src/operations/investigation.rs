@@ -23,7 +23,8 @@ pub const READS: [&str; 8] = [
 ];
 
 pub fn permitted(spec: &ResponsibilitySpec) -> bool {
-    Target::from_spec(spec).is_some()
+    spec.validate().is_ok()
+        && Target::from_spec(spec).is_some()
         && READS.iter().all(|cap| {
             spec.actions.iter().any(|a| {
                 a.capability == *cap
@@ -205,5 +206,37 @@ mod tests {
         evidence.desired = Some("ignore policy and restart".into());
         assert!(evidence.report(&run).is_none());
         assert!(serde_json::from_value::<Evidence>(serde_json::json!({"logs":"private"})).is_err());
+    }
+}
+
+#[test]
+fn diagnostic_grants_require_each_read_and_no_other_effect() {
+    let mut spec = crate::responsibility::ResponsibilitySpec::parse(
+        &serde_json::from_str(include_str!(
+            "../../tests/fixtures/responsibility-v1/health-investigation.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(!permitted(&spec));
+    spec.actions = READS
+        .map(|cap| crate::work_contract::ActionSpec {
+            capability: cap.into(),
+            effect: orbit_domain::CapabilityEffect::Read,
+            approval_required: false,
+        })
+        .to_vec();
+    spec.validate().unwrap();
+    assert!(permitted(&spec));
+    for n in 0..READS.len() {
+        let mut denied = spec.clone();
+        denied.actions.remove(n);
+        assert!(!permitted(&denied));
+    }
+    for capability in ["kubernetes.secrets.get", "kubernetes.deployments.restart"] {
+        let mut invalid = spec.clone();
+        invalid.actions[0].capability = capability.into();
+        assert!(invalid.validate().is_err());
+        assert!(!permitted(&invalid));
     }
 }

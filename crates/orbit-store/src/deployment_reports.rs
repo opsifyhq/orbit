@@ -154,7 +154,7 @@ impl Store {
         use orbit_contracts::{artifact::Report, operations::investigation::Evidence};
         let (mut value,Json(evidence),Json(report),attempt):(Value,Json<Evidence>,Json<Report>,Uuid)=sqlx::query_as(
       "SELECT jsonb_build_object('runId',i.id,'attemptId',a.id,'source',i.source_id,'targetUid',i.key,
-        'harness','readiness.v1','worker',a.worker_id,'declaredBuild',a.build,'observation',a.observation,
+        'collector','readiness.v1','worker',a.worker_id,'declaredBuild',a.build,'observation',a.observation,
         'receiptId',b.receipt_id,'recipientId',b.recipient_id,'acceptedAt',b.accepted_at,'digest',b.digest),
         r.evidence,r.report,a.id FROM incidents i JOIN deployment_reports r ON r.incident_id=i.id
         JOIN deployment_attempts a ON a.id=r.attempt_id JOIN deployment_inbox b ON b.incident_id=i.id
