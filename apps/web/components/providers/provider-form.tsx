@@ -6,6 +6,7 @@ import { Boxes, Cpu, ListPlus, Server, Zap } from "lucide-react";
 import { toast } from "sonner";
 
 import {
+  accessForSubmit,
   ResourceAccessFields,
   type ResourceAccessHandle,
   type ResourceSubmit,
@@ -267,10 +268,9 @@ export function ProviderForm({
       go(local[0].section);
       return;
     }
-    // Read now: leaving during the save empties the ref, and the choice would be lost without a word.
-    const accessHandle = accessRef.current;
-    const commitAccess = async (id?: string) => (await accessHandle?.save(id)) ?? true;
-    await onSubmit({ ...draft, models }, commitAccess);
+    const access = accessForSubmit(accessRef.current);
+    if (!access) return;
+    await onSubmit({ ...draft, models }, ...access);
   }
 
   // ------------------------------------------------------------------ summaries

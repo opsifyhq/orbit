@@ -192,13 +192,15 @@ pub async fn provider_usage(
     Ok(Json(ProviderUsage { used_by, truncated }))
 }
 
-#[utoipa::path(post, path = "/api/v1/providers", tag = "providers", request_body = CreateProviderRequest, responses((status = 201, body = ProviderView)))]
+#[utoipa::path(post, path = "/api/v1/providers", tag = "providers", params(crate::handlers::sharing::NewItemAccess), request_body = CreateProviderRequest, responses((status = 201, body = ProviderView)))]
 pub async fn create_provider(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    new_access: crate::handlers::sharing::NewItemAccess,
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateProviderRequest>,
 ) -> Result<(StatusCode, Json<ProviderView>), ApiError> {
     auth.require(Permission::ProvidersWrite)?;
+    let new_access = new_access.checked(&state, &auth).await?;
     let kind = parse_provider_kind(&body.kind).map_err(ApiError::bad_request)?;
     if body.name.trim().is_empty() {
         return Err(ApiError::validation(vec![
@@ -237,7 +239,7 @@ pub async fn create_provider(
         None
     };
 
-    let provider = match state
+    let provider = match new_access
         .store
         .create_provider(
             auth.org_id,
@@ -265,7 +267,7 @@ pub async fn create_provider(
         "provider.created",
         Some("provider"),
         Some(provider.id),
-        serde_json::json!({ "name": provider.name, "kind": provider.kind, "hasCredential": secret_ref.is_some() }),
+        new_access.audited(serde_json::json!({ "name": provider.name, "kind": provider.kind, "hasCredential": secret_ref.is_some() })),
     )
     .await;
     Ok((
@@ -973,13 +975,15 @@ pub async fn connection_usage(
     Ok(Json(usage.into_values().collect()))
 }
 
-#[utoipa::path(post, path = "/api/v1/connections", tag = "connectors", request_body = CreateConnectionRequest, responses((status = 201, body = ConnectionView)))]
+#[utoipa::path(post, path = "/api/v1/connections", tag = "connectors", params(crate::handlers::sharing::NewItemAccess), request_body = CreateConnectionRequest, responses((status = 201, body = ConnectionView)))]
 pub async fn create_connection(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    new_access: crate::handlers::sharing::NewItemAccess,
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateConnectionRequest>,
 ) -> Result<(StatusCode, Json<ConnectionView>), ApiError> {
     auth.require(Permission::ConnectionsWrite)?;
+    let new_access = new_access.checked(&state, &auth).await?;
     if body.name.trim().is_empty() {
         return Err(ApiError::validation(vec![
             orbit_domain::ValidationIssue::new("name", "connection name is required"),
@@ -1021,7 +1025,7 @@ pub async fn create_connection(
         None
     };
 
-    let connection = match state
+    let connection = match new_access
         .store
         .create_connection(
             auth.org_id,
@@ -1053,11 +1057,11 @@ pub async fn create_connection(
         "connection.created",
         Some("connection"),
         Some(connection.id),
-        serde_json::json!({
+        new_access.audited(serde_json::json!({
             "name": row.connection.name,
             "connector": body.connector_slug,
             "hasCredential": secret_ref.is_some(),
-        }),
+        })),
     )
     .await;
     let access = crate::access::AccessScope::load(&state, &auth).await?;

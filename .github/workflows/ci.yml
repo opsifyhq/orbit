@@ -176,6 +176,7 @@ jobs:
           cargo test -p orbit-harness --test opencode_instance -- --ignored
           cargo test -p orbit-worker opencode_turns_reach -- --ignored
           cargo test -p orbit-worker opencode_code_fetch_obeys_this_broker -- --ignored
+          cargo test -p orbit-worker opencode_helpers_keep_their_own_level -- --ignored
 
       # Restarts a PostgreSQL container of its own between writing and replaying decisions.
       - name: Stored decisions survive a database restart

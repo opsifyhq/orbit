@@ -359,6 +359,9 @@ Admin and Operator roles do not have `settings:write` ([roles](rbac.md)).
 ## Team connections and worker variable sets
 
 A team can attach `connectionIds` and `envMappingIds` directly in the Agent Team editor.
+Attaching one takes **use** access to it, as a run with it does: seeing it is not enough
+(`you cannot use connection '…'`). What a team already has stays when somebody without
+that access edits the rest of the team.
 Team connections are validated against visibility and merged into every step's grant set
 (capabilities come from the connection scopes, or read-only manifest defaults). Team
 worker variable sets are resolved into the execution environment for every step. This
@@ -370,9 +373,23 @@ GitLab token from a connection that reaches the run ([CLI tools](cli-tools.md)).
 
 ## Team autonomy
 
-A team can either follow each step agent's own autonomy (`follow_primary`, the default)
+A team can either follow each agent's own autonomy (`follow_primary`, the default)
 or declare one fixed level for the whole run. The fixed policy applies to every pipeline
 step and, for native teams, to the primary and all subagents.
+
+A native team that follows its agents runs at the first agent's autonomy. A helper whose
+own autonomy is stricter keeps it: every call it makes, with its own tools and with
+connector tools, is decided with the stricter of its own level and approval mode and the
+first agent's (#1023). Under a first agent at level 4, a helper at level 1 cannot write
+and a helper at level 3 waits for an approval. A helper never gets more than the first
+agent, and a helper cannot start a helper. To let a stricter helper do more, raise that
+agent's own level or give the team a fixed level, which is recorded as an elevation as
+described below.
+
+The level limits what the helper itself does. It does not limit what the first agent
+does with the helper's answer, and all agents of a native team work in one workspace. Put
+agents that must stay apart in a `pipeline` team, where each step is an execution of its
+own.
 
 A fixed policy is an explicit **elevation** over a step agent when it is less strict than
 the agent's own policy, by level **or** by approval mode. "Less strict" follows what the

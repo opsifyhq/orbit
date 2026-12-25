@@ -75,7 +75,6 @@ function EditAgentTeamEditor({ teamId }: { teamId: string }) {
       startedFrom.current =
         queryClient.getQueryData<AgentTeam>(queryKeys.agentTeam(teamId))?.updatedAt ?? startedFrom.current;
       const outcome = resourceSaveOutcome({
-        mode: "edit",
         saved: "Agent team saved",
         href: `/agent-teams/${teamId}`,
         accessSaved,

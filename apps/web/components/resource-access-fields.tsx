@@ -20,6 +20,7 @@ import { listAccessTeams } from "@/lib/access-teams";
 import { request } from "@/lib/http";
 import { errorMessage } from "@orbit/api-client";
 import { useLicense } from "@/lib/queries";
+import type { NewItemAccess } from "@/lib/resource-save";
 import { sharingInvalidationKeys } from "@/lib/query-keys";
 
 type Sharing = { visibility: string; ownerTeamId?: string | null };
@@ -31,10 +32,12 @@ const VISIBILITY_OPTIONS = [
 ] as const;
 
 export type ResourceAccessHandle = {
-  /** Flush pending access edits for an existing or just-created resource. */
+  /** Flush pending access edits of an existing resource. */
   save: (resourceId?: string) => Promise<boolean>;
   /** Why the pending edits cannot be saved yet, to ask before the resource itself is saved. */
   problem: () => string | null;
+  /** The access chosen for a resource that does not exist yet; undefined when none was chosen. */
+  forNewItem: () => NewItemAccess | undefined;
 };
 
 /**
@@ -43,7 +46,32 @@ export type ResourceAccessHandle = {
  * keep the user on the form or send them to the edit page, never report a full success.
  */
 export type CommitAccess = (resourceId?: string) => Promise<boolean>;
-export type ResourceSubmit<T> = (value: T, commitAccess: CommitAccess) => Promise<void> | void;
+/**
+ * An edit page saves the resource and then calls `commitAccess`. A create page sends
+ * `newItemAccess` with its create request instead, so the new resource is never visible to
+ * others first; it makes no second request.
+ */
+export type ResourceSubmit<T> = (
+  value: T,
+  commitAccess: CommitAccess,
+  newItemAccess?: NewItemAccess,
+) => Promise<void> | void;
+
+/**
+ * What a form hands its page on submit. Reads the handle now: leaving during the save
+ * empties the ref, and the choice would be lost without a word. Null when the choice is
+ * incomplete: it said why, and nothing is saved with other access than was chosen.
+ */
+export function accessForSubmit(
+  handle: ResourceAccessHandle | null,
+): [CommitAccess, NewItemAccess | undefined] | null {
+  const problem = handle?.problem();
+  if (problem) {
+    toast.error(problem);
+    return null;
+  }
+  return [async (id?: string) => (await handle?.save(id)) ?? true, handle?.forNewItem()];
+}
 
 type ResourceAccessProps = {
   resource: string;
@@ -55,9 +83,10 @@ type ResourceAccessProps = {
 };
 
 /**
- * Who can see and use a shareable resource. Lives in the resource's edit form. Access is
- * stored separately from the resource: the Save access button commits it explicitly, and
- * a parent form commits pending edits only after the resource itself was saved.
+ * Who can see and use a shareable resource. Lives in the resource's form. The access of an
+ * existing resource is stored separately from it: the Save access button commits it
+ * explicitly, and a parent form commits pending edits only after the resource itself was
+ * saved. The access of a new resource goes with its create request (`forNewItem`).
  */
 export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAccessProps>(
   function ResourceAccessFields({ resource, resourceId, onDirtyChange, bare = false }, ref) {
@@ -137,8 +166,13 @@ export const ResourceAccessFields = forwardRef<ResourceAccessHandle, ResourceAcc
 
   useImperativeHandle(
     ref,
-    () => ({ save: (id?: string) => commit(id), problem: () => problem }),
-    [commit, problem],
+    () => ({
+      save: (id?: string) => commit(id),
+      problem: () => problem,
+      forNewItem: () =>
+        pending && !resourceId ? { visibility, ...(teamId ? { ownerTeamId: teamId } : {}) } : undefined,
+    }),
+    [commit, problem, pending, resourceId, visibility, teamId],
   );
 
   if (!license.data) {

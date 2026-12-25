@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { type CommitAccess } from "@/components/resource-access-fields";
-import { resourceSaveOutcome } from "@/lib/resource-save";
+import type { NewItemAccess } from "@/lib/resource-save";
 import { TeamForm } from "@/components/teams/team-form";
 import { PageHeader } from "@/components/ui/page-header";
 import { toastSaveFailure } from "@/lib/save-failure";
@@ -33,23 +33,14 @@ export default function NewAgentTeamPage() {
     }
   }, []);
 
-  async function handleSubmit(input: TeamInput, commitAccess: CommitAccess) {
+  async function handleSubmit(input: TeamInput, _commitAccess: CommitAccess, access?: NewItemAccess) {
     setSubmitting(true);
     setServerIssues([]);
     try {
-      const team = await createAgentTeam(input);
-      const accessSaved = await commitAccess(team.id);
+      const team = await createAgentTeam(input, access);
       await queryClient.invalidateQueries({ queryKey: queryKeys.agentTeams });
-      const outcome = resourceSaveOutcome({
-        mode: "create",
-        saved: "Agent team created",
-        href: `/agent-teams/${team.id}`,
-        accessSaved,
-      });
-      toast[outcome.tone](outcome.message);
-      if (returnToWork && accessSaved) {
-        router.push(`/work?createdTeam=${team.id}`);
-      } else if (outcome.href) router.push(outcome.href);
+      toast.success("Agent team created");
+      router.push(returnToWork ? `/work?createdTeam=${team.id}` : `/agent-teams/${team.id}`);
     } catch (error) {
       const details = validationDetails(error);
       setServerIssues(details);

@@ -49,10 +49,12 @@ impl Store {
         definition: &Value,
         created_by: Option<Uuid>,
     ) -> StoreResult<AgentTeam> {
-        sqlx::query_as::<_, AgentTeam>(
+        let mut tx = self.begin().await?;
+        let mut team = sqlx::query_as::<_, AgentTeam>(
             r#"
-            INSERT INTO agent_teams (id, org_id, name, description, definition, created_by, owner_user_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $6)
+            INSERT INTO agent_teams (id, org_id, name, description, definition, created_by, owner_user_id,
+                                     visibility, owner_team_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $6, $7, $8)
             RETURNING *
             "#,
         )
@@ -62,9 +64,14 @@ impl Store {
         .bind(description)
         .bind(definition)
         .bind(created_by)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(Into::into)
+        .bind(self.new_item_visibility())
+        .bind(self.new_item_team())
+        .fetch_one(&mut *tx)
+        .await?;
+        self.keep_new_item_team(&mut tx, "agent_teams", team.id, &mut team.owner_team_id)
+            .await?;
+        tx.commit().await?;
+        Ok(team)
     }
 
     pub async fn list_agent_teams(

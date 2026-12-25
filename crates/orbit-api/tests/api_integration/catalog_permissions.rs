@@ -2267,6 +2267,155 @@ async fn agent_writes_reject_connector_bindings_without_connections() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
 }
 
+/// #1024: attaching a connection or an environment mapping to an Agent Team takes use
+/// access, as a run with it does. View access was enough, so a team viewer could attach
+/// what somebody with more access then ran. What the team already has stays.
+#[tokio::test]
+async fn attaching_to_a_team_requires_use_not_just_view() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, "attach-alice@test.local").await;
+    app.store
+        .create_custom_role(
+            app.org_id,
+            "Team editor",
+            &[
+                "agents:read".into(),
+                "connections:read".into(),
+                "settings:read".into(),
+                "settings:write".into(),
+            ],
+        )
+        .await
+        .unwrap();
+    let viola = app
+        .store
+        .ensure_user(
+            app.org_id,
+            "attach-viola@test.local",
+            "Viola",
+            UserRole::Viewer,
+        )
+        .await
+        .unwrap();
+    app.store
+        .set_user_role_name(app.org_id, viola.id, "Team editor")
+        .await
+        .unwrap();
+    let token = token_for(&app.store, app.org_id, viola.id, "viola").await;
+    let team = access_team(&app, "attach-team").await;
+    app.store
+        .upsert_team_member(team, viola.id, "viewer")
+        .await
+        .unwrap();
+
+    let agent = bound_agent(&app, alice.id, None, None).await;
+    let connection = webhook_connection(&app, "Attach hook", alice.id).await;
+    let hidden = webhook_connection(&app, "Attach hidden hook", alice.id).await;
+    let mapping = app
+        .store
+        .create_env_mapping(app.org_id, Some(alice.id), "Attach env", "", &json!([]))
+        .await
+        .unwrap()
+        .id;
+    for (table, id) in [
+        ("agents", agent),
+        ("connections", connection),
+        ("env_mappings", mapping),
+    ] {
+        app.store
+            .set_resource_visibility(app.org_id, table, id, "team", Some(team))
+            .await
+            .unwrap();
+    }
+
+    let body = |extra: Value| {
+        let mut body = json!({ "name": "Attach team", "steps": [{ "agentId": agent }] });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    for (field, id, message) in [
+        (
+            "connectionIds",
+            connection,
+            "you cannot use connection 'Attach hook'".to_string(),
+        ),
+        (
+            "envMappingIds",
+            mapping,
+            "you cannot use environment mapping 'Attach env'".to_string(),
+        ),
+        // One the caller cannot see still reads like a missing one.
+        (
+            "connectionIds",
+            hidden,
+            format!("unknown connection '{hidden}'"),
+        ),
+    ] {
+        let (status, answer) = send(
+            &app.router,
+            auth_post("/api/v1/agent-teams", &token, body(json!({ field: [id] }))),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{field}: {answer}"
+        );
+        assert_eq!(answer["error"]["details"][0]["path"], field, "{answer}");
+        assert_eq!(answer["error"]["details"][0]["message"], message);
+    }
+
+    // Without them the viewer may save the team, and so with what it already has.
+    let (status, answer) = send(
+        &app.router,
+        auth_post("/api/v1/agent-teams", &token, body(json!({}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    let id: Uuid = answer["id"].as_str().unwrap().parse().unwrap();
+    let mut definition = app
+        .store
+        .get_agent_team(app.org_id, id)
+        .await
+        .unwrap()
+        .definition;
+    definition["connectionIds"] = json!([connection]);
+    definition["envMappingIds"] = json!([mapping]);
+    sqlx::query("UPDATE agent_teams SET definition = $1 WHERE id = $2")
+        .bind(&definition)
+        .bind(id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    let path = format!("/api/v1/agent-teams/{id}");
+    let (status, answer) = send(
+        &app.router,
+        auth_patch(&path, &token, json!({ "description": "edited" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["definition"]["connectionIds"], json!([connection]));
+    assert_eq!(answer["definition"]["envMappingIds"], json!([mapping]));
+
+    // Taken off, it is a new attachment again.
+    let (status, _) = send(
+        &app.router,
+        auth_patch(&path, &token, json!({ "connectionIds": [] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, answer) = send(
+        &app.router,
+        auth_patch(&path, &token, json!({ "connectionIds": [connection] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+}
+
 #[tokio::test]
 async fn cancel_and_team_runs_require_use_not_just_view() {
     let Some(app) = test_app(true).await else {
@@ -9974,4 +10123,394 @@ async fn a_native_team_runs_with_the_strictest_approval_mode_of_its_agents() {
             "{execution}"
         );
     }
+}
+
+/// #1021: a new item gets its access in the create request. Another member never sees a
+/// private one, a team the caller is not in is refused like the sharing endpoint refuses
+/// it, and a request that is not understood creates nothing.
+#[tokio::test]
+async fn a_new_item_is_created_with_its_access() {
+    let license = licensed(
+        &["custom_roles", "teams", "resource_permissions"],
+        json!({}),
+    );
+    let Some(app) = test_app_with_license(true, Some(license)).await else {
+        return;
+    };
+    let permissions = [
+        "agents:read",
+        "agents:write",
+        "providers:read",
+        "providers:write",
+        "connections:read",
+        "connections:write",
+        "harnesses:read",
+        "settings:read",
+        "settings:write",
+    ];
+    app.store
+        .create_custom_role(app.org_id, "Maker", &permissions.map(String::from))
+        .await
+        .unwrap();
+    let mut members = Vec::new();
+    for name in ["maker", "other"] {
+        let user = app
+            .store
+            .ensure_user(
+                app.org_id,
+                &format!("new-access-{name}@test.local"),
+                name,
+                UserRole::Viewer,
+            )
+            .await
+            .unwrap();
+        app.store
+            .set_user_role_name(app.org_id, user.id, "Maker")
+            .await
+            .unwrap();
+        let token = token_for(&app.store, app.org_id, user.id, name).await;
+        members.push((user.id, token));
+    }
+    let (maker_id, maker) = &members[0];
+    let (other_id, other) = &members[1];
+    let own_team = access_team(&app, "new-access-own").await;
+    let foreign_team = access_team(&app, "new-access-foreign").await;
+    app.store
+        .upsert_team_member(own_team, *maker_id, "viewer")
+        .await
+        .unwrap();
+    app.store
+        .upsert_team_member(foreign_team, *other_id, "viewer")
+        .await
+        .unwrap();
+    let step_agent = create_demo_agent(&app.store, app.org_id, *maker_id).await;
+
+    // (path, table, whether one item can be fetched, the create body for a name)
+    type Body = Box<dyn Fn(&str) -> Value>;
+    let kinds: Vec<(&str, &str, bool, Body)> = vec![
+        (
+            "/api/v1/agents",
+            "agents",
+            true,
+            Box::new(|name| {
+                let mut body = definition();
+                body["metadata"]["name"] = json!(name);
+                body
+            }),
+        ),
+        (
+            "/api/v1/skills",
+            "skills",
+            true,
+            Box::new(|name| json!({ "name": name, "slug": name, "content": "Check it." })),
+        ),
+        (
+            "/api/v1/connections",
+            "connections",
+            false,
+            Box::new(
+                |name| json!({ "name": name, "connectorSlug": "github", "credential": "fixture-only" }),
+            ),
+        ),
+        (
+            "/api/v1/providers",
+            "providers",
+            true,
+            Box::new(|name| {
+                json!({
+                    "name": name,
+                    "kind": "harness_managed",
+                    "config": { "harness": "opencode" },
+                    "credential": "fixture-only"
+                })
+            }),
+        ),
+        (
+            "/api/v1/worker-profiles",
+            "worker_profiles",
+            true,
+            Box::new(|name| json!({ "name": name, "harnessKind": "mock" })),
+        ),
+        (
+            "/api/v1/env-mappings",
+            "env_mappings",
+            false,
+            Box::new(
+                |name| json!({ "name": name, "mappings": [{ "envVar": "REGION", "value": "eu" }] }),
+            ),
+        ),
+        (
+            "/api/v1/agent-teams",
+            "agent_teams",
+            true,
+            Box::new(move |name| json!({ "name": name, "steps": [{ "agentId": step_agent }] })),
+        ),
+    ];
+
+    let default_team: Uuid =
+        sqlx::query_scalar("SELECT id FROM access_teams WHERE org_id = $1 AND slug = 'default'")
+            .bind(app.org_id)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    // Under team isolation the members of the owning team see an item whatever its
+    // visibility, so the second pass also shows that a private item has no owning team.
+    for (isolation, (path, table, has_get, body)) in [false, true]
+        .into_iter()
+        .flat_map(|on| kinds.iter().map(move |kind| (on, kind)))
+    {
+        let (status, answer) = send(
+            &app.router,
+            put(
+                "/api/v1/settings/access",
+                json!({ "teamIsolation": isolation }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let kind = format!("{}-{isolation}", table.replace('_', "-"));
+        // Shared references, so the helpers below can be called more than once.
+        let (router, pool, org_id) = (&app.router, app.store.pool(), app.org_id);
+        let rows = || async move {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table} WHERE org_id = $1"
+            )))
+            .bind(org_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            let secrets: i64 = sqlx::query_scalar("SELECT count(*) FROM secrets WHERE org_id = $1")
+                .bind(org_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            (count, secrets)
+        };
+        let stored = |id: Uuid| async move {
+            sqlx::query_as::<_, (String, Option<Uuid>, Option<Uuid>)>(sqlx::AssertSqlSafe(format!(
+                "SELECT visibility, owner_team_id, owner_user_id FROM {table} WHERE id = $1"
+            )))
+            .bind(id)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+        };
+        let sees = |token: &str, id: Uuid| {
+            let token = token.to_string();
+            async move {
+                let (status, list) =
+                    send(router, auth_get(&format!("{path}?limit=500"), &token)).await;
+                assert_eq!(status, StatusCode::OK, "{table}: {list}");
+                let items = list
+                    .get("items")
+                    .unwrap_or(&list)
+                    .as_array()
+                    .unwrap()
+                    .clone();
+                let listed = items.iter().any(|item| item["id"] == json!(id));
+                if *has_get {
+                    let (status, _) = send(router, auth_get(&format!("{path}/{id}"), &token)).await;
+                    assert_eq!(
+                        status == StatusCode::OK,
+                        listed,
+                        "{table}: get and list agree"
+                    );
+                }
+                listed
+            }
+        };
+        let create = |query: &str, name: String| {
+            let request = auth_post(&format!("{path}{query}"), maker, body(&name));
+            async move { send(router, request).await }
+        };
+
+        // Private from the first moment: the creator sees it, the other member never does.
+        let (status, created) = create("?visibility=private", format!("{kind}-private")).await;
+        assert_eq!(status, StatusCode::CREATED, "{table}: {created}");
+        let private: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
+        assert_eq!(
+            stored(private).await,
+            ("private".to_string(), None, Some(*maker_id)),
+            "{table}"
+        );
+        assert!(sees(maker, private).await, "{table}: the creator sees it");
+        assert!(!sees(other, private).await, "{table}: nobody else does");
+
+        // Owned by a team of the caller: members of another team do not see it.
+        let query = format!("?visibility=team&ownerTeamId={own_team}");
+        let (status, created) = create(&query, format!("{kind}-team")).await;
+        assert_eq!(status, StatusCode::CREATED, "{table}: {created}");
+        let shared: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
+        assert_eq!(
+            stored(shared).await,
+            ("team".to_string(), Some(own_team), Some(*maker_id)),
+            "{table}"
+        );
+        assert!(!sees(other, shared).await, "{table}: not for another team");
+
+        // Refused requests create nothing and store no credential.
+        let before = rows().await;
+        for (query, status, problem) in [
+            // A team the caller is not in reads like a missing one, as on the sharing endpoint.
+            (
+                format!("?visibility=team&ownerTeamId={foreign_team}"),
+                StatusCode::NOT_FOUND,
+                "access team",
+            ),
+            (
+                format!("?visibility=team&ownerTeamId={}", Uuid::now_v7()),
+                StatusCode::NOT_FOUND,
+                "access team",
+            ),
+            (
+                "?visibility=team".to_string(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "ownerTeamId is required for team visibility",
+            ),
+            (
+                "?visibility=secret".to_string(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "must be private, team or org",
+            ),
+            (
+                format!("?ownerTeamId={own_team}"),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "visibility is required with ownerTeamId",
+            ),
+            // A misspelt parameter must not create an item everybody sees.
+            (
+                "?visiblity=private".to_string(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the only parameters are",
+            ),
+            (
+                "?visibility=private&visibility=org".to_string(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "the only parameters are",
+            ),
+        ] {
+            let (answer, refused) = create(&query, format!("{kind}-refused")).await;
+            assert_eq!(answer, status, "{table} {query}: {refused}");
+            assert!(
+                refused["error"].to_string().contains(problem),
+                "{table} {query}: {refused}"
+            );
+            assert_eq!(rows().await, before, "{table} {query}: nothing is stored");
+        }
+
+        // Asked for the organization and no owning team: stored as asked, as the sharing
+        // endpoint would store it.
+        let (status, created) = create("?visibility=org", format!("{kind}-org")).await;
+        assert_eq!(status, StatusCode::CREATED, "{table}: {created}");
+        let asked: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
+        assert_eq!(
+            stored(asked).await,
+            ("org".to_string(), None, Some(*maker_id)),
+            "{table}"
+        );
+        assert!(
+            created.get("ownerTeamId").is_none_or(Value::is_null),
+            "{table}: {created}"
+        );
+        assert!(sees(other, asked).await, "{table}: for everybody");
+
+        // Without the parameters nothing changes: the item is the organization's and
+        // belongs to its Default access team.
+        let (status, created) = create("", format!("{kind}-open")).await;
+        assert_eq!(status, StatusCode::CREATED, "{table}: {created}");
+        let open: Uuid = serde_json::from_value(created["id"].clone()).unwrap();
+        assert_eq!(
+            stored(open).await,
+            (
+                "org".to_string(),
+                // Environment mappings have no default team.
+                (*table != "env_mappings").then_some(default_team),
+                Some(*maker_id)
+            ),
+            "{table}"
+        );
+        assert!(sees(other, open).await, "{table}: visible as before");
+
+        // The parameters belong to the create request only: an update ignores them.
+        let (status, answer) = send(
+            &app.router,
+            auth_patch(
+                &format!("{path}/{open}?visibility=private"),
+                maker,
+                // Agents and environment mappings are updated with the whole document.
+                if matches!(*table, "agents" | "env_mappings") {
+                    body(&format!("{kind}-open"))
+                } else {
+                    json!({ "name": format!("{kind}-open") })
+                },
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{table}: {answer}");
+        assert_eq!(stored(open).await.0, "org", "{table}: {answer}");
+    }
+
+    // The access a new item was created with is in its audit record. Each pass created a
+    // private one, one for the team, one for the organization and one without access.
+    for action in [
+        "agent.created",
+        "skill.created",
+        "connection.created",
+        "provider.created",
+        "worker_profile.created",
+        "env_mapping.created",
+        "team.created",
+    ] {
+        let recorded: Vec<Value> = sqlx::query_scalar(
+            "SELECT metadata FROM audit_logs WHERE org_id = $1 AND action = $2 ORDER BY id",
+        )
+        .bind(app.org_id)
+        .bind(action)
+        .fetch_all(app.store.pool())
+        .await
+        .unwrap();
+        assert_eq!(recorded.len(), 8, "{action}: {recorded:?}");
+        assert_eq!(recorded[0]["visibility"], "private", "{action}");
+        assert!(recorded[0]["ownerTeamId"].is_null(), "{action}");
+        assert_eq!(recorded[1]["visibility"], "team", "{action}");
+        assert_eq!(recorded[1]["ownerTeamId"], json!(own_team), "{action}");
+        assert_eq!(recorded[2]["visibility"], "org", "{action}");
+        assert!(recorded[3].get("visibility").is_none(), "{action}");
+    }
+}
+
+/// #1021: setting access with a create request needs what the sharing endpoint needs.
+#[tokio::test]
+async fn access_with_a_new_item_needs_the_sharing_rights() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let skill = || json!({ "name": "Unlicensed", "slug": "unlicensed", "content": "Check it." });
+    // No licence for resource permissions: refused before anything is stored.
+    let (status, body) = send(
+        &app.router,
+        post("/api/v1/skills?visibility=private", skill()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{body}");
+    assert_eq!(body["error"]["code"], "license_required", "{body}");
+
+    // An operator may create skills but not set access (`settings:write`).
+    let erin = operator(&app, "new-access-operator@test.local").await;
+    let token = token_for(&app.store, app.org_id, erin.id, "erin").await;
+    let (status, body) = send(
+        &app.router,
+        auth_post("/api/v1/skills?visibility=private", &token, skill()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = send(&app.router, auth_post("/api/v1/skills", &token, skill())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM skills WHERE org_id = $1 AND slug = 'unlicensed'")
+            .bind(app.org_id)
+            .fetch_one(app.store.pool())
+            .await
+            .unwrap();
+    assert_eq!(stored, 1, "only the request without access created a skill");
 }

@@ -11,6 +11,7 @@ import {
   withoutAccessStep,
 } from "@/components/access-control-available";
 import {
+  accessForSubmit,
   ResourceAccessFields,
   type ResourceAccessHandle,
   type ResourceSubmit,
@@ -514,10 +515,9 @@ export function TeamForm({
       return;
     }
     // Access is stored separately; the parent commits it after the team itself is saved.
-    // Read now: leaving during the save empties the ref, and the choice would be lost without a word.
-    const accessHandle = accessRef.current;
-    const commitAccess = async (id?: string) => (await accessHandle?.save(id)) ?? true;
-    await onSubmit(toInput(draft), commitAccess);
+    const access = accessForSubmit(accessRef.current);
+    if (!access) return;
+    await onSubmit(toInput(draft), ...access);
   }
 
   // ------------------------------------------------------------------ summaries

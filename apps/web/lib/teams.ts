@@ -2,6 +2,7 @@
 
 import type { components } from "@orbit/api-client";
 import { request } from "./http";
+import { type NewItemAccess, withNewItemAccess } from "./resource-save";
 import type { Workflow } from "./workflow";
 import type {
   AgentTeam,
@@ -73,8 +74,8 @@ export type TeamInput = {
   expectedUpdatedAt?: string;
 };
 
-export function createAgentTeam(input: TeamInput): Promise<AgentTeam> {
-  return request<AgentTeam>("/api/v1/agent-teams", {
+export function createAgentTeam(input: TeamInput, access?: NewItemAccess): Promise<AgentTeam> {
+  return request<AgentTeam>(withNewItemAccess("/api/v1/agent-teams", access), {
     method: "POST",
     body: JSON.stringify(input),
   });

@@ -3,6 +3,7 @@ import { api } from "@/lib/api";
 import { unwrap, useConnections } from "@/lib/queries";
 import type { ConnectionView } from "@/lib/types";
 import { connectionHealth } from "@/lib/connection-list";
+import type { NewItemAccess } from "./resource-save";
 
 export type Capability = { id: string; name: string; effect: string };
 
@@ -79,8 +80,8 @@ export interface ConnectionInput {
   config: Record<string, unknown>;
 }
 
-export async function createConnection(input: ConnectionInput) {
-  return unwrap(await api.POST("/api/v1/connections", { body: input }));
+export async function createConnection(input: ConnectionInput, access?: NewItemAccess) {
+  return unwrap(await api.POST("/api/v1/connections", { params: { query: access }, body: input }));
 }
 
 export async function updateConnection(id: string, input: ConnectionInput) {

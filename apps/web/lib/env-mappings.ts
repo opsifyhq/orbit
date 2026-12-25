@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { useQueries } from "@tanstack/react-query";
 
 import { request } from "./http";
+import { type NewItemAccess, withNewItemAccess } from "./resource-save";
 import { useEnvMappings, useWorkerProfiles } from "./queries";
 
 export interface EnvMappingEntry {
@@ -39,12 +40,11 @@ export function workerProfileEnvMappings(profileId: string): Promise<EnvMappingR
   ).then((page) => page.items);
 }
 
-export function createEnvMapping(body: {
-  name: string;
-  description: string;
-  mappings: EnvMappingEntry[];
-}): Promise<EnvMappingRecord> {
-  return request<EnvMappingRecord>("/api/v1/env-mappings", {
+export function createEnvMapping(
+  body: { name: string; description: string; mappings: EnvMappingEntry[] },
+  access?: NewItemAccess,
+): Promise<EnvMappingRecord> {
+  return request<EnvMappingRecord>(withNewItemAccess("/api/v1/env-mappings", access), {
     method: "POST",
     body: JSON.stringify(body),
   });

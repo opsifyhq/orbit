@@ -144,14 +144,17 @@ The table applies as written only when a resource has no owning team or strict t
 isolation is off. With isolation on (the default), the owning team decides whatever the
 visibility: every member of that team sees the resource, Managers and Contributors can use
 it, and members of other teams do not see it even when it is `org`. New resources belong to
-the **Default** team unless you choose another (worker variable sets start with no owning
-team), and every user joins Default, so a `private` resource owned by Default is still
-visible to everyone in it. With isolation off, the owning team's Managers also see the
+the **Default** team unless access is chosen when they are created (worker variable sets
+start with no owning team), and every user joins Default, so a `private` resource owned by
+Default is still visible to everyone in it. A resource created as `private` has no owning
+team unless one was chosen with it. With isolation off, the owning team's Managers also see the
 resource whatever its visibility. See
 [strict team isolation](access-teams.md#strict-team-isolation).
 
 `GET/PATCH /api/v1/sharing/{resource}/{id}` reads and changes sharing; mutations require
-the `resource_permissions` feature and manage access, and are audited. Worker setups
+the `resource_permissions` feature and manage access, and are audited. A new resource can
+get its access with the create request, under the same rules: see
+[access of a new item](access-teams.md#access-of-a-new-item). Worker setups
 with an owning team only claim executions whose agent is `org`-visible or owned by that
 team.
 

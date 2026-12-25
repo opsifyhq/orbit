@@ -1,7 +1,7 @@
 "use client";
 
 import { type CommitAccess } from "@/components/resource-access-fields";
-import { resourceSaveOutcome } from "@/lib/resource-save";
+import type { NewItemAccess } from "@/lib/resource-save";
 import { validationDetails } from "@/lib/http";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
@@ -68,28 +68,20 @@ export default function NewAgentPage() {
     router.push(returnToWork ? `/work?createdAgent=${agentId}` : `/agents/${agentId}?created=1`);
   }
 
-  async function handleSubmit(definition: AgentDefinition, commitAccess: CommitAccess) {
+  async function handleSubmit(definition: AgentDefinition, _commitAccess: CommitAccess, access?: NewItemAccess) {
     setSubmitting(true);
     setServerIssues([]);
     try {
       const created = unwrap(
         await api.POST("/api/v1/agents", {
+          params: { query: access },
           body: toAgentDefinitionBody(definition),
         }),
       );
-      const accessSaved = await commitAccess(created.id);
       void queryClient.invalidateQueries({ queryKey: queryKeys.agents() });
       void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
-      const outcome = resourceSaveOutcome({
-        mode: "create",
-        saved: "Agent created",
-        href: `/agents/${created.id}`,
-        accessSaved,
-      });
-      toast[outcome.tone](outcome.message);
-      if (returnToWork && accessSaved) {
-        router.push(`/work?createdAgent=${created.id}`);
-      } else if (outcome.href) router.push(accessSaved ? `${outcome.href}?created=1` : outcome.href);
+      toast.success("Agent created");
+      router.push(returnToWork ? `/work?createdAgent=${created.id}` : `/agents/${created.id}?created=1`);
     } catch (error) {
       const details = validationDetails(error);
       setServerIssues(details);

@@ -1127,6 +1127,7 @@ async fn build_context(
         execution: with_subagent_instructions(
             execution,
             &subagent_instructions,
+            &subagent_specs,
             &subagent_allowed_prefixes,
             primary_allowed_prefixes.as_deref(),
         ),
@@ -1405,14 +1406,25 @@ fn team_ids(execution: &ExecutionRecord, key: &str) -> Vec<Uuid> {
 }
 
 /// The execution as the worker sees it: each native subagent gets its current system
-/// prompt, which the stored input deliberately leaves out (#429).
+/// prompt, which the stored input deliberately leaves out (#429), and its own autonomy as
+/// this run would apply it to a step agent. The worker gives a helper the stricter of that
+/// and the run's (#1023).
 fn with_subagent_instructions(
     execution: &ExecutionRecord,
     instructions: &std::collections::HashMap<Uuid, String>,
+    specs: &[(Uuid, String, AgentSpec)],
     allowed_prefixes: &std::collections::HashMap<Uuid, Vec<String>>,
     primary_prefixes: Option<&[String]>,
 ) -> ExecutionRecord {
     let mut execution = execution.clone();
+    let autonomy: std::collections::HashMap<Uuid, orbit_domain::AutonomyPolicy> = specs
+        .iter()
+        .map(|(id, _, spec)| {
+            let mut own = spec.autonomy.clone();
+            orbit_domain::apply_run_autonomy(&mut own, &execution.input);
+            (*id, orbit_domain::AutonomyPolicy::of(&own))
+        })
+        .collect();
     if let Some(team) = execution
         .input
         .get_mut("team")
@@ -1436,6 +1448,9 @@ fn with_subagent_instructions(
                     }
                     if let Some(prefixes) = id.and_then(|id| allowed_prefixes.get(&id)) {
                         object.insert("allowedToolPrefixes".into(), serde_json::json!(prefixes));
+                    }
+                    if let Some(own) = id.and_then(|id| autonomy.get(&id)) {
+                        object.insert("autonomy".into(), serde_json::json!(own));
                     }
                 }
             }

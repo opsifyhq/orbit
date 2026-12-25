@@ -25,10 +25,11 @@ impl Store {
         let spec_json = serde_json::to_value(&definition.spec)
             .map_err(|e| StoreError::Internal(e.to_string()))?;
 
-        let agent = sqlx::query_as::<_, Agent>(
+        let mut agent = sqlx::query_as::<_, Agent>(
             r#"
-            INSERT INTO agents (id, org_id, slug, name, description, status, current_version, labels, created_by, owner_user_id)
-            VALUES ($1, $2, $3, $4, $5, 'draft', 1, $6, $7, $7)
+            INSERT INTO agents (id, org_id, slug, name, description, status, current_version, labels, created_by, owner_user_id,
+                                visibility, owner_team_id)
+            VALUES ($1, $2, $3, $4, $5, 'draft', 1, $6, $7, $7, $8, $9)
             RETURNING *
             "#,
         )
@@ -39,8 +40,12 @@ impl Store {
         .bind(&definition.metadata.description)
         .bind(serde_json::to_value(&definition.metadata.labels).unwrap_or_default())
         .bind(actor)
+        .bind(self.new_item_visibility())
+        .bind(self.new_item_team())
         .fetch_one(&mut *tx)
         .await?;
+        self.keep_new_item_team(&mut tx, "agents", agent.id, &mut agent.owner_team_id)
+            .await?;
 
         let version = sqlx::query_as::<_, AgentVersion>(
             r#"

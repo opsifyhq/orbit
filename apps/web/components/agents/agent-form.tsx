@@ -16,6 +16,7 @@ import {
   withoutAccessStep,
 } from "@/components/access-control-available";
 import {
+  accessForSubmit,
   ResourceAccessFields,
   type ResourceAccessHandle,
   type ResourceSubmit,
@@ -572,10 +573,9 @@ export function AgentForm({
       return;
     }
     setIssues([]);
-    // Read now: leaving during the save empties the ref, and the choice would be lost without a word.
-    const accessHandle = accessRef.current;
-    const commitAccess = async (id?: string) => (await accessHandle?.save(id)) ?? true;
-    await submit(agentDefinitionSchema.parse(candidate) as unknown as AgentDefinition, commitAccess);
+    const access = accessForSubmit(accessRef.current);
+    if (!access) return;
+    await submit(agentDefinitionSchema.parse(candidate) as unknown as AgentDefinition, ...access);
   }
 
   const spec = definition.spec;

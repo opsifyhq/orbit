@@ -1367,8 +1367,13 @@ async fn apply_item(
     };
     let id = match (translated, existing) {
         (Translated::Agent(definition), None) => {
-            let (_, Json(detail)) =
-                crate::handlers::agents::create_agent(s, a, ApiJson(*definition)).await?;
+            let (_, Json(detail)) = crate::handlers::agents::create_agent(
+                s,
+                a,
+                Default::default(),
+                ApiJson(*definition),
+            )
+            .await?;
             detail.id
         }
         (Translated::Agent(definition), Some(id)) => {
@@ -1390,7 +1395,8 @@ async fn apply_item(
         }
         (Translated::Skill(request), None) => {
             let (_, Json(skill)) =
-                crate::handlers::skills::create_skill(s, a, ApiJson(request)).await?;
+                crate::handlers::skills::create_skill(s, a, Default::default(), ApiJson(request))
+                    .await?;
             skill.id
         }
         (Translated::Skill(request), Some(id)) => {
@@ -1411,8 +1417,13 @@ async fn apply_item(
             id
         }
         (Translated::Connection(request), None) => {
-            let (_, Json(view)) =
-                crate::handlers::catalog::create_connection(s, a, ApiJson(request)).await?;
+            let (_, Json(view)) = crate::handlers::catalog::create_connection(
+                s,
+                a,
+                Default::default(),
+                ApiJson(request),
+            )
+            .await?;
             view.id
         }
         (Translated::Connection(request), Some(id)) => {
@@ -1435,9 +1446,13 @@ async fn apply_item(
         }
         (Translated::Provider(request), None) => {
             let enabled = request.enabled.unwrap_or(true);
-            let (_, Json(view)) =
-                crate::handlers::catalog::create_provider(s.clone(), a.clone(), ApiJson(request))
-                    .await?;
+            let (_, Json(view)) = crate::handlers::catalog::create_provider(
+                s.clone(),
+                a.clone(),
+                Default::default(),
+                ApiJson(request),
+            )
+            .await?;
             if !enabled {
                 let _ = crate::handlers::catalog::update_provider(
                     s,
@@ -1473,8 +1488,13 @@ async fn apply_item(
             id
         }
         (Translated::WorkerProfile(request), None) => {
-            let (_, Json(profile)) =
-                crate::handlers::worker_profiles::create_profile(s, a, ApiJson(*request)).await?;
+            let (_, Json(profile)) = crate::handlers::worker_profiles::create_profile(
+                s,
+                a,
+                Default::default(),
+                ApiJson(*request),
+            )
+            .await?;
             profile.id
         }
         (Translated::WorkerProfile(request), Some(id)) => {
@@ -1502,7 +1522,8 @@ async fn apply_item(
         }
         (Translated::Team(request), None) => {
             let (_, Json(team)) =
-                crate::handlers::teams::create_team(s, a, ApiJson(*request)).await?;
+                crate::handlers::teams::create_team(s, a, Default::default(), ApiJson(*request))
+                    .await?;
             team.id
         }
         (Translated::Team(request), Some(id)) => {

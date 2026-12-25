@@ -96,9 +96,7 @@ export function WorkerEditor({
   onCreated: (profile: WorkerProfile) => void;
 }) {
   const accessRef = useRef<ResourceAccessHandle>(null);
-  // A new setup whose access was refused exists all the same: from then on this edits it.
-  const [created, setCreated] = useState<WorkerProfile | null>(null);
-  const editing = editor.profile ?? created;
+  const editing = editor.profile;
   const attachMappingId = editor.attachMappingId ?? null;
   const queryClient = useQueryClient();
   const newHarness = editor.harness ?? DEFAULT_WORKER_FORM.harness;
@@ -290,6 +288,8 @@ export function WorkerEditor({
   const save = useMutation({
     mutationFn: async (applyNow: boolean) => {
       const body = buildProfileBody(values, editing);
+      // Read now: leaving during the save empties the ref, and the choice would be lost.
+      const access = accessRef.current;
       const { item: profile, accessSaved } = await saveThenAccess<WorkerProfile>(
         async () =>
           editing
@@ -299,8 +299,14 @@ export function WorkerEditor({
                   body,
                 }),
               )
-            : unwrap(await api.POST("/api/v1/worker-profiles", { body })),
-        accessRef.current,
+            : // A new setup gets its access with the create request, never afterwards.
+              unwrap(
+                await api.POST("/api/v1/worker-profiles", {
+                  params: { query: access?.forNewItem() },
+                  body,
+                }),
+              ),
+        editing ? access : null,
       );
       // The profile is saved by now. A relaunch that fails is its own problem, reported
       // as such, never as a failed save.
@@ -324,7 +330,7 @@ export function WorkerEditor({
           duration: 12_000,
         });
       } else if (!accessSaved) {
-        toast.warning(`${editing ? "Setup saved" : "Setup created"}, but access could not be updated`);
+        toast.warning("Setup saved, but access could not be updated");
       } else if (applyNow) {
         toast.success("Setup saved and worker relaunched");
       } else {
@@ -338,7 +344,6 @@ export function WorkerEditor({
       void queryClient.invalidateQueries({ queryKey: ["worker-profile-env-mappings"] });
       if (!accessSaved) {
         // Stay with the choice, so saving again is all it takes.
-        if (!editing) setCreated(profile);
         goToSection("sharing");
         return;
       }
@@ -533,11 +538,6 @@ export function WorkerEditor({
           {envMappingsReason ? (
             <Callout tone={envMappingsFailed ? "danger" : "neutral"} title="Variable sets are not ready">
               {envMappingsReason}
-            </Callout>
-          ) : null}
-          {created ? (
-            <Callout tone="warning" title="The setup was created without the access you chose">
-              Everyone in the organization may see it until the access is saved. Your choice is still here: save again.
             </Callout>
           ) : null}
           {needsRelaunch ? (

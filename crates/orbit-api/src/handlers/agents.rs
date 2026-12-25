@@ -148,13 +148,15 @@ pub async fn count_agents(
     ))
 }
 
-#[utoipa::path(post, path = "/api/v1/agents", tag = "agents", request_body = AgentDefinition, responses((status = 201, body = AgentDetail)))]
+#[utoipa::path(post, path = "/api/v1/agents", tag = "agents", params(crate::handlers::sharing::NewItemAccess), request_body = AgentDefinition, responses((status = 201, body = AgentDetail)))]
 pub async fn create_agent(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    new_access: crate::handlers::sharing::NewItemAccess,
     crate::extract::ApiJson(definition): crate::extract::ApiJson<AgentDefinition>,
 ) -> Result<(StatusCode, Json<AgentDetail>), ApiError> {
     auth.require(Permission::AgentsWrite)?;
+    let new_access = new_access.checked(&state, &auth).await?;
     let mut report = state
         .store
         .validate_agent_references(auth.org_id, &definition)
@@ -171,7 +173,7 @@ pub async fn create_agent(
 
     // Narrow lock: only the installation-wide count and the insert are serialised.
     let _agent_limit = state.agent_limit_guard().await?;
-    let (agent, _version) = state
+    let (agent, _version) = new_access
         .store
         .create_agent(auth.org_id, Some(auth.user_id), &definition)
         .await?;
@@ -183,7 +185,7 @@ pub async fn create_agent(
         "agent.created",
         Some("agent"),
         Some(agent.id),
-        serde_json::json!({ "name": agent.name, "harness": definition.spec.harness.as_ref().map(|harness| harness.kind.as_str()).unwrap_or("execution-selected") }),
+        new_access.audited(serde_json::json!({ "name": agent.name, "harness": definition.spec.harness.as_ref().map(|harness| harness.kind.as_str()).unwrap_or("execution-selected") })),
     )
     .await;
 

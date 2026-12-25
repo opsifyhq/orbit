@@ -1,9 +1,10 @@
 import type { SkillInput } from "@/components/skills/skill-form";
 import { api } from "@/lib/api";
 import { unwrap } from "@/lib/queries";
+import type { NewItemAccess } from "./resource-save";
 
-export async function createSkill(input: SkillInput) {
-  return unwrap(await api.POST("/api/v1/skills", { body: input }));
+export async function createSkill(input: SkillInput, access?: NewItemAccess) {
+  return unwrap(await api.POST("/api/v1/skills", { params: { query: access }, body: input }));
 }
 
 /** `expectedVersion` refuses the save (409) when someone saved a newer version meanwhile. */

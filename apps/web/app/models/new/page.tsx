@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { type CommitAccess } from "@/components/resource-access-fields";
-import { resourceSaveOutcome } from "@/lib/resource-save";
+import type { NewItemAccess } from "@/lib/resource-save";
 import { ProviderForm } from "@/components/providers/provider-form";
 import { PageHeader } from "@/components/ui/page-header";
 import { validationDetails } from "@/lib/http";
@@ -22,20 +22,13 @@ export default function NewProviderPage() {
   const [submitting, setSubmitting] = useState(false);
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
 
-  async function handleSubmit(draft: ProviderDraft, commitAccess: CommitAccess) {
+  async function handleSubmit(draft: ProviderDraft, _commitAccess: CommitAccess, access?: NewItemAccess) {
     setSubmitting(true);
     try {
-      const created = await createProvider(draft);
-      const accessSaved = await commitAccess(created.id);
+      const created = await createProvider(draft, access);
       await queryClient.invalidateQueries({ queryKey: queryKeys.providers });
-      const outcome = resourceSaveOutcome({
-        mode: "create",
-        saved: "Provider created",
-        href: `/models/${created.id}`,
-        accessSaved,
-      });
-      toast[outcome.tone](outcome.message);
-      if (outcome.href) router.push(outcome.href);
+      toast.success("Provider created");
+      router.push(`/models/${created.id}`);
     } catch (error) {
       setServerIssues(validationDetails(error));
       toast.error(errorMessage(error));

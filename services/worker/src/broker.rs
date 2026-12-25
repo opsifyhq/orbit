@@ -115,6 +115,11 @@ struct BrokerState {
     /// The shape of the object the step hands on with its outcome, when it declares
     /// one this build can check. The tool then takes `data` and requires it.
     step_schema: Option<Value>,
+    /// The helpers of a native Agent Team whose own autonomy is stricter than the run's, by
+    /// the name the harness gives them (#1023). Empty in every other run.
+    helpers: std::collections::BTreeMap<String, orbit_domain::AutonomyPolicy>,
+    /// The ORBIT tool calls a harness announced and has not made yet, see [`announce`].
+    announced: std::sync::Mutex<Vec<Announced>>,
     /// The artifacts this run stores: what its step declares or its work contract
     /// requires (#740). Not empty: the broker
     /// serves `store_artifact` for exactly these.
@@ -124,6 +129,115 @@ struct BrokerState {
     /// References to the artifacts handed to this step. Not empty: the broker serves
     /// `read_artifact` for exactly these.
     handed_artifacts: Vec<orbit_contracts::artifact::HandedArtifact>,
+}
+
+/// An ORBIT tool call that a harness is about to make, and the agent that makes it.
+struct Announced {
+    /// [`arguments_hash`] of the tool's name and the arguments.
+    call: String,
+    agent: Option<String>,
+    at: std::time::Instant,
+}
+
+/// How long an announced call is waited for. The harness makes it right after its check.
+const ANNOUNCED_FOR: Duration = Duration::from_secs(60);
+
+/// Who makes a call, as far as the policy goes: the autonomy it is decided with, and the
+/// helper it belongs to when that is stricter than the run's (#1023).
+struct Caller {
+    level: AutonomyLevel,
+    approval_mode: ApprovalMode,
+    /// Set when a stricter helper's autonomy applies: why, for the run's events.
+    helper: Option<String>,
+}
+
+impl BrokerState {
+    /// The autonomy a call by this agent is decided with: a stricter helper's own, and the
+    /// run's for every other agent. Where a helper is stricter and nobody is named, the
+    /// strictest of them counts: who calls is not known.
+    fn caller(&self, agent: Option<&str>) -> Caller {
+        let agent = agent.map(str::trim).filter(|agent| !agent.is_empty());
+        let helper = match agent {
+            _ if self.helpers.is_empty() => None,
+            Some(agent) => self.helpers.get(agent).copied(),
+            None => self
+                .helpers
+                .values()
+                .copied()
+                .reduce(|a, b| a.stricter_of(&b)),
+        };
+        match helper {
+            None => Caller {
+                level: self.autonomy,
+                approval_mode: self.approval_mode,
+                helper: None,
+            },
+            Some(policy) => Caller {
+                level: AutonomyLevel::from_level(policy.level).unwrap_or(AutonomyLevel::OBSERVE),
+                approval_mode: policy.approval_mode,
+                helper: Some(format!(
+                    "{} runs at its own autonomy level {} in this team",
+                    agent.map_or("a helper that was not named".to_string(), |agent| format!(
+                        "helper '{agent}'"
+                    )),
+                    policy.level
+                )),
+            },
+        }
+    }
+
+    /// Remember who is about to make this ORBIT tool call. The harness asks `/policy`
+    /// with the agent's name just before it makes the call through the MCP server, which
+    /// does not say who calls.
+    fn announce(&self, tool: &str, arguments: &Value, agent: Option<&str>) {
+        if self.helpers.is_empty() {
+            return;
+        }
+        let mut announced = self.announced.lock().expect("no panic while it is held");
+        announced.retain(|call| call.at.elapsed() < ANNOUNCED_FOR);
+        announced.push(Announced {
+            call: announced_call(tool, arguments),
+            agent: agent.map(|agent| agent.trim().to_string()),
+            at: std::time::Instant::now(),
+        });
+    }
+
+    /// Who makes this ORBIT tool call: the agent that announced it. The same call announced
+    /// by a helper and by another agent cannot be told apart, so the helper's is taken
+    /// first. A call nobody announced is decided as the strictest helper's.
+    fn announced_caller(&self, tool: &str, arguments: &Value) -> Caller {
+        if self.helpers.is_empty() {
+            return self.caller(None);
+        }
+        let call = announced_call(tool, arguments);
+        let found = {
+            let mut announced = self.announced.lock().expect("no panic while it is held");
+            announced.retain(|known| known.at.elapsed() < ANNOUNCED_FOR);
+            let by_helper = |known: &Announced| {
+                known
+                    .agent
+                    .as_deref()
+                    .is_none_or(|agent| self.helpers.contains_key(agent))
+            };
+            let index = announced
+                .iter()
+                .position(|known| known.call == call && by_helper(known))
+                .or_else(|| announced.iter().position(|known| known.call == call));
+            index.map(|index| announced.swap_remove(index))
+        };
+        match found {
+            Some(known) => self.caller(known.agent.as_deref()),
+            None => self.caller(None),
+        }
+    }
+}
+
+/// A call without arguments is the same call whether the harness sends none or `{}`.
+fn announced_call(tool: &str, arguments: &Value) -> String {
+    match arguments {
+        Value::Null => arguments_hash(tool, &json!({})),
+        arguments => arguments_hash(tool, arguments),
+    }
 }
 
 enum ConnectorClient {
@@ -309,6 +423,7 @@ impl BrokerHandle {
             connection: None,
             arguments_hash: None,
             origin: None,
+            agent: None,
         };
         let (call, outcome) = evaluate_native_call(
             state.autonomy,
@@ -1249,6 +1364,11 @@ async fn start_with_http(
         attempt: runtime.attempt,
         rejected: Default::default(),
         in_flight: Default::default(),
+        helpers: crate::subagents::stricter_helpers(
+            &execution.input,
+            orbit_domain::AutonomyPolicy::new(autonomy.level(), spec.autonomy.approval_mode),
+        ),
+        announced: Default::default(),
         step_schema: orbit_contracts::step_result::step_output_schema(&execution.input)
             .filter(|_| !step_outcomes.is_empty()),
         step_outcomes,
@@ -1399,6 +1519,8 @@ async fn call_tool(
             .into_response();
     };
 
+    // As announced: before the default target is filled in.
+    let caller = state.announced_caller(&tool.name, &call.arguments);
     call.arguments = state.with_default_target(tool, &call.arguments).await;
     let connection = &state.binding(tool).connection;
     let grants: Vec<GrantedCapability> = state
@@ -1421,12 +1543,15 @@ async fn call_tool(
         cwd: None,
     };
     let mut policy = orbit_contracts::connector_decision(
-        state.autonomy,
-        state.approval_mode,
+        caller.level,
+        caller.approval_mode,
         &grants,
         &state.tool_policies,
         &tool_call,
     );
+    if policy.reason.is_none() {
+        policy.reason = caller.helper;
+    }
     if policy.decision == PolicyDecision::RequireApproval && policy.rule_id.is_none() {
         let (decision, reason) = auto_mode_review(
             &state,
@@ -2034,6 +2159,11 @@ struct PolicyCheck {
     /// MCP server (#401). Missing or any other value: the call is classified as native.
     #[serde(default)]
     origin: Option<String>,
+    /// The harness's name for the agent that makes the call, when it has more than one:
+    /// OpenCode names the helper of a native Agent Team by the file ORBIT wrote for it.
+    /// It only ever makes a decision stricter, see [`BrokerState::autonomy_of`].
+    #[serde(default)]
+    agent: Option<String>,
 }
 
 /// Harnesses that run tools of their own, which must go through `/policy`.
@@ -2303,6 +2433,7 @@ async fn policy_check(
             .into_response();
     }
     if let Some(tool) = broker_tool(&state.tools, &request.tool, request.origin.as_deref()) {
+        state.announce(&tool.name, &request.arguments, request.agent.as_deref());
         return (
             StatusCode::OK,
             Json(json!({
@@ -2326,14 +2457,18 @@ async fn policy_check(
         )
         .await;
     }
+    let caller = state.caller(request.agent.as_deref());
     let (call, mut outcome) = evaluate_native_call(
-        state.autonomy,
-        state.approval_mode,
+        caller.level,
+        caller.approval_mode,
         &state.tool_policies,
         &state.workspace,
         &request,
         unknown_tools_need_approval(&state.execution.harness_kind),
     );
+    if outcome.reason.is_none() {
+        outcome.reason = caller.helper;
+    }
     let effect = call.effect.unwrap_or(CapabilityEffect::Write);
     if request.effect.is_some_and(|declared| declared != effect)
         || request.capability.is_some()
@@ -3757,6 +3892,7 @@ mod tests {
             arguments,
             arguments_hash: None,
             origin: None,
+            agent: None,
         }
     }
 
@@ -4443,6 +4579,222 @@ mod tests {
                 .collect();
             assert_eq!(asked, approvals, "{name}: approvals");
         }
+    }
+
+    /// #1023, end to end: the real OpenCode, the real plugin and bridge, and this broker.
+    /// The first agent of a native team runs at level 4. Its helper `reader` is at level 1
+    /// on its own and keeps that: it cannot write a file or a note, and it still reads.
+    /// `careful` is at level 3: a person rejects its note. Only the model and the control
+    /// plane are stand-ins.
+    ///
+    ///   cargo build -p orbit-worker
+    ///   ORBIT_OPENCODE_SERVE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker \
+    ///   cargo test -p orbit-worker opencode_helpers_keep_their_own_level -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+    async fn opencode_helpers_keep_their_own_level_at_this_broker() {
+        use orbit_contracts::{
+            ModelEndpoint, ModelProtocol, ModelSelection, ResolvedModel, SecretLease,
+        };
+        use orbit_harness::testing::anthropic::{Rule, ScriptedModel};
+
+        if std::env::var("ORBIT_OPENCODE_SERVE_E2E").ok().as_deref() != Some("1") {
+            panic!("set ORBIT_OPENCODE_SERVE_E2E=1 to run");
+        }
+        let worker = std::env::var("ORBIT_HOOK_BIN").expect(
+            "set ORBIT_HOOK_BIN to a built orbit-worker binary (cargo build -p orbit-worker)",
+        );
+        let binary = std::env::var("ORBIT_OPENCODE_BINARY").unwrap_or_else(|_| "opencode".into());
+
+        let (connection_id, connection) = connection_record(
+            "mock",
+            json!({}),
+            json!([
+                { "id": "notes.list", "effect": "read" },
+                { "id": "notes.create", "effect": "write" }
+            ]),
+        );
+        let (client, api) = spawn_control_plane(connection).await;
+        api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+        *api.approval_status.lock().unwrap() = Some("rejected".into());
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [{
+                "connector": "mock",
+                "connectionId": connection_id,
+                "capabilities": ["notes.list", "notes.create"]
+            }],
+            "autonomy": { "level": 4, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let mut execution = broker_execution();
+        execution.harness_kind = "opencode".into();
+        execution.input = json!({ "team": { "mode": "native", "subagents": [
+            { "slug": "reader", "description": "reads", "instructions": "You read.",
+              "autonomy": { "level": 1, "approvalMode": "auto" } },
+            { "slug": "careful", "description": "asks first", "instructions": "You ask.",
+              "autonomy": { "level": 3, "approvalMode": "auto" } }
+        ]}});
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let pause = orbit_contracts::PauseClock::with_budget(Duration::from_secs(60));
+        let handle = start_with_http(
+            client,
+            &spec,
+            &execution,
+            &root,
+            &[],
+            BrokerRuntime {
+                http: local_http(),
+                pause: pause.clone(),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("broker");
+        // The helpers' files, as the runner writes them.
+        crate::subagents::materialize(
+            &execution.input,
+            &root,
+            &Default::default(),
+            AutonomyLevel::AUTONOMOUS,
+            crate::subagents::WebTools {
+                search: false,
+                fetch: false,
+            },
+            &handle.connector_tools,
+        )
+        .await
+        .unwrap();
+
+        let note = |title: &str| {
+            json!({ "code": format!(
+                "return await tools.orbit.mock_notes_create({{ title: '{title}', body: 'x' }})"
+            ) })
+        };
+        let helper = |name: &str| json!({ "agent": name, "description": name, "prompt": format!("{name} work") });
+        let model = ScriptedModel::answering(vec![
+            Rule::when("CAREFUL-DONE").answer("FINISHED"),
+            Rule::when("careful work")
+                .call("execute", note("careful"))
+                .answer("CAREFUL-DONE"),
+            Rule::when("READER-DONE")
+                .call("subagent", helper("careful"))
+                .answer("STARTED-CAREFUL"),
+            Rule::when("reader work")
+                .call("write", json!({ "path": "reader.txt", "content": "x" }))
+                .call("execute", note("reader"))
+                .call(
+                    "execute",
+                    json!({ "code": "return await tools.orbit.mock_notes_list({})" }),
+                )
+                .answer("READER-DONE"),
+            Rule::when("do the task")
+                .call("write", json!({ "path": "first.txt", "content": "x" }))
+                .call("execute", note("first"))
+                .call("subagent", helper("reader"))
+                .answer("STARTED-READER"),
+        ]);
+        let home = tempfile::tempdir().unwrap();
+        let adapter = orbit_harness::HarnessRegistry::builtin()
+            .require(orbit_domain::HarnessKind::OpenCode)
+            .unwrap();
+        let mut run = orbit_harness::testing::execution_request(adapter.as_ref(), "do the task");
+        run.harness_config = json!({
+            "binary": binary,
+            "orbitMcp": {
+                "command": [worker, "mcp-broker"],
+                "environment": {
+                    "ORBIT_BROKER_URL": handle.url,
+                    "ORBIT_BROKER_TOKEN": handle.token,
+                },
+            },
+        });
+        run.autonomy = AutonomyLevel::AUTONOMOUS;
+        run.model = Some(ResolvedModel {
+            selection: ModelSelection::Platform {
+                provider_id: Uuid::now_v7(),
+                provider_name: "standin".into(),
+                model: "standin-model".into(),
+            },
+            endpoint: Some(ModelEndpoint {
+                base_url: format!("{}/v1", model.url),
+                model: "standin-model".into(),
+                protocol: ModelProtocol::AnthropicMessages,
+                headers: Default::default(),
+                request_params: Value::Null,
+                compat: Default::default(),
+                context_window: None,
+                max_output_tokens: None,
+            }),
+            credential: Some(SecretLease::new("test", "sk-orbit-standin")),
+        });
+        let home = home.path();
+        for (variable, value) in [
+            ("HOME", home.to_path_buf()),
+            ("XDG_DATA_HOME", home.join(".local/share")),
+            ("XDG_CONFIG_HOME", home.join(".config")),
+            ("XDG_STATE_HOME", home.join(".local/state")),
+            ("XDG_CACHE_HOME", home.join(".cache")),
+        ] {
+            run.extra_env
+                .insert(variable.into(), value.to_string_lossy().into_owned());
+        }
+        run.extra_env
+            .insert("OPENCODE_DISABLE_MODELS_FETCH".into(), "1".into());
+        run.resources.timeout_seconds = 120;
+        run.workspace.root = root.to_string_lossy().into_owned();
+        run.pause = pause;
+        let outcome = adapter.execute(run).await.expect("execution");
+        assert_eq!(
+            outcome.status,
+            orbit_domain::ExecutionStatus::Succeeded,
+            "{:?}",
+            outcome.error
+        );
+
+        // The first agent wrote its file and its note. Neither helper wrote anything.
+        assert!(root.join("first.txt").exists());
+        assert!(!root.join("reader.txt").exists());
+        let listed = broker_call(&handle, "mock_notes_list", json!({})).await;
+        let titles: Vec<String> = result_payload(&listed)["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|note| note["title"].as_str().map(str::to_string))
+            .collect();
+        assert!(titles.contains(&"first".to_string()), "{titles:?}");
+        assert!(!titles.contains(&"reader".to_string()), "{titles:?}");
+        assert!(!titles.contains(&"careful".to_string()), "{titles:?}");
+        // The level 3 helper's note went to a person, and only that.
+        let asked: Vec<Value> = api.approvals.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0]["action"]["capability"], "notes.create");
+        assert_eq!(asked[0]["action"]["arguments"]["title"], "careful");
+        // The level 1 helper's note was refused by this broker, which says why, and its
+        // read ran.
+        let events: Vec<String> = api
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|event| event.to_string())
+            .collect();
+        assert!(
+            events.iter().any(|event| event.contains("notes.create")
+                && event.contains("helper 'reader' runs at its own autonomy level 1")),
+            "{events:#?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.contains("notes.list executed"))
+                .count(),
+            2,
+            "{events:#?}"
+        );
     }
 
     #[test]
@@ -5461,6 +5813,217 @@ mod tests {
         .unwrap()
         .expect("broker");
         (handle, control_plane, workspace)
+    }
+
+    /// A broker for the first agent of a native Agent Team at level 4 without approvals,
+    /// with two helpers that are stricter on their own: `reader` (level 1) and `careful`
+    /// (level 3), and one that is not (`writer`).
+    async fn start_team_broker() -> (BrokerHandle, Arc<MockControlPlane>, tempfile::TempDir) {
+        let (connection_id, connection) = connection_record(
+            "mock",
+            json!({}),
+            json!([
+                { "id": "notes.list", "effect": "read" },
+                { "id": "notes.create", "effect": "write" }
+            ]),
+        );
+        let (client, control_plane) = spawn_control_plane(connection).await;
+        control_plane
+            .quick
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let spec: AgentSpec = serde_json::from_value(json!({
+            "instructions": { "system": "test" },
+            "connectors": [{
+                "connector": "mock",
+                "connectionId": connection_id,
+                "capabilities": ["notes.list", "notes.create"]
+            }],
+            "autonomy": { "level": 4, "approvalMode": "auto" }
+        }))
+        .unwrap();
+        let mut execution = broker_execution();
+        execution.harness_kind = "opencode".into();
+        execution.input = json!({ "team": { "mode": "native", "subagents": [
+            { "slug": "reader", "autonomy": { "level": 1, "approvalMode": "auto" } },
+            { "slug": "careful", "autonomy": { "level": 3, "approvalMode": "auto" } },
+            { "slug": "writer", "autonomy": { "level": 4, "approvalMode": "auto" } }
+        ]}});
+        let workspace = tempfile::tempdir().unwrap();
+        let handle = start_with_http(
+            client,
+            &spec,
+            &execution,
+            workspace.path(),
+            &[],
+            BrokerRuntime {
+                http: local_http(),
+                pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
+                cancel: tokio_util::sync::CancellationToken::new(),
+                attempt: None,
+            },
+        )
+        .await
+        .unwrap()
+        .expect("broker");
+        (handle, control_plane, workspace)
+    }
+
+    async fn policy_status_by(
+        handle: &BrokerHandle,
+        agent: Option<&str>,
+        tool: &str,
+        origin: Option<&str>,
+        arguments: Value,
+    ) -> u16 {
+        let mut body = json!({ "tool": tool, "arguments": arguments });
+        if let Some(agent) = agent {
+            body["agent"] = json!(agent);
+        }
+        if let Some(origin) = origin {
+            body["origin"] = json!(origin);
+        }
+        reqwest::Client::new()
+            .post(format!("{}/policy", handle.url))
+            .bearer_auth(&handle.token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16()
+    }
+
+    /// #1023: a helper's own tools are decided with its own autonomy when that is stricter
+    /// than the run's. Every other agent keeps the run's.
+    #[tokio::test]
+    async fn a_stricter_helper_keeps_its_own_level_for_native_tools() {
+        let (handle, control_plane, _workspace) = start_team_broker().await;
+        let write = || json!({ "command": "touch note.txt" });
+        let asked = || control_plane.approvals.lock().unwrap().len();
+
+        // The first agent and a helper that is no stricter: the run's level 4.
+        for agent in ["build", "writer"] {
+            assert_eq!(
+                policy_status_by(&handle, Some(agent), "bash", None, write()).await,
+                200,
+                "{agent}"
+            );
+        }
+        assert_eq!(asked(), 0);
+        // Level 1 refuses a write and still reads.
+        assert_eq!(
+            policy_status_by(&handle, Some("reader"), "bash", None, write()).await,
+            403
+        );
+        assert_eq!(
+            policy_status_by(
+                &handle,
+                Some("reader"),
+                "read",
+                None,
+                json!({ "path": "a" })
+            )
+            .await,
+            200
+        );
+        // Level 3 asks a person first.
+        assert_eq!(
+            policy_status_by(&handle, Some("careful"), "bash", None, write()).await,
+            200
+        );
+        assert_eq!(asked(), 1);
+        // A check that names nobody is decided as the strictest helper's.
+        for nobody in [None, Some(""), Some(" ")] {
+            assert_eq!(
+                policy_status_by(&handle, nobody, "bash", None, write()).await,
+                403,
+                "{nobody:?}"
+            );
+        }
+        let denied: Vec<String> = control_plane
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|event| event["data"]["decision"] == "deny")
+            .map(|event| event.to_string())
+            .collect();
+        assert!(
+            denied[0].contains("helper 'reader' runs at its own autonomy level 1"),
+            "{denied:?}"
+        );
+    }
+
+    /// #1023: the same for an ORBIT connector tool. The harness says who is about to call
+    /// it, and the broker decides the call that follows for that agent.
+    #[tokio::test]
+    async fn a_stricter_helper_keeps_its_own_level_for_connector_tools() {
+        let (handle, control_plane, _workspace) = start_team_broker().await;
+        let tool = "orbit_mock_notes_create";
+        let note = |title: &str| json!({ "title": title, "body": "x" });
+        let announce = |agent: Option<&'static str>, title: &'static str| {
+            let handle = &handle;
+            async move {
+                assert_eq!(
+                    policy_status_by(handle, agent, tool, Some("orbit"), note(title)).await,
+                    200
+                );
+            }
+        };
+        let call = |title: &'static str| {
+            let handle = &handle;
+            async move { broker_call_status(handle, "mock_notes_create", note(title)).await }
+        };
+        let asked = || control_plane.approvals.lock().unwrap().len();
+
+        announce(Some("build"), "first").await;
+        assert_eq!(call("first").await, 200);
+        assert_eq!(asked(), 0);
+
+        announce(Some("reader"), "reader").await;
+        assert_eq!(call("reader").await, 403);
+        // An announcement is spent by one call.
+        announce(Some("build"), "twice").await;
+        assert_eq!(call("twice").await, 200);
+        assert_eq!(call("twice").await, 403);
+
+        announce(Some("careful"), "careful").await;
+        assert_eq!(call("careful").await, 200);
+        assert_eq!(asked(), 1);
+
+        // The same call announced by a helper and by the first agent: the helper's first.
+        announce(Some("build"), "both").await;
+        announce(Some("reader"), "both").await;
+        assert_eq!(call("both").await, 403);
+        assert_eq!(call("both").await, 200);
+
+        // A call nobody announced, or announced without a name: the strictest helper's.
+        assert_eq!(call("unannounced").await, 403);
+        announce(None, "unnamed").await;
+        assert_eq!(call("unnamed").await, 403);
+        // A read stays a read for everybody.
+        assert_eq!(
+            broker_call_status(&handle, "mock_notes_list", json!({})).await,
+            200
+        );
+        assert_eq!(asked(), 1);
+    }
+
+    /// Outside a native team with a stricter helper nothing is announced or looked up.
+    #[tokio::test]
+    async fn without_a_stricter_helper_a_call_needs_no_announcement() {
+        let (handle, control_plane, _workspace) =
+            start_mock_broker(4, &["notes.list", "notes.create"]).await;
+        assert_eq!(
+            broker_call_status(
+                &handle,
+                "mock_notes_create",
+                json!({ "title": "t", "body": "b" })
+            )
+            .await,
+            200
+        );
+        assert!(control_plane.approvals.lock().unwrap().is_empty());
     }
 
     /// A mock binding without a connection is the mock harness's simulated context: it

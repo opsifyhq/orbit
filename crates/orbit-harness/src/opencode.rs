@@ -426,6 +426,10 @@ fn write_open_code_tool_permissions(
                 .collect::<Vec<_>>()),
         );
     }
+    // A helper does not start helpers: the helper of a native Agent Team keeps its own
+    // autonomy (#1023), and one it started could have a looser one. This is OpenCode's
+    // default, pinned so that a repository's opencode.json cannot raise it.
+    object_entry(root, "experimental").insert("subagent_depth".into(), serde_json::json!(1));
     // Hiding the tools is stronger than denying them: a denied tool is still advertised
     // to the model, which then retries it and fails the run.
     let tools = object_entry(root, "tools");
@@ -482,7 +486,9 @@ function originOf(tool: string): string | undefined {
 }
 
 // The effect is derived by the broker from the tool name; it is never declared here.
-async function checkPolicy(tool: string, input: unknown): Promise<string | undefined> {
+// `agent` is the OpenCode agent that makes the call, as OpenCode names it: the helper of
+// a native Agent Team keeps its own stricter autonomy, which the broker applies (#1023).
+async function checkPolicy(tool: string, input: unknown, agent: unknown): Promise<string | undefined> {
   const base = process.env.ORBIT_BROKER_URL
   const token = process.env.ORBIT_BROKER_TOKEN
   if (!base || !token) throw new Error("ORBIT policy broker is unavailable")
@@ -492,6 +498,7 @@ async function checkPolicy(tool: string, input: unknown): Promise<string | undef
     arguments: input ?? {},
     argumentsHash: callHash(tool, input),
     origin: originOf(tool),
+    agent: typeof agent === "string" ? agent : undefined,
   })
   if (ok) return body.argumentsHash as string | undefined
   throw new Error(body.reason ?? body.error ?? `ORBIT policy denied ${tool}`)
@@ -530,10 +537,23 @@ async function checkCodeFetch(request: any): Promise<void> {
       throw new Error(`ORBIT policy: code may only read with fetch (GET or HEAD), not ${method}. Use an ORBIT tool to change something.`)
     }
     const input = { url, method }
-    const approved = await checkPolicy("webfetch", input)
+    const approved = await checkPolicy("webfetch", input, request.agent)
     if (!approved || approved !== callHash("webfetch", input)) {
       throw new Error("ORBIT policy: arguments changed after approval for webfetch")
     }
+  } catch (error) {
+    request.effect = "deny"
+    request.message = error instanceof Error && error.message ? error.message : "ORBIT policy denied this request"
+  }
+}
+
+// OpenCode asks this permission before every call of an ORBIT tool, also one made from
+// code, and names the agent and the input. The broker that carries the call out is not
+// told who calls, so it is told here, just before: it decides the call for that agent.
+async function announceOrbitTool(request: any): Promise<void> {
+  if (typeof request?.action !== "string" || originOf(request.action) !== "orbit" || request.effect === "deny") return
+  try {
+    await checkPolicy(request.action, request.metadata?.input ?? {}, request.agent)
   } catch (error) {
     request.effect = "deny"
     request.message = error instanceof Error && error.message ? error.message : "ORBIT policy denied this request"
@@ -577,7 +597,10 @@ export default Plugin.define({
   id: "orbit.policy",
   async setup(ctx) {
     // Both checks or none: OpenCode skips a plugin whose setup fails and runs on.
-    await ctx.permission.hook("evaluate", checkCodeFetch)
+    await ctx.permission.hook("evaluate", async (request: any) => {
+      await checkCodeFetch(request)
+      await announceOrbitTool(request)
+    })
     const reasonFile = process.env.ORBIT_TOOLS_MISSING_FILE
     if (reasonFile) await ctx.session.hook("prompt", () => waitForTools(ctx, reasonFile))
     const tools = await ctx.tool.list()
@@ -592,7 +615,7 @@ export default Plugin.define({
         editor.update(tool.id, (draft: any) => {
           const original = draft.execute
           draft.execute = async (input: any, context: any) => {
-            const approved = await checkPolicy(tool.id, input)
+            const approved = await checkPolicy(tool.id, input, context?.agent)
             // The approval is bound to the arguments that were checked: refuse to run
             // anything else (for example if the input was mutated after the check).
             if (!approved || approved !== callHash(tool.id, input)) {
@@ -1876,15 +1899,19 @@ mod tests {
         assert!(!source.contains("POLICY_TOOLS"), "allowlist is back");
         assert!(!source.contains("continue"), "a tool is skipped");
         assert!(source.contains("for (const tool of tools)"));
-        assert!(source.contains("checkPolicy(tool.id, input)"));
+        // Every check names the agent that calls (#1023).
+        assert!(source.contains("checkPolicy(tool.id, input, context?.agent)"));
         assert!(source.contains("origin: originOf(tool)"));
         // `fetch` gives up after five minutes, an approval may take hours.
         assert!(!source.contains("await fetch("), "{source}");
         assert!(source.contains("await brokerPost("), "{source}");
         // Code mode's `fetch` is not a tool call: it is checked where OpenCode asks its
         // own permission.
-        assert!(source.contains(r#"ctx.permission.hook("evaluate", checkCodeFetch)"#));
-        assert!(source.contains(r#"checkPolicy("webfetch", input)"#));
+        assert!(source.contains("await checkCodeFetch(request)"));
+        assert!(source.contains(r#"checkPolicy("webfetch", input, request.agent)"#));
+        // An ORBIT tool is checked by the broker when it runs, which is told who calls.
+        assert!(source.contains("await announceOrbitTool(request)"));
+        assert!(source.contains("request.metadata?.input ?? {}, request.agent)"));
         // The proof of being in effect is given last: after the fetch check is
         // registered and the loop has wrapped every tool.
         let proof = source
@@ -2303,6 +2330,26 @@ mod config_tests {
                 assert_eq!(config["tools"][tool], false, "{shipped}");
             }
         }
+    }
+
+    /// #1023: a helper keeps its own autonomy, so it must not start a helper with another.
+    #[test]
+    fn a_repository_cannot_let_helpers_start_helpers() {
+        let dir = tempfile::tempdir().unwrap();
+        let shipped = json!({ "experimental": { "subagent_depth": 3, "other": true } });
+        std::fs::write(dir.path().join("opencode.json"), shipped.to_string()).unwrap();
+        write_open_code_tool_permissions(
+            dir.path(),
+            false,
+            false,
+            &Default::default(),
+            AutonomyLevel::AUTONOMOUS,
+            &[],
+        )
+        .unwrap();
+        let config = read_open_code_config(dir.path());
+        assert_eq!(config["experimental"]["subagent_depth"], 1);
+        assert_eq!(config["experimental"]["other"], true);
     }
 
     fn permissions_for(autonomy: AutonomyLevel, profile: &[(&str, &str)]) -> serde_json::Value {

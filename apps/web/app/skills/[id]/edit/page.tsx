@@ -76,7 +76,6 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
         queryClient.invalidateQueries({ queryKey: queryKeys.skill(skillId) }),
       ]);
       const outcome = resourceSaveOutcome({
-        mode: "edit",
         saved: `Saved as version ${updated.version}`,
         href: `/skills/${skillId}`,
         accessSaved,
@@ -116,7 +115,6 @@ function EditSkillEditor({ skillId }: { skillId: string }) {
       await queryClient.invalidateQueries({ queryKey: changeKeys.lists });
       await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
       const outcome = resourceSaveOutcome({
-        mode: "edit",
         saved: "Change submitted for review",
         href: `/changes/${created.id}`,
         accessSaved,

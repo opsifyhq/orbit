@@ -10,6 +10,7 @@ import {
   withoutAccessStep,
 } from "@/components/access-control-available";
 import {
+  accessForSubmit,
   ResourceAccessFields,
   type ResourceAccessHandle,
   type ResourceSubmit,
@@ -165,12 +166,11 @@ export function EnvironmentForm({
       go(local[0].section);
       return;
     }
-    // Read now: leaving during the save empties the ref, and the choice would be lost without a word.
-    const accessHandle = accessRef.current;
-    const commitAccess = async (id?: string) => (await accessHandle?.save(id)) ?? true;
+    const access = accessForSubmit(accessRef.current);
+    if (!access) return;
     await onSubmit(
       { name: name.trim(), description: description.trim(), mappings: toEntries(rows) },
-      commitAccess,
+      ...access,
     );
   }
 

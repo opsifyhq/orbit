@@ -465,8 +465,8 @@ mod tests {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TeamAutonomyMode {
-    /// Each step uses its own agent version's autonomy; native subagents inherit the
-    /// primary step's execution level.
+    /// Each step uses its own agent version's autonomy; a native subagent gets the
+    /// stricter of its own and the primary step's.
     #[default]
     FollowPrimary,
     /// Every step and native subagent uses the explicit team level. Raising it above a

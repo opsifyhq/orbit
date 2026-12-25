@@ -114,7 +114,6 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
       // Name, description and labels are saved in place; only a changed spec is a new version.
       const version = (updated as { currentVersion?: number }).currentVersion;
       const outcome = resourceSaveOutcome({
-        mode: "edit",
         saved: version && version > agent.data!.currentVersion ? `Version ${version} created` : "Agent saved",
         href: `/agents/${agentId}`,
         accessSaved,
@@ -168,7 +167,6 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
       await queryClient.invalidateQueries({ queryKey: changeKeys.lists });
       await queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
       const outcome = resourceSaveOutcome({
-        mode: "edit",
         saved: "Change submitted for review",
         href: `/changes/${created.id}`,
         accessSaved,
@@ -187,7 +185,6 @@ function EditAgentEditor({ agentId }: { agentId: string }) {
         setProposal(null);
         await queryClient.invalidateQueries({ queryKey: queryKeys.agent(agentId) });
         const outcome = resourceSaveOutcome({
-          mode: "edit",
           saved: "Name, description and labels are saved and nothing needs a review",
           href: `/agents/${agentId}`,
           accessSaved,

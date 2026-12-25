@@ -71,13 +71,14 @@ impl Store {
         allow_gh: bool,
         native_tool_permissions: &serde_json::Value,
     ) -> StoreResult<WorkerProfile> {
-        sqlx::query_as::<_, WorkerProfile>(
+        let mut tx = self.begin().await?;
+        let mut profile = sqlx::query_as::<_, WorkerProfile>(
             r#"
             INSERT INTO worker_profiles (id, org_id, name, harness_kind, target, execution_driver,
                 image, image_tag, agent_scope, agent_ids, provider, model, auth_secret_name, env, env_mappings, resources,
                 allow_web_search, allow_web_fetch, allow_glab, allow_gh, native_tool_permissions,
-                owner_user_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+                owner_user_id, visibility, owner_team_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
             RETURNING *
             "#,
         )
@@ -103,7 +104,9 @@ impl Store {
         .bind(allow_gh)
         .bind(native_tool_permissions)
         .bind(owner)
-        .fetch_one(&self.pool)
+        .bind(self.new_item_visibility())
+        .bind(self.new_item_team())
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
             if e.as_database_error().map(|d| d.is_unique_violation()).unwrap_or(false) {
@@ -111,7 +114,16 @@ impl Store {
             } else {
                 e.into()
             }
-        })
+        })?;
+        self.keep_new_item_team(
+            &mut tx,
+            "worker_profiles",
+            profile.id,
+            &mut profile.owner_team_id,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(profile)
     }
 
     #[allow(clippy::too_many_arguments)]

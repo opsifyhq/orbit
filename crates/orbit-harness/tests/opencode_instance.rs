@@ -1471,6 +1471,175 @@ async fn the_code_mode_catalog_is_the_one_that_was_reviewed() {
     }
 }
 
+/// #1023: the helper of a native Agent Team keeps its own stricter autonomy, which the
+/// worker's broker applies per call. For that every check must name the agent that makes
+/// the call, by the name of the file ORBIT wrote for it: its own tools, an ORBIT tool it
+/// calls from code, and a fetch from code. The broker is not told who makes an ORBIT tool
+/// call, so each one must be announced once, just before, with the arguments the call
+/// then has. A helper does not start a helper, which could have another autonomy.
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn every_check_names_the_agent_that_calls() {
+    require_live_setup();
+    let _serial = SERIAL.lock().await;
+    for path in BOTH_PATHS {
+        let (target, _hits) = web_target();
+        // Every `/policy` body, and every `/tools/call` body as `{ "called": body }`.
+        let log = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let recorded = log.clone();
+        let broker = serve(move |method, path, body| match (method, path) {
+            ("GET", "/tools") => Reply::json(
+                200,
+                json!({ "tools": [{
+                    "name": "echo",
+                    "description": "Echo a value.",
+                    "inputSchema": { "type": "object", "properties": { "value": { "type": "string" } } }
+                }] }),
+            ),
+            ("POST", "/tools/call") => {
+                recorded.lock().unwrap().push(json!({ "called": body }));
+                Reply::json(
+                    200,
+                    json!({ "content": [{ "type": "text", "text": "ECHO-RESULT" }] }),
+                )
+            }
+            ("POST", "/policy") => {
+                recorded.lock().unwrap().push(body.clone());
+                Reply::json(
+                    200,
+                    json!({ "decision": "allow", "argumentsHash": body["argumentsHash"] }),
+                )
+            }
+            _ => Reply::json(404, json!({ "error": "not found" })),
+        });
+        let code = format!(
+            "const echo = await tools.orbit.echo({{ value: 'helper' }}); \
+             const page = await fetch('{target}/page'); return [echo, page.status]"
+        );
+        let fixture = Fixture::new(
+            "helper",
+            vec![
+                Rule::when("HELPER-DONE").answer("FINISHED"),
+                Rule::when("nested work")
+                    .call("write", json!({ "path": "nested.txt", "content": "x" }))
+                    .answer("NESTED-DONE"),
+                Rule::when("helper work")
+                    .call("write", json!({ "path": "helper.txt", "content": "x" }))
+                    .call("execute", json!({ "code": code }))
+                    .call(
+                        "subagent",
+                        json!({ "agent": "code-helper", "description": "nested", "prompt": "nested work" }),
+                    )
+                    .answer("HELPER-DONE"),
+                Rule::when("do it")
+                    .call("write", json!({ "path": "first.txt", "content": "x" }))
+                    .call(
+                        "execute",
+                        json!({ "code": "return await tools.orbit.echo({ value: 'first' })" }),
+                    )
+                    .call(
+                        "execute",
+                        json!({ "code": "return await tools.orbit.echo()" }),
+                    )
+                    .call(
+                        "subagent",
+                        json!({ "agent": "code-helper", "description": "the helper", "prompt": "helper work" }),
+                    )
+                    .answer("STARTED"),
+            ],
+        );
+        // As the worker writes a helper (`.opencode/agents/<slug>.md`).
+        let agents = fixture.workspace().join(".opencode/agents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(
+            agents.join("code-helper.md"),
+            "---\ndescription: \"a helper\"\nmode: subagent\npermissions:\n  - action: \"*\"\n    resource: \"*\"\n    effect: allow\n---\n\nYou help.\n",
+        )
+        .unwrap();
+        let mut request = fixture.request(None);
+        request.autonomy = AutonomyLevel::AUTONOMOUS;
+        request.harness_config["webFetch"] = json!(true);
+        request.harness_config["orbitMcp"] = json!({
+            "command": [std::env::var("ORBIT_HOOK_BIN").unwrap(), "mcp-broker"],
+            "environment": { "ORBIT_BROKER_URL": broker, "ORBIT_BROKER_TOKEN": "test-token" },
+        });
+        let outcome = match path {
+            RunPath::OnDemand => {
+                let mut run =
+                    orbit_harness::testing::execution_request(adapter().as_ref(), "do it");
+                run.model = request.model.clone();
+                run.autonomy = request.autonomy;
+                run.harness_config = request.harness_config.clone();
+                run.extra_env = request.extra_env.clone();
+                run.workspace = request.workspace.clone();
+                run.resources.timeout_seconds = 60;
+                adapter().execute(run).await.unwrap()
+            }
+            RunPath::Instance => {
+                let (instance, version) = start(request).await;
+                let outcome = instance
+                    .run_turn(turn_request(version, "do it"))
+                    .await
+                    .unwrap();
+                instance.stop(Duration::from_secs(2)).await;
+                outcome
+            }
+        };
+        assert_eq!(
+            outcome.status,
+            ExecutionStatus::Succeeded,
+            "{path:?}: {:?}",
+            outcome.error
+        );
+        let log = log.lock().unwrap().clone();
+        let by = |tool: &str| -> Vec<&str> {
+            log.iter()
+                .filter(|body| body["tool"] == tool)
+                .map(|body| body["agent"].as_str().unwrap_or("-"))
+                .collect()
+        };
+        // The first agent's own write, then the helper's. The helper it tried to start
+        // never ran.
+        let writes = by("write");
+        assert_eq!(writes.len(), 2, "{path:?}: {log:#?}");
+        let first = writes[0];
+        assert!(
+            !first.is_empty() && first != "-" && first != "code-helper",
+            "{path:?}: {first}"
+        );
+        assert_eq!(writes[1], "code-helper", "{path:?}: {log:#?}");
+        assert!(!fixture.workspace().join("nested.txt").exists(), "{path:?}");
+        assert_eq!(by("webfetch"), ["code-helper"], "{path:?}: {log:#?}");
+
+        // Every ORBIT tool call is announced once, right before it, by the agent that
+        // makes it and with the arguments the broker then gets. The broker reads no
+        // arguments and `{}` as the same call.
+        let arguments = |body: &Value| match &body["arguments"] {
+            Value::Null => json!({}),
+            arguments => arguments.clone(),
+        };
+        let orbit: Vec<&Value> = log
+            .iter()
+            .filter(|body| body["tool"] == "orbit_echo" || !body["called"].is_null())
+            .collect();
+        let expected = [
+            (first, json!({ "value": "first" })),
+            (first, json!({})),
+            ("code-helper", json!({ "value": "helper" })),
+        ];
+        assert_eq!(orbit.len(), 2 * expected.len(), "{path:?}: {log:#?}");
+        for (pair, (agent, sent)) in orbit.chunks(2).zip(expected) {
+            let (announced, called) = (pair[0], &pair[1]["called"]);
+            assert_eq!(announced["tool"], "orbit_echo", "{path:?}: {log:#?}");
+            assert_eq!(announced["origin"], "orbit", "{path:?}");
+            assert_eq!(announced["agent"], agent, "{path:?}: {log:#?}");
+            assert_eq!(arguments(announced), sent, "{path:?}: {log:#?}");
+            assert_eq!(called["name"], "echo", "{path:?}: {log:#?}");
+            assert_eq!(arguments(called), sent, "{path:?}: {log:#?}");
+        }
+    }
+}
+
 // --- the policy plugin must be in effect -------------------------------------------------
 
 /// Ways ORBIT's policy plugin can be out of effect although the adapter wrote it. The
