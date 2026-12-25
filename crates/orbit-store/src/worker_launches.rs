@@ -345,9 +345,10 @@ impl Store {
 
     /// Update a launch's status. A launch that is already `stopped`/`failed` is never moved
     /// back to a live status (a poll refresh can race a stop); in that case the current row
-    /// is returned unchanged. `error` is only overwritten when a new value is provided, and
-    /// `started_at` and `stopped_at` keep their first value. A launch that fails may have left
-    /// a workload behind, which is due for removal from then on.
+    /// is returned unchanged. `error` is kept until a new one is provided or a check finds the
+    /// worker running without one, and `started_at` and `stopped_at` keep their first value.
+    /// A launch that fails may have left a workload behind, which is due for removal from
+    /// then on.
     #[allow(clippy::too_many_arguments)]
     pub async fn update_worker_launch(
         &self,
@@ -368,7 +369,7 @@ impl Store {
             SET status = $3,
                 runtime_id = COALESCE($4, runtime_id),
                 worker_id = COALESCE($5, worker_id),
-                error = COALESCE($6, error),
+                error = CASE WHEN $3 = 'running' THEN $6 ELSE COALESCE($6, error) END,
                 started_at = COALESCE(started_at, $7),
                 stopped_at = COALESCE(stopped_at, $8),
                 removal_due_at = CASE
