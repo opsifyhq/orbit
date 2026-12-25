@@ -171,8 +171,9 @@ registry.
 The [threat analysis](./docs/security/threat-analysis.md) describes what ORBIT protects against
 and what it does not.
 
-Please do not report a suspected vulnerability in a public issue. Contact the maintainers
-privately first.
+Report a vulnerability as a [public issue](https://github.com/opsifyhq/orbit/issues/new), like
+any other bug. Name the version and what somebody can do with it, and leave out real tokens,
+host names and customer data.
 
 ## Documentation
 

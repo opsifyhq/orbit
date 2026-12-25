@@ -11,8 +11,8 @@ contributors and coding agents alike; read it before your first change.
   issue first.
 - A decision that changes the architecture or replaces a technology needs a decision
   record in [`docs/decisions/`](./docs/decisions/README.md).
-- Do not report a suspected vulnerability in a public issue. Contact the maintainers
-  privately first.
+- Report a vulnerability as an issue too. Leave out real tokens, host names and customer
+  data.
 
 ## Set up
 
