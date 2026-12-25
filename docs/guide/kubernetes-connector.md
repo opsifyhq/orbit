@@ -181,3 +181,44 @@ fails and names the variable when one is missing:
 The second test creates a failing pod in a temporary namespace and verifies pods, warning
 events and pod logs through the same client the worker uses. Verified on kind with
 client-certificate kubeconfig auth.
+
+### Observe one Deployment
+
+This opt-in reader requires matching API and worker versions. Upgrade every
+API replica first. An observation can open an investigation. It cannot change
+a workload or establish recovery by closing a report.
+
+1. Give a dedicated observer identity only namespace-scoped GET on the named
+   Deployment. Keep the Kubernetes credential outside ORBIT agent settings.
+   Use a separate worker token bound to the dedicated worker profile.
+2. As the administrative owner, create a health investigation responsibility
+   with one source UUID, one Kubernetes connection and one apps Deployment
+   subject including namespace, name and UID. Use the same HTTPS API server
+   in both references. Explicitly allow the namespace and deployments in
+   the connection. Use a fresh source for a replacement UID.
+3. POST `{"version":1,"profileId":"<profile UUID>"}` to
+   `/api/v1/responsibilities/{responsibility_id}/observe-deployment`.
+   The response is the source UUID. Repeating the same binding is safe.
+   Changing the version stops the existing reader. A binding cannot be
+   redirected or silently transferred to another version.
+4. Set `ORBIT_DEPLOYMENT_SETTINGS` to the path of a protected JSON file and
+   run `orbit-worker observe-deployment` with its ordinary worker API settings.
+   Provide `source`, `tokenFile`, optional `caFile`, and `target`. The latter
+   contains `connection` (UUID), `server`, `namespace`, `name` and `uid`.
+   The local pin must independently match the registration. Use unique
+   worker IDs for standby readers. Never mount an installer credential.
+
+The reader checks every five seconds. A gap above ten seconds breaks continuity.
+The 30-second failure window opens one incident and one durable investigation
+request under the same lock. Admission records a five-minute cooldown and
+enforces the duty budget over a rolling day. A suppressed recurrence stays
+visible. The observer never invokes a model. A failed read cannot establish
+recovery. Reconnects use the stored checkpoint and a ten-second retry delay.
+
+Check `GET /api/v1/incidents/deployments/{source}` with administrative audit
+access for the last observation, stale state, gaps, refusals and latest 50
+openings. Follow each incident through `/api/v1/incidents/{id}/history`.
+Use the responsibility pause and resume endpoints to stop and resume reads.
+An operator can take ownership and raise severity to critical in an incident
+transition. Resolution requires fresh sustained health for 45 seconds.
+An investigation request alone proves neither execution nor notification.

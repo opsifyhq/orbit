@@ -6,6 +6,7 @@ mod client;
 mod connectors;
 #[cfg(test)]
 mod demo_e2e;
+mod deployment;
 mod dispatch;
 mod git;
 mod github;
@@ -146,6 +147,9 @@ async fn main() -> anyhow::Result<()> {
     let client = WorkerClient::new(&config.api_url, &config.worker_token)
         .context("invalid worker API configuration")?;
 
+    if std::env::args().nth(1).as_deref() == Some("observe-deployment") {
+        return deployment::run(client, config.worker_id).await;
+    }
     // Worker-profile connection mappings are resolved per execution (with retry) so a
     // rotated value is picked up and an API outage never yields a silently empty env.
     let registry = Arc::new(HarnessRegistry::builtin());

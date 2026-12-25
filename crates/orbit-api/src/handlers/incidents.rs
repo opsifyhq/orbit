@@ -74,3 +74,56 @@ pub async fn review_incident(
         .await?;
     Ok(Json(version))
 }
+
+#[derive(serde::Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ObserveDeployment {
+    pub version: i32,
+    pub profile_id: Uuid,
+}
+
+#[utoipa::path(post,path="/api/v1/responsibilities/{responsibility_id}/observe-deployment",tag="incidents",request_body=ObserveDeployment,responses((status=200,body=Uuid)))]
+pub async fn observe_deployment(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+    ApiJson(body): ApiJson<ObserveDeployment>,
+) -> Result<Json<Uuid>, ApiError> {
+    require_review(&auth)?;
+    auth.require(Permission::TriggersWrite)?;
+    auth.require(Permission::ExecutionsCreate)?;
+    auth.require(Permission::SettingsWrite)?;
+    let (_, spec) =
+        crate::responsibilities::occurrence_decision(&state, auth.org_id, id, body.version).await?;
+    if spec.is_none_or(|s| s.owner != auth.user_id) {
+        return Err(ApiError::forbidden(
+            "only the authorized duty owner can bind the source",
+        ));
+    }
+    let source = state
+        .store
+        .bind_deployment(auth.org_id, id, body.version, body.profile_id)
+        .await?;
+    crate::audit::record(
+        &state,
+        &auth,
+        "responsibility.observation_bound",
+        Some("responsibility"),
+        Some(id),
+        serde_json::json!({"version":body.version,"source":source,"profile":body.profile_id}),
+    )
+    .await;
+    Ok(Json(source))
+}
+
+#[utoipa::path(get,path="/api/v1/incidents/deployments/{source}",tag="incidents",responses((status=200,body=Object)))]
+pub async fn deployment_progress(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(source): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_review(&auth)?;
+    Ok(Json(
+        state.store.deployment_progress(auth.org_id, source).await?,
+    ))
+}

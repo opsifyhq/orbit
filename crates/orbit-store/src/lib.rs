@@ -43,6 +43,7 @@ pub mod changes;
 pub mod checks;
 pub mod custom_roles;
 pub mod dashboard;
+pub mod deployment_duties;
 pub mod env_mappings;
 pub mod executions;
 pub mod github_delivery;

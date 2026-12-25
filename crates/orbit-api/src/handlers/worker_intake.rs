@@ -154,3 +154,26 @@ pub async fn admit(
     }
     Ok(Json(answer))
 }
+
+pub async fn deployment(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(source): Path<Uuid>,
+    ApiJson(body): ApiJson<orbit_contracts::operations::readiness::ObservationLease>,
+) -> Result<Json<orbit_contracts::operations::readiness::Target>, ApiError> {
+    let worker = reader(&state, &auth).await?;
+    let target = state
+        .store
+        .deployment_target(&worker, source, &body)
+        .await?;
+    let (id, version) = state
+        .store
+        .deployment_version(worker.org_id, source)
+        .await?;
+    let (_, active) =
+        crate::responsibilities::occurrence_decision(&state, worker.org_id, id, version).await?;
+    if active.is_none() {
+        return Err(ApiError::forbidden("observation authority withdrawn"));
+    }
+    Ok(Json(target))
+}

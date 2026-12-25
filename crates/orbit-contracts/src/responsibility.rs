@@ -44,8 +44,8 @@ pub enum Occurs {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timezone: Option<String>,
     },
-    /// When a source of observations opens work (ADR 0024). Stored and validated;
-    /// no source exists yet, so such a responsibility cannot occur in this build.
+    /// When a source of observations opens work (ADR 0024). Deployment observation
+    /// requires an explicit registration against this exact duty version.
     Source { source: Uuid },
 }
 
