@@ -834,13 +834,15 @@ async fn resolve_profile(
     })
 }
 
-#[utoipa::path(post, path = "/api/v1/worker-profiles", tag = "workers", request_body = CreateWorkerProfileRequest, responses((status = 201, body = WorkerProfile)))]
+#[utoipa::path(post, path = "/api/v1/worker-profiles", tag = "workers", params(crate::handlers::sharing::NewItemAccess), request_body = CreateWorkerProfileRequest, responses((status = 201, body = WorkerProfile)))]
 pub async fn create_profile(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    new_access: crate::handlers::sharing::NewItemAccess,
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateWorkerProfileRequest>,
 ) -> Result<(StatusCode, Json<WorkerProfile>), ApiError> {
     auth.require(Permission::SettingsWrite)?;
+    let new_access = new_access.checked(&state, &auth).await?;
     validate_native_tool_permissions(&body.native_tool_permissions)?;
     validate_auth_secret_name(body.auth_secret_name.as_deref())?;
     validate_inline_env_mappings(&body.env_mappings)?;
@@ -882,7 +884,7 @@ pub async fn create_profile(
         agent_scope,
         resources,
     } = resolve_profile(&state, &auth, &access, &body).await?;
-    let profile = state
+    let profile = new_access
         .store
         .create_worker_profile(
             auth.org_id,
@@ -926,7 +928,7 @@ pub async fn create_profile(
         "worker_profile.created",
         Some("worker_profile"),
         Some(profile.id),
-        serde_json::json!({ "name": profile.name, "harness": profile.harness_kind, "target": profile.target }),
+        new_access.audited(serde_json::json!({ "name": profile.name, "harness": profile.harness_kind, "target": profile.target })),
     )
     .await;
     Ok((StatusCode::CREATED, Json(profile)))

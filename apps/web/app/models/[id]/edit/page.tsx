@@ -67,7 +67,6 @@ function EditProviderEditor({ providerId }: { providerId: string }) {
       const accessSaved = await commitAccess();
       await queryClient.invalidateQueries({ queryKey: queryKeys.providers });
       const outcome = resourceSaveOutcome({
-        mode: "edit",
         saved: "Provider saved",
         href: `/models/${providerId}`,
         accessSaved,

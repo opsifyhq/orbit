@@ -138,7 +138,7 @@ but are not advertised as shipped product features.
 |---|---|---|
 | `custom_roles` | Creating, changing and deleting custom roles, and assigning one to a user | Yes |
 | `teams` | Access teams and their members (`/api/v1/teams`) and OIDC group-to-team sync | Yes |
-| `resource_permissions` | Changing a resource's visibility (`/api/v1/sharing/...`) | Yes |
+| `resource_permissions` | Changing a resource's visibility (`/api/v1/sharing/...`) and choosing it in a create request (`?visibility=...`) | Yes |
 | `shared_connections` | Not enforced yet | No |
 | `quotas` | Not enforced yet | No |
 | `marketplace` | Not enforced yet | No |

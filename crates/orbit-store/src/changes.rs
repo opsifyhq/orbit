@@ -175,11 +175,11 @@ impl Store {
         required_tools: &[String],
     ) -> StoreResult<Skill> {
         let mut tx = self.begin().await?;
-        let skill = sqlx::query_as::<_, Skill>(
+        let mut skill = sqlx::query_as::<_, Skill>(
             r#"
             INSERT INTO skills (id, org_id, slug, name, description, content, files, required_tools,
-                                owner_user_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                                owner_user_id, visibility, owner_team_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             RETURNING *
             "#,
         )
@@ -192,6 +192,8 @@ impl Store {
         .bind(files)
         .bind(required_tools)
         .bind(actor)
+        .bind(self.new_item_visibility())
+        .bind(self.new_item_team())
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
@@ -204,6 +206,8 @@ impl Store {
                 e.into()
             }
         })?;
+        self.keep_new_item_team(&mut tx, "skills", skill.id, &mut skill.owner_team_id)
+            .await?;
         insert_skill_version(&mut tx, skill.id, actor).await?;
         tx.commit().await?;
         Ok(skill)

@@ -826,20 +826,22 @@ async fn validate_team_request(
     })
 }
 
-#[utoipa::path(post, path = "/api/v1/agent-teams", tag = "agent-teams", request_body = CreateTeamRequest, responses((status = 201, body = orbit_store::AgentTeam)))]
+#[utoipa::path(post, path = "/api/v1/agent-teams", tag = "agent-teams", params(crate::handlers::sharing::NewItemAccess), request_body = CreateTeamRequest, responses((status = 201, body = orbit_store::AgentTeam)))]
 pub async fn create_team(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    new_access: crate::handlers::sharing::NewItemAccess,
     crate::extract::ApiJson(mut body): crate::extract::ApiJson<CreateTeamRequest>,
 ) -> Result<(StatusCode, Json<AgentTeam>), ApiError> {
     auth.require(Permission::SettingsWrite)?;
+    let new_access = new_access.checked(&state, &auth).await?;
     let ValidatedTeam {
         definition,
         elevations,
         autonomy,
     } = validate_team_request(None, &state, &auth, &mut body).await?;
     let triggers = body.triggers.clone();
-    let team = state
+    let team = new_access
         .store
         .create_agent_team(
             auth.org_id,
@@ -867,7 +869,7 @@ pub async fn create_team(
         "team.created",
         Some("agent_team"),
         Some(team.id),
-        serde_json::json!({ "name": team.name, "mode": body.mode }),
+        new_access.audited(serde_json::json!({ "name": team.name, "mode": body.mode })),
     )
     .await;
     Ok((StatusCode::CREATED, Json(team)))

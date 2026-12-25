@@ -93,10 +93,12 @@ impl Store {
         secret_ref: Option<&str>,
         enabled: bool,
     ) -> StoreResult<Provider> {
-        sqlx::query_as::<_, Provider>(
+        let mut tx = self.begin().await?;
+        let mut provider = sqlx::query_as::<_, Provider>(
             r#"
-            INSERT INTO providers (id, org_id, name, kind, config, secret_ref, enabled, owner_user_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            INSERT INTO providers (id, org_id, name, kind, config, secret_ref, enabled, owner_user_id,
+                                   visibility, owner_team_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             RETURNING *
             "#,
         )
@@ -108,7 +110,9 @@ impl Store {
         .bind(secret_ref)
         .bind(enabled)
         .bind(owner)
-        .fetch_one(&self.pool)
+        .bind(self.new_item_visibility())
+        .bind(self.new_item_team())
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
             if e.as_database_error()
@@ -119,7 +123,16 @@ impl Store {
             } else {
                 e.into()
             }
-        })
+        })?;
+        self.keep_new_item_team(
+            &mut tx,
+            "providers",
+            provider.id,
+            &mut provider.owner_team_id,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(provider)
     }
 
     pub async fn list_providers(
@@ -453,10 +466,12 @@ impl Store {
         credential_ref: Option<&str>,
         created_by: Option<Uuid>,
     ) -> StoreResult<Connection> {
-        sqlx::query_as::<_, Connection>(
+        let mut tx = self.begin().await?;
+        let mut connection = sqlx::query_as::<_, Connection>(
             r#"
-            INSERT INTO connections (id, org_id, connector_id, name, config, scopes, credential_ref, created_by, owner_user_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+            INSERT INTO connections (id, org_id, connector_id, name, config, scopes, credential_ref, created_by, owner_user_id,
+                                     visibility, owner_team_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, $9, $10)
             RETURNING *
             "#,
         )
@@ -468,7 +483,9 @@ impl Store {
         .bind(scopes)
         .bind(credential_ref)
         .bind(created_by)
-        .fetch_one(&self.pool)
+        .bind(self.new_item_visibility())
+        .bind(self.new_item_team())
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
             if e.as_database_error().map(|d| d.is_unique_violation()).unwrap_or(false) {
@@ -476,7 +493,16 @@ impl Store {
             } else {
                 e.into()
             }
-        })
+        })?;
+        self.keep_new_item_team(
+            &mut tx,
+            "connections",
+            connection.id,
+            &mut connection.owner_team_id,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(connection)
     }
 
     #[allow(clippy::type_complexity)]

@@ -10,6 +10,7 @@ import {
   withoutAccessStep,
 } from "@/components/access-control-available";
 import {
+  accessForSubmit,
   ResourceAccessFields,
   type ResourceAccessHandle,
   type ResourceSubmit,
@@ -373,9 +374,8 @@ export function ConnectionForm({
       go(issues[0].section);
       return;
     }
-    // Read now: leaving during the save empties the ref, and the choice would be lost without a word.
-    const accessHandle = accessRef.current;
-    const commitAccess = async (id?: string) => (await accessHandle?.save(id)) ?? true;
+    const access = accessForSubmit(accessRef.current);
+    if (!access) return;
     const config = usesUrl ? applyUrl(connectorSlug, parsedConfig ?? {}, url, startUrl) : { ...(parsedConfig ?? {}) };
     if (isKubernetes) {
       // Derived from the selected capabilities on every save, unless Advanced config holds
@@ -390,7 +390,7 @@ export function ConnectionForm({
         scopes,
         config,
       },
-      commitAccess,
+      ...access,
     );
   }
 

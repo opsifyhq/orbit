@@ -220,6 +220,8 @@ pub struct Store {
     cipher: Option<Arc<SecretCipher>>,
     license_limit_locks: Arc<StdMutex<HashMap<String, Arc<Mutex<()>>>>>,
     observer: observe::SharedObserver,
+    /// See [`Store::creating_with_access`].
+    new_item_access: Option<(&'static str, Option<Uuid>)>,
 }
 
 impl Store {
@@ -229,6 +231,7 @@ impl Store {
             cipher,
             license_limit_locks: Arc::new(StdMutex::new(HashMap::new())),
             observer: None,
+            new_item_access: None,
         }
     }
 
@@ -243,7 +246,64 @@ impl Store {
             cipher: None,
             license_limit_locks: Arc::new(StdMutex::new(HashMap::new())),
             observer: None,
+            new_item_access: None,
         })
+    }
+
+    /// A handle for one create call. The agent, skill, connection, provider, worker
+    /// profile, environment mapping or Agent Team it creates gets this access in the
+    /// transaction that inserts it, so the new item is never visible to anybody else
+    /// first (#1021). Every other handle creates as before: visible to the organization,
+    /// owned by the team the insert trigger gives a new row.
+    pub fn creating_with_access(
+        &self,
+        visibility: &str,
+        owner_team_id: Option<Uuid>,
+    ) -> StoreResult<Self> {
+        let visibility = ["private", "team", "org"]
+            .into_iter()
+            .find(|known| *known == visibility)
+            .ok_or_else(|| StoreError::Invalid("visibility must be private, team or org".into()))?;
+        Ok(Self {
+            new_item_access: Some((visibility, owner_team_id)),
+            ..self.clone()
+        })
+    }
+
+    fn new_item_visibility(&self) -> &'static str {
+        self.new_item_access
+            .map_or("org", |(visibility, _)| visibility)
+    }
+
+    fn new_item_team(&self) -> Option<Uuid> {
+        self.new_item_access.and_then(|(_, team)| team)
+    }
+
+    /// The insert trigger gives a row without an owning team the Default access team. A
+    /// row created with its own access keeps the team that was asked for, or none, as the
+    /// sharing endpoint stores it: under team isolation the members of the owning team
+    /// see a row whatever its visibility. Runs in the transaction of the insert.
+    async fn keep_new_item_team(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        table: &'static str,
+        id: Uuid,
+        owner_team_id: &mut Option<Uuid>,
+    ) -> StoreResult<()> {
+        let Some((_, team)) = self.new_item_access else {
+            return Ok(());
+        };
+        if *owner_team_id != team {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "UPDATE {table} SET owner_team_id = $2 WHERE id = $1"
+            )))
+            .bind(id)
+            .bind(team)
+            .execute(&mut **tx)
+            .await?;
+            *owner_team_id = team;
+        }
+        Ok(())
     }
 
     pub fn with_cipher(mut self, cipher: Arc<SecretCipher>) -> Self {

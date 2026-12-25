@@ -9,6 +9,7 @@ import { explainTestError, latencyLabel, plural, probeBody, renderConfig, type P
 import { queryKeys, unwrap, useProviders } from "./queries.ts";
 import type { ProviderView } from "./types.ts";
 import { errorMessage } from "@orbit/api-client";
+import type { NewItemAccess } from "./resource-save";
 
 /** One provider. Shares the list's cache key prefix, so saving or testing refreshes it. */
 export function useProvider(id: string) {
@@ -38,9 +39,10 @@ export function usageSummary(usage: { usedBy: string[]; truncated: boolean }): s
   return usage.truncated ? `${names} and more` : names;
 }
 
-export async function createProvider(draft: ProviderDraft): Promise<ProviderView> {
+export async function createProvider(draft: ProviderDraft, access?: NewItemAccess): Promise<ProviderView> {
   return unwrap(
     await api.POST("/api/v1/providers", {
+      params: { query: access },
       body: {
         name: draft.name.trim(),
         kind: draft.kind,

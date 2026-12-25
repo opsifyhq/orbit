@@ -221,6 +221,7 @@ lists the permissions the action needs as well. These fields are hints: every ro
 | `GET/POST /api/v1/teams/{id}/members`, `DELETE …/members/{user_id}` | access team members (`access_team.member_changed`) |
 | `GET /api/v1/team-memberships` | every access-team membership the caller may see (owners and admins: all; others: their own teams' members) |
 | `GET/PATCH /api/v1/sharing/{resource}/{id}`, `PATCH /api/v1/sharing/{resource}/bulk` | owner and visibility of a resource (licensed) |
+| `POST /api/v1/{agents,skills,connections,providers,worker-profiles,env-mappings,agent-teams}?visibility=…&ownerTeamId=…` | optional query parameters of a create request: the new resource is stored with this access (licensed, same rules as sharing; any other parameter is refused with 422) |
 | `GET/PUT /api/v1/settings/{oidc,harness,approvals,access}` | settings (PUT merges; absent fields are kept); the default harness is one installation-wide setting |
 | `GET/PUT /api/v1/settings/change-review` | change review policy: readable by anyone who can read agents, changed by owners |
 | `GET /api/v1/license` | installed license, features and limits |

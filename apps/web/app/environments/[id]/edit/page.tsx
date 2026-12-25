@@ -64,7 +64,6 @@ function EditEnvironmentEditor({ id }: { id: string }) {
         queryClient.invalidateQueries({ queryKey: ["worker-profile-env-mappings"] }),
       ]);
       const outcome = resourceSaveOutcome({
-        mode: "edit",
         saved: "Variable set saved",
         href: `/environments/${id}`,
         accessSaved,

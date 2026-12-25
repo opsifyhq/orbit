@@ -9528,7 +9528,15 @@ export interface operations {
     };
     create_team: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `private`, `team` or `org`. Needs `settings:write` and the resource permissions
+                 *     feature, like the sharing endpoint.
+                 */
+                visibility?: string;
+                /** @description The access team that owns the item: one the caller belongs to. Required for `team`. */
+                ownerTeamId?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -10277,7 +10285,15 @@ export interface operations {
     };
     create_agent: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `private`, `team` or `org`. Needs `settings:write` and the resource permissions
+                 *     feature, like the sharing endpoint.
+                 */
+                visibility?: string;
+                /** @description The access team that owns the item: one the caller belongs to. Required for `team`. */
+                ownerTeamId?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -11907,7 +11923,15 @@ export interface operations {
     };
     create_connection: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `private`, `team` or `org`. Needs `settings:write` and the resource permissions
+                 *     feature, like the sharing endpoint.
+                 */
+                visibility?: string;
+                /** @description The access team that owns the item: one the caller belongs to. Required for `team`. */
+                ownerTeamId?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -12264,7 +12288,15 @@ export interface operations {
     };
     create: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `private`, `team` or `org`. Needs `settings:write` and the resource permissions
+                 *     feature, like the sharing endpoint.
+                 */
+                visibility?: string;
+                /** @description The access team that owns the item: one the caller belongs to. Required for `team`. */
+                ownerTeamId?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13359,7 +13391,15 @@ export interface operations {
     };
     create_provider: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `private`, `team` or `org`. Needs `settings:write` and the resource permissions
+                 *     feature, like the sharing endpoint.
+                 */
+                visibility?: string;
+                /** @description The access team that owns the item: one the caller belongs to. Required for `team`. */
+                ownerTeamId?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -15126,7 +15166,15 @@ export interface operations {
     };
     create_skill: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `private`, `team` or `org`. Needs `settings:write` and the resource permissions
+                 *     feature, like the sharing endpoint.
+                 */
+                visibility?: string;
+                /** @description The access team that owns the item: one the caller belongs to. Required for `team`. */
+                ownerTeamId?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -17082,7 +17130,15 @@ export interface operations {
     };
     create_profile: {
         parameters: {
-            query?: never;
+            query?: {
+                /**
+                 * @description `private`, `team` or `org`. Needs `settings:write` and the resource permissions
+                 *     feature, like the sharing endpoint.
+                 */
+                visibility?: string;
+                /** @description The access team that owns the item: one the caller belongs to. Required for `team`. */
+                ownerTeamId?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;

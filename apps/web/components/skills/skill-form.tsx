@@ -12,6 +12,7 @@ import {
   withoutAccessStep,
 } from "@/components/access-control-available";
 import {
+  accessForSubmit,
   ResourceAccessFields,
   type ResourceAccessHandle,
   type ResourceSubmit,
@@ -345,9 +346,8 @@ export function SkillForm({
       return;
     }
     const extra = draft.extra.split(/\r?\n/).filter((line, i, all) => line.trim() !== "" || (i > 0 && i < all.length - 1));
-    // Read now: leaving during the save empties the ref, and the choice would be lost without a word.
-    const accessHandle = accessRef.current;
-    const commitAccess = async (id?: string) => (await accessHandle?.save(id)) ?? true;
+    const access = accessForSubmit(accessRef.current);
+    if (!access) return;
     await target(
       {
         name: draft.name.trim(),
@@ -357,7 +357,7 @@ export function SkillForm({
         files: Object.fromEntries(draft.files.map((file) => [file.path, file.content])),
         requiredTools: draft.requiredTools,
       },
-      commitAccess,
+      ...access,
     );
   }
 

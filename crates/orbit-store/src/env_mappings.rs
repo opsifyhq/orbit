@@ -46,8 +46,9 @@ impl Store {
     ) -> StoreResult<EnvMapping> {
         sqlx::query_as::<_, EnvMapping>(
             r#"
-            INSERT INTO env_mappings (id, org_id, name, description, mappings, owner_user_id)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO env_mappings (id, org_id, name, description, mappings, owner_user_id,
+                                      visibility, owner_team_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING *
             "#,
         )
@@ -57,6 +58,8 @@ impl Store {
         .bind(description)
         .bind(mappings)
         .bind(owner)
+        .bind(self.new_item_visibility())
+        .bind(self.new_item_team())
         .fetch_one(&self.pool)
         .await
         .map_err(|error| StoreError::of_named(error, "env mapping", name))

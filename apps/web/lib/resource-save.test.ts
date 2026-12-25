@@ -1,22 +1,26 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { resourceSaveOutcome, saveThenAccess } from "./resource-save.ts";
+import { resourceSaveOutcome, saveThenAccess, withNewItemAccess } from "./resource-save.ts";
 
 test("a full save reports success and goes to the resource", () => {
   assert.deepEqual(
-    resourceSaveOutcome({ mode: "edit", saved: "Agent saved", href: "/agents/a1", accessSaved: true }),
+    resourceSaveOutcome({ saved: "Agent saved", href: "/agents/a1", accessSaved: true }),
     { tone: "success", message: "Agent saved", href: "/agents/a1" },
   );
+});
+
+test("the access of a new item goes with its create request", () => {
+  assert.equal(withNewItemAccess("/api/v1/skills"), "/api/v1/skills");
+  assert.equal(withNewItemAccess("/api/v1/skills", { visibility: "private" }), "/api/v1/skills?visibility=private");
   assert.equal(
-    resourceSaveOutcome({ mode: "create", saved: "Skill created", href: "/skills/s1", accessSaved: true }).href,
-    "/skills/s1",
+    withNewItemAccess("/api/v1/agent-teams", { visibility: "team", ownerTeamId: "t 1" }),
+    "/api/v1/agent-teams?visibility=team&ownerTeamId=t+1",
   );
 });
 
 test("a refused access change on edit keeps the user on the form", () => {
   const outcome = resourceSaveOutcome({
-    mode: "edit",
     saved: "Agent team saved",
     href: "/agent-teams/t1",
     accessSaved: false,
@@ -27,7 +31,7 @@ test("a refused access change on edit keeps the user on the form", () => {
 });
 
 test("a proposal whose access change was refused does not leave the form", () => {
-  const proposed = { mode: "edit", saved: "Change submitted for review", href: "/changes/p1" } as const;
+  const proposed = { saved: "Change submitted for review", href: "/changes/p1" } as const;
   assert.equal(resourceSaveOutcome({ ...proposed, accessSaved: true }).href, "/changes/p1");
   assert.deepEqual(resourceSaveOutcome({ ...proposed, accessSaved: false }), {
     tone: "warning",
@@ -36,22 +40,10 @@ test("a proposal whose access change was refused does not leave the form", () =>
   });
 });
 
-test("a refused access change on create goes to the edit page, not the create form", () => {
-  const outcome = resourceSaveOutcome({
-    mode: "create",
-    saved: "Connection created",
-    href: "/connections/c1",
-    accessSaved: false,
-  });
-  assert.equal(outcome.tone, "warning");
-  assert.equal(outcome.href, "/connections/c1/edit");
-  assert.match(outcome.message, /access could not be updated/);
-});
-
-test("the access chosen for a new item is saved for that item, after it exists", async () => {
+test("the access chosen for an item is saved for that item, after the item", async () => {
   const calls: string[] = [];
   const create = async () => {
-    calls.push("create");
+    calls.push("save");
     return { id: "w1" };
   };
   const access = (answer: boolean) => ({
@@ -61,10 +53,10 @@ test("the access chosen for a new item is saved for that item, after it exists",
     },
   });
   assert.deepEqual(await saveThenAccess(create, access(true)), { item: { id: "w1" }, accessSaved: true });
-  assert.deepEqual(calls, ["create", "access w1"]);
+  assert.deepEqual(calls, ["save", "access w1"]);
   // A refused access is reported next to the item, so the caller can save again without a second one.
   assert.deepEqual(await saveThenAccess(create, access(false)), { item: { id: "w1" }, accessSaved: false });
-  // No access fields on the page (no license): nothing to save, nothing to report.
+  // No access to save afterwards (no license, or it went with the create request): nothing to report.
   assert.equal((await saveThenAccess(create, null)).accessSaved, true);
 });
 

@@ -623,6 +623,27 @@
           "agent-teams"
         ],
         "operationId": "create_team",
+        "parameters": [
+          {
+            "name": "visibility",
+            "in": "query",
+            "description": "`private`, `team` or `org`. Needs `settings:write` and the resource permissions\nfeature, like the sharing endpoint.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ownerTeamId",
+            "in": "query",
+            "description": "The access team that owns the item: one the caller belongs to. Required for `team`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -2109,6 +2130,27 @@
           "agents"
         ],
         "operationId": "create_agent",
+        "parameters": [
+          {
+            "name": "visibility",
+            "in": "query",
+            "description": "`private`, `team` or `org`. Needs `settings:write` and the resource permissions\nfeature, like the sharing endpoint.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ownerTeamId",
+            "in": "query",
+            "description": "The access team that owns the item: one the caller belongs to. Required for `team`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -5167,6 +5209,27 @@
           "connectors"
         ],
         "operationId": "create_connection",
+        "parameters": [
+          {
+            "name": "visibility",
+            "in": "query",
+            "description": "`private`, `team` or `org`. Needs `settings:write` and the resource permissions\nfeature, like the sharing endpoint.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ownerTeamId",
+            "in": "query",
+            "description": "The access team that owns the item: one the caller belongs to. Required for `team`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -5764,6 +5827,27 @@
           "env-mappings"
         ],
         "operationId": "create",
+        "parameters": [
+          {
+            "name": "visibility",
+            "in": "query",
+            "description": "`private`, `team` or `org`. Needs `settings:write` and the resource permissions\nfeature, like the sharing endpoint.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ownerTeamId",
+            "in": "query",
+            "description": "The access team that owns the item: one the caller belongs to. Required for `team`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -7751,6 +7835,27 @@
           "providers"
         ],
         "operationId": "create_provider",
+        "parameters": [
+          {
+            "name": "visibility",
+            "in": "query",
+            "description": "`private`, `team` or `org`. Needs `settings:write` and the resource permissions\nfeature, like the sharing endpoint.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ownerTeamId",
+            "in": "query",
+            "description": "The access team that owns the item: one the caller belongs to. Required for `team`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -10855,6 +10960,27 @@
           "skills"
         ],
         "operationId": "create_skill",
+        "parameters": [
+          {
+            "name": "visibility",
+            "in": "query",
+            "description": "`private`, `team` or `org`. Needs `settings:write` and the resource permissions\nfeature, like the sharing endpoint.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ownerTeamId",
+            "in": "query",
+            "description": "The access team that owns the item: one the caller belongs to. Required for `team`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -14440,6 +14566,27 @@
           "workers"
         ],
         "operationId": "create_profile",
+        "parameters": [
+          {
+            "name": "visibility",
+            "in": "query",
+            "description": "`private`, `team` or `org`. Needs `settings:write` and the resource permissions\nfeature, like the sharing endpoint.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ownerTeamId",
+            "in": "query",
+            "description": "The access team that owns the item: one the caller belongs to. Required for `team`.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

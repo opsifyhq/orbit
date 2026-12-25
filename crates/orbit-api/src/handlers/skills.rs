@@ -63,13 +63,15 @@ pub async fn list_skills(
     Ok(Json(Page::from_vec(skills, &query, 100)?))
 }
 
-#[utoipa::path(post, path = "/api/v1/skills", tag = "skills", request_body = CreateSkillRequest, responses((status = 201, body = Skill)))]
+#[utoipa::path(post, path = "/api/v1/skills", tag = "skills", params(crate::handlers::sharing::NewItemAccess), request_body = CreateSkillRequest, responses((status = 201, body = Skill)))]
 pub async fn create_skill(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    new_access: crate::handlers::sharing::NewItemAccess,
     crate::extract::ApiJson(body): crate::extract::ApiJson<CreateSkillRequest>,
 ) -> Result<(StatusCode, Json<Skill>), ApiError> {
     auth.require(Permission::AgentsWrite)?;
+    let new_access = new_access.checked(&state, &auth).await?;
     validate_skill(
         &body.slug,
         &body.name,
@@ -77,7 +79,7 @@ pub async fn create_skill(
         &body.files,
         &body.required_tools,
     )?;
-    let skill = state
+    let skill = new_access
         .store
         .create_skill_by(
             auth.org_id,
@@ -96,7 +98,7 @@ pub async fn create_skill(
         "skill.created",
         Some("skill"),
         Some(skill.id),
-        serde_json::json!({ "name": skill.name, "slug": skill.slug }),
+        new_access.audited(serde_json::json!({ "name": skill.name, "slug": skill.slug })),
     )
     .await;
     Ok((StatusCode::CREATED, Json(skill)))

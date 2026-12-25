@@ -64,7 +64,6 @@ function EditConnectionEditor({ connectionId }: { connectionId: string }) {
       const accessSaved = await commitAccess();
       await queryClient.invalidateQueries({ queryKey: queryKeys.connections });
       const outcome = resourceSaveOutcome({
-        mode: "edit",
         saved: "Connection saved",
         href: `/connections/${connectionId}`,
         accessSaved,

@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { type CommitAccess } from "@/components/resource-access-fields";
-import { resourceSaveOutcome } from "@/lib/resource-save";
+import type { NewItemAccess } from "@/lib/resource-save";
 import { EnvironmentForm, type EnvironmentInput } from "@/components/environments/environment-form";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -24,20 +24,13 @@ function NewEnvironment() {
   const [submitting, setSubmitting] = useState(false);
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
 
-  async function handleSubmit(input: EnvironmentInput, commitAccess: CommitAccess) {
+  async function handleSubmit(input: EnvironmentInput, _commitAccess: CommitAccess, access?: NewItemAccess) {
     setSubmitting(true);
     try {
-      const created = await createEnvMapping(input);
-      const accessSaved = await commitAccess(created.id);
+      const created = await createEnvMapping(input, access);
       await queryClient.invalidateQueries({ queryKey: ["env-mappings"] });
-      const outcome = resourceSaveOutcome({
-        mode: "create",
-        saved: "Variable set created",
-        href: `/environments/${created.id}`,
-        accessSaved,
-      });
-      toast[outcome.tone](outcome.message);
-      if (outcome.href) router.push(outcome.href);
+      toast.success("Variable set created");
+      router.push(`/environments/${created.id}`);
     } catch (error) {
       setServerIssues(validationDetails(error));
       toast.error(errorMessage(error));

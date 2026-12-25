@@ -63,6 +63,28 @@ the `settings:write` permission and the `resource_permissions` feature; changes 
 audited. Existing data
 stays readable if a license expires — only new team/share writes are blocked.
 
+### Access of a new item
+
+The access chosen on a create form is saved with the item itself, in one request: nobody
+else sees a private item first. Over the API, give it as query parameters of the create
+request:
+
+```
+POST /api/v1/agents?visibility=private
+POST /api/v1/connections?visibility=team&ownerTeamId=<access team id>
+```
+
+This works for agents, skills, connections, model providers, worker setups, worker
+variable sets (`/api/v1/env-mappings`) and Agent Teams. The rules are those of the sharing
+endpoint: `settings:write`, the `resource_permissions` feature, and an owning team the
+caller belongs to (owners and admins may pick any). A team the caller is not in is
+answered like a missing one. The item is stored exactly as asked: `private` or `org`
+without `ownerTeamId` has no owning team. A request that is refused, or that has a
+parameter the API does not know, creates nothing. Without the parameters a new item is
+visible to the organization and belongs to the Default team, as before. The parameters
+belong to the create request only; an import, the guided composer and the other ways to
+create an item do not take them, so change the access of such an item afterwards.
+
 ## Strict team isolation
 
 Enabled by default (**Settings → Access → Policy → Strict team isolation**, which shows the impact and

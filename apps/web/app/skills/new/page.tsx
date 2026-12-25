@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { type CommitAccess } from "@/components/resource-access-fields";
-import { resourceSaveOutcome } from "@/lib/resource-save";
+import type { NewItemAccess } from "@/lib/resource-save";
 import { SkillForm, type SkillInput } from "@/components/skills/skill-form";
 import { PageHeader } from "@/components/ui/page-header";
 import { queryKeys } from "@/lib/queries";
@@ -32,21 +32,14 @@ export default function NewSkillPage() {
     } catch { /* ignore malformed draft */ }
   }, []);
 
-  async function handleSubmit(input: SkillInput, commitAccess: CommitAccess) {
+  async function handleSubmit(input: SkillInput, _commitAccess: CommitAccess, access?: NewItemAccess) {
     setSubmitting(true);
     setServerIssues([]);
     try {
-      const skill = await createSkill(input);
-      const accessSaved = await commitAccess(skill.id);
+      const skill = await createSkill(input, access);
       await queryClient.invalidateQueries({ queryKey: queryKeys.skills });
-      const outcome = resourceSaveOutcome({
-        mode: "create",
-        saved: "Skill created",
-        href: `/skills/${skill.id}`,
-        accessSaved,
-      });
-      toast[outcome.tone](outcome.message);
-      if (outcome.href) router.push(outcome.href);
+      toast.success("Skill created");
+      router.push(`/skills/${skill.id}`);
     } catch (error) {
       setServerIssues(validationDetails(error));
       toast.error(errorMessage(error));

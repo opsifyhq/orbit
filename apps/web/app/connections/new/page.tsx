@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { type CommitAccess } from "@/components/resource-access-fields";
-import { resourceSaveOutcome } from "@/lib/resource-save";
+import type { NewItemAccess } from "@/lib/resource-save";
 import { ConnectionForm } from "@/components/connections/connection-form";
 import { LoadError } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
@@ -25,24 +25,17 @@ function NewConnection() {
   const [submitting, setSubmitting] = useState(false);
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
 
-  async function handleSubmit(input: ConnectionInput, commitAccess: CommitAccess) {
+  async function handleSubmit(input: ConnectionInput, _commitAccess: CommitAccess, access?: NewItemAccess) {
     setSubmitting(true);
     setServerIssues([]);
     try {
-      const created = await createConnection(input);
-      const accessSaved = await commitAccess(created.id);
+      const created = await createConnection(input, access);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.connections }),
         queryClient.invalidateQueries({ queryKey: queryKeys.connectors }),
       ]);
-      const outcome = resourceSaveOutcome({
-        mode: "create",
-        saved: "Connection created",
-        href: `/connections/${created.id}`,
-        accessSaved,
-      });
-      toast[outcome.tone](outcome.message);
-      if (outcome.href) router.push(outcome.href);
+      toast.success("Connection created");
+      router.push(`/connections/${created.id}`);
     } catch (error) {
       const details = validationDetails(error);
       setServerIssues(details);

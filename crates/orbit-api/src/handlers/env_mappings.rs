@@ -226,13 +226,15 @@ pub async fn list(
     Ok(Json(Page::from_vec(mappings, &query, 100)?))
 }
 
-#[utoipa::path(post, path = "/api/v1/env-mappings", tag = "env-mappings", request_body = EnvMappingRequest, responses((status = 201, body = EnvMapping)))]
+#[utoipa::path(post, path = "/api/v1/env-mappings", tag = "env-mappings", params(crate::handlers::sharing::NewItemAccess), request_body = EnvMappingRequest, responses((status = 201, body = EnvMapping)))]
 pub async fn create(
     State(state): State<AppState>,
     Extension(auth): Extension<AuthContext>,
+    new_access: crate::handlers::sharing::NewItemAccess,
     crate::extract::ApiJson(body): crate::extract::ApiJson<EnvMappingRequest>,
 ) -> Result<(StatusCode, Json<EnvMapping>), ApiError> {
     auth.require(Permission::SettingsWrite)?;
+    let new_access = new_access.checked(&state, &auth).await?;
     let (name, description, mappings) = validated(&body)?;
     validate_references(
         &state,
@@ -242,7 +244,7 @@ pub async fn create(
         &serde_json::Value::Null,
     )
     .await?;
-    let mapping = state
+    let mapping = new_access
         .store
         .create_env_mapping(
             auth.org_id,
@@ -258,7 +260,7 @@ pub async fn create(
         "env_mapping.created",
         Some("env_mapping"),
         Some(mapping.id),
-        serde_json::json!({ "name": mapping.name }),
+        new_access.audited(serde_json::json!({ "name": mapping.name })),
     )
     .await;
     Ok((StatusCode::CREATED, Json(mapping)))
