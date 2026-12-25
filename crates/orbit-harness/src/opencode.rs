@@ -863,6 +863,21 @@ pub(crate) fn final_answer(text: &str) -> String {
         .to_string()
 }
 
+/// All input and all output of an OpenCode `tokens` object. OpenCode counts cached input
+/// and reasoning next to `input` and `output`, not in them.
+pub(crate) fn token_counts(tokens: &Value) -> (i64, i64) {
+    let sum = |paths: &[&str]| {
+        paths
+            .iter()
+            .filter_map(|path| tokens.pointer(path).and_then(Value::as_i64))
+            .sum()
+    };
+    (
+        sum(&["/input", "/cache/read", "/cache/write"]),
+        sum(&["/output", "/reasoning"]),
+    )
+}
+
 fn map_open_code_event(
     value: &Value,
     usage: &mut Usage,
@@ -944,11 +959,8 @@ fn map_open_code_event(
             Some(event)
         }
         "step_finish" => {
-            let tokens = part.get("tokens").cloned().unwrap_or(Value::Null);
-            if let Some(input) = tokens.get("input").and_then(Value::as_i64) {
+            if let Some((input, output)) = part.get("tokens").map(token_counts) {
                 usage.input_tokens = Some(usage.input_tokens.unwrap_or(0) + input);
-            }
-            if let Some(output) = tokens.get("output").and_then(Value::as_i64) {
                 usage.output_tokens = Some(usage.output_tokens.unwrap_or(0) + output);
             }
             None
@@ -1958,6 +1970,19 @@ mod tests {
         assert!(map_open_code_event(&usage_event, &mut usage, &mut text).is_none());
         assert_eq!(usage.input_tokens, Some(10));
         assert_eq!(usage.output_tokens, Some(4));
+    }
+
+    /// The `tokens` of a real `step_finish` (OpenCode 2.4.2) for a model answer of 1000
+    /// input tokens, 900 of them cached, and 60 output tokens, 50 of them reasoning.
+    #[test]
+    fn cached_input_and_reasoning_are_counted() {
+        let event = serde_json::json!({ "type": "step_finish", "part": { "tokens":
+            { "input": 100, "output": 10, "reasoning": 50, "cache": { "read": 900, "write": 0 } }
+        } });
+        let mut usage = Usage::default();
+        map_open_code_event(&event, &mut usage, &mut String::new());
+        assert_eq!(usage.input_tokens, Some(1000));
+        assert_eq!(usage.output_tokens, Some(60));
     }
 
     #[test]

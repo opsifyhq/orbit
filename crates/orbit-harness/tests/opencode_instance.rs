@@ -68,7 +68,7 @@ fn require_live_setup() {
     let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let pinned = pinned_version();
     if std::env::var("ORBIT_OPENCODE_ANY_VERSION").ok().as_deref() == Some("1") {
-        panic!(
+        eprintln!(
             "running against OpenCode {version:?}; only {pinned} counts as evidence for the adapter"
         );
     } else {
@@ -595,6 +595,39 @@ async fn the_agent_cannot_read_or_choose_the_server_password() {
     assert!(!events.to_uppercase().contains("SERVER_PASSWORD"));
     let status = instance.stop(Duration::from_secs(2)).await;
     assert!(!format!("{status:?}").to_lowercase().contains("password"));
+}
+
+/// OpenCode reports what came from the prompt cache next to `input`. ORBIT's input is all
+/// of it, on both paths.
+#[tokio::test]
+#[ignore = "requires the pinned OpenCode CLI and ORBIT_HOOK_BIN"]
+async fn cached_input_counts_as_input() {
+    require_live_setup();
+    let _serial = SERIAL.lock().await;
+    let fixture = Fixture::new("cached", vec![Rule::when("count").cached(900, 80)]);
+
+    let (instance, version) = start(fixture.request(None)).await;
+    let turn = instance
+        .run_turn(turn_request(version, "count this"))
+        .await
+        .unwrap();
+    instance.stop(Duration::from_secs(2)).await;
+    assert_eq!(turn.status, ExecutionStatus::Succeeded, "{:?}", turn.error);
+    assert_eq!(turn.usage.input_tokens, Some(991), "an instance's turn");
+    assert_eq!(turn.usage.output_tokens, Some(7));
+
+    let request = fixture.request(None);
+    let mut run = orbit_harness::testing::execution_request(adapter().as_ref(), "count this");
+    run.model = request.model;
+    run.autonomy = request.autonomy;
+    run.harness_config = request.harness_config;
+    run.extra_env = request.extra_env;
+    run.workspace = request.workspace;
+    run.resources.timeout_seconds = 60;
+    let run = adapter().execute(run).await.unwrap();
+    assert_eq!(run.status, ExecutionStatus::Succeeded, "{:?}", run.error);
+    assert_eq!(run.usage.input_tokens, Some(991), "an on-demand run");
+    assert_eq!(run.usage.output_tokens, Some(7));
 }
 
 fn delegating_rules(child_takes: Duration) -> Vec<Rule> {

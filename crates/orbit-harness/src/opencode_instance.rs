@@ -40,8 +40,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::opencode::{
     final_answer, open_code_environment, policy_plugin_missing, prepare_workspace,
-    push_answer_text, OpenCodeSettings, PolicyProof, PreparedWorkspace, WorkspaceSetup,
-    POLICY_PLUGIN_FILE, POLICY_PROOF_ENV, STEP_BOUNDARY,
+    push_answer_text, token_counts, OpenCodeSettings, PolicyProof, PreparedWorkspace,
+    WorkspaceSetup, POLICY_PLUGIN_FILE, POLICY_PROOF_ENV, STEP_BOUNDARY,
 };
 use crate::process::{emit, signal_group, truncate, truncate_json, EventSender};
 use crate::prompt::build_input_prompt;
@@ -647,18 +647,6 @@ async fn bridge_connected(api: &Api, patience: Duration) -> Result<Option<String
     }
 }
 
-/// Token counts as the on-demand path reports them: `(input, output)`.
-fn tokens_of(session: &Value) -> (i64, i64) {
-    let tokens = session.get("tokens");
-    let count = |name: &str| {
-        tokens
-            .and_then(|tokens| tokens.get(name))
-            .and_then(Value::as_i64)
-            .unwrap_or(0)
-    };
-    (count("input"), count("output"))
-}
-
 fn millis(value: Option<&Value>) -> Option<i64> {
     value.and_then(|value| value.as_i64().or_else(|| value.as_f64().map(|f| f as i64)))
 }
@@ -998,7 +986,7 @@ impl Shared {
     async fn usage_since_last(&self) -> Option<(i64, i64)> {
         let tree = self.tree().await.ok()?;
         let total = tree.iter().fold((0, 0), |sum, session| {
-            let (input, output) = tokens_of(session);
+            let (input, output) = session.get("tokens").map(token_counts).unwrap_or_default();
             (sum.0 + input, sum.1 + output)
         });
         let mut seen = self.tokens_seen.lock().unwrap_or_else(|e| e.into_inner());
