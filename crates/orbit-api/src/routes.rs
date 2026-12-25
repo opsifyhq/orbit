@@ -486,6 +486,10 @@ pub fn build_router(state: AppState) -> Router {
             get(handlers::incidents::list_incidents),
         )
         .route(
+            "/api/v1/incidents/{id}/report",
+            get(handlers::incidents::diagnosis_receipt),
+        )
+        .route(
             "/api/v1/incidents/{id}/history",
             get(handlers::incidents::incident_history).post(handlers::incidents::review_incident),
         )
@@ -898,6 +902,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/worker/intake/sources/{source_id}/deployment",
             post(handlers::worker_intake::deployment),
+        )
+        .route(
+            "/api/v1/worker/intake/sources/{source_id}/investigate",
+            post(handlers::worker_intake::claim_diagnosis),
+        )
+        .route(
+            "/api/v1/worker/intake/sources/{source_id}/deliver",
+            post(handlers::worker_intake::deliver_diagnosis),
         )
         .route(
             "/api/v1/worker/intake/sources/{source_id}/lease",

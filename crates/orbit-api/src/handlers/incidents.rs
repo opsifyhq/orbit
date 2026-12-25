@@ -127,3 +127,13 @@ pub async fn deployment_progress(
         state.store.deployment_progress(auth.org_id, source).await?,
     ))
 }
+
+#[utoipa::path(get,path="/api/v1/incidents/{id}/report",tag="incidents",responses((status=200,body=Object),(status=404,description="No confirmed report")))]
+pub async fn diagnosis_receipt(
+    State(state): State<AppState>,
+    Extension(auth): Extension<AuthContext>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_review(&auth)?;
+    Ok(Json(state.store.diagnosis_receipt(auth.org_id, id).await?))
+}

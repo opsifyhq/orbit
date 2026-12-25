@@ -177,3 +177,54 @@ pub async fn deployment(
     }
     Ok(Json(target))
 }
+
+use orbit_contracts::operations::investigation::{permitted, Attempt, Claim, Delivery};
+
+async fn diagnosis_authority(
+    state: &AppState,
+    auth: &WorkerAuth,
+    source: Uuid,
+    generation: u64,
+) -> Result<IntakeWorker, ApiError> {
+    let worker = reader(state, auth).await?;
+    let probe = orbit_contracts::operations::readiness::ObservationLease {
+        generation,
+        failure: None,
+    };
+    state
+        .store
+        .deployment_target(&worker, source, &probe)
+        .await?;
+    let (id, version) = state
+        .store
+        .deployment_version(worker.org_id, source)
+        .await?;
+    let (_, active) =
+        crate::responsibilities::occurrence_decision(state, worker.org_id, id, version).await?;
+    if !active.as_ref().is_some_and(permitted) {
+        return Err(ApiError::forbidden("diagnostic scope denied"));
+    }
+    Ok(worker)
+}
+
+pub async fn claim_diagnosis(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(source): Path<Uuid>,
+    ApiJson(body): ApiJson<Claim>,
+) -> Result<Json<Option<Attempt>>, ApiError> {
+    let w = diagnosis_authority(&state, &auth, source, body.generation).await?;
+    Ok(Json(state.store.claim_diagnosis(&w, source, &body).await?))
+}
+
+pub async fn deliver_diagnosis(
+    State(state): State<AppState>,
+    auth: WorkerAuth,
+    Path(source): Path<Uuid>,
+    ApiJson(body): ApiJson<Delivery>,
+) -> Result<Json<Uuid>, ApiError> {
+    let w = diagnosis_authority(&state, &auth, source, body.generation).await?;
+    Ok(Json(
+        state.store.deliver_diagnosis(&w, source, &body).await?,
+    ))
+}
