@@ -74,7 +74,7 @@ REGISTRY="${REGISTRY:?}" TAG=<version> ./scripts/build-images.sh   # TAG default
 REGISTRY="${REGISTRY:?}" TAG=<version> ./scripts/push-images.sh
 KUBE_CONTEXT="${KUBE_CONTEXT:?}" REGISTRY="${REGISTRY:?}" INGRESS_HOST="${INGRESS_HOST:?}" NAMESPACE=orbit TAG=<version> ./scripts/deploy.sh
 helm lint deploy/helm/orbit
-helm template orbit deploy/helm/orbit -f deploy/helm/orbit/values.yaml
+helm template orbit deploy/helm/orbit --set auth.acknowledgeInsecureDev=true   # refused without: the defaults are for development
 ```
 
 Use only explicitly authorized targets. Check the context, namespace, registry

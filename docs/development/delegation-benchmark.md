@@ -9,7 +9,7 @@ with less human attention than a matched manual change. The
 The repository directory `benchmarks/delegation/v1/` contains `inventory.json`,
 `kubernetes.json`, `providers.json`, `operations.json`, `SHA256SUMS`, and the
 synthetic ledgers `sample.json` and `operations-sample.json`. Run from the
-repository root with Node 22.18 or newer. Only the history check needs a full clone.
+repository root with Node 20 or later. Only the history check needs a full clone.
 
 ```sh
 node scripts/delegation-benchmark.mjs verify
