@@ -954,7 +954,10 @@ async fn a2a_publishes_cards_and_maps_tasks_to_executions() {
             .to_bytes(),
     )
     .unwrap();
-    assert_eq!(versioned_card["protocolVersion"], "1.0.0");
+    assert_eq!(
+        versioned_card["supportedInterfaces"][0]["protocolVersion"],
+        "1.0"
+    );
 
     let message_id = Uuid::now_v7().to_string();
     let send_body = json!({
@@ -1251,6 +1254,20 @@ async fn a2a_methods_need_the_permission_that_reads_the_run() {
     )
     .await;
     assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    // The 1.0 name of a method needs the same permission (#990).
+    for (path, token, call) in [
+        (&agent_path, &without_executions, &get),
+        (&team_path, &without_harnesses, &team_get),
+    ] {
+        let mut call = call.clone();
+        call["method"] = json!("GetTask");
+        let mut request = auth_post(path, token, call);
+        request
+            .headers_mut()
+            .insert("a2a-version", "1.0".parse().unwrap());
+        let (status, body) = send(&app.router, request).await;
+        assert_envelope(status, &body, StatusCode::FORBIDDEN, "forbidden");
+    }
     // With the permission, an unknown task is simply not found.
     let (status, body) = send(&app.router, auth_post(&agent_path, &without_harnesses, get)).await;
     assert_envelope(status, &body, StatusCode::NOT_FOUND, "not_found");
