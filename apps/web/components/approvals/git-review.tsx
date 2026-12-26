@@ -169,6 +169,13 @@ export function GitReview({
 
 function Facts({ review }: { review: ApprovalReview }) {
   const files = review.evidence?.files;
+  // A combined delivery names its branches as the request it opens does.
+  const request =
+    review.operation !== "repo.deliver"
+      ? review.operation
+      : review.codeHost === "gitlab"
+        ? "merge_requests.create"
+        : "pulls.create";
   const rows: Array<[string, React.ReactNode]> = [
     review.codeHost === "gitlab"
       ? ["Project", <>
@@ -182,15 +189,15 @@ function Facts({ review }: { review: ApprovalReview }) {
       review.sourceIssue ? `${review.sourceIssue.repository}#${review.sourceIssue.number}` : "None; this run did not come from an issue queue",
     ],
     [
-      review.operation === "pulls.create"
+      request === "pulls.create"
         ? "Head branch"
-        : review.operation === "merge_requests.create"
+        : request === "merge_requests.create"
           ? "Source branch"
           : "Branch",
       review.branch,
     ],
     [
-      review.operation === "merge_requests.create" ? "Target branch" : "Base",
+      request === "merge_requests.create" ? "Target branch" : "Base",
       <>{review.base} at <Oid value={review.baseSha} /></>,
     ],
     review.operation === "repo.commit"

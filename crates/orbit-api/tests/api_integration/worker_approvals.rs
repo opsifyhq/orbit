@@ -7736,7 +7736,12 @@ async fn gitlab_proposals_are_bound_to_the_project_and_attempt_and_used_once() {
             connector: "gitlab".into(),
             connection_id: Some(connection),
             alias: None,
-            capabilities: operations.iter().map(|op| op.to_string()).collect(),
+            // The three reviewed writes, and the three as one call (#672).
+            capabilities: operations
+                .iter()
+                .chain([&orbit_contracts::proposal::DELIVER])
+                .map(|op| op.to_string())
+                .collect(),
         })
         .collect();
     let (agent, version) = store.create_agent(org, Some(owner.id), &def).await.unwrap();
@@ -8102,6 +8107,153 @@ async fn gitlab_proposals_are_bound_to_the_project_and_attempt_and_used_once() {
         send(&app.router, approve(&commit_id, &by_tree)).await.0,
         StatusCode::OK
     );
+
+    // ---- #672: one request for the commit, the push and the merge request ----
+    // It passes the same checks of instance, project and policy, needs every step's
+    // capability on the connection, is confirmed with the commit, and its one
+    // decision covers one receipt for the push and one for the merge request.
+    let deliver = orbit_contracts::proposal::DELIVER;
+    let deliver_args = json!({"message": "Fix the intro", "branch": "orbit/12",
+        "base": "main", "title": "Fix the intro"});
+    let mut delivery = free("repo.push", "7");
+    delivery.change.operation = deliver.into();
+    delivery.change.arguments_hash = orbit_domain::canonical_checksum(&deliver_args);
+    let ask = |p: &BoundProposal| {
+        submit(json!({"executionId": execution, "action": {
+            "connector": "gitlab", "capability": deliver, "connectionId": free_connection,
+            "arguments": deliver_args, "argumentsTruncated": false,
+            "proposal": p, "proposalDigest": p.digest()}}))
+    };
+    let limit = |scopes: &'static [&'static str]| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("UPDATE connections SET scopes = $2 WHERE id = $1")
+                .bind(free_connection)
+                .bind(scopes)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    limit(&["repo.commit", "repo.push", "repo.deliver"]).await;
+    let (status, body) = send(&app.router, ask(&delivery)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "no merge request: {body}");
+    limit(&[]).await;
+    let mut elsewhere = delivery.clone();
+    elsewhere.instance =
+        CodeHost::from_api_base(CodeHostKind::Gitlab, "https://gitlab.com/api/v4").unwrap();
+    let (status, body) = send(&app.router, ask(&elsewhere)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "another instance: {body}");
+    let (status, asked) = send(&app.router, ask(&delivery)).await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let delivery_id = id_of(&asked);
+    // The card: the worker's diff for this proposal, and the commit to confirm.
+    let diff = json!({"proposal": delivery, "evidence": {"version": 1,
+        "digest": delivery.digest(), "base": delivery.change.base_sha,
+        "target": delivery.change.head, "filesOmitted": 0, "files": [
+        {"path": "README.md", "change": "modified", "kind": "text", "oldMode": "100644",
+         "newMode": "100644", "oldId": "a".repeat(40), "newId": "b".repeat(40),
+         "oldBytes": 4, "newBytes": 9, "additions": 1, "deletions": 1,
+         "sameContentAs": null, "patch": "@@ -1 +1 @@\n-old\n+new line\n",
+         "withheld": null, "redacted": false}]}});
+    let uploaded = worker_request(
+        "POST",
+        &format!("/api/v1/worker/executions/{execution}/review-evidence"),
+        &token,
+        Some(diff),
+    );
+    let (status, body) = send(&app.router, uploaded).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, review) = send(
+        &app.router,
+        get(&format!("/api/v1/approvals/{delivery_id}/review")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{review}");
+    assert_eq!(
+        json!([
+            review["operation"],
+            review["repositoryId"],
+            review["branch"],
+            review["base"],
+            review["head"],
+            review["reviewedKind"],
+            review["staleReason"],
+            review["evidenceComplete"],
+            review["evidence"]["files"][0]["path"]
+        ]),
+        json!([
+            deliver,
+            ID,
+            "orbit/12",
+            "main",
+            delivery.change.head,
+            "commit",
+            null,
+            true,
+            "README.md"
+        ]),
+        "{review}"
+    );
+    let by_tree = format!("reviewed {}", delivery.change.tree);
+    assert_eq!(
+        send(&app.router, approve(&delivery_id, &by_tree)).await.0,
+        StatusCode::CONFLICT
+    );
+    let (status, body) = send(
+        &app.router,
+        approve(&delivery_id, &delivery.change.review_comment()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let spend = consume_as(&token, execution, &delivery_id, &delivery.digest());
+    assert_eq!(send(&app.router, spend).await.0, StatusCode::NO_CONTENT);
+    let post_write = |body: Value| {
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/executions/{execution}/bound-writes"),
+            &token,
+            Some(body),
+        )
+    };
+    let intent = |capability: &'static str, sha: &str| {
+        let mut intent = json!({"phase": "intent", "version": 2, "writeId": Uuid::now_v7(),
+            "capability": capability, "dispatchedAt": started,
+            "connectionId": free_connection, "instance": delivery.instance,
+            "repositoryId": ID, "repository": PROJECT, "branch": "orbit/12", "sha": sha,
+            "approvalId": delivery_id, "proposalDigest": delivery.digest()});
+        if capability == "merge_requests.create" {
+            intent["base"] = json!("main");
+        }
+        intent
+    };
+    let head = delivery.change.head.clone();
+    for capability in ["repo.push", "merge_requests.create"] {
+        let other = intent(capability, &"9".repeat(40));
+        let (status, _) = send(&app.router, post_write(other)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{capability}: another commit");
+        let reserved = intent(capability, &head);
+        let (status, body) = send(&app.router, post_write(reserved.clone())).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{capability}: {body}");
+        let mut done = json!({"phase": "confirmation", "writeId": reserved["writeId"],
+            "capability": capability, "repositoryId": ID, "branch": "orbit/12", "sha": head});
+        if capability == "merge_requests.create" {
+            done["changeRequest"] = json!({"number": 7, "id": 9007, "base": "main",
+                "baseSha": delivery.change.base_sha, "sourceRepositoryId": ID,
+                "targetRepositoryId": ID});
+        }
+        let (status, body) = send(&app.router, post_write(done)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{capability}: {body}");
+        // The same step again is another write, which the one decision does not cover.
+        let (status, body) = send(&app.router, post_write(intent(capability, &head))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{capability}: {body}");
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .is_some_and(|m| !m.contains("no confirmed result")),
+            "{capability}: {body}"
+        );
+    }
 
     // An expired request is neither approved nor spent.
     let late = free("repo.push", "5");
