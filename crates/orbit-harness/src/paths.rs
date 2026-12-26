@@ -193,11 +193,6 @@ fn write_file(
     Ok(())
 }
 
-/// Create a directory chain under `workspace`, refusing symlinked components.
-pub fn create_workspace_dir(workspace: &Path, rel: impl AsRef<Path>) -> std::io::Result<()> {
-    create_parents_no_follow(workspace, &rel.as_ref().join("_")).map(|_| ())
-}
-
 /// Read a workspace file that the repository controls (for example an existing
 /// `AGENTS.md`). Returns `None` when it is missing, unreadable, not a regular file, or a
 /// symlink whose target is outside the workspace; a symlink that stays inside the
@@ -253,7 +248,6 @@ mod tests {
             let error = write_workspace_file(ws.path(), ".opencode/plugins/orbit-policy.ts", "x")
                 .unwrap_err();
             assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
-            assert!(create_workspace_dir(ws.path(), ".opencode/skills").is_err());
             assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
         }
 

@@ -99,7 +99,7 @@ pub struct LicenseStatus {
     #[serde(default)]
     pub org_slug: Option<String>,
     /// Raw signed flags. Reserved flags remain here because the verifier accepts them and
-    /// existing gates still read them; use `available_features` for display.
+    /// existing gates still read them; use `availableFeatures` for display.
     #[serde(default)]
     pub features: Vec<String>,
     /// Signed flags backed by shipped functionality. This is what the API/UI advertises.
@@ -376,7 +376,10 @@ impl LicenseSource {
                     Ok(token) => verifier.verify(&token),
                     Err(error) => {
                         tracing::warn!(%error, path = %path.display(), "could not read license file");
-                        LicenseStatus::community()
+                        LicenseStatus {
+                            error: Some(format!("the license file could not be read: {error}")),
+                            ..LicenseStatus::community()
+                        }
                     }
                 },
                 None => LicenseStatus::community(),
@@ -451,6 +454,21 @@ mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
     use rand_core::{OsRng, RngCore};
+
+    /// A configured file that cannot be read is not the same as no license.
+    #[test]
+    fn an_unreadable_license_file_is_reported() {
+        let source = LicenseSource {
+            token: None,
+            file: Some("/nonexistent/private-place/license".into()),
+        };
+        let status = source.load();
+        assert_eq!(status.tier, "community");
+        assert!(!status.valid);
+        let error = status.error.unwrap();
+        assert!(error.contains("could not be read"), "{error}");
+        assert!(!error.contains("private-place"), "{error}");
+    }
 
     fn signing_key() -> SigningKey {
         let mut seed = [0u8; 32];

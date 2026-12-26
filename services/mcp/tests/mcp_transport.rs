@@ -61,6 +61,9 @@ async fn stub_api() -> (String, Log) {
                 ),
             );
         }
+        if header("authorization").as_deref() == Some("Bearer broken") {
+            return (StatusCode::BAD_GATEWAY, Json(json!({})));
+        }
         (
             StatusCode::ACCEPTED,
             Json(json!({ "id": "0199a1b2-0000-7000-8000-0000000000ee", "status": "queued" })),
@@ -242,6 +245,24 @@ async fn api_errors_reach_the_client_as_tool_errors() {
         reply["result"]["content"][0]["text"],
         "ORBIT API returned HTTP 403 (forbidden): missing executions:create [requestId req-9]"
     );
+}
+
+/// The client did not choose the key, so a failure that leaves the start open names it.
+#[tokio::test]
+async fn an_unclear_start_names_the_key_to_retry_with() {
+    let (url, log) = stub_api().await;
+    let mut mcp = McpProcess::spawn(&url, "operator", "broken");
+    for (tool, args) in [
+        ("executions_start", json!({ "agentId": AGENT, "task": "x" })),
+        ("team_runs_start", json!({ "teamId": AGENT })),
+    ] {
+        let reply = mcp.request(call(1, tool, args)).await;
+        assert_eq!(reply["result"]["isError"], true);
+        let sent = log.lock().unwrap().last().cloned().unwrap();
+        let key = sent.idempotency_key.unwrap();
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.ends_with(&format!("idempotencyKey {key}")), "{text}");
+    }
 }
 
 fn http_server(url: &str, mode: Mode) -> Router {

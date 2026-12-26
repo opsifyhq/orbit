@@ -64,10 +64,14 @@ impl KubernetesClientConfig {
             .to_string();
         let mut token = None;
         let mut identity_pem = None;
-        let mut ca_pem = config
-            .get("caCert")
-            .and_then(Value::as_str)
-            .map(|value| value.as_bytes().to_vec());
+        // A cleared form field was stored as blank text.
+        let text = |field: &str| {
+            config
+                .get(field)
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+        };
+        let mut ca_pem = text("caCert").map(|value| value.as_bytes().to_vec());
 
         match auth_mode {
             "service_account" => {
@@ -82,9 +86,7 @@ impl KubernetesClientConfig {
                     .map_err(|error| format!("invalid kubeconfig: {error}"))?;
                 let doc: Value = serde_yaml::from_str(&raw)
                     .map_err(|error| format!("invalid kubeconfig YAML: {error}"))?;
-                let context_name = config
-                    .get("context")
-                    .and_then(Value::as_str)
+                let context_name = text("context")
                     .map(str::to_string)
                     .or_else(|| {
                         doc.get("current-context")
@@ -858,6 +860,21 @@ pub fn config_issues(config: &Value) -> Vec<(&'static str, String)> {
     issues
 }
 
+/// Why no client could ever be built from `config`, whatever its credential.
+pub fn endpoint_issue(config: &Value) -> Option<(&'static str, String)> {
+    let text = |field: &str| config.get(field).and_then(Value::as_str);
+    match text("authMode").unwrap_or("service_account") {
+        // The kubeconfig names the server.
+        "kubeconfig" => None,
+        "service_account" => {
+            let server = text("apiServer").unwrap_or("").trim_end_matches('/');
+            (!server.is_empty() && !server.starts_with("https://"))
+                .then(|| ("apiServer", "apiServer must be an https URL".into()))
+        }
+        other => Some(("authMode", format!("unknown Kubernetes authMode '{other}'"))),
+    }
+}
+
 /// The message of a failed request. Only a Kubernetes `Status` object's message is
 /// passed on (RBAC and not-found errors stay readable); anything else is described by
 /// its status code alone, so a misdirected `apiServer` cannot be used to read arbitrary
@@ -903,8 +920,17 @@ fn list_paging(args: &Value) -> Result<Vec<(&'static str, String)>, String> {
 
 /// The body of a response, at most `max_bytes` of it; `true` when there was more.
 async fn read_bounded(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, bool), String> {
+    read_bounded_until(response, max_bytes, None).await
+}
+
+/// [`read_bounded`] up to the first `end` byte: a watch keeps its response open.
+async fn read_bounded_until(
     mut response: reqwest::Response,
     max_bytes: usize,
+    end: Option<u8>,
 ) -> Result<(Vec<u8>, bool), String> {
     let mut body = Vec::new();
     while let Some(chunk) = response
@@ -912,10 +938,15 @@ async fn read_bounded(
         .await
         .map_err(|error| format!("could not read the Kubernetes response: {error}"))?
     {
-        if body.len() + chunk.len() > max_bytes {
+        let found = end.and_then(|end| chunk.iter().position(|byte| *byte == end));
+        let part = &chunk[..found.unwrap_or(chunk.len())];
+        if body.len() + part.len() > max_bytes {
             return Ok((body, true));
         }
-        body.extend_from_slice(&chunk);
+        body.extend_from_slice(part);
+        if found.is_some() {
+            break;
+        }
     }
     Ok((body, false))
 }
@@ -1062,6 +1093,32 @@ users:
             Some(insecure)
         )
         .is_err());
+    }
+
+    /// Connections are stored with blank text for a field that was cleared.
+    #[test]
+    fn a_blank_context_or_ca_is_not_set() {
+        let kubeconfig = r#"
+current-context: c
+contexts:
+  - name: c
+    context: { cluster: k, user: u }
+clusters:
+  - name: k
+    cluster: { server: https://cluster }
+users:
+  - name: u
+    user: { token: abc }
+"#;
+        for blank in ["", " "] {
+            let client = KubernetesClientConfig::from_connection(
+                &json!({ "authMode": "kubeconfig", "context": blank, "caCert": blank }),
+                Some(kubeconfig.into()),
+            )
+            .unwrap();
+            assert_eq!(client.api_server, "https://cluster");
+            assert!(client.ca_pem.is_none());
+        }
     }
 
     #[test]

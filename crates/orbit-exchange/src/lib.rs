@@ -38,6 +38,23 @@ pub struct Config {
     pub access_type: AccessType,
 }
 
+impl Config {
+    /// The non-secret part of a connection.
+    pub fn parse(config: &Value) -> Result<Self, String> {
+        let config: Self = serde_json::from_value(config.clone())
+            .map_err(|error| format!("invalid Exchange config: {error}"))?;
+        let parsed_url = reqwest::Url::parse(config.ews_url.trim())
+            .map_err(|_| "ewsUrl must be a valid HTTPS URL".to_string())?;
+        if parsed_url.scheme() != "https" {
+            return Err("ewsUrl must use HTTPS".into());
+        }
+        if config.mailbox.trim().is_empty() {
+            return Err("mailbox is required".into());
+        }
+        Ok(config)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum AuthMode {
@@ -90,7 +107,8 @@ pub enum ExchangeError {
     /// The call may have reached the server and got no usable answer.
     #[error("{0}")]
     Transport(String),
-    /// The call did not leave, or was answered with a 4xx.
+    /// The call did not leave, or was answered with a 4xx or a fault that says that
+    /// Exchange did nothing ([`REFUSED_FAULTS`]).
     #[error("{0}")]
     Refused(String),
     /// A write that was sent and is not confirmed. Only [`ExchangeClient::submit`] and
@@ -156,16 +174,7 @@ impl ExchangeClient {
         credential: Option<String>,
         policy: orbit_security::OutboundPolicy,
     ) -> Result<Self, String> {
-        let config: Config = serde_json::from_value(config.clone())
-            .map_err(|error| format!("invalid Exchange config: {error}"))?;
-        let parsed_url = reqwest::Url::parse(config.ews_url.trim())
-            .map_err(|_| "ewsUrl must be a valid HTTPS URL".to_string())?;
-        if parsed_url.scheme() != "https" {
-            return Err("ewsUrl must use HTTPS".into());
-        }
-        if config.mailbox.trim().is_empty() {
-            return Err("mailbox is required".into());
-        }
+        let config = Config::parse(config)?;
         let credential = credential.ok_or("Exchange username/password credential is missing")?;
         let credentials: Credentials = serde_json::from_str(&credential).map_err(|_| {
             "Exchange credential must be JSON with username and password".to_string()
@@ -252,6 +261,9 @@ impl ExchangeClient {
     }
 
     pub async fn test(&self) -> Result<(), ExchangeError> {
+        for folder in &self.allowed_folders() {
+            require_known_folder(folder)?;
+        }
         let xml = self
             .call(&find_item_body("inbox", None, 1, false, None))
             .await?;
@@ -397,8 +409,14 @@ impl ExchangeClient {
                     original["body"].as_str().unwrap_or("")
                 )
             });
-        // The sizes GetItem reported are checked before anything is downloaded.
+        // What GetItem reported is checked before anything is downloaded.
         for attachment in original["attachments"].as_array().into_iter().flatten() {
+            if attachment["kind"] == "item" {
+                return Err(ExchangeError::Config(format!(
+                    "attachment '{}' is an Outlook item (a mail, contact or appointment), which cannot be forwarded",
+                    attachment["name"].as_str().unwrap_or("")
+                )));
+            }
             let size = attachment["size"].as_u64().unwrap_or(0);
             if size > self.config.max_attachment_bytes as u64 {
                 return Err(ExchangeError::Config(format!(
@@ -457,6 +475,7 @@ impl ExchangeClient {
             .filter(|value| !value.is_empty())
             .map(folder_name)
             .ok_or_else(|| ExchangeError::Config("folder is required".into()))?;
+        require_known_folder(&folder)?;
         if !self.allowed_folders().contains(&folder) {
             return Err(ExchangeError::Config(format!(
                 "folder '{folder}' is not in allowedFolders"
@@ -476,6 +495,7 @@ impl ExchangeClient {
             .and_then(Value::as_str)
             .map(folder_name)
             .unwrap_or_else(|| "inbox".into());
+        require_known_folder(&folder)?;
         if !self.allowed_folders().contains(&folder) {
             return Err(ExchangeError::Config(format!(
                 "folder '{folder}' is not in allowedFolders"
@@ -557,6 +577,11 @@ impl ExchangeClient {
                 let mut ids = Vec::new();
                 let mut last_error = None;
                 for name in &self.allowed_folders() {
+                    // It must not fail the tools for the other folders of the list.
+                    if let Err(error) = require_known_folder(name) {
+                        last_error = Some(error.to_string());
+                        continue;
+                    }
                     let xml = self.call(&get_folder_body(name)).await?;
                     let resolved = parse_folder_ids(&xml);
                     if resolved.is_empty() {
@@ -663,10 +688,14 @@ impl ExchangeClient {
         })?;
         let status = response.status();
         let text = if status.is_success() {
-            String::from_utf8_lossy(&read_capped(response, limit).await?).into_owned()
+            read_capped(response, limit).await?
         } else {
-            String::new()
+            // Only for the reason of the failure: the status counts without it too.
+            read_capped(response, MAX_FAULT_BYTES)
+                .await
+                .unwrap_or_default()
         };
+        let text = String::from_utf8_lossy(&text).into_owned();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             return Err(ExchangeError::Auth(
                 "EWS authentication failed; check the domain, username and password (Basic auth must be enabled)"
@@ -674,7 +703,7 @@ impl ExchangeClient {
             ));
         }
         if !status.is_success() {
-            return Err(http_error(status.as_u16()));
+            return Err(http_error(status.as_u16(), &text));
         }
         Ok(text)
     }
@@ -726,7 +755,7 @@ impl ExchangeClient {
                     "EWS NTLM authentication failed; check the domain, username and password"
                         .into(),
                 )),
-                _ => Err(http_error(status)),
+                _ => Err(http_error(status, &body)),
             }
         })
         .await
@@ -734,11 +763,31 @@ impl ExchangeClient {
     }
 }
 
-/// An answer that is no success and no sign-in problem.
-fn http_error(status: u16) -> ExchangeError {
+/// Largest body read of an answer that is no success.
+const MAX_FAULT_BYTES: usize = 64 * 1024;
+
+/// Fault codes for a request that Exchange refused before it did anything. Other codes
+/// (a time-out, an internal error) say nothing about a send that was under way.
+const REFUSED_FAULTS: [&str; 4] = [
+    "ErrorSchemaValidation",
+    "ErrorInvalidRequest",
+    "ErrorImpersonateUserDenied",
+    "ErrorImpersonationDenied",
+];
+
+/// An answer that is no success and no sign-in problem. Exchange explains a refused
+/// request in a SOAP fault, which it sends with status 500.
+fn http_error(status: u16, body: &str) -> ExchangeError {
     let name = reqwest::StatusCode::from_u16(status).map_or(status.to_string(), |s| s.to_string());
-    let message = format!("EWS returned HTTP {name}");
+    let mut message = format!("EWS returned HTTP {name}");
+    let code = element_text(body, "ResponseCode");
+    if let Some(code) = &code {
+        let reason = element_text(body, "faultstring").unwrap_or_default();
+        message = format!("{message}: {code} {reason}").trim_end().to_string();
+    }
+    let refused = code.is_some_and(|code| REFUSED_FAULTS.contains(&code.as_str()));
     match status {
+        _ if refused => ExchangeError::Refused(message),
         400..=499 => ExchangeError::Refused(message),
         _ => ExchangeError::Transport(message),
     }
@@ -1056,6 +1105,7 @@ fn outgoing_attachments(args: &Value) -> Result<Vec<Value>, ExchangeError> {
     Ok(values.clone())
 }
 
+/// The EWS schema fixes the order of the elements: Attachments right after Body.
 fn create_message_body(
     to: &[String],
     cc: &[String],
@@ -1110,7 +1160,7 @@ fn create_message_body(
         format!("<t:Attachments>{items}</t:Attachments>")
     };
     format!(
-        r#"<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:SavedItemFolderId><t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId><m:Items><t:Message><t:Subject>{}</t:Subject><t:Body BodyType="Text">{}</t:Body><t:ToRecipients>{}</t:ToRecipients>{cc_xml}{bcc_xml}{attachment_xml}</t:Message></m:Items></m:CreateItem>"#,
+        r#"<m:CreateItem MessageDisposition="SendAndSaveCopy"><m:SavedItemFolderId><t:DistinguishedFolderId Id="sentitems"/></m:SavedItemFolderId><m:Items><t:Message><t:Subject>{}</t:Subject><t:Body BodyType="Text">{}</t:Body>{attachment_xml}<t:ToRecipients>{}</t:ToRecipients>{cc_xml}{bcc_xml}</t:Message></m:Items></m:CreateItem>"#,
         xml_escape(subject),
         xml_escape(body),
         recipients(to)
@@ -1125,14 +1175,18 @@ fn update_read_body(item_id: &str, read: bool) -> String {
 }
 
 /// Well-known folders, addressed by `DistinguishedFolderId`.
-const DISTINGUISHED_FOLDERS: [&str; 6] = [
-    "inbox",
-    "sentitems",
-    "drafts",
-    "deleteditems",
-    "archive",
-    "outbox",
-];
+const DISTINGUISHED_FOLDERS: [&str; 5] = ["inbox", "sentitems", "drafts", "deleteditems", "outbox"];
+
+/// Refuse the name `archive`, which was offered before: EWS has no well-known folder of
+/// that name.
+fn require_known_folder(folder: &str) -> Result<(), ExchangeError> {
+    if folder.eq_ignore_ascii_case("archive") {
+        return Err(ExchangeError::Config(
+            "Exchange has no well-known folder 'archive'; put the EWS folder id of the archive folder in allowedFolders and use that id".into(),
+        ));
+    }
+    Ok(())
+}
 
 /// A folder as configured or requested: a well-known name in lower case, or an EWS folder
 /// id as it is (ids are case-sensitive base64).
@@ -1229,26 +1283,29 @@ fn parse_create_item_result(xml: &str) -> Result<Option<String>, ExchangeError> 
 }
 
 fn parse_ews_error(xml: &str) -> Option<String> {
+    element_text(xml, "MessageText")
+}
+
+/// The text of the first element named `name` that has any.
+fn element_text(xml: &str, name: &str) -> Option<String> {
     let mut reader = Reader::from_str(xml);
     let mut text = String::new();
-    let mut in_message_text = false;
+    let mut in_element = false;
     loop {
         match reader.read_event() {
             Ok(Event::Start(event)) => {
-                in_message_text = local(&event) == "MessageText";
+                in_element = local(&event) == name;
                 text.clear();
             }
-            Ok(event @ (Event::Text(_) | Event::GeneralRef(_) | Event::CData(_)))
-                if in_message_text =>
-            {
+            Ok(event @ (Event::Text(_) | Event::GeneralRef(_) | Event::CData(_))) if in_element => {
                 append_text(&mut text, &event)
             }
             Ok(Event::End(_)) => {
                 let value = text.trim();
-                if in_message_text && !value.is_empty() {
+                if in_element && !value.is_empty() {
                     return Some(value.to_string());
                 }
-                in_message_text = false;
+                in_element = false;
             }
             Ok(Event::Eof) | Err(_) => return None,
             _ => {}
@@ -1256,6 +1313,7 @@ fn parse_ews_error(xml: &str) -> Option<String> {
     }
 }
 
+/// The EWS schema fixes the order of the elements: Restriction before ParentFolderIds.
 fn find_item_body(
     folder: &str,
     query: Option<&str>,
@@ -1273,12 +1331,12 @@ fn find_item_body(
     }
     if unread_only {
         restriction_parts.push(
-            r#"<t:IsEqualTo><t:FieldURI FieldURI="message:IsRead"/><t:FieldValue><t:Boolean>false</t:Boolean></t:FieldValue></t:IsEqualTo>"#.into(),
+            r#"<t:IsEqualTo><t:FieldURI FieldURI="message:IsRead"/><t:FieldURIOrConstant><t:Constant Value="false"/></t:FieldURIOrConstant></t:IsEqualTo>"#.into(),
         );
     }
     if let Some(received_after) = received_after {
         restriction_parts.push(format!(
-            r#"<t:IsGreaterThan><t:FieldURI FieldURI="item:DateTimeReceived"/><t:FieldValue><t:DateTime>{}</t:DateTime></t:FieldValue></t:IsGreaterThan>"#,
+            r#"<t:IsGreaterThan><t:FieldURI FieldURI="item:DateTimeReceived"/><t:FieldURIOrConstant><t:Constant Value="{}"/></t:FieldURIOrConstant></t:IsGreaterThan>"#,
             xml_escape(received_after)
         ));
     }
@@ -1291,7 +1349,7 @@ fn find_item_body(
         ),
     };
     format!(
-        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:DateTimeReceived"/><t:FieldURI FieldURI="message:From"/><t:FieldURI FieldURI="item:Preview"/></t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="{limit}" Offset="0" BasePoint="Beginning"/><m:ParentFolderIds>{folder_id}</m:ParentFolderIds>{restriction}</m:FindItem>"#
+        r#"<m:FindItem Traversal="Shallow"><m:ItemShape><t:BaseShape>IdOnly</t:BaseShape><t:AdditionalProperties><t:FieldURI FieldURI="item:Subject"/><t:FieldURI FieldURI="item:DateTimeReceived"/><t:FieldURI FieldURI="message:From"/><t:FieldURI FieldURI="item:Preview"/></t:AdditionalProperties></m:ItemShape><m:IndexedPageItemView MaxEntriesReturned="{limit}" Offset="0" BasePoint="Beginning"/>{restriction}<m:ParentFolderIds>{folder_id}</m:ParentFolderIds></m:FindItem>"#
     )
 }
 
@@ -1351,8 +1409,16 @@ fn get_attachment_body(attachment_id: &str) -> String {
     )
 }
 
+/// `value` escaped for XML, without the characters XML 1.0 does not allow in any form.
 fn xml_escape(value: &str) -> String {
     value
+        .replace(
+            |c: char| {
+                (c < ' ' && !matches!(c, '\t' | '\n' | '\r'))
+                    || matches!(c, '\u{fffe}' | '\u{ffff}')
+            },
+            "",
+        )
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -1376,6 +1442,8 @@ struct Message {
 
 #[derive(Debug, Default, Clone)]
 struct AttachmentSummary {
+    /// `file`, or `item` for an attached Outlook item, which has no file content.
+    kind: &'static str,
     id: String,
     name: String,
     content_type: String,
@@ -1431,7 +1499,7 @@ fn parse_get_item(xml: &str) -> Result<Value, ExchangeError> {
         "cc": message.cc,
         "body": message.body,
         "attachments": message.attachments.iter().map(|a| json!({
-            "id": a.id, "name": a.name, "contentType": a.content_type, "size": a.size
+            "kind": a.kind, "id": a.id, "name": a.name, "contentType": a.content_type, "size": a.size
         })).collect::<Vec<_>>(),
     }))
 }
@@ -1442,6 +1510,11 @@ fn parse_attachment(xml: &str) -> Result<ParsedAttachment, ExchangeError> {
     let mut attachment = ParsedAttachment::default();
     loop {
         match reader.read_event() {
+            Ok(Event::Start(event)) if local(&event) == "ItemAttachment" => {
+                return Err(ExchangeError::Config(
+                    "the attachment is an Outlook item (a mail, contact or appointment) and has no file content".into(),
+                ))
+            }
             Ok(Event::Start(_)) => text.clear(),
             Ok(event @ (Event::Text(_) | Event::GeneralRef(_) | Event::CData(_))) => {
                 append_text(&mut text, &event)
@@ -1465,13 +1538,28 @@ fn parse_attachment(xml: &str) -> Result<ParsedAttachment, ExchangeError> {
     Ok(attachment)
 }
 
+/// Whether an element is a mail. Meeting mails have element names of their own.
+fn is_message(name: &str) -> bool {
+    matches!(
+        name,
+        "Message" | "MeetingMessage" | "MeetingRequest" | "MeetingResponse" | "MeetingCancellation"
+    )
+}
+
+fn attachment_kind(name: &str) -> Option<&'static str> {
+    match name {
+        "FileAttachment" => Some("file"),
+        "ItemAttachment" => Some("item"),
+        _ => None,
+    }
+}
+
 fn parse_messages(xml: &str) -> Vec<Message> {
     let mut reader = Reader::from_str(xml);
     let mut messages = Vec::new();
     let mut message: Option<Message> = None;
     // Character data of the element that is open, committed to its field when it ends.
     let mut text = String::new();
-    let mut in_attachment = false;
     let mut attachment: Option<AttachmentSummary> = None;
     let mut in_from = false;
     // `ToRecipients` or `CcRecipients` while one is open. Other addresses (Sender,
@@ -1482,11 +1570,13 @@ fn parse_messages(xml: &str) -> Vec<Message> {
             Ok(Event::Start(event)) => {
                 let name = local(&event);
                 text.clear();
-                if name == "Message" {
+                if is_message(&name) {
                     message = Some(Message::default());
-                } else if name == "FileAttachment" && message.is_some() {
-                    in_attachment = true;
-                    attachment = Some(AttachmentSummary::default());
+                } else if let Some(kind) = attachment_kind(&name).filter(|_| message.is_some()) {
+                    attachment = Some(AttachmentSummary {
+                        kind,
+                        ..Default::default()
+                    });
                 } else if name == "From" && message.is_some() {
                     in_from = true;
                 } else if name == "ToRecipients" || name == "CcRecipients" {
@@ -1556,14 +1646,13 @@ fn parse_messages(xml: &str) -> Vec<Message> {
                 if name == "ToRecipients" || name == "CcRecipients" {
                     recipients = None;
                 }
-                if name == "FileAttachment" && in_attachment {
+                if attachment_kind(&name).is_some() {
                     if let (Some(message), Some(attachment)) = (message.as_mut(), attachment.take())
                     {
                         message.attachments.push(attachment);
                     }
-                    in_attachment = false;
                 }
-                if name == "Message" {
+                if is_message(&name) {
                     if let Some(message) = message.take() {
                         messages.push(message);
                     }
@@ -1822,9 +1911,9 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
     fn unread_and_received_after_become_combined_restrictions() {
         let xml = find_item_body("inbox", None, 10, true, Some("2026-01-01T00:00:00Z"));
         assert!(xml.contains("<t:And>"));
-        assert!(xml.contains("message:IsRead"));
-        assert!(xml.contains("item:DateTimeReceived"));
-        assert!(xml.contains("2026-01-01T00:00:00Z"));
+        assert!(xml.contains(r#"<t:IsEqualTo><t:FieldURI FieldURI="message:IsRead"/><t:FieldURIOrConstant><t:Constant Value="false"/></t:FieldURIOrConstant></t:IsEqualTo>"#));
+        assert!(xml.contains(r#"<t:IsGreaterThan><t:FieldURI FieldURI="item:DateTimeReceived"/><t:FieldURIOrConstant><t:Constant Value="2026-01-01T00:00:00Z"/></t:FieldURIOrConstant></t:IsGreaterThan>"#));
+        assert!(xml.find("<m:Restriction>").unwrap() < xml.find("<m:ParentFolderIds>").unwrap());
     }
 
     /// EWS folder ids are case-sensitive base64: only the well-known folder names are
@@ -1858,7 +1947,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
     fn mark_read_and_move_build_item_operations() {
         assert!(update_read_body("ID", true).contains("<t:IsRead>true</t:IsRead>"));
         assert!(update_read_body("ID", false).contains("<t:IsRead>false</t:IsRead>"));
-        assert!(move_item_body("ID", "archive").contains(r#"DistinguishedFolderId Id="archive""#));
+        assert!(move_item_body("ID", "drafts").contains(r#"DistinguishedFolderId Id="drafts""#));
     }
 
     #[test]
@@ -1880,6 +1969,8 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
         assert!(xml.contains("<t:Name>a.txt</t:Name>"));
         assert!(xml.contains("<t:Content>aGVsbG8=</t:Content>"));
         assert!(xml.contains("SendAndSaveCopy"));
+        assert!(xml.contains("</t:Body><t:Attachments>"));
+        assert!(xml.find("<t:Attachments>").unwrap() < xml.find("<t:ToRecipients>").unwrap());
     }
 
     #[test]
@@ -2037,6 +2128,8 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
         bodies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
         /// An operation to answer with this HTTP status; 0 closes the connection instead.
         fails: std::sync::Arc<std::sync::Mutex<Option<(&'static str, u16)>>>,
+        /// The fault code in the body of such an answer; empty for no body.
+        fault: std::sync::Arc<std::sync::Mutex<&'static str>>,
     }
 
     impl FakeLog {
@@ -2075,6 +2168,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             "GetItem" if named("ITEM-OTHER") => message("FOLDER-OTHER", &format!(r#"{hello}<t:Body BodyType="Text">Text</t:Body>"#)),
             "GetItem" if named("ITEM-ATTACH-ONLY") => message("FOLDER-INBOX", r#"<t:Subject>Files</t:Subject><t:Attachments><t:FileAttachment><t:AttachmentId Id="ATT"/><t:Name>a.txt</t:Name><t:Size>5</t:Size></t:FileAttachment></t:Attachments>"#),
             "GetItem" if named("ITEM-BIG-ATT") => message("FOLDER-INBOX", &format!(r#"{hello}<t:Body BodyType="Text">Text</t:Body><t:Attachments><t:FileAttachment><t:AttachmentId Id="ATT"/><t:Name>big.bin</t:Name><t:Size>5000</t:Size></t:FileAttachment></t:Attachments>"#)),
+            "GetItem" if named("ITEM-NESTED") => message("FOLDER-INBOX", &format!(r#"{hello}<t:Body BodyType="Text">Text</t:Body><t:Attachments><t:ItemAttachment><t:AttachmentId Id="NESTED"/><t:Name>Earlier mail</t:Name></t:ItemAttachment><t:FileAttachment><t:AttachmentId Id="ATT"/><t:Name>a.txt</t:Name><t:Size>5</t:Size></t:FileAttachment></t:Attachments>"#)),
             "GetItem" if named("ITEM-CC") => message("FOLDER-INBOX", r#"<t:Subject>Plans</t:Subject><t:Sender><t:Mailbox><t:EmailAddress>assistant@example.test</t:EmailAddress></t:Mailbox></t:Sender><t:ToRecipients><t:Mailbox><t:Name>To</t:Name><t:EmailAddress>to@example.test</t:EmailAddress></t:Mailbox></t:ToRecipients><t:CcRecipients><t:Mailbox><t:EmailAddress>cc@example.test</t:EmailAddress></t:Mailbox></t:CcRecipients><t:From><t:Mailbox><t:EmailAddress>s@example.test</t:EmailAddress></t:Mailbox></t:From><t:ReplyTo><t:Mailbox><t:EmailAddress>replies@example.test</t:EmailAddress></t:Mailbox></t:ReplyTo><t:Body BodyType="Text">Text</t:Body>"#),
             "GetItem" => message("FOLDER-INBOX", &format!(r#"{hello}<t:Body BodyType="Text">Text</t:Body>"#)),
             "GetAttachment" if named("ATT-GONE") => error(op, "The specified object was not found in the store.", "ErrorItemNotFound"),
@@ -2089,7 +2183,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
     /// A loopback stand-in for EWS over plain HTTP: answers from fixed data (see
     /// [`fake_ews_answer`]) and records what it saw. Messages `ITEM-INBOX` and `ITEM-OTHER`
     /// live in `FOLDER-INBOX` and `FOLDER-OTHER`; `inbox` and the configured id `RAW-FORM`
-    /// both resolve to `FOLDER-INBOX`, and the mailbox has no archive folder.
+    /// both resolve to `FOLDER-INBOX`, and the mailbox has no other folder.
     async fn fake_ews() -> (u16, FakeLog) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2143,7 +2237,13 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
                     let fails = *log.fails.lock().unwrap();
                     if let Some((_, status)) = fails.filter(|(failing, _)| *failing == op) {
                         if status > 0 {
-                            let answer = format!("HTTP/1.1 {status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                            let body = match *log.fault.lock().unwrap() {
+                                "" => String::new(),
+                                code => format!(
+                                    r#"<s:Envelope xmlns:s="{SOAP_NS}"><s:Body><s:Fault><faultcode>a:{code}</faultcode><faultstring xml:lang="en-US">Why it failed.</faultstring><detail><e:ResponseCode xmlns:e="e">{code}</e:ResponseCode></detail></s:Fault></s:Body></s:Envelope>"#
+                                ),
+                            };
+                            let answer = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                             let _ = socket.write_all(answer.as_bytes()).await;
                         }
                         return;
@@ -2229,11 +2329,102 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             let error = client.invoke(capability, args).await.unwrap_err();
             assert_eq!(error.outcome, outcome, "{capability} {fails:?}: {error}");
         }
+        // A fault names the reason. Only a request that was refused as such sent nothing.
+        *seen.fails.lock().unwrap() = Some(("CreateItem", 500));
+        for (code, outcome) in [
+            ("ErrorSchemaValidation", CallOutcome::NotApplied),
+            ("ErrorInternalServerError", CallOutcome::Unknown),
+        ] {
+            *seen.fault.lock().unwrap() = code;
+            let error = client.invoke("mail.send", &mail).await.unwrap_err();
+            assert_eq!(error.outcome, outcome, "{error}");
+            assert!(
+                error.message.ends_with(&format!(": {code} Why it failed.")),
+                "{error}"
+            );
+        }
+    }
+
+    /// The name `archive` was offered before and is none that EWS knows. It is refused with
+    /// the reason, and does not stop the tools for the other folders of the list.
+    #[tokio::test]
+    async fn the_folder_name_archive_is_refused_with_the_reason() {
+        let (port, _seen) = fake_ews().await;
+        let client = fake_client(port, json!({ "allowedFolders": ["inbox", "Archive"] }));
+        for error in [
+            client.test().await.unwrap_err().to_string(),
+            client
+                .invoke("mail.search", &json!({ "folder": "archive" }))
+                .await
+                .unwrap_err()
+                .message,
+            client
+                .invoke(
+                    "mail.move",
+                    &json!({ "itemId": "ITEM-INBOX", "folder": "archive" }),
+                )
+                .await
+                .unwrap_err()
+                .message,
+        ] {
+            assert!(error.contains("folder id of the archive folder"), "{error}");
+        }
+        client
+            .invoke("mail.get", &json!({ "itemId": "ITEM-INBOX" }))
+            .await
+            .unwrap();
+    }
+
+    /// A mail attached to a mail is listed, and a forward that would lose it is refused.
+    #[tokio::test]
+    async fn an_attached_outlook_item_is_not_dropped() {
+        let (port, seen) = fake_ews().await;
+        let client = fake_client(port, json!({ "allowedRecipients": ["*"] }));
+        let message = client
+            .invoke("mail.get", &json!({ "itemId": "ITEM-NESTED" }))
+            .await
+            .unwrap();
+        assert_eq!(message["attachments"][0]["kind"], "item");
+        assert_eq!(message["attachments"][0]["name"], "Earlier mail");
+        assert_eq!(message["attachments"][1]["kind"], "file");
+        let error = client
+            .invoke(
+                "mail.forward",
+                &json!({ "itemId": "ITEM-NESTED", "to": "ops@example.test" }),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("'Earlier mail'"), "{error}");
+        assert!(!seen.ops().iter().any(|op| op == "CreateItem"));
+        assert!(parse_attachment(
+            r#"<m:Attachments xmlns:m="m" xmlns:t="t"><t:ItemAttachment><t:Name>x</t:Name></t:ItemAttachment></m:Attachments>"#
+        )
+        .is_err());
+    }
+
+    /// Meeting mails have element names of their own.
+    #[test]
+    fn meeting_mails_are_messages() {
+        for name in ["MeetingRequest", "MeetingResponse", "MeetingCancellation"] {
+            let xml = format!(
+                r#"<t:Items xmlns:t="t"><t:{name}><t:ItemId Id="M"/><t:Subject>Plan</t:Subject></t:{name}></t:Items>"#
+            );
+            let found = parse_find_items(&xml, 10).unwrap();
+            assert_eq!(found["items"][0]["subject"], "Plan", "{name}");
+        }
+    }
+
+    #[test]
+    fn characters_xml_forbids_are_left_out() {
+        assert_eq!(
+            xml_escape("a\u{b}\u{1b}[1m\u{ffff}\tb\r\n<\u{e9}>"),
+            "a[1m\tb\r\n&lt;\u{e9}&gt;"
+        );
     }
 
     /// Reading, marking and moving act only on messages in an allowed folder: an item id
     /// from elsewhere in the mailbox is refused before anything changes. Well-known
-    /// folder names are resolved to ids once per client, and a missing one (archive here)
+    /// folder names are resolved to ids once per client, and a missing one (outbox here)
     /// does not stop the others.
     #[tokio::test]
     async fn item_tools_act_only_on_messages_in_allowed_folders() {
@@ -2242,7 +2433,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             &json!({
                 "ewsUrl": "https://exchange.example.test/EWS/Exchange.asmx",
                 "mailbox": "a@example.test",
-                "allowedFolders": ["inbox", "archive"]
+                "allowedFolders": ["inbox", "outbox"]
             }),
             Some(r#"{"username":"u","password":"p"}"#.into()),
             orbit_security::OutboundPolicy::new(true, "127.0.0.1"),
@@ -2261,7 +2452,7 @@ next line &quot;quoted&quot; &unknown; end</t:Body><t:From><t:Mailbox><t:Name>Sm
             ("mail.mark_read", json!({ "itemId": "ITEM-OTHER" })),
             (
                 "mail.move",
-                json!({ "itemId": "ITEM-OTHER", "folder": "archive" }),
+                json!({ "itemId": "ITEM-OTHER", "folder": "outbox" }),
             ),
             (
                 "mail.reply",

@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use tokio::process::{Child, Command};
 use tokio_util::sync::CancellationToken;
 
+use crate::process_env::child_environment;
 use crate::stream;
 
 /// The request of the Pi and OpenCode policy plugins to the broker, in TypeScript. Not
@@ -56,6 +57,42 @@ function brokerPost(url: string, token: string, payload: unknown): Promise<{ ok:
 }
 
 "#;
+
+/// What `<binary> --version` prints. `name` is the command as the messages call it and
+/// `missing_hint` ends the message for a binary that cannot be started.
+pub(crate) async fn cli_version(
+    binary: &str,
+    name: &str,
+    missing_hint: &str,
+) -> Result<String, HarnessError> {
+    let mut command = Command::new(binary);
+    // A probe that times out is dropped; the CLI must not outlive it.
+    command
+        .arg("--version")
+        .kill_on_drop(true)
+        .env_clear()
+        .envs(child_environment(std::env::vars_os(), std::iter::empty()));
+    let output = tokio::time::timeout(Duration::from_secs(8), command.output())
+        .await
+        .map_err(|_| HarnessError::unavailable(format!("{name} --version timed out")))?
+        .map_err(|e| {
+            HarnessError::new(
+                HarnessErrorKind::Unavailable,
+                format!("{name} binary '{binary}' is not available: {e}{missing_hint}"),
+            )
+        })?;
+    if !output.status.success() {
+        return Err(HarnessError::new(
+            HarnessErrorKind::Unavailable,
+            format!(
+                "{name} --version exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
 
 /// Longest session id a CLI adapter passes on to resume.
 pub(crate) const MAX_SESSION_REF_CHARS: usize = 128;
@@ -117,6 +154,7 @@ const TERM_GRACE: Duration = Duration::from_secs(3);
 const EXIT_AFTER_EOF: Duration = Duration::from_secs(10);
 /// How long buffered output is drained after the leader exited.
 const DRAIN: Duration = Duration::from_secs(2);
+/// The end of stderr is kept: the reason a harness stopped is what it printed last.
 const STDERR_BUFFER_BYTES: usize = 16_000;
 
 pub(crate) type EventSender = Option<tokio::sync::mpsc::Sender<HarnessEvent>>;
@@ -137,6 +175,24 @@ pub(crate) fn truncate(value: &str, limit: usize) -> String {
         }
         format!("{}… [truncated]", &value[..end])
     }
+}
+
+/// The last `limit` bytes of `value`, for output whose end matters.
+pub(crate) fn truncate_start(value: &str, limit: usize) -> String {
+    if value.len() <= limit {
+        value.to_string()
+    } else {
+        format!("[truncated] …{}", &value[tail_start(value, limit)..])
+    }
+}
+
+/// Where the last `limit` bytes of `value` start, at a character boundary.
+fn tail_start(value: &str, limit: usize) -> usize {
+    let mut start = value.len().saturating_sub(limit);
+    while !value.is_char_boundary(start) {
+        start += 1;
+    }
+    start
 }
 
 pub(crate) fn truncate_json(value: &Value, limit: usize) -> Value {
@@ -254,10 +310,10 @@ impl SupervisedChild {
                     let line = line.unwrap_or_else(|e| format!("[skipped oversized line: {e}]"));
                     {
                         let mut buffer = buffer.lock().expect("stderr lock");
-                        if buffer.len() < STDERR_BUFFER_BYTES {
-                            buffer.push_str(&line);
-                            buffer.push('\n');
-                        }
+                        buffer.push_str(&line);
+                        buffer.push('\n');
+                        let start = tail_start(&buffer, STDERR_BUFFER_BYTES);
+                        buffer.drain(..start);
                     }
                     if let Some(event) = stderr_event(&line) {
                         emit(&events, event).await;

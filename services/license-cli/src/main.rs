@@ -97,11 +97,7 @@ fn sign(args: &[String]) -> anyhow::Result<()> {
     if claims.get("v").and_then(|value| value.as_u64()) != Some(1) {
         bail!("claims must contain \"v\": 1");
     }
-    for field in ["issued_at", "expires_at"] {
-        if claims.get(field).and_then(|value| value.as_str()).is_none() {
-            bail!("claims must contain {field} (RFC3339)");
-        }
-    }
+    check_dates(&claims)?;
 
     let private = decode(&key.private_key)?;
     let private: [u8; 32] = private
@@ -125,6 +121,17 @@ fn sign(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Parsed as the API parses them, so that no license is signed which it refuses.
+fn check_dates(claims: &serde_json::Value) -> anyhow::Result<()> {
+    for field in ["issued_at", "expires_at"] {
+        let date = claims.get(field).unwrap_or(&serde_json::Value::Null);
+        if chrono::DateTime::<chrono::Utc>::deserialize(date).is_err() {
+            bail!("claims must contain {field} (RFC3339, for example 2027-01-01T00:00:00Z)");
+        }
+    }
+    Ok(())
+}
+
 fn read_key(args: &[String]) -> anyhow::Result<KeyFile> {
     let path: PathBuf = arg(args, "--key").context("--key is required")?.into();
     serde_json::from_str(&std::fs::read_to_string(&path).context("read key file")?)
@@ -144,6 +151,22 @@ fn decode(value: &str) -> anyhow::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The API reads both fields as a date with a time and an offset.
+    #[test]
+    fn dates_the_api_would_refuse_are_not_signed() {
+        let claims = |expires: serde_json::Value| serde_json::json!({ "issued_at": "2026-01-01T00:00:00Z", "expires_at": expires });
+        assert!(check_dates(&claims("2027-01-01T00:00:00+01:00".into())).is_ok());
+        for bad in [
+            "2027-01-01".into(),
+            "soon".into(),
+            5.into(),
+            serde_json::Value::Null,
+        ] {
+            let error = check_dates(&claims(bad)).unwrap_err().to_string();
+            assert!(error.contains("expires_at"), "{error}");
+        }
+    }
 
     /// A second `keygen` with the same `--out` must not replace a signing key, and the key
     /// file is private from the moment it exists.

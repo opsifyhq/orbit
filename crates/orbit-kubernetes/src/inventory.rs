@@ -213,23 +213,18 @@ impl KubernetesClientConfig {
     }
 
     async fn inventory_page(&self, path: &str, query: &[(&str, String)]) -> Result<Value, String> {
-        let mut response = self.get(path, query).await.map_err(|e| e.message)?;
+        let response = self.get(path, query).await.map_err(|e| e.message)?;
         if !response.status().is_success() {
             return Err(format!(
                 "inventory unavailable ({})",
                 response.status().as_u16()
             ));
         }
-        let mut bytes = Vec::new();
-        while let Some(c) = response
-            .chunk()
+        let (bytes, truncated) = crate::read_bounded(response, 4 * 1024 * 1024)
             .await
-            .map_err(|_| "inventory interrupted")?
-        {
-            if bytes.len() + c.len() > 4 * 1024 * 1024 {
-                return Err("inventory page too large".into());
-            }
-            bytes.extend_from_slice(&c)
+            .map_err(|_| "inventory interrupted")?;
+        if truncated {
+            return Err("inventory page too large".into());
         }
         serde_json::from_slice(&bytes).map_err(|_| "invalid inventory response".into())
     }
