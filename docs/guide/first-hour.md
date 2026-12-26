@@ -17,7 +17,7 @@ everything and prints a link. Open the link. This stack has no sign-in.
 ## 2. Look at the Overview (2 minutes)
 
 **Overview** is the first entry in the sidebar. **Get your first agent running** is a
-checklist in the order you need it: worker, model, agent, first run. Each open line has a
+checklist in the order you need it: worker, model, connection, agent, first run. Each open line has a
 button or link that does it, or says who can, and the pages it opens link back to the
 steps. The list leads to a run that calls a model, so it stays open while you only have
 simulated runs. **Hide** puts it away; **Show them** brings it back.
@@ -28,6 +28,8 @@ simulated runs. **Hide** puts it away; **Show them** brings it back.
    When ORBIT cannot start workers itself, the button is **Create and show the command** and
    you run the command yourself. See [Workers](worker-profiles.md#add-a-worker).
 2. **Model.** The mock harness calls no model, so you need none for a simulated run.
+3. **Connection.** Optional: only needed when an agent works in GitHub, GitLab or another
+   service. Skip it for this page.
 
 ## 3. Create an agent (5 minutes)
 
@@ -97,7 +99,7 @@ Each save is a new version, and a run records the version it used.
 - **A real model.** [From the demo to a real run](first-real-run.md) adds a model
   provider and a worker for a real harness.
 - **An approval.** An agent at autonomy level 3 stops before it changes something outside
-  ORBIT and waits under **Approvals**. The seeded agent **Demo: Notes Keeper** shows this
+  ORBIT and waits under **Review**, then **Approvals**. The seeded agent **Demo: Notes Keeper** shows this
   without a model: run it on the mock harness, then approve or reject what it asks. See
   [Try it with the demo](approvals.md#try-it-with-the-demo).
 - **A connection.** An agent reaches GitHub, GitLab or another service only through a

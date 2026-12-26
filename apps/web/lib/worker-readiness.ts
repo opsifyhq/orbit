@@ -486,7 +486,7 @@ export function agentRunBlockers(input: {
 }
 
 export type ReadinessLine = {
-  id: "worker" | "provider" | "agent" | "run";
+  id: "worker" | "provider" | "connection" | "agent" | "run";
   ok: boolean;
   /** Nothing has to be done here for a first run, and nothing is set up either. */
   optional?: boolean;
@@ -497,8 +497,8 @@ export type ReadinessLine = {
 };
 
 /**
- * The one setup checklist (#966): worker, model, agent, first run, in the order a new
- * installation needs them. The default harness is part of the worker line. Lines whose facts
+ * The one setup checklist (#966): worker, model, connection, agent, first run, in the order
+ * a new installation needs them. The connection line is optional and never holds up `complete`. The default harness is part of the worker line. Lines whose facts
  * are not known (a list that did not load) are left out, never shown as missing.
  */
 export function installationReadiness(input: {
@@ -516,6 +516,8 @@ export function installationReadiness(input: {
   defaultHarness: string | null;
   defaultKnown: boolean;
   providerCount: number | undefined;
+  /** Connections to a real service: the demo's mock connection is not counted. Undefined when not known. */
+  connectionCount?: number;
 }): { lines: ReadinessLine[]; complete: boolean } {
   const lines: ReadinessLine[] = [];
   const label = (kind: string) => harnessLabel(kind, input.harnesses);
@@ -607,6 +609,22 @@ export function installationReadiness(input: {
     });
   }
 
+  // An agent reaches GitHub, GitLab or another service only through a connection, and guided
+  // setup asks for one, so it comes before the agent. Many agents need none: never "missing".
+  if (input.connectionCount !== undefined) {
+    lines.push(
+      input.connectionCount > 0
+        ? { id: "connection", ok: true, text: input.connectionCount === 1 ? "A connection is set up." : `${input.connectionCount} connections are set up.` }
+        : {
+            id: "connection",
+            ok: true,
+            optional: true,
+            offer: true,
+            text: "Only needed when an agent works in GitHub, GitLab or another service.",
+          },
+    );
+  }
+
   if (input.agentCount !== undefined) {
     lines.push(
       input.agentCount > 0
@@ -625,7 +643,7 @@ export function installationReadiness(input: {
             id: "run",
             ok: false,
             text: input.simulatedRunDone
-              ? "A simulated run worked. The next one can call a model."
+              ? "A simulated run worked. A run that calls a model is still to come."
               : input.hasRun
                 ? "Work was started, but no run has succeeded yet."
                 : "No run yet. Give the agent a task and watch it work.",

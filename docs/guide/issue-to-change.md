@@ -9,8 +9,9 @@ Read this first:
 - **GitHub:** the path has been run once against a live repository, with OpenCode 2.3.0
   and one agent. The approvals in that run were decided through the API, not in the
   browser. See [What has been verified](#what-has-been-verified).
-- **GitLab:** the path is tested against a stand-in for GitLab only. No run against a
-  live GitLab instance has been recorded.
+- **GitLab:** the path is tested against a stand-in for GitLab. With a scripted agent, not
+  a model, it also ran against a live GitLab CE 19.6.4 for one narrow project setup. See
+  [What has been verified](#what-has-been-verified).
 - Steps marked **API only** have no screen. You do them with an API token; see
   [Your account](settings.md#your-account).
 - Use a repository or project made for this test. The run makes real writes.
@@ -46,6 +47,11 @@ Open **Connections** and choose **New connection**.
    | Read | `issues.list`, `issues.get`, `pulls.list`, `pulls.get`, `repo.checkout` | `issues.list`, `issues.get`, `merge_requests.list`, `merge_requests.get`, `repo.checkout` |
    | Write | `repo.commit`, `repo.push`, `pulls.create` | `repo.commit`, `repo.push`, `merge_requests.create` |
 
+   Optional: for one review instead of three, also tick **Commit, push and open pull
+   request** (on GitLab: **Commit, push and open merge request**; `repo.deliver`) here and on the agent in step 2. It works only together with
+   the three write capabilities above. See
+   [One review for commit, push and request](approvals.md#one-review-for-commit-push-and-request).
+
 4. Choose **Create connection**, then **Test** on its page.
 
 The test shows that the token is valid. It does not show that the token may write. A
@@ -63,7 +69,8 @@ myself** for the full form, Agent Studio. See [Agents](agents.md) for every fiel
 2. **Model**: the provider and model from
    [From the demo to a real run](first-real-run.md#4-set-the-model-on-the-agent).
 3. **Connectors and skills**: tick the connector, choose the connection from step 1 and
-   tick the same capabilities under "Allowed capabilities".
+   tick the same capabilities under "Allowed capabilities", `repo.deliver` included when
+   you ticked it on the connection.
 4. **Autonomy and limits**: set the level to 3 (Prepare) and **Approval mode** to "Ask for
    approval for every write and side effect". At Prepare, the harness's own shell commands
    and file edits ask for approval too, not only the writes to the code host.
@@ -127,8 +134,12 @@ queue the issue keeps it.
 
 ## 6. Approve each write
 
-The run pauses at every write. Open **Approvals**. Each card shows the exact action and
-where it happens.
+The run pauses at every write. Open **Review**, then **Approvals**. Each card shows the
+exact action and where it happens.
+
+Expect a card for every write to the code host and, at Prepare, for each shell command and
+file edit of the harness too. Have the approver ready before you label the issue, or leave
+**Start runs automatically** off and start the item when they are.
 
 | Request | What approving does |
 |---|---|
@@ -144,7 +155,11 @@ them, tick **I read the whole change** and choose **Approve**. Choose **Reject**
 the agent is told, and it cannot ask for the same action again in that run.
 
 A request waits for 15 minutes, unless this installation sets another time. After that it expires and counts as a rejection;
-see [An approval expired](troubleshooting.md#an-approval-expired). How to review a change
+see [An approval expired](troubleshooting.md#an-approval-expired). The run's time limit is
+paused while a request waits, up to a total; once that is used up, further requests are
+denied and waiting counts toward the limit. A new agent has 5 minutes of working time; raise it in Agent
+Studio, under **Autonomy and limits → Run limits**, when the change and its tests need
+more. How to review a change
 in detail, including changes too large to show, is in
 [Review a GitHub change](approvals.md#review-a-github-change) and
 [GitLab changes](approvals.md#gitlab-changes).
@@ -170,7 +185,8 @@ See [Recover a queue item](agent-teams.md#recover-a-queue-item).
 | GitHub: labelled issue to a pull request, each write approved | One live run on 12 December 2026 with OpenCode 2.3.0, a harness-managed model, one agent, a long-lived Docker worker and approvals decided through the API. See [the recorded run](../development/github-smoke.md#recorded-run-12-december-2026). |
 | GitHub: a rejected push leaves no branch and no pull request | The same live run. In that run a rejected shell command in an earlier attempt still ended with the done label on the issue. |
 | GitHub: approving in the browser | Tested in a browser against local stand-ins, not against live GitHub. See [GitHub support](github-support.md). |
-| GitLab: issue to merge request | Tested against a stand-in for the GitLab API with real Git repositories. No live run recorded. |
+| GitLab: issue to merge request | Tested against a stand-in for the GitLab API with real Git repositories. With a scripted agent it also ran against a live GitLab CE 19.6.4, for one narrow project setup; see [the record](../development/provider-conformance.md#live-project-qualification-762-701). No run with a model against a live GitLab is recorded. |
+| One review for commit, push and request (`repo.deliver`) | Checked with real Git against stand-ins for GitHub and GitLab, not against a live host. |
 | Other models, other harness versions, launched workers, Kubernetes, protected branches, teams of several agents | Not verified for this path. |
 
 The procedure the maintainers use to repeat the live GitHub run is

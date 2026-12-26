@@ -172,6 +172,25 @@ test("a new installation lists worker, model, agent and first run in that order"
   assert.equal(fresh.lines[1].offer, true);
 });
 
+test("the connection line is optional, leaves the demo out and never holds up the checklist", () => {
+  const none = installationReadiness({ ...placed, connectionCount: 0 });
+  assert.deepEqual(none.lines.map((line) => line.id), ["worker", "provider", "connection", "agent", "run"]);
+  const line = none.lines[2];
+  assert.deepEqual([line.ok, line.optional, line.offer], [true, true, true]);
+  assert.match(line.text, /Only needed when an agent works in GitHub, GitLab or another service/);
+  assert.equal(none.complete, true);
+  const one = installationReadiness({ ...placed, connectionCount: 1 }).lines[2];
+  assert.deepEqual([one.text, one.optional], ["A connection is set up.", undefined]);
+  // Not known (the list did not load): no line.
+  assert.equal(installationReadiness(placed).lines.some((entry) => entry.id === "connection"), false);
+});
+
+test("a simulated run does not promise a model the worker line just denied", () => {
+  const demo = installationReadiness({ ...placed, workers: [worker(["mock"])], hasRun: true, realRunDone: false, simulatedRunDone: true });
+  assert.match(demo.lines[0].text, /Only simulated runs work now/);
+  assert.equal(demo.lines.at(-1)?.text, "A simulated run worked. A run that calls a model is still to come.");
+});
+
 test("the default harness is part of the worker line", () => {
   const other = installationReadiness({ ...placed, workers: [worker(["mock"])], defaultHarness: "opencode" });
   assert.equal(other.complete, false);

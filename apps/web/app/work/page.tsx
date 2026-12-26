@@ -70,7 +70,7 @@ import { partialAgents } from "@/lib/agent-list";
 import { ownerOnlySentence } from "@/lib/role-can";
 import { requestKeyFor, type RequestKey } from "@/lib/issue-reader";
 import { cn, plural, titleCase } from "@/lib/utils";
-import { brandName, autonomyName } from "@/lib/presentation";
+import { autonomyInShort, brandName } from "@/lib/presentation";
 import { browserTimeZone, cronError, describeSchedule } from "@/lib/schedule";
 
 /** Where the unfinished form is kept while the browser tab is open. */
@@ -834,7 +834,7 @@ function WorkComposer() {
                     id: agent.id,
                     name: agent.name,
                     about: agent.description?.trim(),
-                    detail: `${agent.harness ? `${brandName(agent.harness)} by default` : "Any harness"}, ${autonomyName(agent.autonomyLevel).toLowerCase()}`,
+                    detail: `${agent.harness ? `${brandName(agent.harness)} by default` : "Any harness"}, ${autonomyInShort(agent.autonomyLevel)}`,
                     trailing: agent.status === "draft" ? <Badge variant="secondary">Draft</Badge> : undefined,
                     locked: !agent.canUse,
                   }))}

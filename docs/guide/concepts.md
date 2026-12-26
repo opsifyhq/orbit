@@ -42,6 +42,7 @@ on the worker checks the connection, the agent's allowed capabilities and the pe
 and asks ORBIT for an approval when one is needed. You follow every step on the
 execution's timeline ([Executions](executions.md)).
 
-Next: [Run ORBIT locally](../development/local.md), then
-[From the demo to a real run](first-real-run.md). When a run does not do what you
-expected, open [Troubleshooting](troubleshooting.md).
+Next: [Run ORBIT locally](../development/local.md), then [Your first hour](first-hour.md),
+[From the demo to a real run](first-real-run.md) and
+[From an issue to a pull request or merge request](issue-to-change.md), in that order. When
+a run does not do what you expected, open [Troubleshooting](troubleshooting.md).

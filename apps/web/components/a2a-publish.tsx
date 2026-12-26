@@ -63,7 +63,7 @@ export function A2aPublish({
       <CardContent className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-[13px] text-muted-foreground">
-            Let an external A2A client start this {kind === "agent" ? "agent" : "team"}. Requests still use the caller&apos;s ORBIT permissions.
+            Let another agent system start this {kind === "agent" ? "agent" : "team"}. It uses A2A, the agent-to-agent protocol. Requests still use the caller&apos;s ORBIT permissions.
           </p>
           <Badge variant={enabled ? "success" : "secondary"}>{enabled ? "Published" : "Not published"}</Badge>
         </div>

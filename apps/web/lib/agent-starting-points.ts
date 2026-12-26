@@ -7,6 +7,8 @@
  * Kept free of React and of the `@/` alias so plain `node --test` tests can import it.
  */
 
+import { refusedCapabilities } from "./connection-usage-meta.ts";
+
 export type GuidedAnswers = {
   purpose: string;
   audience: string;
@@ -140,7 +142,8 @@ export const STARTING_POINTS: readonly StartingPoint[] = [
     answers: {
       purpose: "Take one issue, make the change in the repository, test it and open a pull request for review.",
       outputs: "A pull request that names the issue, says what changed and how it was tested.",
-      constraints: "Work on a new branch. Never push to the main branch.\nKeep the change as small as the issue allows.",
+      constraints:
+        "Work on a new branch. Never push to the main branch.\nKeep the change as small as the issue allows.\nAsk for the commit, the push and the pull request as one review when you can.",
       forbidden: "Merge a pull request or change files the issue does not concern.",
       failure: "Stop, leave the branch as it is and say what failed.",
       format: "A short Markdown summary with a link to the pull request.",
@@ -314,29 +317,46 @@ export type DraftBinding = { connector: string; connectionId: string; capabiliti
 
 /**
  * What "Issue to pull request" may do besides reading: comment, commit, push a branch and
- * open the request. Merging and approving are left out on purpose: the platform, not the
- * instructions, is what keeps the agent from doing them.
+ * open the request, as three reviews or as one (`repo.deliver`, #672). Merging and approving
+ * are left out on purpose: the platform, not the instructions, is what keeps the agent from
+ * doing them.
  */
+/** The combined request and the steps a connection must allow for it to work. */
+const DELIVER_NEEDS = ["repo.deliver", "repo.commit", "repo.push", "pulls.create", "merge_requests.create"];
+
 export const CODE_WORK_CAPABILITIES: readonly string[] = [
   "issues.comment",
   "repo.commit",
   "repo.push",
   "pulls.create",
   "merge_requests.create",
+  "repo.deliver",
 ];
 
 /**
  * The capabilities a starting point grants on a connector, taken from the connector's own
- * list: everything that only reads, plus for code work the short list above.
+ * list: everything that only reads, plus for code work the short list above. The combined
+ * request is left out when the connection's own list (`allowed`; empty means no limit) refuses
+ * it or one of the steps it needs: every such request would be refused, and a first run would
+ * open with a failed action.
  */
 export function grantedCapabilities(
   grants: "read" | "code",
   capabilities: ReadonlyArray<{ id: string; effect: string }>,
+  allowed: readonly string[] = [],
 ): string[] {
+  const offered = capabilities.map((capability) => capability.id);
+  const deliverRefused = refusedCapabilities(
+    DELIVER_NEEDS.filter((id) => offered.includes(id)),
+    allowed,
+  ).length > 0;
   return capabilities
     .filter(
       (capability) =>
-        capability.effect === "read" || (grants === "code" && CODE_WORK_CAPABILITIES.includes(capability.id)),
+        capability.effect === "read" ||
+        (grants === "code" &&
+          CODE_WORK_CAPABILITIES.includes(capability.id) &&
+          !(capability.id === "repo.deliver" && deliverRefused)),
     )
     .map((capability) => capability.id);
 }
