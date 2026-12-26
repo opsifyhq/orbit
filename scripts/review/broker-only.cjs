@@ -726,12 +726,16 @@ async function main() {
   console.log("   a mapped credential: " + carriedStart.body.error.message);
   // Keep the host diagnostic independent of the overlapping-source check.
   const hostlessProject = "sample/platform/hostless";
-  const unnamed = await created("connections", {
+  const hostlessBody = (config) => ({
     name: "GitLab without a host",
     connectorSlug: "gitlab",
     credential: GITLAB_TOKEN,
-    config: { allowedProjects: [hostlessProject] },
+    config: { ...config, allowedProjects: [hostlessProject] },
   });
+  assert.equal((await request("connections", hostlessBody({}))).status, 422);
+  // One that was stored before the address was required.
+  const unnamed = await created("connections", hostlessBody({ baseUrl: origin + "/api/v4" }));
+  sql("update connections set config = config - 'baseUrl' where id='" + unnamed.id + "'");
   const hostless = await team("GitLab without a host", writer.id, {
     provider: "gitlab",
     connectionId: unnamed.id,

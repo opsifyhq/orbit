@@ -1,5 +1,8 @@
 - A connection that cannot work is refused when it is saved, with the missing fields and
   unknown scopes named. A GitHub connection without a token passes its test.
+  **Upgrade:** a GitLab connection needs `baseUrl`, also for gitlab.com
+  (`https://gitlab.com/api/v4`). One that was stored without it keeps running and asks for
+  the address at its next save.
 - Provider settings that look like a credential are refused and not returned.
 - A completion policy, a tool rule, a workflow outcome, a group id and an output limit that
   could never work are refused when they are saved.
