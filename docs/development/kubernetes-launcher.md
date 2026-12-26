@@ -251,6 +251,18 @@ Allow more than drain time plus `ORBIT_WORKER_SHUTDOWN_GRACE_SECONDS`
 The defaults budget 27 seconds within a 30-second Kubernetes grace period.
 Include any preStop duration and scheduling margin in
 `terminationGracePeriodSeconds`. Retain the worker credential until exit.
+
+The default of 8 seconds is shorter than most real runs, so a rolling upgrade fails the
+runs a fixed worker holds. To let runs of up to ten minutes finish, set the variable for
+the chart's fixed workers and raise the grace period with it:
+
+```yaml
+extraEnv:
+  - name: ORBIT_WORKER_DRAIN_SECONDS
+    value: "600"
+terminationGracePeriodSeconds: 630
+```
+
 A forced kill, unreachable API or lost claim response can still require
 control-plane reconciliation. Check pending effects before retrying.
 

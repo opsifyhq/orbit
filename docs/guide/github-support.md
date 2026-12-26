@@ -18,8 +18,8 @@ manual check before relying on this journey for a production sign-off.
 | Network and tokens | [Loopback defaults](https://github.com/opsifyhq/orbit/pull/632) restrict inbound host ports. Enforce egress at the infrastructure boundary. [Agent restrictions](https://github.com/opsifyhq/orbit/pull/633) reject unsupported host policies and per-run output caps. Provider response limits do not bound total run usage. |
 | History | [Dispatch manifests](https://github.com/opsifyhq/orbit/pull/636) capture resolved identity and policy on the first worker context per attempt. Missing image digests, versions and older runs remain unknown. |
 
-Rows linked to pending changes apply only to builds containing those changes.
-Other models, harness versions, direct CLI credentials, launched workers, Kubernetes,
+For what works across ORBIT, see [What works and what was tested](what-works.md); this
+page is the maintainers' record and checklist for the GitHub journey. Other models, harness versions, direct CLI credentials, launched workers, Kubernetes,
 protected branches and multi-agent configurations are unverified for this journey.
 The worker's GitHub writes and the queue's automatic issue labels and comments
 are separate. The latter need Issues write permission even for a rejected push.

@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { LoadError } from "@/components/ui/load-error";
 import { PageHeader } from "@/components/ui/page-header";
 import { Select } from "@/components/ui/select";
+import { docRoute } from "@/lib/docs";
 import { deploymentName, namespaceCheck } from "@/lib/namespace-check";
 import { useConnections } from "@/lib/queries";
 
@@ -27,9 +28,9 @@ export default function NamespaceCheckPage() {
       <PageHeader
         title="Check namespace access"
         back={{ href: "/work", label: "Start work" }}
-        description="Preview the saved permissions for a read-only Deployment assessment. This check stays in your browser and uses no model calls."
+        description="See whether a Kubernetes connection's saved settings allow reading one Deployment. Nothing is sent to the cluster and no model is called."
       />
-      {review.allowed && <Link className="inline-block underline" href="/work/kubernetes/incidents">Review incident reports</Link>}
+      {review.allowed && <Link className="inline-block underline" href="/work/kubernetes/incidents">Review incident reports of watched Deployments</Link>}
       {query.isError ? <LoadError title="Could not load connections" query={query} /> :
         query.isPending ? <p role="status">Loading connections…</p> :
         !options.length ? <Callout tone="info" title="Kubernetes connection needed">
@@ -56,10 +57,15 @@ export default function NamespaceCheckPage() {
               {scoped && name && !deploymentName(name) && <p>Enter a lowercase Deployment name without a namespace or path.</p>}
               {check.problems.length ? <Callout tone="warning" title="Review reader permissions">
                 <ul className="list-disc space-y-1 pl-4">{check.problems.map((p) => <li key={p}>{p}</li>)}</ul>
-              </Callout> : scoped && deploymentName(name) ? <Callout tone="info" title="Declared read scopes match">
+              </Callout> : scoped && deploymentName(name) ? <Callout tone="info" title="The saved settings allow reading this Deployment">
                 <p className="break-all">{namespace}/{name}</p>
                 <p>{check.logs ? "Revision-bound log signals are declared. The reader needs access to sensitive pod logs." : "Pod logs are excluded."}</p>
-                <p>Live access, workload identity and worker isolation are unverified. Automatic assessment is unavailable. No run has started.</p>
+                <p>This compares saved settings only: the cluster was not asked, and no run has started.</p>
+                <p>
+                  To have ORBIT watch this Deployment and report a failure, follow{" "}
+                  <Link className="underline" href={`${docRoute("guide/kubernetes-connector")}#observe-one-deployment`}>Observe one Deployment</Link>.
+                  It is set up through the API today.
+                </p>
               </Callout> : null}
             </div>
             <Link className="inline-flex text-sm underline" href={`/connections/${connection.id}`}>Inspect connection</Link>

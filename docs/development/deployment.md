@@ -497,6 +497,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_WORKER_POLL_MS` | `1000` | Poll interval (the chart and Compose set 500) |
 | `ORBIT_WORKER_CONCURRENCY` | `4` | Concurrent executions |
 | `ORBIT_WORKER_HEARTBEAT_SECONDS` | `10` | Heartbeat interval (minimum 2) |
+| `ORBIT_WORKER_DRAIN_SECONDS` | `8` | How long a stopping worker lets its runs finish before it interrupts them (`0` interrupts at once). A run that takes longer fails with `worker_shutdown`, for example at an upgrade; see [Terminating polling workers](kubernetes-launcher.md#terminating-polling-workers) |
 | `ORBIT_WORKER_SHUTDOWN_GRACE_SECONDS` | `15` | Time to report running work after SIGTERM |
 | `ORBIT_WORKSPACE_ROOT` | `/tmp/orbit-workspaces` | Scratch directory. A worker that is alone in it removes the workspaces an earlier worker left when it was killed |
 | `ORBIT_EXECUTION_DRIVER` | `process` | `process` or `docker` (a container per execution) |
