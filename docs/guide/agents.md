@@ -297,7 +297,8 @@ editing". Reload, then make your change again.
 
 The harness is the execution environment, not the agent's identity. For a run, ORBIT picks
 the harness in this order: the `harness` sent with the request (`harnessOverride` is an
-older name for the same field), then the harness stored on an older agent version, then the
+older name for the same field) or saved on the schedule that starts the run, then the
+harness stored on an older agent version, then the
 installation default harness (one setting for the whole installation). The default is set at
 **Settings → General → Installation default harness** ([settings](settings.md#general)). If
 none of these exists, the run is refused with a validation error on `harness`.

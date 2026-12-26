@@ -284,8 +284,8 @@ MCP bridge binary built from this repo:
 # or: make worker-opencode
 ```
 
-Then create a GitHub connection (PAT or public read-only) and an agent with harness
-**OpenCode** and the GitHub connector. The mock worker stays responsible for mock agents;
+Then create a GitHub connection (PAT or public read-only) and an agent with the GitHub
+connector, and choose the **OpenCode** harness when you start a run. The mock worker stays responsible for mock agents;
 the host worker claims only `opencode` executions.
 
 ### Pi locally

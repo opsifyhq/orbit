@@ -113,7 +113,7 @@ The `definition_yaml` column retains the original YAML for export.
 
 ### AgentInstance (legacy)
 The `agent_instances` table exists (`agent_version_id`, `harness_id`, `state`,
-`harness_instance_ref`, `health`, `config`), but no code creates or reads instances; the
+`runtime_ref`, `health`, `config`), but no code creates or reads instances; the
 `GET /api/v1/agent-instances` endpoint, which always returned an empty list, was removed
 (#452). `HarnessAdapter::start_instance` defines a long-running instance (see the harness
 adapter contract). The mock adapter and OpenCode implement it, and a worker hosts instances only

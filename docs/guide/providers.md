@@ -198,8 +198,8 @@ you want ORBIT-managed credentials instead of a harness auth Secret.
 
 ### Decoupling from the agent
 
-The agent stores a default harness/model. Work and team runs can override the harness for
-that run. The model is chosen per agent, for a team or per team step; a worker setup names
+The agent stores its model. The harness is chosen for each run: by the request, the
+schedule or the installation default. The model is chosen per agent, for a team or per team step; a worker setup names
 neither a provider nor a model. There is no hardcoded provider or model inventory in the
 control plane.
 

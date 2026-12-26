@@ -341,7 +341,8 @@ curl -X PUT "$API/api/v1/settings/approvals" \
 
 A team run started with `autoApprove` (the "Auto-approve writes for this run" checkbox)
 requires `approvals:decide` and only switches the approval mode to Auto for agents already
-at level 3 or 4; it never raises the level. See [Agent teams](agent-teams.md#auto-approve).
+at level 3 or 4; it never raises the level. At level 3 a write still waits for approval,
+so in practice it lifts the Always and Writes modes of level 4 agents. See [Agent teams](agent-teams.md#auto-approve).
 
 ## API
 

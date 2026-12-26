@@ -508,15 +508,6 @@ pub struct ArtifactStored {
     pub recorded: bool,
 }
 
-/// That an artifact was revoked: its content was removed and it is not to be used.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Revocation {
-    pub revoked_at: DateTime<Utc>,
-    pub revoked_by: Uuid,
-    pub reason: String,
-}
-
 /// `input.team.step.artifacts`: the artifacts the step declares, as the run froze
 /// them. Absent when the step stores none.
 pub const STEP_ARTIFACTS_FIELD: &str = "artifacts";

@@ -38,7 +38,6 @@ import type { OutputInput, OutputView } from "@/lib/outputs";
 import { partialAgents } from "@/lib/agent-list";
 import { useAgentTeams, useAllAgents, useMe } from "@/lib/queries";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
-import { titleCase } from "@/lib/utils";
 
 type SectionId = "destination" | "trigger" | "message";
 
@@ -207,7 +206,6 @@ export function OutputForm({
   /** Validation details from the last failed save (`path` + `message`). */
   serverIssues?: Array<{ path: string; message: string }>;
 }) {
-  const editing = Boolean(output);
   const agents = useAllAgents();
   const teams = useAgentTeams();
   const me = useMe();

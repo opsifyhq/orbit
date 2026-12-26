@@ -444,7 +444,7 @@ fn request_url(
                 false => format!("&labels={}", labels.join(",")),
             };
             format!(
-                "{base}/repos/{owner}/{repo}/issues?state={state}&per_page=20{labels}{}",
+                "{base}/repos/{owner}/{repo}/issues?state={state}&per_page={PAGE_SIZE}{labels}{}",
                 page_query(args)?
             )
         }
@@ -458,7 +458,7 @@ fn request_url(
         "pulls.list" => {
             let state = list_state(args)?;
             format!(
-                "{base}/repos/{owner}/{repo}/pulls?state={state}&per_page=20{}",
+                "{base}/repos/{owner}/{repo}/pulls?state={state}&per_page={PAGE_SIZE}{}",
                 page_query(args)?
             )
         }
@@ -471,7 +471,7 @@ fn request_url(
                 .ok_or_else(|| "check ref (commit or branch) is required".to_string())?;
             validate_ref(reference)?;
             format!(
-                "{base}/repos/{owner}/{repo}/commits/{reference}/check-runs?per_page=20{}",
+                "{base}/repos/{owner}/{repo}/commits/{reference}/check-runs?per_page={PAGE_SIZE}{}",
                 page_query(args)?
             )
         }

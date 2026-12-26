@@ -101,8 +101,8 @@ KUBE_CONTEXT=your-cluster NAMESPACE=orbit REGISTRY=registry.example.com:5000 \
 
 For production use the explicit Helm commands above.
 
-With any install path, once the API is up it seeds one launchable mock worker profile and the launcher starts
-it from **Workers → Launch**. Tokens are only needed for a fixed worker Deployment
+With any install path, once the API is up it seeds one mock worker setup. Start it with **Launch** on its card under
+**Settings → Workers**. Tokens are only needed for a fixed worker Deployment
 (`worker.enabled=true` + `worker.token`) or a custom/external worker
 (`POST /api/v1/worker-tokens`).
 
@@ -181,7 +181,7 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `api.autoMigrate` | `true` | Apply migrations on API start-up (`ORBIT_DB_AUTO_MIGRATE`); they take an advisory lock, so several replicas are safe |
 | `api.podDisruptionBudget.enabled`, `.minAvailable` | `false`, `1` | PodDisruptionBudget for the API; on in `values-prod.example.yaml` |
 | `nats.monitoring.enabled` | `false` | NATS HTTP monitoring on port 8222 (pod only, never on the Service) |
-| `outbound.allowPrivate` | `true` | Allow provider, output and work-source URLs that resolve to private ranges. Loopback, link-local and cloud-metadata addresses are always blocked |
+| `outbound.allowPrivate` | `true` | Allow provider, output and work-source URLs that resolve to private ranges. Loopback and link-local addresses are blocked unless `outbound.allowedHosts` lists them. Cloud-metadata addresses are always blocked |
 | `outbound.allowedHosts` | empty | Comma-separated hostnames, IPs or CIDRs exempt from the block (never metadata addresses) |
 | `license.*` | empty | `existingSecret` and `key`, or an inline `value`. See [licensing.md](licensing.md) |
 | `maxApprovalWaitSeconds` | `3600` | Most time a run may spend waiting for approvals; sets `ORBIT_MAX_APPROVAL_WAIT_SECONDS` on the launcher and workers |
@@ -215,7 +215,7 @@ worker profile.
 
 The default path needs no fixed worker and no token: create a worker profile with the
 harness and its auth Secret (see [worker profiles](../guide/worker-profiles.md)), then
-start it from **Workers → Launch**. The launcher mints a scoped token per launch. Use a
+start it with **Launch** on its card under **Settings → Workers**. The launcher mints a scoped token per launch. Use a
 fixed Deployment only when you want a long-running worker outside that path.
 
 ### Fixed OpenCode worker
@@ -498,6 +498,9 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_WORKER_CONCURRENCY` | `4` | Concurrent executions |
 | `ORBIT_WORKER_HEARTBEAT_SECONDS` | `10` | Heartbeat interval (minimum 2) |
 | `ORBIT_WORKER_SHUTDOWN_GRACE_SECONDS` | `15` | Time to report running work after SIGTERM |
+| `ORBIT_WORKER_TOKEN_TTL_DAYS` | `90` | On the API: days until a new worker token expires (1 to 3650). See [worker tokens](../guide/worker-profiles.md) |
+| `ORBIT_LAUNCHER_DOCKER_RETENTION` | `1h` | On the launcher: how long the container of a finished single run is kept for inspection, such as `90m` or `1h30m` |
+| `ORBIT_CURL_BIN` | `curl` | On the worker: the curl program the Exchange connector calls |
 | `ORBIT_WORKSPACE_ROOT` | `/tmp/orbit-workspaces` | Scratch directory. A worker that is alone in it removes the workspaces an earlier worker left when it was killed |
 | `ORBIT_EXECUTION_DRIVER` | `process` | `process` or `docker` (a container per execution) |
 | `ORBIT_WORKER_INSTANCES` | `false` | `true` keeps one long-running harness instance per continuous runtime (`process` driver, long-lived workers; the mock harness and OpenCode). Several workers may enable it: a lease in the control plane lets one of them hold a runtime's instance at a time. See [the runtime contract](../architecture/runtime-contract.md#the-instance-lease) |

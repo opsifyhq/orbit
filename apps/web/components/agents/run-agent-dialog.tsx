@@ -41,7 +41,6 @@ export function RunAgentDialog({
   sessionRef,
   followUp,
   continues,
-  triggerLabel,
   triggerVariant,
 }: {
   agentId: string;
@@ -65,7 +64,6 @@ export function RunAgentDialog({
    * worker for it is online, and the new run's page links back to it.
    */
   continues?: { id: string; harness: string; placement?: string | null };
-  triggerLabel?: string;
   triggerVariant?: "default" | "outline";
 }) {
   const router = useRouter();
@@ -211,7 +209,7 @@ export function RunAgentDialog({
     >
       <DialogTrigger asChild>
         <Button disabled={disabled} variant={triggerVariant}>
-          <Play /> {triggerLabel ?? (followUp ? "Follow up" : "Run agent")}
+          <Play /> {followUp ? "Follow up" : "Run agent"}
         </Button>
       </DialogTrigger>
       <DialogContent
@@ -271,8 +269,8 @@ export function RunAgentDialog({
                 : onlyHarness
                   ? "The only harness with a worker online."
                 : canChangeSettings
-                  ? "This agent has no harness of its own and no organization default is set, so pick one for this run. A default can be set in Settings."
-                  : "This agent has no harness of its own and no organization default is set, so pick one for this run. An Owner can set a default in Settings."
+                  ? "This agent has no harness of its own and no installation default is set, so pick one for this run. A default can be set in Settings."
+                  : "This agent has no harness of its own and no installation default is set, so pick one for this run. An Owner can set a default in Settings."
             }
           >
             <Select
@@ -285,7 +283,7 @@ export function RunAgentDialog({
                 {agentHarness
                   ? optionLabel(`Agent default (${harnessName(agentHarness)})`, agentHarness)
                   : defaultHarness
-                    ? optionLabel(`Organization default (${harnessName(defaultHarness)})`, defaultHarness)
+                    ? optionLabel(`Installation default (${harnessName(defaultHarness)})`, defaultHarness)
                     : defaultKnown
                       ? "Choose a harness"
                       : "Default harness"}

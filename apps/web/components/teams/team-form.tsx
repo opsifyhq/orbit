@@ -497,7 +497,7 @@ export function TeamForm({
     if (!focusRequest) return;
     const node = document.getElementById(`section-${active}`);
     node?.scrollIntoView({ block: "start" });
-    node?.querySelector<HTMLElement>("input:not([type=hidden]), textarea, select")?.focus({ preventScroll: true });
+    node?.querySelector<HTMLElement>("input:not([type=hidden]):not(:disabled), textarea, select")?.focus({ preventScroll: true });
   }, [focusRequest, active]);
   function go(id: SectionId) {
     // A problem in the section, or anything else that leads there, brings the section back.

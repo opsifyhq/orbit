@@ -12,7 +12,7 @@ need on day one. The second list is for when you set up or run ORBIT for others.
 | **Task** | What you ask an agent to do this time. |
 | **Execution** | One time an agent worked on a task: what it was asked, what happened and what it returned. "Run" is the verb and the button; the record of a run is an execution. |
 | **Model** | The language model an agent thinks with. |
-| **Connection** | Your account on an outside service (GitHub, GitLab, Telegram), with the credential ORBIT stores for it. An agent reaches a service only through a connection it was given. |
+| **Connection** | Your account on an outside service (for example GitHub, GitLab or a Kubernetes cluster), with the credential ORBIT stores for it. An agent reaches a service only through a connection it was given. |
 | **Autonomy level** | How far an agent may go: 1 Observe (read only), 2 Recommend (propose, never write), 3 Prepare (write only after a person approves), 4 Autonomous (act within what is allowed). |
 | **Approval** | A pause before an agent changes something outside ORBIT. A person sees the exact action and approves or rejects it. |
 | **Worker** | The process that does the work of an execution. Without a worker online, an execution waits in the queue. |

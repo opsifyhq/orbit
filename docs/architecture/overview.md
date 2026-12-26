@@ -47,8 +47,8 @@ dispatcher (`services/worker/src/dispatch.rs`) can start one container per execu
 | `orbit-worker-pi` | container | Deployment (Pi CLI bundled) |
 | `orbit-worker-claude` | container | Deployment (Claude Code CLI bundled) |
 | web | container, port 3000 | Deployment + Service + Ingress |
-| PostgreSQL | container | external or bundled (opt-in) |
-| NATS JetStream | container | external or bundled (opt-in) |
+| PostgreSQL | container | bundled by default, or external |
+| NATS JetStream | container | bundled by default, or external |
 | Harness processes | mock in-process; OpenCode/Pi/Claude Code as subprocess in a per-execution workspace | Pod/Job per worker; Job per single execution via the launcher |
 
 ## 3. Code structure
@@ -103,7 +103,7 @@ PostgreSQL (the compare-and-set claim and the unique `idempotency_key`), not in 
 ## 5. Isolation & security
 
 - Agent tasks are **never** executed inside `orbit-api`.
-- Adapters receive a constrained `HarnessExecutionContext` (timeout, CPU/memory,
+- Adapters receive a constrained `ExecutionRequest` (timeout, CPU/memory,
   network policy (only the deployment default is supported), filesystem policy, injected secret handles — never raw secrets in
   prompts or logs).
 - Autonomy is enforced by the platform before dispatch and at capability invocation

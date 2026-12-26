@@ -514,7 +514,7 @@ pub async fn invoke(
         "projects.list" => (
             reqwest::Method::GET,
             format!(
-                "{base}/projects?membership=true&per_page=20{}",
+                "{base}/projects?membership=true&per_page={PAGE_SIZE}{}",
                 page_query(args)?
             ),
             None,
@@ -537,7 +537,7 @@ pub async fn invoke(
             (
                 reqwest::Method::GET,
                 format!(
-                    "{base}/groups/{}/boards?per_page=20{}",
+                    "{base}/groups/{}/boards?per_page={PAGE_SIZE}{}",
                     encode(&group),
                     page_query(args)?
                 ),
