@@ -1364,7 +1364,11 @@ async fn a_release_that_knows_no_work_contract_is_refused_the_calls_of_a_claimed
 
     // This release serves the same worker: the token it compares is the real one.
     assert_eq!(
-        app.store.execution_worker_token(run).await.unwrap(),
+        app.store
+            .get_execution_with_worker_token(run)
+            .await
+            .unwrap()
+            .1,
         Some(real)
     );
     let base = format!("/api/v1/worker/executions/{run}");

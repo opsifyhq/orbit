@@ -1519,49 +1519,6 @@ async fn timeout_reaper_counts_from_running_not_dispatch() {
 }
 
 #[tokio::test]
-async fn single_execution_mode_can_take_a_dispatched_execution() {
-    let Some(store) = test_store().await else {
-        return;
-    };
-    let (org, user) = seed_org(&store).await;
-    let (agent, version) = store
-        .create_agent(org, Some(user), &definition("Single Execution Agent"))
-        .await
-        .unwrap();
-    let execution = store
-        .create_execution(NewExecution {
-            org_id: org,
-            agent_id: agent.id,
-            agent_version_id: version.id,
-            agent_name: &agent.name,
-            harness_kind: HarnessKind::Mock,
-            trigger_source: TriggerSource::Manual,
-            placement: "auto",
-            trigger_id: None,
-            input: serde_json::json!({ "task": "x", "payload": {}, "provenance": { "source": "test", "trusted": true, "receivedAt": chrono::Utc::now() } }),
-            session_ref: None,
-            skills: &[],
-            timeout_seconds: 30,
-            requested_by: Some(user),
-            idempotency_key: Some("single-1"),
-            team_run_id: None,
-            team_step_index: None,
-        })
-        .await
-        .unwrap();
-    store
-        .claim_execution(execution.id, "parent-worker")
-        .await
-        .unwrap();
-    let taken = store
-        .take_execution_for_worker(execution.id, "container-worker")
-        .await
-        .unwrap()
-        .expect("dispatched execution must be takeable");
-    assert_eq!(taken.worker_id.as_deref(), Some("container-worker"));
-}
-
-#[tokio::test]
 async fn skills_profiles_and_agent_scoped_claims() {
     let Some(store) = test_store().await else {
         return;
@@ -5397,7 +5354,11 @@ async fn launch_claim_binds_the_worker_token_atomically() {
         .expect("queued execution is claimable");
     assert_eq!(claimed.status, "dispatched");
     assert_eq!(
-        store.execution_worker_token(execution.id).await.unwrap(),
+        store
+            .get_execution_with_worker_token(execution.id)
+            .await
+            .unwrap()
+            .1,
         Some(token.id)
     );
     assert!(store

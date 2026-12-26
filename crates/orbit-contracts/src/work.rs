@@ -22,8 +22,6 @@ use uuid::Uuid;
 
 use crate::work_contract::{SourceRef, SubjectRef};
 
-pub const WORK_LEDGER_VERSION: u8 = 1;
-
 /// The longest key a manual request may give.
 pub const MAX_REQUEST_KEY: usize = 200;
 

@@ -6,7 +6,7 @@ import { api } from "./api.ts";
 import { request } from "./http.ts";
 import { isPermanentClientError } from "./http.ts";
 import { explainTestError, latencyLabel, plural, probeBody, renderConfig, type ProviderDraft, type TestResult } from "./provider-meta.ts";
-import { queryKeys, unwrap, useProviders } from "./queries.ts";
+import { queryKeys, unwrap } from "./queries.ts";
 import type { ProviderView } from "./types.ts";
 import { errorMessage } from "@orbit/api-client";
 import type { NewItemAccess } from "./resource-save";

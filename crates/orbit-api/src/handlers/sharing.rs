@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use orbit_domain::ValidationIssue;
+use orbit_security::license::FEATURE_RESOURCE_PERMISSIONS;
 use orbit_security::{AuthContext, Permission};
 
 use crate::audit;
@@ -132,7 +133,7 @@ impl NewItemAccess {
             owner_team_id: self.owner_team_id,
         };
         auth.require(Permission::SettingsWrite)?;
-        state.require_feature("resource_permissions")?;
+        state.require_feature(FEATURE_RESOURCE_PERMISSIONS)?;
         validate(&asked)?;
         if let Some(team_id) = asked.owner_team_id {
             let access = crate::access::AccessScope::load(state, auth).await?;
@@ -166,7 +167,7 @@ pub async fn share(
     crate::extract::ApiJson(body): crate::extract::ApiJson<ShareRequest>,
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::SettingsWrite)?;
-    state.require_feature("resource_permissions")?;
+    state.require_feature(FEATURE_RESOURCE_PERMISSIONS)?;
     validate(&body)?;
     let (owner_user, owner_team, visibility) = state
         .store
@@ -260,7 +261,7 @@ pub async fn bulk_share(
     crate::extract::ApiJson(body): crate::extract::ApiJson<BulkShareRequest>,
 ) -> Result<Json<BulkShareResponse>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
-    state.require_feature("resource_permissions")?;
+    state.require_feature(FEATURE_RESOURCE_PERMISSIONS)?;
     let ids: Vec<Uuid> = body
         .ids
         .into_iter()

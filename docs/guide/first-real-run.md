@@ -42,7 +42,7 @@ offers three types. Pick by where the model is and who holds the key:
 Then fill in **Models**: the **Model list** and the **Default model**. OpenAI-compatible
 and Anthropic providers need a default model. Choose **Create provider**.
 
-Two things to know about a model server you run yourself:
+Things to know about a model server you run yourself:
 
 - The address must be reachable from the ORBIT API (it runs the test) and from the worker
   (the harness calls the model from there). Inside a container, `localhost` is the

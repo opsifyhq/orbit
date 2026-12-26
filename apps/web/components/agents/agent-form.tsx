@@ -532,7 +532,7 @@ export function AgentForm({
     const node = document.getElementById(`section-${active}`);
     node?.scrollIntoView({ block: "start" });
     node
-      ?.querySelector<HTMLElement>("input:not([type=hidden]), textarea, select")
+      ?.querySelector<HTMLElement>("input:not([type=hidden]):not(:disabled), textarea, select")
       ?.focus({ preventScroll: true });
   }, [focusRequest, active]);
 
@@ -1142,7 +1142,7 @@ export function AgentForm({
               ) : null}
               <div className="space-y-4">
               {/* New versions do not store a harness: each run picks one, or uses the
-                  organization default. An older version's stored harness is shown so it
+                  installation default. An older version's stored harness is shown so it
                   can be cleared, and kept as is until it is. */}
               {harness ? (
                 <div className="space-y-1.5">
@@ -1155,14 +1155,14 @@ export function AgentForm({
                   </div>
                   <p className="text-[13px] text-muted-foreground">
                     Stored by an older version. Runs use it unless a run picks another harness. Clear it to choose
-                    per run, with the organization default from Settings as the fallback.
+                    per run, with the installation default from Settings as the fallback.
                   </p>
                 </div>
               ) : (
                 <div className="space-y-1">
                   <p className="text-sm font-medium">Harness</p>
                   <p className="text-[13px] text-muted-foreground">
-                    Chosen when a run starts. Without a choice, the run uses the organization default from Settings.
+                    Chosen when a run starts. Without a choice, the run uses the installation default from Settings.
                   </p>
                 </div>
               )}

@@ -3152,7 +3152,10 @@ async fn ensure_execution(
     auth: &WorkerAuth,
     execution_id: Uuid,
 ) -> Result<ExecutionRecord, ApiError> {
-    let execution = state.store.get_execution_by_id(execution_id).await?;
+    let (execution, bound) = state
+        .store
+        .get_execution_with_worker_token(execution_id)
+        .await?;
     if execution.org_id != auth.org_id {
         return Err(ApiError::not_found("execution"));
     }
@@ -3162,7 +3165,7 @@ async fn ensure_execution(
     // reachable by org/profile scope so in-flight runs survive an upgrade.
     // Only a row bound to this token is held by it: a legacy row is reachable by any
     // token in scope, so it gets the profile check for new work.
-    let claim = match state.store.execution_worker_token(execution_id).await? {
+    let claim = match bound {
         Some(bound) if bound != auth.token_id => return Err(ApiError::not_found("execution")),
         Some(_) => Claim::Held,
         None if execution.worker_id.is_none() => return Err(ApiError::not_found("execution")),

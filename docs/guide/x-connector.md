@@ -10,8 +10,8 @@ token and never returns it after creation.
 | `posts.create` | `external_side_effect` | Tool broker HTTP tool `x_posts_create`, calling `POST {baseUrl}/tweets`. | **User-context** access token with `tweet.write` |
 
 `posts.create` has the `external_side_effect` effect, so the normal autonomy, approval and
-tool-policy rules apply: below L4 it needs approval unless a policy permits it, and it is
-denied at low autonomy levels. The broker selects the X client only for connections whose
+tool-policy rules apply: below L4 it needs approval, and it is denied at low autonomy levels. A tool policy can
+only make this stricter. The broker selects the X client only for connections whose
 connector slug is `x`; it never routes X calls to the GitHub client.
 
 ## Create the connection

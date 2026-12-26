@@ -102,36 +102,54 @@ role is checked.
 ## Decide in the queue
 
 To decide, open **Review** in the sidebar; **Approvals** is its first tab. **Review** opens on
-**Changes** instead when only changes wait. **Waiting for a decision** lists each request
-with the agent and its version, the task it was given, who or what started the run, the call (for example "Comment on issue #12"), its arguments and when it
-expires. The arguments are shown in full up to 64 KiB. A longer call shows only its
-start and its end, with an "Arguments truncated" warning that gives the full size; approving
-it allows the whole call, so reject it if you need to see the rest. The card names where the
-action happens (the repository, the issue number, the chat or channel) above **Full
-arguments**, and **Open the run** shows the run that asked. For an issue it also shows what
-changes: the title, the state (`close` or `closed` closes it), the labels, the assignees and
-the start of the description. A call that names no repository says that the connection's
-default is used. Characters that you cannot see, or that change the direction of the text,
-are written out everywhere on the card as `⟨U+202E⟩`; an emoji can carry one (`⟨U+FE0F⟩`). A request from a step of an agent
-team also links to its **team run**. Choose **Approve** or
-**Reject**; both are at the bottom of the card, after everything there is to read. Either
-one asks once before it is sent: the question repeats the action and its target, says that
-the decision cannot be undone, and takes an optional **Note** (for a rejection, a
-**Reason**) of up to 2000 characters that is kept with the decision. A decided card stays
-in place for a few seconds, marked "Approved" or "Rejected", so the next card's buttons do
-not move under the pointer. If a request
-has expired, the card says "Expired ...; the action was refused" and both buttons are
-disabled. The page shows up to 200 waiting requests, newest first; with more, a notice says
-so and older ones appear as these are decided. **Recent decisions** shows the 30 latest
-decisions, loaded apart from the queue, with the status, the agent, the time, the note if
-there is one, and a link to the run. Select a decision's title to see exactly what was
-decided: the same summary and arguments the card showed. A request that ended before its deadline, because
-the run ended or the agent changed what it asked for, is shown as **Withdrawn**; **Expired**
-means nobody answered in time. An approved GitHub change also says whether the agent used
-the approval. An approval allows an action; it does not say that it worked. When the approved
-action failed, the entry says **Approved, the write failed** if nothing changed, or
-**Approved, not confirmed** if no usable answer came back and it may have been applied
-([what to do](troubleshooting.md#an-action-is-not-confirmed)).
+**Changes** instead when only changes wait.
+
+**Waiting for a decision** lists each request as a card. The page shows up to 200 waiting
+requests, newest first; with more, a notice says so and older ones appear as these are
+decided. A card shows:
+
+- the agent and its version, the task it was given and who or what started the run;
+- the call (for example "Comment on issue #12") and when it expires;
+- where the action happens (the repository, the issue number, the chat or channel), above
+  **Full arguments**. A call that names no repository says that the connection's default
+  is used;
+- for an issue, what changes: the title, the state (`close` or `closed` closes it), the
+  labels, the assignees and the start of the description;
+- the arguments, in full up to 64 KiB. A longer call shows only its start and its end, with
+  an "Arguments truncated" warning that gives the full size. Approving it allows the whole
+  call, so reject it if you need to see the rest;
+- **Open the run**, which shows the run that asked. A request from a step of an agent team
+  also links to its **team run**.
+
+Characters that you cannot see, or that change the direction of the text, are written out
+everywhere on the card as `⟨U+202E⟩`; an emoji can carry one (`⟨U+FE0F⟩`).
+
+To decide:
+
+1. Choose **Approve** or **Reject**. Both are at the bottom of the card, after everything
+   there is to read.
+2. Confirm. The question repeats the action and its target, says that the decision cannot
+   be undone, and takes an optional **Note** (for a rejection, a **Reason**) of up to 2000
+   characters that is kept with the decision.
+
+A decided card stays in place for a few seconds, marked "Approved" or "Rejected", so the
+next card's buttons do not move under the pointer. If a request has expired, the card says
+"Expired ...; the action was refused" and both buttons are disabled.
+
+**Recent decisions** shows the 30 latest decisions, loaded apart from the queue, with the
+status, the agent, the time, the note if there is one, and a link to the run. Select a
+decision's title to see exactly what was decided: the same summary and arguments the card
+showed. The statuses mean:
+
+| Status | Meaning |
+|---|---|
+| **Withdrawn** | The request ended before its deadline, because the run ended or the agent changed what it asked for |
+| **Expired** | Nobody answered in time |
+| **Approved, the write failed** | The approved action failed and nothing changed |
+| **Approved, not confirmed** | No usable answer came back, so the action may have been applied ([what to do](troubleshooting.md#an-action-is-not-confirmed)) |
+
+An approval allows an action; it does not say that it worked. An approved GitHub change
+also says whether the agent used the approval.
 
 If someone else decides first, your decision is refused with 409 and the message says what
 happened and who did it, for example "approval was already rejected by ana@example.com".
@@ -341,7 +359,8 @@ curl -X PUT "$API/api/v1/settings/approvals" \
 
 A team run started with `autoApprove` (the "Auto-approve writes for this run" checkbox)
 requires `approvals:decide` and only switches the approval mode to Auto for agents already
-at level 3 or 4; it never raises the level. See [Agent teams](agent-teams.md#auto-approve).
+at level 3 or 4; it never raises the level. At level 3 a write still waits for approval,
+so in practice it lifts the Always and Writes modes of level 4 agents. See [Agent teams](agent-teams.md#auto-approve).
 
 ## API
 

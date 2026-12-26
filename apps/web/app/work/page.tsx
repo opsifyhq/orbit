@@ -506,7 +506,7 @@ function WorkComposer() {
         : [];
     return !output.teamId && (!agentIds.length || agentIds.includes(who));
   });
-  // Harness is chosen per run: with none on the agent and no organization default, the API
+  // Harness is chosen per run: with none on the agent and no installation default, the API
   // would refuse the run. The only one that can run it now is picked without asking.
   const noStoredHarness =
     whoType === "agent" && Boolean(selectedAgent) && !selectedAgent?.harness && defaultHarnessKnown && !defaultHarness;
@@ -999,7 +999,7 @@ function WorkComposer() {
             {scheduled ? (
               <Callout tone="info" title="Scheduled runs go to any free worker">
                 Each run uses {selectedAgent ? `${selectedAgent.name}'s` : "the agent's"} own harness
-                {scheduleHarness ? ` (${brandName(scheduleHarness)})` : ""} or the organization default, and
+                {scheduleHarness ? ` (${brandName(scheduleHarness)})` : ""} or the installation default, and
                 starts wherever a matching worker is free. A schedule cannot carry a harness of its own,
                 so placement and harness are picked per run only for work you start now.
                 {harness ? ` The ${brandName(harness)} harness you picked does not apply to the schedule.` : ""}
@@ -1037,7 +1037,7 @@ function WorkComposer() {
                           {agentHarness
                             ? `${selectedAgent?.name}'s default, ${brandName(agentHarness)}`
                             : defaultHarness
-                              ? `The agent's own harness, or the organization default (${brandName(defaultHarness)})`
+                              ? `The agent's own harness, or the installation default (${brandName(defaultHarness)})`
                               : "The harness set on the agent, if it has one"}
                           {workerNote(agentHarness || defaultHarness)}
                         </>

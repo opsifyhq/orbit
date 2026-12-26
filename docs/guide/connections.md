@@ -27,7 +27,7 @@ shows them, together with the mock connector, which is for the demo and for test
 generic webhook and pass its credential to a run
 through a [worker variable set](worker-profiles.md#worker-variables).
 
-Connections for GitHub, GitLab and Kubernetes also feed the CLI tokens described in
+Connections for GitHub and GitLab also feed the CLI tokens described in
 [CLI tools](cli-tools.md).
 
 ## Capabilities and effects
