@@ -271,7 +271,7 @@ async fn rpc(
     kind: &str,
     resource_id: Uuid,
     body: Value,
-    version: &'static str,
+    version: Version,
 ) -> Result<Response, ApiError> {
     // Every method answers with the task, so the caller needs the permission that reads
     // the run through the REST API.
@@ -281,18 +281,22 @@ async fn rpc(
         Permission::HarnessesRead
     })?;
     let id = body.get("id").cloned().unwrap_or(Value::Null);
-    let method = body.get("method").and_then(Value::as_str).unwrap_or("");
+    let name = body.get("method").and_then(Value::as_str).unwrap_or("");
     let params = body.get("params").cloned().unwrap_or(Value::Null);
+    let Some(method) = Method::named(version, name) else {
+        return Ok(json_response(
+            id.clone(),
+            not_served(id, version, name),
+            version,
+        ));
+    };
     match method {
-        "message/send" | "tasks/send" => {
+        Method::Send => {
             let task_id = send(state, auth, kind, resource_id, &params).await?;
-            Ok(json_response(
-                id,
-                task(state, auth, kind, &task_id).await?,
-                version,
-            ))
+            let task = task(state, auth, kind, &task_id).await?;
+            Ok(json_response(id, task.sent(version), version))
         }
-        "message/stream" => {
+        Method::Stream => {
             let task_id = send(state, auth, kind, resource_id, &params).await?;
             Ok(stream_task(
                 state.clone(),
@@ -302,24 +306,18 @@ async fn rpc(
                 version,
             ))
         }
-        "tasks/get" => {
+        Method::Get => {
             let task_id = endpoint_task_id(&params, kind, resource_id)?;
-            Ok(json_response(
-                id,
-                task(state, auth, kind, &task_id).await?,
-                version,
-            ))
+            let task = task(state, auth, kind, &task_id).await?;
+            Ok(json_response(id, task.json(version), version))
         }
-        "tasks/cancel" => {
+        Method::Cancel => {
             let task_id = endpoint_task_id(&params, kind, resource_id)?;
             cancel(state, auth, kind, &task_id).await?;
-            Ok(json_response(
-                id,
-                task(state, auth, kind, &task_id).await?,
-                version,
-            ))
+            let task = task(state, auth, kind, &task_id).await?;
+            Ok(json_response(id, task.json(version), version))
         }
-        "tasks/resubscribe" => {
+        Method::Subscribe => {
             let task_id = endpoint_task_id(&params, kind, resource_id)?;
             let _ = task(state, auth, kind, &task_id).await?;
             Ok(stream_task(
@@ -330,15 +328,35 @@ async fn rpc(
                 version,
             ))
         }
-        other => Ok(json_response(
-            id.clone(),
-            rpc_error(id, -32601, &format!("method not found: {other}")),
-            version,
-        )),
     }
 }
 
-fn json_response(id: Value, result: Value, version: &'static str) -> Response {
+/// The answer to a method name that is not served in this version.
+fn not_served(id: Value, version: Version, name: &str) -> Value {
+    let (code, message) = match (version, name) {
+        // A2A 1.0 names an error for an operation an agent knows but does not offer.
+        (Version::V10, "ListTasks" | "GetExtendedAgentCard") => {
+            (-32004, format!("{name} is not supported"))
+        }
+        (
+            Version::V10,
+            "CreateTaskPushNotificationConfig"
+            | "GetTaskPushNotificationConfig"
+            | "ListTaskPushNotificationConfigs"
+            | "DeleteTaskPushNotificationConfig",
+        ) => (-32003, "push notifications are not supported".to_string()),
+        _ => (
+            -32601,
+            format!(
+                "method not found: {name} is not an A2A {} method",
+                version.header()
+            ),
+        ),
+    };
+    rpc_error(id, code, &message)
+}
+
+fn json_response(id: Value, result: Value, version: Version) -> Response {
     let body = if result.get("error").is_some() || result.get("jsonrpc").is_some() {
         result
     } else {
@@ -352,20 +370,16 @@ fn stream_task(
     auth: AuthContext,
     kind: String,
     task_id: String,
-    version: &'static str,
+    version: Version,
 ) -> Response {
     let stream = async_stream::stream! {
         loop {
             match task(&state, &auth, &kind, &task_id).await {
-                Ok(value) => {
-                    let terminal = matches!(
-                        value.pointer("/status/state").and_then(Value::as_str),
-                        Some("completed" | "failed" | "canceled" | "rejected")
-                    );
+                Ok(task) => {
                     yield Ok::<_, std::convert::Infallible>(
-                        Event::default().event("task").data(value.to_string())
+                        Event::default().event("task").data(task.json(version).to_string())
                     );
-                    if terminal {
+                    if task.state.is_terminal() {
                         break;
                     }
                 }
@@ -387,21 +401,69 @@ fn stream_task(
         .into_response();
     response
         .headers_mut()
-        .insert("a2a-version", HeaderValue::from_static(version));
+        .insert("a2a-version", HeaderValue::from_static(version.header()));
     response
 }
 
-fn negotiated_version(headers: &HeaderMap) -> Result<&'static str, ApiError> {
+/// A protocol version this server speaks. Each has its own method names and JSON shapes,
+/// taken from the A2A specification 0.3.0 and 1.0.1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Version {
+    V03,
+    V10,
+}
+
+impl Version {
+    /// The value of the `a2a-version` response header.
+    fn header(self) -> &'static str {
+        match self {
+            Self::V03 => "0.3.0",
+            Self::V10 => "1.0.0",
+        }
+    }
+}
+
+/// What a JSON-RPC method asks for.
+enum Method {
+    Send,
+    Stream,
+    Get,
+    Cancel,
+    Subscribe,
+}
+
+impl Method {
+    /// The operation `name` stands for in `version`. A name of the other version is not
+    /// a method here: a request is read and answered in the version it names.
+    fn named(version: Version, name: &str) -> Option<Self> {
+        Some(match (version, name) {
+            (Version::V03, "message/send" | "tasks/send") | (Version::V10, "SendMessage") => {
+                Self::Send
+            }
+            (Version::V03, "message/stream") | (Version::V10, "SendStreamingMessage") => {
+                Self::Stream
+            }
+            (Version::V03, "tasks/get") | (Version::V10, "GetTask") => Self::Get,
+            (Version::V03, "tasks/cancel") | (Version::V10, "CancelTask") => Self::Cancel,
+            (Version::V03, "tasks/resubscribe") | (Version::V10, "SubscribeToTask") => {
+                Self::Subscribe
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// The version a request names. None is 0.3, as A2A 1.0 requires of a server.
+fn negotiated_version(headers: &HeaderMap) -> Result<Version, ApiError> {
     let Some(raw) = headers
         .get("a2a-version")
         .and_then(|value| value.to_str().ok())
     else {
-        return Ok("0.3.0");
+        return Ok(Version::V03);
     };
     let version = match raw.trim() {
-        "0.3" | "0.3.0" => "0.3.0",
-        "1.0" | "1.0.0" => "1.0.0",
-        "" => "0.3.0",
+        "0.3" | "0.3.0" | "" => Version::V03,
+        "1.0" | "1.0.0" => Version::V10,
         other => {
             return Err(ApiError::bad_request(format!(
                 "unsupported A2A-Version '{other}'; supported: 0.3.0, 1.0.0"
@@ -411,10 +473,10 @@ fn negotiated_version(headers: &HeaderMap) -> Result<&'static str, ApiError> {
     Ok(version)
 }
 
-fn versioned(mut response: Response, version: &'static str) -> Response {
+fn versioned(mut response: Response, version: Version) -> Response {
     response
         .headers_mut()
-        .insert("a2a-version", HeaderValue::from_static(version));
+        .insert("a2a-version", HeaderValue::from_static(version.header()));
     response
 }
 
@@ -550,7 +612,7 @@ async fn task(
     auth: &AuthContext,
     kind: &str,
     task_id: &str,
-) -> Result<Value, ApiError> {
+) -> Result<Task, ApiError> {
     let (task_kind, resource_id, run_id) = parse_task_id(task_id)?;
     if task_kind != kind {
         return Err(ApiError::not_found("task"));
@@ -639,28 +701,45 @@ fn card(
     id: Uuid,
     name: &str,
     description: &str,
-    version: &str,
+    version: Version,
 ) -> Value {
-    json!({
+    let url = agent_card_url(state, kind, id).replace("/.well-known/agent-card.json", "/invoke");
+    let interface = |protocol: &str| json!({ "url": url, "protocolBinding": "JSONRPC", "protocolVersion": protocol });
+    // Both versions answer at one address. A 1.0 client takes the first entry it can
+    // use, so the version asked for comes first. A 0.3 client reads `url` instead.
+    let interfaces = match version {
+        Version::V03 => [interface("0.3"), interface("1.0")],
+        Version::V10 => [interface("1.0"), interface("0.3")],
+    };
+    let mut card = json!({
         "name": name,
         "description": description,
-        "url": agent_card_url(state, kind, id).replace("/.well-known/agent-card.json", "/invoke"),
         "version": env!("CARGO_PKG_VERSION"),
-        "protocolVersion": version,
-        "preferredTransport": "JSONRPC",
+        "supportedInterfaces": interfaces,
         "capabilities": {
             "streaming": false,
-            "pushNotifications": false,
-            "stateTransitionHistory": false
+            "pushNotifications": false
         },
         "defaultInputModes": ["text/plain", "application/json"],
         "defaultOutputModes": ["text/plain", "application/json"],
-        "securitySchemes": {
-            "bearer": { "type": "http", "scheme": "bearer" }
-        },
-        "security": [{ "bearer": [] }],
         "skills": []
-    })
+    });
+    match version {
+        Version::V03 => {
+            card["url"] = json!(url);
+            card["protocolVersion"] = json!(version.header());
+            card["preferredTransport"] = json!("JSONRPC");
+            card["capabilities"]["stateTransitionHistory"] = json!(false);
+            card["securitySchemes"] = json!({ "bearer": { "type": "http", "scheme": "bearer" } });
+            card["security"] = json!([{ "bearer": [] }]);
+        }
+        Version::V10 => {
+            card["securitySchemes"] =
+                json!({ "bearer": { "httpAuthSecurityScheme": { "scheme": "bearer" } } });
+            card["securityRequirements"] = json!([{ "schemes": { "bearer": { "list": [] } } }]);
+        }
+    }
+    card
 }
 
 fn agent_card_url(state: &AppState, kind: &str, id: Uuid) -> String {
@@ -730,18 +809,159 @@ fn message_text(message: &Value) -> String {
         .unwrap_or_default()
 }
 
-fn execution_task(execution: &ExecutionRecord, task_id: &str) -> Value {
+/// Where a run stands, in A2A's terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TaskState {
+    Submitted,
+    Working,
+    InputRequired,
+    Completed,
+    Failed,
+    Canceled,
+    Rejected,
+    Unknown,
+}
+
+impl TaskState {
+    fn name(self, version: Version) -> &'static str {
+        match (version, self) {
+            (Version::V03, Self::Submitted) => "submitted",
+            (Version::V03, Self::Working) => "working",
+            (Version::V03, Self::InputRequired) => "input-required",
+            (Version::V03, Self::Completed) => "completed",
+            (Version::V03, Self::Failed) => "failed",
+            (Version::V03, Self::Canceled) => "canceled",
+            (Version::V03, Self::Rejected) => "rejected",
+            (Version::V03, Self::Unknown) => "unknown",
+            (Version::V10, Self::Submitted) => "TASK_STATE_SUBMITTED",
+            (Version::V10, Self::Working) => "TASK_STATE_WORKING",
+            (Version::V10, Self::InputRequired) => "TASK_STATE_INPUT_REQUIRED",
+            (Version::V10, Self::Completed) => "TASK_STATE_COMPLETED",
+            (Version::V10, Self::Failed) => "TASK_STATE_FAILED",
+            (Version::V10, Self::Canceled) => "TASK_STATE_CANCELED",
+            (Version::V10, Self::Rejected) => "TASK_STATE_REJECTED",
+            // 1.0 has no "unknown".
+            (Version::V10, Self::Unknown) => "TASK_STATE_UNSPECIFIED",
+        }
+    }
+
+    /// No further change follows; a stream ends here.
+    fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed | Self::Failed | Self::Canceled | Self::Rejected
+        )
+    }
+}
+
+/// A run as an A2A task, before a version gives it a shape.
+struct Task {
+    id: String,
+    context_id: String,
+    state: TaskState,
+    /// The run's output, or its error. Empty while there is neither.
+    text: String,
+}
+
+impl Task {
+    fn new(
+        task_id: &str,
+        context_id: Option<&str>,
+        state: TaskState,
+        output: Option<&Value>,
+        error: Option<&str>,
+    ) -> Self {
+        let text = output
+            .and_then(|value| {
+                value
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .or_else(|| value.as_str())
+            })
+            .or(error)
+            .unwrap_or("");
+        Self {
+            id: task_id.to_string(),
+            context_id: context_id.unwrap_or("").to_string(),
+            state,
+            text: text.to_string(),
+        }
+    }
+
+    fn text_part(&self, version: Version) -> Value {
+        match version {
+            Version::V03 => json!({ "kind": "text", "text": self.text }),
+            Version::V10 => json!({ "text": self.text }),
+        }
+    }
+
+    fn status(&self, version: Version) -> Value {
+        let mut status = json!({ "state": self.state.name(version) });
+        if !self.text.is_empty() {
+            status["message"] = match version {
+                Version::V03 => json!({
+                    "kind": "message",
+                    "role": "agent",
+                    "messageId": Uuid::now_v7(),
+                    "parts": [self.text_part(version)]
+                }),
+                Version::V10 => json!({
+                    "role": "ROLE_AGENT",
+                    "messageId": Uuid::now_v7(),
+                    "parts": [self.text_part(version)]
+                }),
+            };
+        }
+        status
+    }
+
+    /// The output of a completed run.
+    fn artifact(&self, version: Version) -> Option<Value> {
+        (self.state == TaskState::Completed && !self.text.is_empty()).then(|| {
+            json!({
+                "artifactId": Uuid::now_v7(),
+                "name": "result",
+                "parts": [self.text_part(version)]
+            })
+        })
+    }
+
+    fn json(&self, version: Version) -> Value {
+        let mut task = json!({
+            "id": self.id,
+            "contextId": self.context_id,
+            "status": self.status(version),
+            "artifacts": self.artifact(version).into_iter().collect::<Vec<_>>(),
+            "history": [],
+            "metadata": { "source": "orbit" }
+        });
+        if version == Version::V03 {
+            task["kind"] = json!("task");
+        }
+        task
+    }
+
+    /// The answer to a sent message: 0.3 answers the task itself, 1.0 names what it holds.
+    fn sent(&self, version: Version) -> Value {
+        match version {
+            Version::V03 => self.json(version),
+            Version::V10 => json!({ "task": self.json(version) }),
+        }
+    }
+}
+
+fn execution_task(execution: &ExecutionRecord, task_id: &str) -> Task {
     let state = match execution.status.as_str() {
-        "queued" | "dispatched" => "submitted",
-        "running" => "working",
-        "awaiting_approval" => "input-required",
-        "succeeded" => "completed",
-        "failed" | "timed_out" => "failed",
-        "cancelled" => "canceled",
-        "rejected" => "rejected",
-        _ => "unknown",
+        "queued" | "dispatched" => TaskState::Submitted,
+        "running" => TaskState::Working,
+        "awaiting_approval" => TaskState::InputRequired,
+        "succeeded" => TaskState::Completed,
+        "failed" | "timed_out" => TaskState::Failed,
+        "cancelled" => TaskState::Canceled,
+        "rejected" => TaskState::Rejected,
+        _ => TaskState::Unknown,
     };
-    task_json(
+    Task::new(
         task_id,
         execution
             .input
@@ -753,16 +973,16 @@ fn execution_task(execution: &ExecutionRecord, task_id: &str) -> Value {
     )
 }
 
-fn team_task(run: &TeamRun, task_id: &str) -> Value {
+fn team_task(run: &TeamRun, task_id: &str) -> Task {
     let state = match run.status.as_str() {
-        "queued" => "submitted",
-        "running" => "working",
-        "succeeded" => "completed",
-        "failed" => "failed",
-        "cancelled" => "canceled",
-        _ => "unknown",
+        "queued" => TaskState::Submitted,
+        "running" => TaskState::Working,
+        "succeeded" => TaskState::Completed,
+        "failed" => TaskState::Failed,
+        "cancelled" => TaskState::Canceled,
+        _ => TaskState::Unknown,
     };
-    task_json(
+    Task::new(
         task_id,
         run.input
             .pointer("/payload/a2a/contextId")
@@ -771,49 +991,6 @@ fn team_task(run: &TeamRun, task_id: &str) -> Value {
         run.output.as_ref(),
         run.error.as_deref(),
     )
-}
-
-fn task_json(
-    task_id: &str,
-    context_id: Option<&str>,
-    state: &str,
-    output: Option<&Value>,
-    error: Option<&str>,
-) -> Value {
-    let text = output
-        .and_then(|value| {
-            value
-                .get("text")
-                .and_then(Value::as_str)
-                .or_else(|| value.as_str())
-        })
-        .or(error)
-        .unwrap_or("");
-    let mut task = json!({
-        "kind": "task",
-        "id": task_id,
-        "contextId": context_id.unwrap_or(""),
-        "status": { "state": state },
-        "artifacts": [],
-        "history": [],
-        "metadata": { "source": "orbit" }
-    });
-    if !text.is_empty() {
-        task["status"]["message"] = json!({
-            "kind": "message",
-            "role": "agent",
-            "messageId": Uuid::now_v7(),
-            "parts": [{ "kind": "text", "text": text }]
-        });
-        if state == "completed" {
-            task["artifacts"] = json!([{
-                "artifactId": Uuid::now_v7(),
-                "name": "result",
-                "parts": [{ "kind": "text", "text": text }]
-            }]);
-        }
-    }
-    task
 }
 
 fn error_text(value: &Value) -> Option<String> {

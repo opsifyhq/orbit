@@ -44,6 +44,8 @@ use fixtures::*;
 // Tests by area. Each module sees the fixtures and the imports of this file
 // through `use super::*`. A new test goes into the module of its area; a new area
 // gets a module here, not a test binary of its own.
+#[path = "api_integration/a2a_versions.rs"]
+mod a2a_versions;
 #[path = "api_integration/agents_executions.rs"]
 mod agents_executions;
 

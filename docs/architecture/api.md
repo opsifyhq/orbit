@@ -227,7 +227,7 @@ lists the permissions the action needs as well. These fields are hints: every ro
 | `GET /api/v1/license` | installed license, features and limits |
 | **A2A** (JSON-RPC, outside `/api/v1`; see [A2A](../guide/a2a.md)) | |
 | `GET /a2a/{agents,teams}/{id}/.well-known/agent-card.json` | agent card of a published agent or team (also under `…/{id}/invoke/`) |
-| `POST /a2a/{agents,teams}/{id}`, `POST …/{id}/invoke` | A2A JSON-RPC endpoint (`message/send`, `message/stream`, `tasks/*`) |
+| `POST /a2a/{agents,teams}/{id}`, `POST …/{id}/invoke` | A2A JSON-RPC endpoint (`message/send`, `message/stream`, `tasks/*` in A2A 0.3; `SendMessage`, `GetTask` and the other 1.0 names under `A2A-Version: 1.0`) |
 
 Every execution and team-run list accepts `?archived=true|false|all`; the default view
 hides archived terminal records.
