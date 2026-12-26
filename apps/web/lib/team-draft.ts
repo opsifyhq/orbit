@@ -74,3 +74,53 @@ export function teamSectionOfPath(path: string): TeamSection {
   if (["timeoutSeconds", "autonomy", "harness", "workerProfileId", "autoLaunch"].includes(head)) return "worker";
   return "goal";
 }
+
+/**
+ * What ORBIT checks on the code host when a run from the work source ends (#668): nothing,
+ * that nothing changed, or a pull or merge request whose tests passed on the worker.
+ */
+export type ResultCheck = "none" | "read_only" | "tested";
+
+type CompletionPolicy = {
+  version: "v1";
+  goal:
+    | { kind: "read_only" }
+    | { kind: "tested_pull_request"; baseBranch: string; headPrefix: string; requiredChecks: string[] };
+};
+
+/** The tests a worker can run for a tested change. The list is fixed in the platform. */
+export const RESULT_CHECK_TESTS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: "node-test-v1", label: "node --test" },
+  { id: "cargo-test-v1", label: "cargo test" },
+  { id: "python-unittest-v1", label: "python3 -m unittest" },
+];
+
+export function resultCheckOf(policy: CompletionPolicy | null | undefined): ResultCheck {
+  if (!policy) return "none";
+  return policy.goal.kind === "read_only" ? "read_only" : "tested";
+}
+
+/** The policy for a choice. A tested change keeps what was set and starts from the usual names. */
+export function resultCheckPolicy(
+  choice: ResultCheck,
+  current: CompletionPolicy | null | undefined,
+): CompletionPolicy | null {
+  if (choice === "none") return null;
+  if (choice === "read_only") return { version: "v1", goal: { kind: "read_only" } };
+  if (current?.goal.kind === "tested_pull_request") return current;
+  return {
+    version: "v1",
+    goal: { kind: "tested_pull_request", baseBranch: "main", headPrefix: "orbit/", requiredChecks: [] },
+  };
+}
+
+/** What keeps a tested change from being saved, in the words of the form, or null. */
+export function resultCheckProblem(policy: CompletionPolicy | null | undefined): string | null {
+  if (policy?.goal.kind !== "tested_pull_request") return null;
+  const { baseBranch, headPrefix, requiredChecks } = policy.goal;
+  if (!baseBranch.trim()) return "Result check: enter the branch a change must target.";
+  if (!/^[^/].*\/$/.test(headPrefix)) return "Result check: the branch prefix must end in a slash, for example orbit/.";
+  if (baseBranch.startsWith(headPrefix)) return "Result check: the target branch cannot lie under the branch prefix.";
+  if (!requiredChecks.length) return "Result check: choose at least one test.";
+  return null;
+}

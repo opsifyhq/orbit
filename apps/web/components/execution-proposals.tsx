@@ -31,7 +31,7 @@ export function ExecutionProposals({ executionId }: { executionId: string }) {
                 <Link className="text-sm font-medium underline-offset-4 hover:underline" href={p.resourceType === "agent" ? `/agents/${p.resourceId}` : `/skills/${p.resourceId}`}>
                   Open {p.resourceType}
                 </Link>
-                <span className="text-xs text-muted-foreground">saves ~{p.estimatedToolCallsSaved} calls / ~{p.estimatedTokensSaved} tokens</span>
+                <span className="text-xs text-muted-foreground">{p.estimatedToolCallsSaved} avoidable {p.estimatedToolCallsSaved === 1 ? "call" : "calls"} counted in this run</span>
               </div>
               <p className="text-[13px] text-muted-foreground"><VisibleText>{p.rationale}</VisibleText></p>
             </li>

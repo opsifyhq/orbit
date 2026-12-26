@@ -276,7 +276,7 @@ export function EnvironmentForm({
 
           {section(
             "variables",
-            "Each variable takes its value from a connection, a stored secret or a literal value. Literal values are write-only: they are not returned after saving. A variable set directly on a worker setup still wins over these.",
+            "Each variable takes its value from a connection, a stored secret or a literal value. Literal values are write-only: they are not returned after saving. A variable set directly on a worker setup still wins over these. The worker hands these variables to the harness, so an agent's shell commands can read a token here and use it without approval. Add only what an agent may use by itself.",
             <>
               <ul className="space-y-2">
                 {rows.map((row, index) => {

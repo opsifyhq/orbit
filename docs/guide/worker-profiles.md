@@ -191,7 +191,9 @@ limit and say so in a note. **Worker CPU/memory belong here, not in the agent de
 A variable set is a named set of environment variables for worker processes (the API calls
 it an env mapping). A value comes from a connection's credential, a stored secret, or a literal value. Literal
 values are write-only: responses expose `hasValue`, never the value, and leaving the field
-blank while editing keeps the stored value. Manage them under **Settings → Workers → Worker
+blank while editing keeps the stored value. The worker hands the variables to the harness,
+so an agent's shell commands can read a token in a variable set and use it outside
+connector capabilities and approvals: add only what an agent may use by itself. Manage them under **Settings → Workers → Worker
 variables** (`/environments`; the old `/environment-mappings`
 address redirects there).
 

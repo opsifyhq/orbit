@@ -85,7 +85,7 @@ export function SelfLearningProposals({ resourceType, resourceId }: { resourceTy
               <li key={p.id} className="space-y-2 py-3 first:pt-0 last:pb-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant={p.status === "applied" ? "success" : p.status === "rejected" ? "destructive" : "secondary"}>{p.status}</Badge>
-                  <span className="text-xs text-muted-foreground">base v{p.baseVersion} · {p.confidence} confidence · {p.risk} risk · saves ~{p.estimatedToolCallsSaved} calls / ~{p.estimatedTokensSaved} tokens · {relativeTime(p.createdAt)}</span>
+                  <span className="text-xs text-muted-foreground">base v{p.baseVersion} · {p.confidence} confidence · {p.risk} risk · {p.estimatedToolCallsSaved} avoidable {p.estimatedToolCallsSaved === 1 ? "call" : "calls"} counted · {relativeTime(p.createdAt)}</span>
                 </div>
                 <p className="text-[13px]"><VisibleText>{p.rationale}</VisibleText></p>
                 <details className="text-[13px]">

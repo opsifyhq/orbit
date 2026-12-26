@@ -237,6 +237,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/access/roles": "Roles",
   "/access/policy": "Access policy",
   "/settings/auto-mode": "Auto mode",
+  "/settings/tool-policies": "Tool policies",
   "/settings/self-learning": "Self-learning",
 };
 

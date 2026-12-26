@@ -9,6 +9,7 @@ export type ExecutionView = components["schemas"]["ExecutionView"];
 export type ExecutionEventRecord = components["schemas"]["ExecutionEventRecord"];
 export type HarnessView = components["schemas"]["HarnessView"];
 export type ProviderView = components["schemas"]["ProviderView"];
+export type ToolPolicyView = components["schemas"]["ToolPolicyView"];
 export type ConnectorView = components["schemas"]["ConnectorView"];
 export type ConnectionView = components["schemas"]["ConnectionView"];
 export type DashboardResponse = components["schemas"]["DashboardResponse"];

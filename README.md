@@ -70,9 +70,8 @@ Then:
 2. Let a real model do the work: [from the demo to a real run](./docs/guide/first-real-run.md).
 3. Turn one labelled GitHub issue into a reviewed pull request:
    [from an issue to a pull request](./docs/guide/issue-to-change.md). Start with a connection
-   to one repository. The [support matrix](./docs/guide/github-support.md) and the
-   [baseline report](https://github.com/opsifyhq/orbit/pull/640) show which configuration was
-   tested and which failures were tried.
+   to one repository. [What works and what was tested](./docs/guide/what-works.md) says
+   which configuration ran and what has not been tried.
 
 Remove the demo data in one step under **Settings → General**. How to stop, reset or change
 the stack is in [Run ORBIT locally](./docs/development/local.md).

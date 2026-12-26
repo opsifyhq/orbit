@@ -8,6 +8,64 @@ launch and revokes it on stop, so a normal install needs **no worker token**. Fi
 worker Deployments are opt-in and are only needed when you run a worker outside that
 path.
 
+## Prerequisites
+
+- Kubernetes 1.30+ for the default launcher or 1.27+ for the fixed-worker render and `kubectl`
+- Helm 3.12+
+- A reachable image registry containing the ORBIT images (`imageRegistry`), plus
+  `imagePullSecrets` if it is private
+
+## Install
+
+```bash
+helm upgrade --install orbit deploy/helm/orbit \
+  --namespace orbit --create-namespace \
+  --set ingress.host=orbit.example.com \
+  --set auth.acknowledgeInsecureDev=true
+```
+
+This installs the API, web, launcher and (by default) bundled PostgreSQL and NATS with
+dev auth. On first start the API seeds one launchable mock profile
+(`Platform worker (mock)`); choose **Launch** on it under **Settings → Workers** and the demo agents can
+run. Point `ingress.host` at your ingress address (or add an `/etc/hosts` entry).
+
+`auth.acknowledgeInsecureDev=true` acknowledges the anonymous Owner UI exposed by dev
+auth plus ingress; use it only on throwaway local/test clusters. For anything reachable
+beyond your LAN, switch to `auth.mode=oidc` as in the Production section below.
+
+Verify:
+
+```bash
+kubectl -n orbit get pods,svc,ingress
+kubectl -n orbit logs deploy/orbit-api --tail=50
+curl http://orbit.example.com/healthz
+curl http://orbit.example.com/readyz
+```
+
+Custom/external workers (your own cluster, laptop or Docker host) still need a token. The web
+app shows one with the command that starts a worker by hand from a worker setup. An Owner can
+also issue one without a setup, with `POST /api/v1/worker-tokens`; see
+`docs/development/deployment.md`.
+
+## Pages in this folder
+
+| Page | What it covers |
+| --- | --- |
+| [UPGRADES.md](UPGRADES.md) | Upgrading a release, and going back |
+| [RECOVERY.md](RECOVERY.md) | Uninstalling, backing up and restoring |
+| [SECRETS.md](SECRETS.md) | The credentials a release needs and how to rotate them |
+| [TRUST.md](TRUST.md) | A private certificate authority |
+| [INGRESS.md](INGRESS.md) | Browser access and TLS |
+| [NETWORK.md](NETWORK.md) | Network policies and how to check them |
+| [SECURITY.md](SECURITY.md) | Workload identities and writable paths |
+| [DEPENDENCIES.md](DEPENDENCIES.md) | PostgreSQL and the event bus |
+| [AVAILABILITY.md](AVAILABILITY.md) | Running more than one replica |
+| [PLACEMENT.md](PLACEMENT.md) | Node selection and spreading |
+| [MONITORING.md](MONITORING.md) | Metrics and diagnosis |
+| [IMAGES.md](IMAGES.md) | Mirroring and verifying images |
+| [GITOPS.md](GITOPS.md) | Rendering for a GitOps tool |
+| [TESTS.md](TESTS.md) | The release checks |
+
 ## Install with namespace permissions
 
 Choose **P5** when you cannot manage cluster resources. Use a pre-created namespace.
@@ -118,45 +176,6 @@ only. #867 tracks real installs, #868 admission, #872 image identity, #873 and
 require site evidence. #679 repeats verification on a frozen candidate. Mixed
 replicas, other ingress controllers, optional harness combinations and disconnected
 operation remain unqualified by these examples.
-
-## Prerequisites
-
-- Kubernetes 1.30+ for the default launcher or 1.27+ for the fixed-worker render and `kubectl`
-- Helm 3.12+
-- A reachable image registry containing the ORBIT images (`imageRegistry`), plus
-  `imagePullSecrets` if it is private
-
-## Install
-
-```bash
-helm upgrade --install orbit deploy/helm/orbit \
-  --namespace orbit --create-namespace \
-  --set ingress.host=orbit.example.com \
-  --set auth.acknowledgeInsecureDev=true
-```
-
-This installs the API, web, launcher and (by default) bundled PostgreSQL and NATS with
-dev auth. On first start the API seeds one launchable mock profile
-(`Platform worker (mock)`); start it from **Workers → Launch** and the demo agents can
-run. Point `ingress.host` at your ingress address (or add an `/etc/hosts` entry).
-
-`auth.acknowledgeInsecureDev=true` acknowledges the anonymous Owner UI exposed by dev
-auth plus ingress; use it only on throwaway local/test clusters. For anything reachable
-beyond your LAN, switch to `auth.mode=oidc` as in the Production section below.
-
-Verify:
-
-```bash
-kubectl -n orbit get pods,svc,ingress
-kubectl -n orbit logs deploy/orbit-api --tail=50
-curl http://orbit.example.com/healthz
-curl http://orbit.example.com/readyz
-```
-
-Custom/external workers (your own cluster, laptop or Docker host) still need a token. The web
-app shows one with the command that starts a worker by hand from a worker setup. An Owner can
-also issue one without a setup, with `POST /api/v1/worker-tokens`; see
-`docs/development/deployment.md`.
 
 ## Production
 

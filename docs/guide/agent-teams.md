@@ -517,7 +517,7 @@ API: `GET /api/v1/agent-teams/{id}/readiness`.
 ## Completion policy on a GitLab work source
 
 A GitLab work source can carry the same `completionPolicy` as a GitHub one (read-only, or a
-tested change). It is set over the API; the team form has no field for it. When an item
+tested change). Set it with **Result check** in the team form's work source, or over the API. When an item
 starts, ORBIT reads the project from GitLab and freezes the project, issue, goal and
 connection for that run. If the project cannot be read, lies outside the source or the
 connection's allowlist, or the item names another project, the item does not start and

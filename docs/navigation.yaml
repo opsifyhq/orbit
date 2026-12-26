@@ -64,6 +64,8 @@ sections:
         title: Approvals
       - path: guide/issue-to-change.md
         title: From an issue to a pull request
+      - path: guide/what-works.md
+        title: What works and what was tested
       - path: guide/troubleshooting.md
         title: Troubleshooting
 
@@ -144,6 +146,8 @@ sections:
     pages:
       - path: development/deployment.md
         title: Deployment
+      - path: development/backup-and-upgrade.md
+        title: Back up, upgrade and restore
       - path: development/kubernetes-launcher.md
         title: Kubernetes launcher
       - path: development/disconnected-kubernetes.md

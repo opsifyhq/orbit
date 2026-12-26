@@ -12,8 +12,6 @@ Read this first:
 - **GitLab:** the path is tested against a stand-in for GitLab. With a scripted agent, not
   a model, it also ran against a live GitLab CE 19.6.4 for one narrow project setup. See
   [What has been verified](#what-has-been-verified).
-- Steps marked **API only** have no screen. You do them with an API token; see
-  [Your account](settings.md#your-account).
 - Use a repository or project made for this test. The run makes real writes.
 
 To only read one issue, with no model and no writes, use **Read a GitHub issue** or
@@ -99,15 +97,16 @@ choose **New agent team**. See [Agent teams](agent-teams.md).
    setup** and turn on **Start the worker automatically**.
 5. Choose **Create agent team**.
 
-The form sets three more labels that ORBIT puts on the issue itself: `agent-in-progress`
-when it claims the issue, `agent-done` and `agent-failed` when the work ends.
-**API only:** to use other label names, set `claimLabel`, `doneLabel` and `failedLabel`
-on the team's work source through `PATCH /api/v1/agent-teams/{team_id}`.
+ORBIT puts three more labels on the issue itself: `agent-in-progress` when it claims the
+issue, `agent-done` and `agent-failed` when the work ends. To use other names, change
+**Working label**, **Done label** and **Failed label** in the same section.
 
-**API only:** a completion policy makes ORBIT check the result on the code host when the
-run ends (the branch, the commit, the pull or merge request). The team form has no field
-for it; set `completionPolicy` on the work source through the API. Without one, the team
-page shows **Not verified**. See [Readiness](agent-teams.md#readiness) and, for GitLab,
+**Result check** (optional) makes ORBIT check the result on the code host when the run
+ends. Choose **A pull or merge request with passing tests**, then the target branch, the
+prefix of the agent's branch and the tests the worker must run. Without a check, the team
+page shows **Not verified**. A run under a result check is taken only by a worker that
+keeps the code host's credential out of the agent's reach, and its image must hold the
+test tool and the project's test dependencies. See [Readiness](agent-teams.md#readiness) and, for GitLab,
 [Completion policy on a GitLab work source](agent-teams.md#completion-policy-on-a-gitlab-work-source).
 
 GitLab limits: a board cannot be used to select issues, and a project is best named by

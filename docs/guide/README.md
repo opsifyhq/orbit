@@ -20,6 +20,7 @@ The table lists every guide page by topic. For design rationale see
 | A first agent and two runs, without a model key | [first-hour.md](first-hour.md) |
 | From the demo to a real model and worker | [first-real-run.md](first-real-run.md) |
 | From an issue to a pull request or merge request | [issue-to-change.md](issue-to-change.md) |
+| What works and what was tested | [what-works.md](what-works.md) |
 | When something does not work | [troubleshooting.md](troubleshooting.md) |
 | Start work: who, what, when, where | [start-work.md](start-work.md) |
 | Executions, timeline and team runs | [executions.md](executions.md) |
@@ -48,4 +49,4 @@ The table lists every guide page by topic. For design rationale see
 | Providers and models | [providers.md](providers.md) |
 | Versions and change review | [change-review.md](change-review.md) |
 | Portable export/import (YAML, SKILL.md, bundles) | [portable-export-import.md](portable-export-import.md) |
-| GitHub support and release checks | [github-support.md](github-support.md) |
+| GitHub release checks, for maintainers | [github-support.md](github-support.md) |

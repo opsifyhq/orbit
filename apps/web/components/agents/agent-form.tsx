@@ -1192,28 +1192,6 @@ export function AgentForm({
                       <option value="kubernetes">Kubernetes worker</option>
                     </Select>
                   </Field>
-                  <Field
-                    label="Execution mode"
-                    htmlFor="agent-exec-mode"
-                    hint="Long running keeps the harness alive between runs and needs a harness that supports instances."
-                  >
-                    <Select
-                      id="agent-exec-mode"
-                      value={harness.executionMode}
-                      onChange={(event) =>
-                        updateSpec({
-                          harness: {
-                            ...harness,
-                            executionMode: event.target
-                              .value as NonNullable<AgentDefinition["spec"]["harness"]>["executionMode"],
-                          },
-                        })
-                      }
-                    >
-                      <option value="on_demand">On demand, one harness per run</option>
-                      <option value="long_running">Long running, always on</option>
-                    </Select>
-                  </Field>
                 </div>
               ) : null}
             </div>

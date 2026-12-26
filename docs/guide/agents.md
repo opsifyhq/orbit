@@ -174,8 +174,10 @@ If a schedule does not run, see
 Agent Studio says so next to each one. It does not offer "+ Webhook" while
 `GET /api/v1/meta` reports `features.webhookTriggers` as false.
 
-**Keep running (24/7)**, under ⋯ on an agent's page, keeps a harness running for the agent
-on a worker so it answers faster and keeps its session. It asks before it starts, because
+**Keep running (24/7)**, under ⋯ on an agent's page, runs the agent again and again on a
+worker and keeps its session. A harness process that stays alive between those runs needs a
+worker started with `ORBIT_WORKER_INSTANCES=true` and the OpenCode harness; on any other
+worker each run starts the harness again. It asks before it starts, because
 it uses a worker's capacity until you choose **Stop 24/7**. An ordinary run does not need it.
 Both show only to people who may change the agent.
 
