@@ -7,6 +7,8 @@
  * Kept free of React and of the `@/` alias so plain `node --test` tests can import it.
  */
 
+import { refusedCapabilities } from "./connection-usage-meta.ts";
+
 export type GuidedAnswers = {
   purpose: string;
   audience: string;
@@ -319,6 +321,9 @@ export type DraftBinding = { connector: string; connectionId: string; capabiliti
  * are left out on purpose: the platform, not the instructions, is what keeps the agent from
  * doing them.
  */
+/** The combined request and the steps a connection must allow for it to work. */
+const DELIVER_NEEDS = ["repo.deliver", "repo.commit", "repo.push", "pulls.create", "merge_requests.create"];
+
 export const CODE_WORK_CAPABILITIES: readonly string[] = [
   "issues.comment",
   "repo.commit",
@@ -331,21 +336,27 @@ export const CODE_WORK_CAPABILITIES: readonly string[] = [
 /**
  * The capabilities a starting point grants on a connector, taken from the connector's own
  * list: everything that only reads, plus for code work the short list above. The combined
- * request is granted only when the connection (`allowed`, its own list) allows it: without
- * that every such request is refused, and a first run would open with a failed action.
+ * request is left out when the connection's own list (`allowed`; empty means no limit) refuses
+ * it or one of the steps it needs: every such request would be refused, and a first run would
+ * open with a failed action.
  */
 export function grantedCapabilities(
   grants: "read" | "code",
   capabilities: ReadonlyArray<{ id: string; effect: string }>,
-  allowed?: readonly string[],
+  allowed: readonly string[] = [],
 ): string[] {
+  const offered = capabilities.map((capability) => capability.id);
+  const deliverRefused = refusedCapabilities(
+    DELIVER_NEEDS.filter((id) => offered.includes(id)),
+    allowed,
+  ).length > 0;
   return capabilities
     .filter(
       (capability) =>
         capability.effect === "read" ||
         (grants === "code" &&
           CODE_WORK_CAPABILITIES.includes(capability.id) &&
-          (capability.id !== "repo.deliver" || Boolean(allowed?.includes(capability.id)))),
+          !(capability.id === "repo.deliver" && deliverRefused)),
     )
     .map((capability) => capability.id);
 }

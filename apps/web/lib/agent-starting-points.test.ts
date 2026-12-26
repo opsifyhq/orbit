@@ -127,17 +127,16 @@ test("a connection is bound only when one was chosen, with capabilities from the
   assert.deepEqual(grantedCapabilities("read", capabilities), ["issues.list"]);
   // Code work may push and open the request. Merging and approving are never granted.
   assert.deepEqual(grantedCapabilities("code", capabilities), ["issues.list", "repo.push", "merge_requests.create"]);
-  // The combined request is granted only on a connection that allows it, and never for reading.
+  // The combined request comes with code work, unless the connection's own list refuses it or
+  // a step it needs. A connection without a list has no limit. Reading never gets it.
   const withDeliver = [...capabilities, { id: "repo.deliver", effect: "external_side_effect" }];
-  assert.equal(grantedCapabilities("code", withDeliver).includes("repo.deliver"), false);
+  const all = ["issues.list", "repo.push", "merge_requests.create", "repo.deliver"];
+  assert.deepEqual(grantedCapabilities("code", withDeliver), all);
+  assert.deepEqual(grantedCapabilities("code", withDeliver, []), all);
+  assert.deepEqual(grantedCapabilities("code", withDeliver, ["repo.deliver", "repo.push", "merge_requests.create"]), all);
+  assert.equal(grantedCapabilities("code", withDeliver, ["repo.deliver"]).includes("repo.deliver"), false);
   assert.equal(grantedCapabilities("code", withDeliver, ["repo.push"]).includes("repo.deliver"), false);
-  assert.deepEqual(grantedCapabilities("code", withDeliver, ["repo.deliver"]), [
-    "issues.list",
-    "repo.push",
-    "merge_requests.create",
-    "repo.deliver",
-  ]);
-  assert.deepEqual(grantedCapabilities("read", withDeliver, ["repo.deliver"]), ["issues.list"]);
+  assert.deepEqual(grantedCapabilities("read", withDeliver), ["issues.list"]);
   const bound = finishAgentDraft(draft(), {
     answers: { purpose: "x", audience: "" },
     point: startingPoint("triage"),

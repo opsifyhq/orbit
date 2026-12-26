@@ -546,7 +546,7 @@ export function GuidedComposer({
                             </>
                           ) : point.connection.grants === "code"
                               ? `Through it the agent may read, comment, commit, push a branch and open the pull request. Each of those changes waits for a person to approve it${
-                                  connectionOptions.find((item) => item.id === connectionId)?.scopes.includes("repo.deliver")
+                                  chosenBinding()?.capabilities.includes("repo.deliver")
                                     ? "; the commit, the push and the request can wait as one review"
                                     : ""
                                 }. It may not merge.`
