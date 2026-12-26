@@ -758,10 +758,8 @@ impl CheckoutNote {
     }
 }
 
-/// Clone the configured repository into the workspace before the harness starts.
-///
-/// Single-repository compatibility path. Multi-repository teams should use
-/// `checkout_workspace`, which reads the execution's repository list.
+/// Clone one repository into the workspace before the harness starts.
+/// `checkout_workspace` calls it for each repository of the execution.
 pub async fn checkout(
     client: &WorkerClient,
     execution_id: uuid::Uuid,

@@ -73,23 +73,29 @@ if you add `--set auth.acknowledgeInsecureDev=true`.
 ### `scripts/deploy.sh` is a development helper
 
 `scripts/deploy.sh` wraps `helm upgrade --install` for a test cluster you name. It has no
-default cluster, registry or host: `KUBE_CONTEXT` is always required, and the script stops
-before contacting the cluster when a required variable is missing. With no `VALUES` file
-(or the chart's default `values.yaml`, which `make deploy` passes) it renders `values.yaml`
-with the local overrides (`platform.environment=development`,
-`auth.acknowledgeInsecureDev=true`, `postgresql.storageClassName=hostpath` and
-`nats.storageClassName=hostpath`) and also requires `REGISTRY` and `INGRESS_HOST`. With
-any other values file those overrides are left to the values file, `REGISTRY` and
-`INGRESS_HOST` are optional and replace its `imageRegistry` and ingress host, and the
-script never enables a fixed worker that the values file disables. `TAG` defaults to the
-chart's `appVersion` and is applied to every workload, including `piWorker` and the
-launcher's tools image. `INGRESS_SCHEME` (`http` or `https`, default `http`) is the scheme
-of the CORS origin and public base URL derived from `INGRESS_HOST`; use `https` behind a
-TLS ingress. Fixed-worker tokens in the Secret that the same Helm release made are
-reused through an owner-only temporary values file, never on the command line;
-`SECRET_NAME` overrides that Secret's name, which otherwise follows the chart. A Secret of
-your own (`secrets.existingSecret`) is left alone. Its companion scripts require the same
-`REGISTRY` and default `TAG` to `appVersion` too, so set them for all three:
+default cluster, registry or host, and stops before contacting the cluster when a required
+variable is missing.
+
+| Variable | Required | What it does |
+|---|---|---|
+| `KUBE_CONTEXT` | always | The cluster to deploy to |
+| `VALUES` | no | A values file. Without one (or with the chart's `values.yaml`, which `make deploy` passes) the script adds the local overrides below |
+| `REGISTRY`, `INGRESS_HOST` | without your own `VALUES` | With your own values file they are optional and replace its `imageRegistry` and ingress host |
+| `TAG` | no | Defaults to the chart's `appVersion`. Applied to every workload, including `piWorker` and the launcher's tools image |
+| `INGRESS_SCHEME` | no | `http` (default) or `https`: the scheme of the CORS origin and public base URL derived from `INGRESS_HOST`. Use `https` behind a TLS ingress |
+| `SECRET_NAME` | no | The name of the release's Secret, when it does not follow the chart |
+
+- **Local overrides** (only without your own values file):
+  `platform.environment=development`, `auth.acknowledgeInsecureDev=true`,
+  `postgresql.storageClassName=hostpath` and `nats.storageClassName=hostpath`. With any
+  other values file these are left to that file, and the script never enables a fixed
+  worker that the file disables.
+- **Worker tokens:** fixed-worker tokens in the Secret that the same Helm release made are
+  reused through an owner-only temporary values file, never on the command line. A Secret
+  of your own (`secrets.existingSecret`) is left alone.
+
+The companion scripts require the same `REGISTRY` and default `TAG` to `appVersion` too, so
+set them for all three:
 
 ```bash
 REGISTRY=registry.example.com:5000 TAG=<version> ./scripts/build-images.sh

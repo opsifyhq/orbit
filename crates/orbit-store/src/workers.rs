@@ -58,8 +58,8 @@ impl Store {
     /// another token (or org) cannot overwrite it. Returns `false` when the worker id
     /// belongs to someone else. Pre-binding rows (NULL owner) are adopted.
     ///
-    /// Callers without boot identity (legacy workers) keep the original behaviour; use
-    /// [`Self::upsert_worker_heartbeat_with_boot`] to report a boot and detect restarts.
+    /// Only tests call this form, without a boot identity; the API reports a boot through
+    /// [`Self::upsert_worker_heartbeat_with_metadata`], which also detects restarts.
     pub async fn upsert_worker_heartbeat(
         &self,
         org_id: Uuid,

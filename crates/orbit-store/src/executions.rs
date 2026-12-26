@@ -1422,37 +1422,27 @@ impl Store {
         Ok(())
     }
 
-    /// Token that claimed the execution (`None` for unclaimed or pre-binding legacy rows).
-    pub async fn execution_worker_token(&self, execution_id: Uuid) -> StoreResult<Option<Uuid>> {
-        Ok(sqlx::query_scalar(
-            "SELECT serving_token(worker_token_id, contract_worker_token_id) \
+    /// The execution and the token that claimed it (`None` for unclaimed or pre-binding
+    /// legacy rows), in one read: every worker call on an execution needs both.
+    pub async fn get_execution_with_worker_token(
+        &self,
+        execution_id: Uuid,
+    ) -> StoreResult<(ExecutionRecord, Option<Uuid>)> {
+        #[derive(sqlx::FromRow)]
+        struct Row {
+            #[sqlx(flatten)]
+            execution: ExecutionRecord,
+            serving_token: Option<Uuid>,
+        }
+        let row = sqlx::query_as::<_, Row>(
+            "SELECT *, serving_token(worker_token_id, contract_worker_token_id) AS serving_token \
                  FROM executions WHERE id = $1",
         )
         .bind(execution_id)
         .fetch_optional(&self.pool)
         .await?
-        .flatten())
-    }
-
-    /// Bind an already-dispatched execution to a specific worker. No runtime path uses
-    /// it today (dispatch claims set `worker_id` directly); kept for store tests.
-    pub async fn take_execution_for_worker(
-        &self,
-        execution_id: Uuid,
-        worker_id: &str,
-    ) -> StoreResult<Option<ExecutionRecord>> {
-        Ok(sqlx::query_as::<_, ExecutionRecord>(
-            r#"
-            UPDATE executions
-            SET worker_id = $2, updated_at = now()
-            WHERE id = $1 AND status IN ('dispatched', 'running')
-            RETURNING *
-            "#,
-        )
-        .bind(execution_id)
-        .bind(worker_id)
-        .fetch_optional(&self.pool)
-        .await?)
+        .ok_or_else(|| StoreError::NotFound("execution".into()))?;
+        Ok((row.execution, row.serving_token))
     }
 }
 

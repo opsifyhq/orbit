@@ -47,7 +47,7 @@ For example:
 }
 ```
 
-> Empty `namespaces` and `allowedResources` lists allow nothing. Until 0.27.0 they
+> Empty `namespaces` and `allowedResources` lists allow nothing. Up to and including 0.27.0 they
 > allowed everything the credential could reach; connections that relied on that get "not allowed on this connection" errors; add the namespaces and resources
 > the agents need to the connection.
 

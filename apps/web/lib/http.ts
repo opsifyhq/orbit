@@ -161,8 +161,8 @@ export async function requestRaw(
 /**
  * Authenticated JSON request against the control plane.
  *
- * Used by the hand-written API modules (agent teams, launcher) that predate the
- * generated client. Reads 204 as `undefined` and surfaces the error envelope message.
+ * Used wherever a call does not go through the generated client. Reads 204 as
+ * `undefined` and surfaces the error envelope message.
  */
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
