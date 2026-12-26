@@ -11,8 +11,7 @@ An agent that delivers a change calls three tools: `repo.commit`, `repo.push`, a
 `pulls.create` (GitHub) or `merge_requests.create` (GitLab). Where policy asks for
 approval, a person decides three times about what is one change: first the staged tree,
 then the commit that was made from it, then the same commit between two branches. The
-second and third decisions add no new content to read. In three recorded runs of the
-issue-to-change flow these three requests were 3 of 6, 7 and 9 decisions.
+second and third decisions add no new content to read.
 
 ## Decision
 
@@ -84,8 +83,10 @@ The combined call never needs less than its parts.
 A rejected combined request counts as a refused delivery write, like a rejected push.
 As for any refusal, a later approval takes it back: an approved push takes back a
 refused combined request, and an approved combined request takes back a refused
-commit, push or change request. To keep three separate decisions, do not grant the
-capability.
+commit, push or change request. Where a rule lets the push through without a person,
+no approval follows a refused combined request, and the run reads as rejected even if
+the agent then delivered step by step. To keep three separate decisions, do not grant
+the capability.
 
 ### Mixed versions
 
