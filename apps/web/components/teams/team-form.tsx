@@ -1142,9 +1142,9 @@ export function TeamForm({
                   <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
                     {(
                       [
-                        ["claimLabel", "Label while working", "agent-in-progress"],
-                        ["doneLabel", "Label when done", "agent-done"],
-                        ["failedLabel", "Label when failed", "agent-failed"],
+                        ["claimLabel", "Working label", "agent-in-progress"],
+                        ["doneLabel", "Done label", "agent-done"],
+                        ["failedLabel", "Failed label", "agent-failed"],
                       ] as const
                     ).map(([field, label, usual]) => (
                       <Field key={field} label={label} htmlFor={`ws-${field}`}>

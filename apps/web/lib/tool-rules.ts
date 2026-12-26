@@ -91,10 +91,10 @@ export function toolRuleBody(form: ToolRuleForm) {
 export function toolRuleWarning(form: ToolRuleForm): string | null {
   if (form.action === "allow") return null;
   const { matcher } = toolRuleBody(form);
-  const verb = form.action === "deny" ? "refuses" : "asks for";
-  if (Object.keys(matcher).length === 0) return `Without a condition this rule ${verb} every tool call.`;
+  const does = form.action === "deny" ? "refuses" : "asks for approval before";
+  if (Object.keys(matcher).length === 0) return `Without a condition this rule ${does} every tool call.`;
   if ((matcher.commandRegex || matcher.pathGlob) && !matcher.tool) {
-    return `Without a tool name this rule also ${verb} calls that carry no ${matcher.commandRegex ? "command" : "path"}. Add a tool, for example bash.`;
+    return `Without a tool name this rule also ${does} calls that carry no ${matcher.commandRegex ? "command" : "path"}. Add a tool, for example bash.`;
   }
   return null;
 }

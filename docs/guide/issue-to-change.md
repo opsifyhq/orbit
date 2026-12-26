@@ -99,7 +99,7 @@ choose **New agent team**. See [Agent teams](agent-teams.md).
 
 ORBIT puts three more labels on the issue itself: `agent-in-progress` when it claims the
 issue, `agent-done` and `agent-failed` when the work ends. To use other names, change
-**Label while working**, **Label when done** and **Label when failed** in the same section.
+**Working label**, **Done label** and **Failed label** in the same section.
 
 **Result check** (optional) makes ORBIT check the result on the code host when the run
 ends. Choose **A pull or merge request with passing tests**, then the target branch, the
