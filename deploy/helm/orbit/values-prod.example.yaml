@@ -180,11 +180,26 @@ launcher:
 
 # Requires a CNI that enforces NetworkPolicy (Calico, Cilium, ...). Database and NATS
 # accept only orbit-api; workers reach only DNS, orbit-api and public addresses. Add
-# private model servers or Git hosts to networkPolicy.worker.extraEgress. Add services
-# the control plane must reach itself, such as an on-premises Exchange server for the
-# connection test, to networkPolicy.api.extraEgress.
+# private model servers or Git hosts to networkPolicy.worker.extraEgress.
+#
+# orbit-api reaches only DNS, the launcher and what networkPolicy.api.extraEgress lists.
+# With the external database and NATS above, list both: without the database the API does
+# not start. List also the identity provider and every other host the API calls itself:
+# webhook and notification targets, code hosts, model providers and connection tests.
+# The addresses below are placeholders. Replace them.
 networkPolicy:
   enabled: true
+  api:
+    extraEgress:
+      # External PostgreSQL.
+      - to: [{ ipBlock: { cidr: 192.0.2.10/32 } }]
+        ports: [{ protocol: TCP, port: 5432 }]
+      # External NATS.
+      - to: [{ ipBlock: { cidr: 192.0.2.20/32 } }]
+        ports: [{ protocol: TCP, port: 4222 }]
+      # Identity provider, webhook targets, code hosts and model providers.
+      - to: [{ ipBlock: { cidr: 192.0.2.30/32 } }]
+        ports: [{ protocol: TCP, port: 443 }]
 
 # Serve /metrics on its own port. Worker pods may reach only the API port, so agent code
 # cannot read the metrics; the chart refuses networkPolicy without this (or a token).

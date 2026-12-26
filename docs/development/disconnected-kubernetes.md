@@ -517,7 +517,7 @@ No summary has left a site: nothing has been observed on one yet.
 | `orbit-ca` | ca-bundle.crt | API, web app and launched Jobs |
 | `orbit-tls` | tls.crt, tls.key | ingress |
 | `orbit-license` | license.jwt | API |
-| `orbit-secrets` | master-key, database-url, oidc-client-secret | API. database-url names the bundled PostgreSQL service and carries the same password as the postgresql.password value given at install. |
+| `orbit-secrets` | master-key, database-url, oidc-client-secret, launcher-token | API; the launcher reads launcher-token too, and neither starts without it. database-url names the bundled PostgreSQL service and carries the same password as the postgresql.password value given at install. |
 
 ### Harness
 

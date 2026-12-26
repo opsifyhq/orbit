@@ -33,9 +33,9 @@ const CHECK = "node-test-v1";
 // (a netrc, an SSH key, a CLI login) takes no work under a completion policy (#703).
 const home = require("node:fs").mkdtempSync(require("node:os").tmpdir() + "/orbit-journey-home-");
 process.on("exit", () => require("node:fs").rmSync(home, { recursive: true, force: true }));
-const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
+const { docker, gitBackend, postgres, postgresReady } = require("./journey.cjs");
 if (olderApi && !existsSync(olderApi)) throw Error("Missing older API binary");
-const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
+const db = postgres();
 const sql = (query) => docker("exec", db, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c", query);
 
 // The project's repository: a default branch with a readme, a file to remove and a
@@ -79,26 +79,7 @@ const gitlab = createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
   paths.push(req.method + " " + url.pathname);
   if (url.pathname.startsWith("/" + PROJECT + ".git/")) {
-    const output = execFileSync("git", ["http-backend"], {
-      input,
-      env: {
-        PATH: process.env.PATH,
-        GIT_PROJECT_ROOT: root,
-        GIT_HTTP_EXPORT_ALL: "1",
-        PATH_INFO: url.pathname,
-        REQUEST_METHOD: req.method,
-        QUERY_STRING: url.search.slice(1),
-        CONTENT_TYPE: req.headers["content-type"] ?? "",
-        CONTENT_LENGTH: String(input.length),
-      },
-    });
-    const split = output.indexOf("\r\n\r\n");
-    for (const line of output.subarray(0, split).toString().split("\r\n")) {
-      const [key, ...value] = line.split(": ");
-      if (key === "Status") res.statusCode = Number(value.join(": ").slice(0, 3));
-      else res.setHeader(key, value.join(": "));
-    }
-    return res.end(output.subarray(split + 4));
+    return gitBackend(req, res, input, url, root);
   }
   const project = "/api/v4/projects/" + encodeURIComponent(PROJECT);
   const byId = "/api/v4/projects/" + PROJECT_ID;
@@ -159,13 +140,7 @@ async function main() {
   await new Promise((resolve) => gitlab.listen(0, "127.0.0.1", resolve));
   const origin = "http://127.0.0.1:" + gitlab.address().port;
   const port = docker("port", db, "5432").split(":").pop();
-  await until(() => {
-    try {
-      return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
-    } catch {
-      return false;
-    }
-  }, "postgres");
+  await until(() => postgresReady(db), "postgres");
   const apiStart = () =>
     start(olderApi || "target/debug/orbit-api", [], {
       ORBIT_HTTP_ADDR: api.slice(7),

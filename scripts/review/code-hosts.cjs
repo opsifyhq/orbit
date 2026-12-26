@@ -41,6 +41,7 @@ const { execFileSync } = require("node:child_process");
 const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
+const { gitBackend } = require("./journey.cjs");
 
 const author = ["-c", "user.email=test@example.org", "-c", "user.name=test"];
 const WRITER = 4100;
@@ -91,26 +92,7 @@ function repository(path) {
     close: () => rmSync(root, { recursive: true, force: true }),
     // Git's own server program answers the smart HTTP requests.
     serve(req, res, url, input) {
-      const output = execFileSync("git", ["http-backend"], {
-        input,
-        env: {
-          PATH: process.env.PATH,
-          GIT_PROJECT_ROOT: root,
-          GIT_HTTP_EXPORT_ALL: "1",
-          PATH_INFO: url.pathname,
-          REQUEST_METHOD: req.method,
-          QUERY_STRING: url.search.slice(1),
-          CONTENT_TYPE: req.headers["content-type"] ?? "",
-          CONTENT_LENGTH: String(input.length),
-        },
-      });
-      const split = output.indexOf("\r\n\r\n");
-      for (const line of output.subarray(0, split).toString().split("\r\n")) {
-        const [key, ...value] = line.split(": ");
-        if (key === "Status") res.statusCode = Number(value.join(": ").slice(0, 3));
-        else res.setHeader(key, value.join(": "));
-      }
-      res.end(output.subarray(split + 4));
+      gitBackend(req, res, input, url, root);
     },
   };
 }

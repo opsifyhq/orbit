@@ -125,8 +125,6 @@ services:
     depends_on:
       api:
         condition: service_started
-      db:
-        condition: service_healthy
     restart: unless-stopped
 
   launcher:

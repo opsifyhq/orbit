@@ -39,8 +39,8 @@ const CHECK = "node-test-v1";
 const GITLAB_TOKEN = "glpat-fixture-" + randomBytes(12).toString("hex");
 const GITHUB_TOKEN = "ghp-fixture-" + randomBytes(12).toString("hex");
 const DECOY = "decoy-" + randomBytes(8).toString("hex");
-const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
+const { docker, gitBackend, postgres, postgresReady } = require("./journey.cjs");
+const db = postgres();
 const sql = (query) => docker("exec", db, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c", query);
 
 const root = mkdtempSync(require("node:os").tmpdir() + "/orbit-broker-only-");
@@ -122,27 +122,7 @@ const gitlab = createServer(async (req, res) => {
     return json(res, 401, { message: "401 Unauthorized" });
   }
   if (smart) {
-    const output = execFileSync("git", ["http-backend"], {
-      input,
-      env: {
-        PATH: process.env.PATH,
-        GIT_PROJECT_ROOT: root,
-        GIT_HTTP_EXPORT_ALL: "1",
-        PATH_INFO: url.pathname,
-        REQUEST_METHOD: req.method,
-        QUERY_STRING: url.search.slice(1),
-        CONTENT_TYPE: req.headers["content-type"] ?? "",
-        CONTENT_LENGTH: String(input.length),
-        REMOTE_USER: "fixture",
-      },
-    });
-    const split = output.indexOf("\r\n\r\n");
-    for (const line of output.subarray(0, split).toString().split("\r\n")) {
-      const [key, ...value] = line.split(": ");
-      if (key === "Status") res.statusCode = Number(value.join(": ").slice(0, 3));
-      else res.setHeader(key, value.join(": "));
-    }
-    return res.end(output.subarray(split + 4));
+    return gitBackend(req, res, input, url, root, { REMOTE_USER: "fixture" });
   }
   if (url.pathname === "/api/v4/version") return json(res, 200, { version: "0.0.0-stand-in", revision: "fixture" });
   const project = "/api/v4/projects/" + encodeURIComponent(PROJECT);
@@ -293,13 +273,7 @@ async function main() {
   const origin = "http://127.0.0.1:" + gitlab.address().port;
   const hub = "http://127.0.0.1:" + github.address().port;
   const port = docker("port", db, "5432").split(":").pop();
-  await until(() => {
-    try {
-      return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
-    } catch {
-      return false;
-    }
-  }, "postgres");
+  await until(() => postgresReady(db), "postgres");
   start("target/debug/orbit-api", [], {
     ORBIT_HTTP_ADDR: api.slice(7),
     ORBIT_DATABASE_URL: "postgres://postgres:fixture@127.0.0.1:" + port + "/postgres",

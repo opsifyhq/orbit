@@ -54,6 +54,13 @@ and enforce the same rules with your own admission controller.
 {{- $denied = append $denied . }}
 {{- end }}
 {{- end }}
+{{- range .Values.imagePullSecrets }}
+{{- $denied = append $denied .name }}
+{{- end }}
+{{- with .Values.launcher.imagePullSecret }}
+{{- $denied = append $denied . }}
+{{- end }}
+{{- $denied = uniq $denied }}
 {{- $pull := list }}
 {{- with include "orbit.launcherImagePullSecret" . }}
 {{- $pull = append $pull . }}

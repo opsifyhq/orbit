@@ -53,7 +53,8 @@ function rule(rendered, message) {
 
 test('the launcher policy admits only the volumes and labels the launcher uses',()=>{
   const r=spawnSync('helm',['template','orbit','deploy/helm/orbit','--namespace','tenant','--kube-version','1.32.0','--set',
-    'ingress.enabled=false,monitoring.token.existingSecret=metrics-token,ingress.tls.secretName=site-tls'],{encoding:'utf8'});
+    'ingress.enabled=false,monitoring.token.existingSecret=metrics-token,ingress.tls.secretName=site-tls,'+
+    'imagePullSecrets[0].name=site-registry,launcher.imagePullSecret=worker-registry'],{encoding:'utf8'});
   assert.equal(r.status,0,r.stderr);
   const own={'app.kubernetes.io/name':'orbit-worker','orbit.launch-id':'x'};
   const objects=(labels,volumes)=>[['pods',{metadata:{labels},spec:{volumes}}],
@@ -76,6 +77,7 @@ test('the launcher policy admits only the volumes and labels the launcher uses',
 
   const denied=JSON.parse(JSON.parse(r.stdout.match(/- name: denied\n\s+expression: (".*")/)[1]));
   assert.ok(denied.includes('metrics-token') && denied.includes('site-tls'),denied.join());
+  assert.ok(denied.includes('site-registry') && denied.includes('worker-registry'),denied.join());
 });
 
 test('probe fails closed on missing controls, unavailable API, or unrelated denial',t=>{

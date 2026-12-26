@@ -15,7 +15,6 @@
 // so the product plans no completion note for GitLab; the note is covered by the API
 // tests. Nothing here talks to a real GitLab.
 const { chromium } = require("playwright-core");
-const { execFileSync } = require("node:child_process");
 const { createServer } = require("node:http");
 const assert = require("node:assert/strict");
 const { setTimeout: sleep } = require("node:timers/promises");
@@ -28,7 +27,7 @@ const PROJECT_ID = 4711;
 // (a netrc, an SSH key, a CLI login) takes no work under a completion policy (#703).
 const home = require("node:fs").mkdtempSync(require("node:os").tmpdir() + "/orbit-journey-home-");
 process.on("exit", () => require("node:fs").rmSync(home, { recursive: true, force: true }));
-const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
+const { docker, postgresReady } = require("./journey.cjs");
 let db = null;
 
 // The stand-in: one project with issues, served under /api/v4.
@@ -115,19 +114,12 @@ const freePort = () =>
       probe.close(() => resolve(port));
     });
   });
-const postgresReady = () => {
-  try {
-    return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
-  } catch {
-    return false;
-  }
-};
 
 async function main() {
   await new Promise((resolve) => gitlab.listen(0, "127.0.0.1", resolve));
   const port = await freePort();
   db = docker("run", "-d", "-p", "127.0.0.1:" + port + ":5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
-  await until(postgresReady, "postgres");
+  await until(() => postgresReady(db), "postgres");
   start("target/debug/orbit-api", [], {
     ORBIT_HTTP_ADDR: api.slice(7),
     ORBIT_DATABASE_URL: "postgres://postgres:fixture@127.0.0.1:" + port + "/postgres",
@@ -256,7 +248,7 @@ async function main() {
     // PostgreSQL restarts. The operation and its schedule are still there.
     const attempts = operation.attempts;
     docker("restart", "-t", "2", db);
-    await until(postgresReady, "postgres after the restart");
+    await until(() => postgresReady(db), "postgres after the restart");
     await until(async () => (await request("team-runs/" + run + "/issue-sync")).status === 200, "the API after the restart");
     operation = await labels();
     assert.equal(operation.state, "pending");

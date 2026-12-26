@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise a packaged chart in an existing test namespace. Requires Python 3.10+."""
+"""Exercise a packaged chart in an existing test namespace. Requires Python 3.11+."""
 
 import argparse
 import base64

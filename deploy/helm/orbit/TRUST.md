@@ -32,7 +32,7 @@ platform Secret or the ingress TLS Secret. Keep hostname verification enabled.
    certificate checks or depend on a public fallback.
 
 For an isolated namespace run scripts/helm/trust.py with the repeat lifecycle
-arguments, Python 3.10+ and OpenSSL 3+. It creates synthetic TLS servers in a
+arguments, Python 3.11+ and OpenSSL 3+. It creates synthetic TLS servers in a
 separate pod using Node from the release web image. Only the server receives
 the temporary leaf keys. The fixed worker uses Git and curl to check old,
 overlapping and new trust, including wrong-host refusal. The local authorities

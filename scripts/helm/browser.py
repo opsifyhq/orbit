@@ -1,39 +1,16 @@
 """Loopback web smoke test. Use lifecycle.py arguments and Playwright Chromium."""
 
-import base64
-import json
 import os
-import secrets
 
 from playwright.sync_api import sync_playwright
 import lifecycle as lab
+from fixed_release import apply, fixed
 
 
 def exercise():
-    values = {
-        "namespaceOnly": True,
-        "auth": {"dev": {"allowAnonymous": False, "token": lab.token}},
-        "ingress": {"enabled": False},
-        "platform": {"seedDemo": False, "seedWorkerProfile": False},
-        "launcher": {"enabled": False, "admissionPolicy": {"enabled": False}},
-        "postgresql": {"password": secrets.token_hex(16)},
-        "secrets": {"masterKey": base64.b64encode(secrets.token_bytes(32)).decode()},
-    }
-    if lab.args.preloaded:
-        values["imagePullPolicy"] = "Never"
-    for component, image in [
-        ("postgresql", lab.args.postgres_image),
-        ("nats", lab.args.nats_image),
-    ]:
-        if image:
-            values.setdefault(component, {})["image"] = image
-    lab.preflight(values)
+    values = fixed()
     for verb in ("install", "upgrade"):
-        lab.run(
-            lab.h + [verb, lab.ns, str(lab.args.package), "--wait", "-f", "-"],
-            json.dumps(values),
-            300,
-        )
+        apply(verb, values)
     lab.verify()
     proc, origin = lab.forward("web", 80)
     try:

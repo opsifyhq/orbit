@@ -183,7 +183,11 @@ differs per render. Set `launcher.token` explicitly (or put `launcher-token` in
 {{- if and $secret $secret.data (index $secret.data "launcher-token") -}}
 {{- index $secret.data "launcher-token" | b64dec -}}
 {{- else -}}
-{{- randAlphaNum 48 -}}
+{{- /* secret.yaml is rendered once per checksum/config as well: one render, one token. */ -}}
+{{- if not (hasKey .Values "generatedLauncherToken") -}}
+{{- $_ := set .Values "generatedLauncherToken" (randAlphaNum 48) -}}
+{{- end -}}
+{{- .Values.generatedLauncherToken -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -219,6 +223,18 @@ Production guardrails. Included from templates/validate.yaml so it runs on every
 {{- define "orbit.validate" -}}
 {{- $v := .Values -}}
 {{- $db := $v.externalDatabase -}}
+{{- /* A Service name has at most 63 characters. Only the Services that render count. */ -}}
+{{- $suffixes := list "api" "web" -}}
+{{- if $v.nats.enabled -}}{{- $suffixes = append $suffixes "nats" -}}{{- end -}}
+{{- if $v.mcp.enabled -}}{{- $suffixes = append $suffixes "mcp" -}}{{- end -}}
+{{- if $v.launcher.enabled -}}{{- $suffixes = append $suffixes "launcher" -}}{{- end -}}
+{{- if $v.postgresql.enabled -}}{{- $suffixes = append $suffixes "postgresql" -}}{{- end -}}
+{{- range $suffix := $suffixes -}}
+{{- $service := printf "%s-%s" (include "orbit.fullname" $) $suffix -}}
+{{- if gt (len $service) 63 -}}
+{{- fail (printf "the Service name %s has %d characters and Kubernetes allows 63: use a shorter release name or set a shorter fullnameOverride" $service (len $service)) -}}
+{{- end -}}
+{{- end -}}
 {{- if not (has $v.auth.mode (list "dev" "oidc")) -}}
 {{- fail "auth.mode must be dev or oidc" -}}
 {{- end -}}
@@ -294,7 +310,7 @@ Production guardrails. Included from templates/validate.yaml so it runs on every
 {{- fail "images.requireDigest is set and platform.seedWorkerProfile=true: a seeded worker profile names its image by tag only. Set platform.seedWorkerProfile=false and create the profile on site with the image tag and digest from the bundle (imageTag <version>@sha256:...)." -}}
 {{- end -}}
 {{- if and .Values.images.requireDigest .Values.launcher.enabled (or (not (or .Values.launcher.admissionPolicy.enabled .Values.launcher.admissionPolicy.preinstalled)) (not (or (.Capabilities.APIVersions.Has "admissionregistration.k8s.io/v1/ValidatingAdmissionPolicy") (semverCompare ">=1.30-0" .Capabilities.KubeVersion.Version)))) -}}
-{{- fail "images.requireDigest is set but the launcher admission policy is not rendered (launcher.admissionPolicy.enabled=false, or Kubernetes before 1.30), so nothing would refuse a worker image from elsewhere or without a digest. Enable the policy, or enforce the same rule with your own admission controller and leave images.requireDigest off." -}}
+{{- fail "images.requireDigest is set but the launcher admission policy is not rendered (launcher.admissionPolicy.enabled=false, or Kubernetes before 1.30), so nothing would refuse a worker image from elsewhere or without a digest. Enable the policy. If the platform team installs these policies itself, set launcher.admissionPolicy.preinstalled=true with launcher.admissionPolicy.enabled=false: the launcher then checks them before it starts. If another admission controller enforces the same rule, leave images.requireDigest off." -}}
 {{- end -}}
 {{- if and .Values.images.requireDigest .Values.launcher.enabled (not .Values.images.allowedPrefixes) -}}
 {{- fail "images.requireDigest is set without images.allowedPrefixes: launched workers could still use an image from any registry. Set images.allowedPrefixes to the site registry path." -}}

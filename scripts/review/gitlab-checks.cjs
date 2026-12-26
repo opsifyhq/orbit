@@ -26,8 +26,8 @@ const CHECK = "node-test-v1";
 // (a netrc, an SSH key, a CLI login) takes no work under a completion policy (#703).
 const home = require("node:fs").mkdtempSync(require("node:os").tmpdir() + "/orbit-journey-home-");
 process.on("exit", () => require("node:fs").rmSync(home, { recursive: true, force: true }));
-const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
-const db = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=fixture", "postgres:17-alpine");
+const { docker, postgres, postgresReady } = require("./journey.cjs");
+const db = postgres();
 const sql = (query) => docker("exec", db, "psql", "-XAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c", query);
 
 // The project's repository: one commit on main with a test that fails.
@@ -109,13 +109,7 @@ async function main() {
   await new Promise((resolve) => gitlab.listen(0, "127.0.0.1", resolve));
   const origin = "http://127.0.0.1:" + gitlab.address().port;
   const port = docker("port", db, "5432").split(":").pop();
-  await until(() => {
-    try {
-      return docker("exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres").includes("accepting");
-    } catch {
-      return false;
-    }
-  }, "postgres");
+  await until(() => postgresReady(db), "postgres");
   start("target/debug/orbit-api", [], {
     ORBIT_HTTP_ADDR: api.slice(7),
     ORBIT_DATABASE_URL: "postgres://postgres:fixture@127.0.0.1:" + port + "/postgres",

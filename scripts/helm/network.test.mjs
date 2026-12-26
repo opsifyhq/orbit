@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 function render(extra) {
   const chart = 'deploy/helm/orbit';
@@ -10,6 +11,20 @@ function render(extra) {
   assert.ifError(r.error);
   return r;
 }
+
+test('the offline inventory lists every key the profile reads from the platform Secret', () => {
+  const chart = 'deploy/helm/orbit';
+  const r = spawnSync('helm', ['template', 'orbit', chart, '--kube-version', '1.30.0',
+    '-f', chart + '/values-offline.example.yaml', '--set', 'postgresql.password=test'], { encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const required = r.stdout.split('secretKeyRef:').slice(1).map(text => text.split(/- name: (?=ORBIT|[A-Z])/)[0])
+    .filter(text => /^\s+name: orbit-secrets$/m.test(text) && !/optional: true/.test(text))
+    .map(text => text.match(/^\s+key: (\S+)$/m)[1]);
+  assert.ok(required.includes('launcher-token'));
+  const inventory = JSON.parse(readFileSync('deploy/offline/bill-of-materials.json', 'utf8'));
+  const listed = inventory.secrets.find(secret => secret.name === 'orbit-secrets').keys.split(', ');
+  for (const key of required) assert.ok(listed.includes(key), key);
+});
 
 test('allowlist mode closes metrics unless a scraper is selected', () => {
   const closed = render([]);
@@ -30,6 +45,20 @@ test('allowlist mode rejects accidentally open destinations and missing ports', 
     assert.equal(result.status,1);
     assert.match(result.stderr,/networkPolicy/);
   }
+});
+
+test('the production example lets the API reach its external services', () => {
+  const chart = 'deploy/helm/orbit';
+  const policies = extra => {
+    const r = spawnSync('helm', ['template', 'orbit', chart, '--kube-version', '1.30.0',
+      '-f', chart + '/values-prod.example.yaml', '--show-only', 'templates/networkpolicy.yaml', ...extra], { encoding: 'utf8' });
+    // An empty list still renders: another policy of the site may allow the traffic.
+    assert.equal(r.status, 0, r.stderr);
+    const policy = r.stdout.split(/^---$/m).find(doc => /^  name: orbit-api-egress$/m.test(doc));
+    return [...policy.matchAll(/port: (\d+)/g)].map(match => match[1]);
+  };
+  assert.deepEqual(policies([]), ['53', '53', '8090', '5432', '4222', '443']);
+  assert.deepEqual(policies(['--set-json', 'networkPolicy.api.extraEgress=[]']), ['53', '53', '8090']);
 });
 
 test('the outbound settings reach every process that makes requests, in open mode too', () => {

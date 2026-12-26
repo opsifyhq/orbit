@@ -100,6 +100,11 @@ networkPolicy:
         ports: [{ protocol: TCP, port: 443 }]
 
 # Metrics on their own port, which workers cannot reach. Pull only; nothing is pushed.
+# With outbound.mode=allowlist nobody reaches this port until allowFrom names the scraper:
+#   allowFrom:
+#     - namespaceSelector:
+#         matchLabels:
+#           kubernetes.io/metadata.name: monitoring
 monitoring:
   port: 9090
 
@@ -123,7 +128,9 @@ auth:
     redirectUri: https://orbit.site.example/auth/callback
     jwksUrl: https://idp.site.example/keys
 
-# Created on site with the keys master-key, database-url and oidc-client-secret.
+# Created on site with the keys master-key, database-url, oidc-client-secret and
+# launcher-token. Without launcher-token neither the API nor the launcher starts.
+# Generate it with: openssl rand -base64 36
 # database-url names the bundled PostgreSQL service and carries its password.
 secrets:
   create: false

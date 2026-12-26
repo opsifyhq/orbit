@@ -42,4 +42,4 @@ def fixed():
 def apply(verb, values, wait=True):
     lab.preflight(values)
     cmd = lab.h + [verb, lab.ns, str(lab.args.package), "-f", "-"]
-    lab.run(cmd + (["--wait"] if wait else []), json.dumps(values), 340)
+    return lab.run(cmd + (["--wait"] if wait else []), json.dumps(values), 340)

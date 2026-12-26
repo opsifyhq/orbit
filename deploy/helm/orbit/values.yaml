@@ -209,6 +209,7 @@ launcher:
   # is never shown in the UI or Helm output). Set it explicitly for GitOps, or put
   # `launcher-token` in `secrets.existingSecret`.
   token: ""
+  # Registry Secret for launched pods. Empty: the first `imagePullSecrets` entry.
   imagePullSecret: ""
   # Harness auth Secrets a worker profile may name in `authSecretName` (OpenCode/Pi). The
   # launcher mounts the named Secret into the agent pod, so profile editors must not be
@@ -277,8 +278,9 @@ outbound:
 # `monitoring.allowFrom`; workers accept none. Egress is restricted too: workers (fixed
 # and launched) reach only DNS, orbit-api, `worker.egressCidrs` minus
 # `worker.egressExcept`, and `worker.extraEgress`; the API reaches only DNS, the bundled
-# database, NATS and launcher, and `api.extraEgress`, so list there the model providers
-# and connection hosts the API calls itself. Launcher and web egress follow
+# database, NATS and launcher, and `api.extraEgress`, so list there an external database,
+# external NATS, the identity provider, webhook targets, model providers and connection
+# hosts: everything else the API calls itself. Launcher and web egress follow
 # `launcher.restrictEgress` and `web.restrictEgress` below.
 networkPolicy:
   enabled: false
@@ -306,10 +308,12 @@ networkPolicy:
     extraEgress: []
   api:
     # Extra NetworkPolicy egress rules for orbit-api. The chart always allows DNS and the
-    # bundled database, NATS and launcher. Add destinations the control plane must reach
-    # itself, for example an on-premises Exchange server used by the connection test:
+    # bundled database, NATS and launcher. Add every other destination the API must
+    # reach: an external database (without it the API does not start), external NATS, the
+    # identity provider, webhook targets, code hosts, model providers and an on-premises
+    # Exchange server:
     #   - to: [{ ipBlock: { cidr: 10.20.0.15/32 } }]
-    #     ports: [{ protocol: TCP, port: 443 }]
+    #     ports: [{ protocol: TCP, port: 5432 }]
     extraEgress: []
   # Where DNS queries may go (#707). Empty: port 53 to any address, as before. Set it to
   # the cluster resolver so no pod can ask an outside resolver, for example:
@@ -367,7 +371,8 @@ monitoring:
     relabelings: []
     metricRelabelings: []
   # With `networkPolicy.enabled=true` and a dedicated `port`, only these peers may reach
-  # the metrics port (NetworkPolicyPeer list). Empty allows any peer.
+  # the metrics port (NetworkPolicyPeer list). Empty allows any peer, but with
+  # `outbound.mode=allowlist` empty allows nobody.
   # Example:
   #   - namespaceSelector:
   #       matchLabels:
@@ -433,7 +438,8 @@ auth:
 
 # ─── Secrets ─────────────────────────────────────────────────
 # For production set secrets.create=false and secrets.existingSecret to a Secret you
-# manage (Vault/External Secrets/sealed-secrets). Required keys: database-url, master-key.
+# manage (Vault/External Secrets/sealed-secrets). Required keys: database-url, master-key
+# and, while launcher.enabled is true (the default), launcher-token.
 secrets:
   # Optional pin of the unchanged base64 master key text, without a trailing newline.
   masterKeySha256: ""
@@ -458,9 +464,10 @@ postgresql:
   password: orbit
   storage: 5Gi
   storageClassName: ""
-  # The upstream image runs as the `postgres` user (999) when started non-root.
-  # Restricted Pod Security requires runAsNonRoot, so the bundled database runs as
-  # 999. Use a managed database in production.
+  # Restricted Pod Security requires runAsNonRoot, so the chart runs the database as UID
+  # 999. That need not be the `postgres` user inside the image: a volume another
+  # installation wrote with the image's own user can be unreadable here. Use a managed
+  # database in production.
   runAsUser: 999
   runAsGroup: 999
   fsGroup: 999
@@ -503,8 +510,9 @@ nats:
   storage: 2Gi
   storageClassName: ""
   # The upstream image defaults to root, so pin the unprivileged `nats` user (1000).
-  # The data directory must be writable by that user or by `fsGroup`. NATS always runs
-  # as non-root; `runAsNonRoot` is kept for compatibility and `false` is ignored.
+  # The data directory must be writable by that user or by `fsGroup`.
+  # `runAsNonRoot` has no effect: NATS always runs as non-root. The key stays so that
+  # existing values files keep working.
   runAsNonRoot: true
   runAsUser: 1000
   runAsGroup: 1000
@@ -529,8 +537,9 @@ externalNats:
 platform:
   # This default chart targets local/test clusters (bundled DB/NATS, dev auth).
   # Use values-prod.example.yaml for a production deployment. With
-  # environment=production the chart refuses auth.mode=dev and the default bundled
-  # Postgres password.
+  # environment=production the chart refuses auth.mode=dev, the published master key and
+  # the default bundled Postgres password. Only the exact word `production` turns these
+  # checks on, here and in the API; any other name is accepted as a non-production one.
   environment: development
   seedDemo: true
   # Seed a launchable worker profile when a launcher is configured (requires

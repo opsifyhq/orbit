@@ -1,0 +1,44 @@
+name: Migrations
+# A workflow of its own, without a concurrency group: a push to main compares with the push
+# before it, so a cancelled run would let an edited migration pass.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  # AGENTS.md rule 7: migrations are append-only. A migration that already exists on the
+  # base branch may have been applied somewhere, so a change may add files but never
+  # edit, rename or delete one. Checked on PRs and on every push to main (direct pushes
+  # and merges of PRs whose base moved), against the previous state of the branch.
+  migrations:
+    name: Migrations are append-only
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: No existing migration was changed
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "${EVENT_NAME}" = "pull_request" ]; then
+            base="origin/${BASE_REF}"
+          elif [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+            base="${BEFORE}"
+          else
+            echo "No previous commit to compare with."
+            exit 0
+          fi
+          changed="$(git diff --name-status --no-renames "${base}...HEAD" -- crates/orbit-store/migrations | grep -v '^A' || true)"
+          if [ -n "${changed}" ]; then
+            echo "::error::Existing migrations were modified or removed. Add a new migration instead."
+            echo "${changed}"
+            exit 1
+          fi

@@ -7,6 +7,7 @@ import secrets
 from urllib.error import HTTPError
 
 import lifecycle as lab
+from fixed_release import apply, fixed
 
 ns, k, h = lab.ns, lab.k, lab.h
 run, report, check = lab.run, lab.report, lab.check
@@ -75,50 +76,18 @@ def verify(active, revoked=None):
 def exercise():
     first = ns + "-source"
     second = ns + "-replacement"
-    values = {
-        "auth": {"dev": {"allowAnonymous": False}},
-        "ingress": {"enabled": False},
-        "launcher": {"enabled": False, "admissionPolicy": {"enabled": False}},
-        "secrets": {
-            "create": False,
-            "existingSecret": first,
-            "masterKey": "",
-            "masterKeySha256": pin,
-        },
-        "platform": {"seedDemo": False, "seedWorkerProfile": False},
-        "postgresql": {"password": password},
+    values = fixed()
+    values["auth"]["dev"].pop("token")
+    values["secrets"] = {
+        "create": False,
+        "existingSecret": first,
+        "masterKey": "",
+        "masterKeySha256": pin,
     }
-    if lab.args.preloaded:
-        values["imagePullPolicy"] = "Never"
-    for component, image in [
-        ("postgresql", lab.args.postgres_image),
-        ("nats", lab.args.nats_image),
-    ]:
-        if image:
-            values.setdefault(component, {})["image"] = image
-
-    def apply(verb):
-        lab.preflight(values)
-        scan(
-            run(
-                h
-                + [
-                    verb,
-                    ns,
-                    str(lab.args.package.resolve()),
-                    "--wait",
-                    "--timeout",
-                    "240s",
-                    "-f",
-                    "-",
-                ],
-                json.dumps(values),
-                300,
-            )
-        )
+    values["postgresql"]["password"] = password
 
     write(first, original)
-    apply("install")
+    scan(apply("install", values))
     verify(original)
     write(first, rotated)
     run(k + ["rollout", "restart", "deployment/" + ns + "-api"])
@@ -144,7 +113,7 @@ def exercise():
     )
     report("destructive key change refused")
     write(second, replacement)
-    apply("upgrade")
+    scan(apply("upgrade", values))
     verify(replacement, rotated)
     run(h + ["uninstall", ns, "--wait", "--timeout", "120s"], timeout=150)
     for name, uid in owned.items():
@@ -152,7 +121,7 @@ def exercise():
             run(k + ["get", "secret", name, "-o", "jsonpath={.metadata.uid}"]) == uid,
             "external Secret lost",
         )
-    apply("install")
+    scan(apply("install", values))
     verify(replacement, original)
     report("reinstall retained external references")
 

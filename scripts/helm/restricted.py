@@ -1,10 +1,7 @@
 """Run only with the disposable namespace and package options from lifecycle.py."""
 
-import base64
-import json
-import secrets
-
 import lifecycle as lab
+from fixed_release import apply, fixed
 
 ns = lab.ns
 k = lab.k
@@ -43,41 +40,16 @@ def observe(pod):
 
 
 def exercise():
-    values = {
-        "auth": {"dev": {"allowAnonymous": False, "token": lab.token}},
-        "ingress": {"enabled": False},
-        "launcher": {"enabled": False, "admissionPolicy": {"enabled": False}},
-        "secrets": {"masterKey": base64.b64encode(secrets.token_bytes(32)).decode()},
-        "platform": {"seedDemo": False, "seedWorkerProfile": False},
-        "serviceAccount": {"create": True, "name": ns + "-application"},
-        "podSecurityContext": {"runAsUser": 12001, "runAsGroup": 12001, "fsGroup": 12001},
-        "postgresql": {"password": secrets.token_hex(16)},
-    }
-    if lab.args.preloaded:
-        values["imagePullPolicy"] = "Never"
-    for component, image in [
-        ("postgresql", lab.args.postgres_image),
-        ("nats", lab.args.nats_image),
-    ]:
-        if image:
-            values.setdefault(component, {})["image"] = image
-
-    def apply(verb):
-        lab.preflight(values)
-        run(
-            lab.h
-            + [verb, ns, str(lab.args.package.resolve()), "--wait", "--timeout", "240s", "-f", "-"],
-            json.dumps(values),
-            300,
-        )
-
-    apply("install")
+    values = fixed()
+    values["serviceAccount"] = {"create": True, "name": ns + "-application"}
+    values["podSecurityContext"] = {"runAsUser": 12001, "runAsGroup": 12001, "fsGroup": 12001}
+    apply("install", values)
     for item in lab.get("pods"):
         spec = item["spec"]
         check(spec["automountServiceAccountToken"] is False, "unexpected API token mount")
     marker, issued = lab.verify()
     values["worker"] = {"enabled": True, "token": issued}
-    apply("upgrade")
+    apply("upgrade", values)
     lab.verify(marker)
     web = next(x for x in lab.get("pod") if x["metadata"]["name"].startswith(ns + "-web-"))
     run(

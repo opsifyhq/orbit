@@ -1,5 +1,5 @@
 // Keep manual pins aligned with versions.json. Dependabot handles crates/npm/actions;
-// this covers the Rust toolchain, Node/Postgres images and the harness/release binaries.
+// this covers the Rust toolchain and base image, Node/Postgres images (tags, not digests) and the harness/release binaries.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -69,6 +69,10 @@ for (const file of ["deploy/docker/web.Dockerfile", "deploy/docker/worker-pi.Doc
   if (!node?.startsWith(`${versions.node}-`)) {
     failures.push(`${file}: Node ${node ?? "missing"} does not start with ${versions.node}-`);
   }
+}
+const rust = versions.rust.split(".").slice(0, 2).join(".");
+for (const file of ["deploy/docker/api.Dockerfile", "deploy/docker/launcher.Dockerfile", "deploy/docker/worker.Dockerfile"]) {
+  expect(`${file} Rust image`, match(read(file), /FROM rust:([0-9.]+)-/), rust);
 }
 for (const file of ["deploy/compose/compose.yaml", "deploy/compose/compose.dev.yaml", "deploy/helm/orbit/values.yaml"]) {
   const postgres = match(read(file), /image:\s*postgres:([^@\s]+)/);

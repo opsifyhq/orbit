@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Apply versions.json to the deterministic pins. Intentionally does not rewrite Node or
-// Postgres image digests/tags: a digest must come from the registry, so those remain
+// Apply versions.json to the deterministic pins. Intentionally does not rewrite Rust,
+// Node or Postgres image digests/tags: a digest must come from the registry, so those remain
 // checked (not generated) and are reviewed with the update.
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";

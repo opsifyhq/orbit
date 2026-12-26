@@ -22,7 +22,8 @@ on:
         type: boolean
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A manual run that publishes images has a group of its own, so a push cannot cancel it.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.inputs.push_images }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Least privilege by default; jobs that publish raise their own permissions.
@@ -67,6 +68,9 @@ jobs:
 
       - name: Test the validator of the release evidence
         run: python3 scripts/test-github-release.py
+
+      - name: Test how the local quick start reads .env
+        run: python3 scripts/test-start-local.py
 
       # A release tag must name the version that is actually in the tree; otherwise the
       # images get the tag's version while the chart still deploys the previous one.
@@ -226,6 +230,8 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
+          # The oldest major version that package.json allows. The web image ships the
+          # version in versions.json.
           node-version: 22
 
       - name: Enable pnpm
@@ -427,42 +433,6 @@ jobs:
             echo "::error::worker NetworkPolicy allows the metrics port"; exit 1
           fi
 
-  # ---------------------------------------------------------------- migrations
-  # AGENTS.md rule 7: migrations are append-only. A migration that already exists on the
-  # base branch may have been applied somewhere, so a change may add files but never
-  # edit, rename or delete one. Checked on PRs and on every push to main (direct pushes
-  # and merges of PRs whose base moved), against the previous state of the branch.
-  migrations:
-    name: Migrations are append-only
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - name: No existing migration was changed
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          if [ "${EVENT_NAME}" = "pull_request" ]; then
-            base="origin/${BASE_REF}"
-          elif [ -n "${BEFORE}" ] && [ "${BEFORE}" != "0000000000000000000000000000000000000000" ]; then
-            base="${BEFORE}"
-          else
-            echo "No previous commit to compare with."
-            exit 0
-          fi
-          changed="$(git diff --name-status --no-renames "${base}...HEAD" -- crates/orbit-store/migrations | grep -v '^A' || true)"
-          if [ -n "${changed}" ]; then
-            echo "::error::Existing migrations were modified or removed. Add a new migration instead."
-            echo "${changed}"
-            exit 1
-          fi
-
   # ---------------------------------------------------------------- image build check
   # PR-time proof that the Dockerfiles still build. Nothing is pushed or logged in, so it
   # also works for PRs from forks. Mirrors the `images` matrix (keep them in sync); the
@@ -503,7 +473,7 @@ jobs:
           cache-to: type=gha,mode=min,scope=check-${{ matrix.name }}
 
   # Harness worker images extend the worker image. On PRs the worker image is pushed to a
-  # throwaway local registry so the OpenCode and Pi Dockerfiles (pinned CLI downloads and
+  # throwaway local registry so the harness and tools Dockerfiles (pinned CLI downloads and
   # checksums) are built before a release depends on them.
   harness-images-check:
     name: Build check (harness images)
@@ -617,7 +587,6 @@ jobs:
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GHCR
-        if: ${{ github.event.inputs.push_images == 'true' || startsWith(github.ref, 'refs/tags/v') }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -631,7 +600,6 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.image }}
           tags: |
             type=ref,event=branch
-            type=ref,event=pr
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=long,prefix=
@@ -641,7 +609,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
-          push: ${{ github.event.inputs.push_images == 'true' || startsWith(github.ref, 'refs/tags/v') }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
@@ -678,7 +646,6 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/orbit-worker
           tags: |
             type=ref,event=branch
-            type=ref,event=pr
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=long,prefix=
@@ -688,7 +655,7 @@ jobs:
         with:
           context: .
           file: deploy/docker/worker.Dockerfile
-          push: ${{ github.event.inputs.push_images == 'true' || startsWith(github.ref, 'refs/tags/v') }}
+          push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           platforms: linux/amd64
@@ -738,7 +705,6 @@ jobs:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_PREFIX }}/${{ matrix.image }}
           tags: |
             type=ref,event=branch
-            type=ref,event=pr
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=sha,format=long,prefix=
