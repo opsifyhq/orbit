@@ -41,7 +41,7 @@ test("long summary values are marked, short ones are not", () => {
 });
 
 test("GitHub review binds the tree for a commit and the head for remote operations", () => {
-  for (const op of ["repo.commit", "repo.push", "pulls.create"]) {
+  for (const op of ["repo.commit", "repo.push", "pulls.create", "repo.deliver"]) {
     const action = { connector: "github", capability: op, argumentsTruncated: false,
       proposalDigest: "a".repeat(64), proposal: { version: 1, operation: op,
         repository: "acme/app", base: "main", branch: "orbit/1", baseSha: "1".repeat(40),
@@ -53,8 +53,25 @@ test("GitHub review binds the tree for a commit and the head for remote operatio
   assert.equal(gitReview({ capability: "bash" }), null);
 });
 
+test("a combined delivery shows everything its one decision covers", () => {
+  const args = { message: "Fix the intro", branch: "orbit/12", title: "Fix intro", base: "main", body: "Closes #12" };
+  assert.deepEqual(actionRows("repo.deliver", args, true, "github"), [
+    ["commit message", "Fix the intro"], ["branch", "orbit/12"], ["pull request", "Fix intro"],
+    ["base", "main"], ["description", "Closes #12"],
+  ]);
+  assert.deepEqual(actionRows("repo.deliver", args, true, "gitlab").map(([label]) => label),
+    ["commit message", "branch", "merge request", "target branch", "description"]);
+  assert.equal(approvalTitle({ capability: "repo.deliver", connector: "github", arguments: args }),
+    "Commit, push and open pull request: Fix intro");
+  assert.equal(approvalTitle({ capability: "repo.deliver", connector: "gitlab", arguments: args }),
+    "Commit, push and open merge request: Fix intro");
+  // Without its proposal it can only be rejected, on either host.
+  assert.equal(gitReview({ connector: "github", capability: "repo.deliver" })?.blocked, true);
+  assert.equal(gitReview({ connector: "gitlab", capability: "repo.deliver" })?.blocked, true);
+});
+
 test("GitLab review needs a version 2 proposal for a commit, a push and a merge request", () => {
-  for (const op of ["repo.commit", "repo.push", "merge_requests.create"]) {
+  for (const op of ["repo.commit", "repo.push", "merge_requests.create", "repo.deliver"]) {
     const change = { version: 2, operation: op, repository: "acme/platform/app", base: "main",
       branch: "orbit/1", baseSha: "1".repeat(40), head: "2".repeat(40), tree: "3".repeat(40) };
     const action = { connector: "gitlab", capability: op, argumentsTruncated: false,

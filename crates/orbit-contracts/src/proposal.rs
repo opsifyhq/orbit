@@ -4,6 +4,19 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+/// One reviewed commit, push and change request (ADR 0034, #672). Its proposal names
+/// the commit that will be pushed, built from the staged tree before a person is asked,
+/// and its arguments carry the commit message, the branch and the text of the request.
+/// One approval covers the three writes; each still stores its own receipt.
+pub const DELIVER: &str = "repo.deliver";
+
+/// What a combined call gives beside its repository: a commit message, the branch to
+/// push, a title, and the base the broker wrote in. The same names on every code host.
+fn delivers_to(args: &Value, p: &GitProposal) -> bool {
+    let text = |key: &str| args[key].as_str().is_some_and(|s| !s.trim().is_empty());
+    text("message") && text("title") && args["branch"] == p.branch && args["base"] == p.base
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct GitProposal {
@@ -107,6 +120,7 @@ impl GitProposal {
             && match self.operation.as_str() {
                 "repo.commit" => !self.paths.is_empty(),
                 "repo.push" | "pulls.create" => self.base != self.branch,
+                DELIVER => self.base != self.branch && !self.paths.is_empty(),
                 _ => false,
             }
             && serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= 32768)
@@ -116,7 +130,7 @@ impl GitProposal {
     pub fn read(action: &Value) -> Result<Option<Self>, &'static str> {
         let op = action["capability"].as_str().unwrap_or_default();
         let targeted = match op {
-            "repo.commit" | "repo.push" => {
+            "repo.commit" | "repo.push" | DELIVER => {
                 action["connector"] != "gitlab" && action["connector"] != "harness"
             }
             "pulls.create" => action["connector"] != "harness",
@@ -141,6 +155,7 @@ impl GitProposal {
                     .as_str()
                     .is_some_and(|m| !m.trim().is_empty()),
                 "repo.push" => args["branch"] != p.branch,
+                DELIVER => !delivers_to(args, &p),
                 "pulls.create" => {
                     args["head"] != p.branch
                         || args["base"].as_str().unwrap_or("main") != p.base
@@ -178,7 +193,8 @@ pub const BOUND_PROPOSAL_VERSION: u8 = 2;
 /// `change` has the fields of [`GitProposal`] with `version: 2`, so it never reads as
 /// a version 1 proposal. Its `repository` is the canonical path the instance gave
 /// when the worker resolved the project, and its `operation` is the connector's own
-/// name (`repo.commit`, `repo.push`, `merge_requests.create` on GitLab).
+/// name (`repo.commit`, `repo.push`, `merge_requests.create` on GitLab, or
+/// [`DELIVER`]).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct BoundProposal {
@@ -236,6 +252,7 @@ impl BoundProposal {
             && match c.operation.as_str() {
                 "repo.commit" => !c.paths.is_empty(),
                 "repo.push" => c.base != c.branch,
+                DELIVER => c.base != c.branch && !c.paths.is_empty(),
                 other => other == change_request && c.base != c.branch,
             }
             && serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= 32768)
@@ -264,6 +281,7 @@ impl BoundProposal {
                 .as_str()
                 .is_some_and(|m| !m.trim().is_empty()),
             "repo.push" => args["branch"] == c.branch,
+            DELIVER => delivers_to(args, c),
             "merge_requests.create" => {
                 alias("sourceBranch", "source_branch") == Ok(Some(c.branch.as_str()))
                     && alias("targetBranch", "target_branch")
@@ -311,7 +329,10 @@ impl Proposal {
     pub fn read(action: &Value) -> Result<Option<Self>, &'static str> {
         let op = action["capability"].as_str().unwrap_or_default();
         if action["connector"] == "gitlab"
-            && matches!(op, "repo.commit" | "repo.push" | "merge_requests.create")
+            && matches!(
+                op,
+                "repo.commit" | "repo.push" | "merge_requests.create" | DELIVER
+            )
         {
             return BoundProposal::read(action).map(|p| Some(Self::V2(p)));
         }
@@ -366,6 +387,25 @@ impl Proposal {
             self.git().operation.as_str(),
             "pulls.create" | "merge_requests.create"
         )
+    }
+
+    /// One approval for a commit, a push and a change request ([`DELIVER`]).
+    pub fn delivers(&self) -> bool {
+        self.git().operation == DELIVER
+    }
+
+    /// The capabilities the agent's binding must hold for this proposal: its own
+    /// operation, and for a combined delivery also the three it stands for.
+    pub fn capabilities(&self) -> Vec<&str> {
+        let own = self.git().operation.as_str();
+        if !self.delivers() {
+            return vec![own];
+        }
+        let request = match self {
+            Self::V1(_) => "pulls.create",
+            Self::V2(p) => host_names(p.instance.kind).1,
+        };
+        vec![own, "repo.commit", "repo.push", request]
     }
 
     /// The proposal as it is stored in the approval's requested action.
@@ -506,6 +546,95 @@ mod tests {
         }
         assert!(Proposal::read(&json!({"connector":"github","capability":"repo.push"})).is_err());
         assert_eq!(Proposal::read(&json!({"capability":"bash"})), Ok(None));
+    }
+
+    /// A complete GitHub approval action for a combined delivery.
+    fn github_delivery(args: Value) -> (Value, GitProposal) {
+        let connection = Uuid::from_u128(7);
+        let proposal = GitProposal {
+            version: 1,
+            operation: DELIVER.into(),
+            repository: "acme/app".into(),
+            connection_id: connection,
+            base: "main".into(),
+            branch: "orbit/12".into(),
+            head: "1".repeat(40),
+            tree: "2".repeat(40),
+            base_sha: "3".repeat(40),
+            paths: vec!["README.md".into()],
+            arguments_hash: canonical_checksum(&args),
+            policy_hash: "4".repeat(64),
+            dispatched_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+        };
+        let action = json!({
+            "connector": "github",
+            "capability": DELIVER,
+            "connectionId": connection,
+            "arguments": args,
+            "argumentsTruncated": false,
+            "proposal": proposal,
+            "proposalDigest": proposal.digest(),
+        });
+        (action, proposal)
+    }
+
+    /// #672: one approval for a commit, a push and a change request is given only for
+    /// a proposal that names the commit, the branch and the request's text.
+    #[test]
+    fn a_combined_delivery_is_approvable_only_with_its_own_complete_proposal() {
+        let args = json!({"message": "Fix", "branch": "orbit/12", "base": "main",
+            "title": "Fix the thing", "body": "Fixes #12"});
+        let (github, v1) = github_delivery(args.clone());
+        let (gitlab, v2) = bound_action(DELIVER, args.clone());
+        assert!(v1.valid() && v2.valid());
+        for (action, expected) in [(github, Proposal::V1(v1)), (gitlab, Proposal::V2(v2))] {
+            let host = expected.connector();
+            let read = Proposal::read(&action).unwrap().unwrap();
+            assert_eq!(read, expected, "{host}");
+            assert!(read.delivers() && !read.opens_change_request(), "{host}");
+            let request = if host == "gitlab" {
+                "merge_requests.create"
+            } else {
+                "pulls.create"
+            };
+            assert_eq!(
+                read.capabilities(),
+                [DELIVER, "repo.commit", "repo.push", request]
+            );
+            // The reviewer confirms the commit that is pushed, not a tree.
+            assert_eq!(
+                read.review_comment(),
+                format!("reviewed {}", "1".repeat(40))
+            );
+
+            // Never an ordinary approval without a diff: no proposal is a refusal.
+            let mut without = action.clone();
+            without.as_object_mut().unwrap().remove("proposal");
+            assert!(Proposal::read(&without).is_err(), "{host}");
+            // Every argument a reviewer reads is part of what was approved.
+            for (key, value) in [
+                ("message", json!(" ")),
+                ("title", json!("")),
+                ("branch", json!("orbit/13")),
+                ("base", json!("release")),
+                ("base", Value::Null),
+                ("body", json!("Something else")),
+                ("repository", json!("acme/other")),
+            ] {
+                let mut changed = action.clone();
+                changed["arguments"][key] = value;
+                assert!(Proposal::read(&changed).is_err(), "{host} {key}");
+            }
+            let mut used = action.clone();
+            used["consumedAt"] = json!("2026-01-01T00:00:00Z");
+            assert!(Proposal::read(&used).is_err(), "{host}");
+            // Nothing to deliver, or a branch delivered into itself.
+            let mut empty = expected.clone();
+            empty.git_mut().paths.clear();
+            let mut same = expected.clone();
+            same.git_mut().branch = "main".into();
+            assert!(!empty.valid() && !same.valid(), "{host}");
+        }
     }
 
     #[test]

@@ -8711,6 +8711,93 @@ async fn github_write_receipts_and_delivery_verifications_are_durable_and_bounde
     // Once confirmed, the intent cannot be replayed into an unconfirmed state.
     assert!(record(worker, intent(push.clone())).await.is_err());
 
+    // #672: the approval of a combined delivery covers its push and its pull request,
+    // each once, for the commit it names.
+    let args = json!({"message": "Fix", "branch": "orbit/13", "base": "main", "title": "Fix"});
+    let delivery = orbit_contracts::proposal::GitProposal {
+        version: 1,
+        operation: orbit_contracts::proposal::DELIVER.into(),
+        connection_id: push.connection_id,
+        repository: "acme/app".into(),
+        base: "main".into(),
+        branch: "orbit/13".into(),
+        head: "c".repeat(40),
+        tree: "d".repeat(40),
+        base_sha: "e".repeat(40),
+        paths: vec!["a.txt".into()],
+        dispatched_at: running.started_at.unwrap(),
+        arguments_hash: orbit_domain::canonical_checksum(&args),
+        policy_hash: "f".repeat(64),
+    };
+    let approval = store
+        .create_approval(
+            org,
+            execution.id,
+            json!({"capability": delivery.operation, "connector": "github",
+                "connectionId": delivery.connection_id, "arguments": args,
+                "argumentsTruncated": false, "proposal": delivery,
+                "proposalDigest": delivery.digest()}),
+            Some(chrono::Utc::now() + chrono::Duration::minutes(5)),
+        )
+        .await
+        .unwrap();
+    let decided = store
+        .decide_approval(
+            org,
+            approval.id,
+            "approved",
+            user,
+            Some(&delivery.review_comment()),
+        )
+        .await
+        .unwrap();
+    store
+        .consume_git_approval(&decided, worker, &delivery.digest())
+        .await
+        .unwrap();
+    for capability in ["repo.push", "pulls.create"] {
+        let pull = capability == "pulls.create";
+        let step = GithubWriteIntent {
+            write_id: uuid::Uuid::now_v7(),
+            capability: capability.into(),
+            branch: "orbit/13".into(),
+            base: pull.then(|| "main".into()),
+            sha: Some(delivery.head.clone()),
+            approval_id: Some(approval.id),
+            proposal_digest: Some(delivery.digest()),
+            ..push.clone()
+        };
+        // Another commit than the reviewed one is not covered.
+        let mut moved = step.clone();
+        moved.sha = Some("9".repeat(40));
+        assert!(record(worker, intent(moved)).await.is_err());
+        record(worker, intent(step.clone())).await.unwrap();
+        record(
+            worker,
+            confirmation(GithubWriteConfirmation {
+                write_id: step.write_id,
+                capability: capability.into(),
+                repository: "acme/app".into(),
+                branch: "orbit/13".into(),
+                sha: delivery.head.clone(),
+                pull: pull.then(|| orbit_contracts::delivery::PullIdentity {
+                    number: 7,
+                    id: 9007,
+                    base: "main".into(),
+                    base_sha: delivery.base_sha.clone(),
+                }),
+            }),
+        )
+        .await
+        .unwrap();
+        // The same step again is another write, which the approval does not cover.
+        let again = GithubWriteIntent {
+            write_id: uuid::Uuid::now_v7(),
+            ..step
+        };
+        assert!(record(worker, intent(again)).await.is_err(), "{capability}");
+    }
+
     // A cancelled execution reserves no new write but may still confirm a finished one.
     let late = GithubWriteIntent {
         write_id: uuid::Uuid::now_v7(),
@@ -8736,7 +8823,7 @@ async fn github_write_receipts_and_delivery_verifications_are_durable_and_bounde
     .await
     .unwrap();
     let rows = store.github_write_receipts(run.id).await.unwrap();
-    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.len(), 4);
     assert_eq!(rows[0].intent.0, push);
     assert_eq!(rows[0].confirmation.as_ref().unwrap().0, pushed);
     assert!(rows.iter().all(|row| row.confirmed_at.is_some()));
@@ -11983,6 +12070,90 @@ async fn bound_write_receipts_follow_the_binding_and_are_written_once() {
         "approval used twice",
     );
 
+    // #672: the approval of a combined delivery covers its push and its merge request,
+    // each once, for the commit it names.
+    let args = json!({"message": "Fix", "branch": "orbit/16", "base": "main", "title": "Fix"});
+    let delivery = BoundProposal {
+        change: GitProposal {
+            operation: orbit_contracts::proposal::DELIVER.into(),
+            branch: "orbit/16".into(),
+            head: "e".repeat(40),
+            arguments_hash: orbit_domain::canonical_checksum(&args),
+            ..proposal.change.clone()
+        },
+        ..proposal.clone()
+    };
+    let wrapped = Proposal::V2(delivery.clone());
+    let combined = store
+        .create_approval(
+            org,
+            bound.id,
+            json!({"capability": delivery.change.operation, "connector": "gitlab",
+                "connectionId": connection, "arguments": args, "argumentsTruncated": false,
+                "proposal": wrapped.to_value(), "proposalDigest": wrapped.digest()}),
+            Some(chrono::Utc::now() + chrono::Duration::minutes(5)),
+        )
+        .await
+        .unwrap();
+    let decided = store
+        .decide_approval(
+            org,
+            combined.id,
+            "approved",
+            user,
+            Some(&wrapped.review_comment()),
+        )
+        .await
+        .unwrap();
+    store
+        .consume_git_approval(&decided, worker, &delivery.digest())
+        .await
+        .unwrap();
+    for capability in ["repo.push", "merge_requests.create"] {
+        let merge = capability == "merge_requests.create";
+        let step = BoundWriteIntent {
+            write_id: Uuid::now_v7(),
+            capability: capability.into(),
+            branch: "orbit/16".into(),
+            base: merge.then(|| "main".into()),
+            sha: delivery.change.head.clone(),
+            approval_id: Some(combined.id),
+            proposal_digest: Some(delivery.digest()),
+            ..push.clone()
+        };
+        let moved = BoundWriteIntent {
+            sha: "9".repeat(40),
+            ..step.clone()
+        };
+        conflict(
+            record(&bound, worker, intent(moved)).await,
+            "not the reviewed commit",
+        );
+        record(&bound, worker, intent(step.clone())).await.unwrap();
+        let done = BoundWriteConfirmation {
+            write_id: step.write_id,
+            capability: capability.into(),
+            repository_id: 4711,
+            branch: "orbit/16".into(),
+            sha: delivery.change.head.clone(),
+            change_request: merge.then(|| ChangeRequestIdentity {
+                number: 9,
+                id: 9009,
+                ..identity.clone()
+            }),
+        };
+        record(&bound, worker, confirmation(done)).await.unwrap();
+        // The same step again is another write, which the approval does not cover.
+        let again = BoundWriteIntent {
+            write_id: Uuid::now_v7(),
+            ..step
+        };
+        conflict(
+            record(&bound, worker, intent(again)).await,
+            "combined approval used twice for one step",
+        );
+    }
+
     // A cancelled execution reserves no new write but may still confirm a finished one.
     let late = BoundWriteIntent {
         write_id: Uuid::now_v7(),
@@ -12009,7 +12180,7 @@ async fn bound_write_receipts_follow_the_binding_and_are_written_once() {
     .await
     .unwrap();
     let rows = store.bound_write_receipts(run_id).await.unwrap();
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 6);
     assert_eq!(rows[0].intent.0, push);
     assert_eq!(rows[1].confirmation.as_ref().unwrap().0, merged);
     assert_eq!(rows[2].intent.0.approval_id, Some(approval.id));

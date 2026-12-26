@@ -176,4 +176,7 @@ test("the decision names a merge request on GitLab and a pull request on GitHub"
   assert.match(decisionSentence({ ...target, operation: "merge_requests.create" }), /opens a merge request from orbit\/7 into main on acme\/platform\/app\. It does not merge it\./);
   assert.match(decisionSentence({ ...target, operation: "pulls.create" }), /opens a pull request from orbit\/7 into main/);
   assert.match(decisionSentence({ ...target, operation: "repo.push" }), /pushes exactly this commit to orbit\/7/);
+  assert.match(decisionSentence({ ...target, operation: "repo.deliver", codeHost: "gitlab" }),
+    /creates exactly this commit, pushes it to orbit\/7 on acme\/platform\/app and opens a merge request into main\. This one decision covers the three steps/);
+  assert.match(decisionSentence({ ...target, operation: "repo.deliver", codeHost: "github" }), /opens a pull request into main/);
 });

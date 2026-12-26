@@ -26,7 +26,12 @@ use crate::state::AppState;
 const SETTLE_SECS: i64 = 120;
 const SETTLE_REREAD_SECS: i64 = 15;
 
-const WRITES: [&str; 3] = ["repo.commit", "repo.push", "pulls.create"];
+const WRITES: [&str; 4] = [
+    "repo.commit",
+    "repo.push",
+    "pulls.create",
+    orbit_contracts::proposal::DELIVER,
+];
 
 /// What the outcome writer needs besides the stored result.
 pub(crate) struct Decided {
@@ -794,8 +799,13 @@ async fn settle_bound(
 
 /// Writes that are the task itself, on a code host whose runs carry a version 2
 /// binding. The GitLab connector's names for committing, pushing and opening the
-/// merge request.
-const BOUND_WRITES: [&str; 3] = ["repo.commit", "repo.push", "merge_requests.create"];
+/// merge request, and for the three as one reviewed call.
+const BOUND_WRITES: [&str; 4] = [
+    "repo.commit",
+    "repo.push",
+    "merge_requests.create",
+    orbit_contracts::proposal::DELIVER,
+];
 
 /// The stored verification, read again when a fresh mismatch may only be GitHub
 /// catching up. At most one extra read per `SETTLE_REREAD_SECS`, for `SETTLE_SECS`.

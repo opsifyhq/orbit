@@ -3,7 +3,7 @@
 //! before the approval is spent and after the write.
 use super::*;
 use orbit_contracts::proposal::{
-    branch_name, policy_hash, BoundProposal, GitProposal, Proposal, BOUND_PROPOSAL_VERSION,
+    branch_name, policy_hash, BoundProposal, GitProposal, Proposal, BOUND_PROPOSAL_VERSION, DELIVER,
 };
 use orbit_domain::work::{CodeHost, CodeHostKind};
 
@@ -161,6 +161,7 @@ pub(super) async fn prepare(
         "incomplete arguments"
     );
     let merge_request = tool.capability == "merge_requests.create";
+    let deliver = tool.capability == DELIVER;
     let Resolved {
         config,
         instance,
@@ -181,6 +182,10 @@ pub(super) async fn prepare(
     let (base, branch) = if merge_request {
         let (source, target) = gitlab::merge_request_branches(args).map_err(anyhow::Error::msg)?;
         (target, source)
+    } else if deliver {
+        // The broker has written the base into the arguments.
+        let text = |key: &str| args[key].as_str().unwrap_or_default().to_owned();
+        (text("base"), text("branch"))
     } else {
         let spec = state.repo_specs.iter().find(|spec| names(&spec.repository));
         let base = state.checkout_base(&root, spec).await;
@@ -232,7 +237,18 @@ pub(super) async fn prepare(
         attempt_digest,
         change,
     });
-    if !merge_request {
+    if deliver {
+        let message = args["message"].as_str().unwrap_or_default();
+        let (dir, cancel) = (&state.harness_dir, &state.cancel);
+        crate::git::review::snapshot_delivery(&root, dir, &mut proposal, message, cancel).await?;
+        // The merge request is opened against the base the diff was made from. A base
+        // that moved since the checkout is refused here, before a person is asked.
+        let change = proposal.git();
+        let remote = gitlab::branch_head(&state.http, config, project_id, &change.base)
+            .await
+            .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(remote == change.base_sha, "the base branch moved");
+    } else if !merge_request {
         crate::git::review::snapshot(&root, &state.harness_dir, &mut proposal, &state.cancel)
             .await?;
     }

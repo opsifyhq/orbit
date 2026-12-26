@@ -143,7 +143,7 @@ impl Store {
                 FROM approvals a JOIN executions e ON e.id=a.execution_id
                 WHERE e.team_run_id=$1 AND a.status='rejected'
                   AND ((a.requested_action->>'connector'='github'
-                        AND a.requested_action->>'capability' IN ('repo.commit','repo.push','pulls.create'))
+                        AND a.requested_action->>'capability' IN ('repo.commit','repo.push','pulls.create','repo.deliver'))
                     OR (a.requested_action->>'connector'='harness'
                         AND lower(a.requested_action->>'capability') IN ('bash','shell','edit','write','apply_patch')))
                 ORDER BY a.created_at DESC, a.id DESC LIMIT 1

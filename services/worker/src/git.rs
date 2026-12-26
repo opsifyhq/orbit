@@ -1033,8 +1033,10 @@ pub async fn push(
             Proposal::V2(_) => repo.eq_ignore_ascii_case(&proposal.repository),
         };
         anyhow::ensure!(
-            proposal.operation == "repo.push"
-                && proposal.connection_id == connection_id
+            matches!(
+                proposal.operation.as_str(),
+                "repo.push" | orbit_contracts::proposal::DELIVER
+            ) && proposal.connection_id == connection_id
                 && connection.connector.slug == reviewed.connector()
                 && connection.connection.is_usable()
                 && connection.connection.config == *config

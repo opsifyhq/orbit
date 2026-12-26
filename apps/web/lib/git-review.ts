@@ -176,8 +176,12 @@ export function totalsLine(files: ReviewFile[], omitted = 0): string {
 }
 
 /** What approving does, in one sentence per kind of request. */
-export function decisionSentence(review: Pick<ApprovalReview, "operation" | "branch" | "base" | "repository">): string {
+export function decisionSentence(
+  review: Pick<ApprovalReview, "operation" | "branch" | "base" | "repository"> & { codeHost?: string },
+): string {
   switch (review.operation) {
+    case "repo.deliver":
+      return `Approving creates exactly this commit, pushes it to ${review.branch} on ${review.repository} and opens a ${review.codeHost === "gitlab" ? "merge" : "pull"} request into ${review.base}. This one decision covers the three steps. It does not merge anything.`;
     case "repo.commit":
       return `Approving creates one commit on ${review.branch} in the agent's checkout, with exactly the staged files below. Nothing leaves the worker yet.`;
     case "repo.push":

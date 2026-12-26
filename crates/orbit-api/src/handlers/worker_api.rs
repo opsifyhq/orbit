@@ -2499,10 +2499,14 @@ pub(super) async fn validate_git_proposal(
         .await?;
     if conn.connector_slug != connector
         || !conn.connection.is_usable()
+        // A combined delivery needs the three capabilities it stands for as well.
         || !spec.connectors.iter().any(|b| {
             b.connection_id == Some(p.connection_id)
                 && b.connector == connector
-                && b.capabilities.contains(&p.operation)
+                && proposal
+                    .capabilities()
+                    .iter()
+                    .all(|needed| b.capabilities.iter().any(|held| held == needed))
         })
         || policy_hash(
             version.id,

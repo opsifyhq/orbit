@@ -970,6 +970,165 @@ async fn github_proposals_require_review_and_single_use() {
     );
 }
 
+/// #672: one request for a commit, a push and a pull request. The agent must hold the
+/// three capabilities it stands for, the reviewer confirms the commit, the decision is
+/// spent once, and it covers one receipt for the push and one for the pull request.
+#[tokio::test]
+async fn a_combined_delivery_is_one_decision_for_two_recorded_writes() {
+    use orbit_contracts::proposal::{policy_hash, GitProposal, DELIVER};
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let _policy = approvals_without_four_eyes(&app).await;
+    let store = &app.store;
+    let org = app.org_id;
+    let owner = owner_user(&app).await;
+    let connection = private_github_connection(&app, owner.id, "combined").await;
+    let all = ["repo.commit", "repo.push", "pulls.create", DELIVER];
+    let mut executions = Vec::new();
+    for (name, capabilities) in [("Combined", &all[..]), ("Combined only", &all[3..])] {
+        let mut def: orbit_domain::AgentDefinition = serde_json::from_value(definition()).unwrap();
+        def.metadata.name = name.into();
+        def.spec.autonomy.level = 3;
+        def.spec.connectors = vec![orbit_domain::ConnectorBinding {
+            connector: "github".into(),
+            connection_id: Some(connection),
+            alias: None,
+            capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
+        }];
+        let (agent, version) = store.create_agent(org, Some(owner.id), &def).await.unwrap();
+        store
+            .set_agent_status(org, agent.id, orbit_domain::AgentStatus::Active)
+            .await
+            .unwrap();
+        let execution = new_execution(&app, agent.id).await;
+        let issued = orbit_security::issue_worker_token();
+        let worker = store
+            .create_worker_token(org, None, name, &issued.prefix, &issued.hash, &[])
+            .await
+            .unwrap();
+        store
+            .claim_execution(execution, name)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .bind_execution_worker_token(execution, worker.id)
+            .await
+            .unwrap();
+        store.mark_execution_running(execution, None).await.unwrap();
+        let record = store.get_execution(org, execution).await.unwrap();
+        let hash = policy_hash(
+            version.id,
+            3,
+            def.spec.autonomy.approval_mode,
+            &store
+                .effective_tool_policy_rules(org, agent.id)
+                .await
+                .unwrap(),
+            &store.get_connection(org, connection).await.unwrap().config,
+        );
+        executions.push((execution, issued.token, record.started_at.unwrap(), hash));
+    }
+    let args = json!({"message": "Fix the intro", "branch": "orbit/12", "base": "main",
+        "title": "Fix the intro"});
+    let proposal = |n: usize| GitProposal {
+        version: 1,
+        operation: DELIVER.into(),
+        connection_id: connection,
+        repository: "acme/app".into(),
+        base: "main".into(),
+        branch: "orbit/12".into(),
+        base_sha: "1".repeat(40),
+        head: "2".repeat(40),
+        tree: "3".repeat(40),
+        paths: vec!["README.md".into()],
+        dispatched_at: executions[n].2,
+        arguments_hash: orbit_domain::canonical_checksum(&args),
+        policy_hash: executions[n].3.clone(),
+    };
+    let submit = |n: usize, p: &GitProposal, args: &Value| {
+        let body = json!({"executionId": executions[n].0, "action": {"connector": "github",
+            "capability": DELIVER, "connectionId": connection, "arguments": args,
+            "argumentsTruncated": false, "proposal": p, "proposalDigest": p.digest()}});
+        worker_request(
+            "POST",
+            "/api/v1/worker/approvals",
+            &executions[n].1,
+            Some(body),
+        )
+    };
+    // The combined capability alone is not enough: the agent holds no commit, push or
+    // pull request tool.
+    let (status, body) = send(&app.router, submit(1, &proposal(1), &args)).await;
+    assert!(status.is_client_error(), "{body}");
+    // Arguments other than the reviewed ones, or a pull request into its own branch.
+    let mut renamed = args.clone();
+    renamed["branch"] = json!("orbit/13");
+    let (status, body) = send(&app.router, submit(0, &proposal(0), &renamed)).await;
+    assert!(status.is_client_error(), "{body}");
+    let mut own = proposal(0);
+    own.base = "orbit/12".into();
+    let mut into_itself = args.clone();
+    into_itself["base"] = json!("orbit/12");
+    let (status, body) = send(&app.router, submit(0, &own, &into_itself)).await;
+    assert!(status.is_client_error(), "{body}");
+
+    let p = proposal(0);
+    let (execution, token) = (executions[0].0, executions[0].1.as_str());
+    let (status, asked) = send(&app.router, submit(0, &p, &args)).await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    let id = asked["id"].as_str().unwrap();
+    let approve = |comment: String| {
+        post(
+            &format!("/api/v1/approvals/{id}/approve"),
+            json!({ "comment": comment }),
+        )
+    };
+    // The reviewer confirms the commit that will be pushed, not its tree.
+    let (status, _) = send(&app.router, approve(format!("reviewed {}", p.tree))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) = send(&app.router, approve(p.review_comment())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let write = |capability: &'static str, sha: &str| {
+        let mut intent = json!({"phase": "intent", "version": 1, "writeId": Uuid::now_v7(),
+            "capability": capability, "dispatchedAt": p.dispatched_at,
+            "connectionId": connection, "repository": "acme/app", "branch": "orbit/12",
+            "sha": sha, "approvalId": id, "proposalDigest": p.digest()});
+        if capability == "pulls.create" {
+            intent["base"] = json!("main");
+        }
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/executions/{execution}/github-writes"),
+            token,
+            Some(intent),
+        )
+    };
+    // Approved but not spent, it covers nothing yet.
+    let (status, _) = send(&app.router, write("repo.push", &p.head)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let consume = || {
+        worker_request(
+            "POST",
+            &format!("/api/v1/worker/approvals/{id}/consume"),
+            token,
+            Some(json!({"executionId": execution, "digest": p.digest()})),
+        )
+    };
+    assert_eq!(send(&app.router, consume()).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(send(&app.router, consume()).await.0, StatusCode::CONFLICT);
+    for capability in ["repo.push", "pulls.create"] {
+        let other = "9".repeat(40);
+        let (status, _) = send(&app.router, write(capability, &other)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{capability}: another commit");
+        let (status, body) = send(&app.router, write(capability, &p.head)).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{capability}: {body}");
+        let (status, _) = send(&app.router, write(capability, &p.head)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{capability}: a second write");
+    }
+}
+
 /// #659: a reviewer decides in the web app from what the worker uploaded for exactly the
 /// proposed objects. The diff is bound to the proposal, shown only to people who may
 /// decide, and a lost race or a replaced proposal is reported as what actually happened.

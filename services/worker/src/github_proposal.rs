@@ -1,6 +1,6 @@
 //! Resolve targets through the binding and checkout manifest, never via an agent URL.
 use super::*;
-use orbit_contracts::proposal::{branch_name, policy_hash, GitProposal, Proposal};
+use orbit_contracts::proposal::{branch_name, policy_hash, GitProposal, Proposal, DELIVER};
 
 /// The proposal of a Git write that needs approval, for the code host of its binding.
 /// `None` for every other tool.
@@ -12,7 +12,7 @@ pub(super) async fn prepare(
     if state.binding(tool).slug == "gitlab"
         && matches!(
             tool.capability.as_str(),
-            "repo.commit" | "repo.push" | "merge_requests.create"
+            "repo.commit" | "repo.push" | "merge_requests.create" | DELIVER
         )
     {
         return gitlab_proposal::prepare(state, tool, args).await.map(Some);
@@ -29,7 +29,7 @@ async fn prepare_github(
     if binding.slug != "github"
         || !matches!(
             tool.capability.as_str(),
-            "repo.commit" | "repo.push" | "pulls.create"
+            "repo.commit" | "repo.push" | "pulls.create" | DELIVER
         )
     {
         return Ok(None);
@@ -43,6 +43,7 @@ async fn prepare_github(
     );
     let requested = args.get("repository").and_then(Value::as_str);
     let pull = tool.capability == "pulls.create";
+    let deliver = tool.capability == DELIVER;
     let full = args["owner"]
         .as_str()
         .zip(args["repo"].as_str())
@@ -75,7 +76,7 @@ async fn prepare_github(
         "conflicting repository"
     );
     // The broker has written the base of a pull request into the arguments.
-    let base = if pull {
+    let base = if pull || deliver {
         args["base"].as_str().unwrap_or_default().to_owned()
     } else {
         state.checkout_base(&root, spec).await
@@ -119,6 +120,18 @@ async fn prepare_github(
                 .0;
         (proposal.head, proposal.tree) =
             github::branch(&state.http, config, &proposal.repository, &proposal.branch).await?;
+    } else if deliver {
+        let message = args["message"].as_str().unwrap_or_default();
+        let (root, dir) = (&root, &state.harness_dir);
+        crate::git::review::snapshot_delivery(root, dir, &mut proposal, message, &state.cancel)
+            .await?;
+        // The pull request is opened against the base the diff was made from. A base
+        // that moved since the checkout is refused here, before a person is asked.
+        let remote = github::branch(&state.http, config, &proposal.repository, &proposal.base);
+        anyhow::ensure!(
+            remote.await?.0 == proposal.base_sha,
+            "the base branch moved"
+        );
     } else {
         crate::git::review::snapshot(&root, &state.harness_dir, &mut proposal, &state.cancel)
             .await?;
@@ -198,7 +211,13 @@ pub(super) async fn consume(
             .repo_target(Some(&git.repository), binding.connection.id)
             .map_err(anyhow::Error::msg)?;
         anyhow::ensure!(id == git.connection_id, "changed connection");
-        crate::git::review::recheck(&root, &state.harness_dir, p, &state.cancel).await?;
+        let (dir, cancel) = (&state.harness_dir, &state.cancel);
+        if p.delivers() {
+            let message = args["message"].as_str().unwrap_or_default();
+            crate::git::review::recheck_delivery(&root, dir, p, message, cancel).await?;
+        } else {
+            crate::git::review::recheck(&root, dir, p, cancel).await?;
+        }
     }
     // The approval is spent only on the project and refs the reviewer saw.
     if let Proposal::V2(bound) = p {

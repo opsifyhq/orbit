@@ -130,8 +130,8 @@ choose **Review change** there to open the corresponding request in Approvals.
 
 ## Review a GitHub change
 
-When policy requires approval for `repo.commit`, `repo.push` or `pulls.create`,
-the broker binds one decision to a versioned proposal: the repository it
+When policy requires approval for `repo.commit`, `repo.push`, `pulls.create` or the
+combined `repo.deliver`, the broker binds one decision to a versioned proposal: the repository it
 resolved, the branches, and the exact Git objects. This does not turn automatic
 calls into approval requests. Configure the approval mode and tool rules before
 the run if human review is required.
@@ -192,6 +192,33 @@ or `linguist-generated` in the repository is still shown as text. The diff can
 contain repository content. It is stored apart from the approval, is deleted
 with the execution, is shown only to people who may decide the request, and is
 never copied into events, the audit log or the approvals list.
+
+### One review for commit, push and request
+
+An agent that also holds `repo.deliver` can ask once for the three steps of a delivery.
+The card then says that approving creates the commit, pushes it and opens the pull or
+merge request, and it lists the commit message, the branch, the request's title and
+description, and the base. You review the commit that will be pushed: the diff is
+everything the push publishes, against the base branch.
+
+- The agent needs `repo.deliver` together with `repo.commit`, `repo.push` and
+  `pulls.create` or `merge_requests.create` on the same connection. Policy is the
+  strictest of the four: a rule that denies or asks for one step applies to the whole
+  request.
+- It is refused before you are asked when there is nothing to commit, when the branch
+  is the base branch, or when the base branch moved on the host since the checkout.
+  The agent then uses the three separate tools.
+- Your approval is used once. If a step fails, the steps before it stay done, nothing
+  is retried, and the agent finishes with the separate tools, each with its own
+  request. The run's record shows each step with its own entry.
+- Required checks show no result on this card, as on a commit request: the commit
+  does not exist in the checkout until you approve.
+- Rejecting it counts as refusing the delivery, like rejecting a push. To keep three
+  separate decisions, do not give the agent `repo.deliver`.
+
+This works the same on GitHub and GitLab ([ADR 0034](../decisions/0034-combined-delivery.md)).
+It was checked with real Git against stand-ins for both hosts, not against a live
+GitHub or GitLab.
 
 ### GitLab changes
 
