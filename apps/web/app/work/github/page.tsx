@@ -19,7 +19,7 @@ import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
 import { hasPermission } from "@/lib/access";
 import { cannotSentence, whoCan } from "@/lib/role-can";
-import { plural } from "@/lib/utils";
+import { isTerminalStatus, plural } from "@/lib/utils";
 
 export default function GithubGuide() {
   const me = useMe();
@@ -89,8 +89,7 @@ export default function GithubGuide() {
   )?.githubIssue;
   const active =
     run &&
-    (!execution.data ||
-      ["queued", "dispatched", "running", "awaiting_approval"].includes(execution.data.status)) &&
+    !isTerminalStatus(execution.data?.status) &&
     !execution.isError;
   const mayConnect = hasPermission(me.data?.permissions, "connections:write");
   const mayManageWorkers = hasPermission(me.data?.permissions, "settings:write");

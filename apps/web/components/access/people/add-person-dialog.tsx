@@ -26,18 +26,17 @@ import {
   DEFAULT_TEAM_ROLE,
   ORG_ROLE_HINTS,
   TEAM_ROLES,
+  canGrantRole,
   isDefaultTeam,
   orgRoleLabel,
 } from "@/lib/access";
 import { api } from "@/lib/api";
 import { errorStatus, validationDetails } from "@/lib/http";
-import { unwrap } from "@/lib/queries";
+import { unwrap, useAccessTeams } from "@/lib/queries";
 
 import {
   PEOPLE_KEYS,
-  canGrantRole,
   personName,
-  useAccessTeams,
   useCustomRoles,
   usePeoplePermissions,
   useSignInMode,

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { useAccessControlAvailable } from "@/components/access-control-available";
@@ -17,9 +17,8 @@ import {
 import { Field } from "@/components/ui/field";
 import { Select } from "@/components/ui/select";
 import { NO_OWNER_TEAM, bulkAccessChange } from "@/lib/access";
-import { listAccessTeams } from "@/lib/access-teams";
 import { request } from "@/lib/http";
-import { useLicense } from "@/lib/queries";
+import { useAccessTeams, useLicense } from "@/lib/queries";
 import { bulkSharingInvalidationKeys } from "@/lib/query-keys";
 import { errorMessage } from "@orbit/api-client";
 
@@ -44,11 +43,7 @@ export function BulkAccessDialog({
   const queryClient = useQueryClient();
   const license = useLicense();
   const enabled = useAccessControlAvailable().available && Boolean(license.data);
-  const teams = useQuery({
-    queryKey: ["access-teams"],
-    queryFn: listAccessTeams,
-    enabled,
-  });
+  const teams = useAccessTeams(enabled);
   const [visibility, setVisibility] = useState("");
   const [owner, setOwner] = useState("");
   // The dialog stays mounted: a choice for one selection must not wait for the next one.

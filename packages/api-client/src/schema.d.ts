@@ -7003,6 +7003,8 @@ export interface components {
                 env?: {
                     [key: string]: components["schemas"]["EnvVarState"];
                 };
+                /** @description The variable sets its workers get. Only set by the list. */
+                envMappingIds?: string[] | null;
                 executionDriver: string;
                 harnessKind: string;
                 /** Format: uuid */
@@ -9053,6 +9055,8 @@ export interface components {
             env?: {
                 [key: string]: components["schemas"]["EnvVarState"];
             };
+            /** @description The variable sets its workers get. Only set by the list. */
+            envMappingIds?: string[] | null;
             executionDriver: string;
             harnessKind: string;
             /** Format: uuid */

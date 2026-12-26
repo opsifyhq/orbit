@@ -76,7 +76,7 @@ export function visibilityLabel(value: string): string {
 }
 
 export const VISIBILITY_RULES = [
-  { value: "private", label: "Private", detail: "Its owner, plus organization owners and admins." },
+  { value: "private", label: "Private", detail: "Its owner, the Managers of the owning access team, and organization owners and admins." },
   { value: "team", label: "Team", detail: "Members of the owning access team, plus organization owners and admins." },
   {
     value: "org",
@@ -179,7 +179,7 @@ export function teamResourceHref(type: string, id: string, trigger?: TriggerTarg
     case "worker_profiles":
       return `/workers?edit=${id}`;
     case "tool_policies":
-      return "/workers";
+      return "/settings/tool-policies";
     case "triggers":
       if (trigger?.agentId) return `/agents/${trigger.agentId}`;
       return trigger?.agentTeamId ? `/agent-teams/${trigger.agentTeamId}` : null;
@@ -306,4 +306,42 @@ export function bulkAccessChange(ids: string[], visibility: string, owner: strin
     ...(team ? { ownerTeamId: team } : {}),
     ...(owner === NO_OWNER_TEAM ? { clearOwnerTeam: true } : {}),
   };
+}
+
+/** The signed-in person, for what they may do with somebody's organization role. */
+export type RoleContext = {
+  myRole?: string;
+  permissions: readonly string[];
+  customRoles: ReadonlyArray<{ name: string; permissions: readonly string[] }>;
+};
+
+/** Whether the signed-in person holds all that `role` gives, or null when the role is not known. */
+function holdsRole(role: string, { permissions, customRoles }: RoleContext): boolean | null {
+  const needed =
+    role in BUILTIN_ROLE_PERMISSIONS
+      ? BUILTIN_ROLE_PERMISSIONS[role as BuiltinOrgRole]
+      : customRoles.find((item) => item.name === role)?.permissions;
+  if (!needed) return null;
+  return needed.every((permission) =>
+    permission === "*" ? permissions.includes("*") : hasPermission(permissions, permission),
+  );
+}
+
+/**
+ * Mirrors the API's role ceiling so the pickers do not offer what the server refuses: only an
+ * owner grants Owner, and nobody grants a role with a permission they lack.
+ */
+export function canGrantRole(role: string, context: RoleContext): boolean {
+  if (context.myRole === "owner") return true;
+  return role !== "owner" && holdsRole(role, context) === true;
+}
+
+/**
+ * Whether the signed-in person may change the role of somebody who has `role`, deactivate or
+ * reactivate them. The API refuses a role with permissions they lack; a role that no longer
+ * exists has none.
+ */
+export function canActOn(person: { role: string }, context: RoleContext): boolean {
+  if (context.myRole === "owner") return true;
+  return person.role !== "owner" && holdsRole(person.role, context) !== false;
 }

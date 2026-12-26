@@ -14,6 +14,7 @@ import {
   continuedRunId,
   runContinuing,
   sessionNeighbours,
+  streamWanted,
   runWhen,
   teamResultStep,
   timelineControlsShown,
@@ -168,4 +169,16 @@ test("a follow-up names the run it continues, whatever its session", () => {
   const latest = run("c", "2026-01-03T00:00:00Z", { continues: first });
   assert.equal(runContinuing(first, [latest, later, run("d", "2026-01-01T00:00:00Z", {})])?.id, "b");
   assert.equal(runContinuing(first, []), null);
+});
+
+test("the live stream stays on until it has sent the end of the run", () => {
+  const read = { historyLoading: false, historyComplete: true };
+  assert.equal(streamWanted({ historyLoading: true, ended: false, opened: false }), false);
+  assert.equal(streamWanted({ ...read, ended: false, opened: false }), true);
+  // The polled record can say that the run ended before the stream sent its last events.
+  assert.equal(streamWanted({ ...read, ended: true, opened: true }), true);
+  // Opened on a finished run: only a history that was not read in full needs the stream.
+  assert.equal(streamWanted({ ...read, ended: true, opened: false }), false);
+  assert.equal(streamWanted({ historyLoading: false, historyComplete: false, ended: true, opened: false }), true);
+  assert.equal(streamWanted({ historyLoading: false, ended: true, opened: false }), false);
 });

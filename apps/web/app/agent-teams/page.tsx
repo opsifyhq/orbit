@@ -5,7 +5,6 @@ export const dynamic = "force-dynamic";
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
 import { History, Plus, Users } from "lucide-react";
 
 import { useCan } from "@/components/role-gate";
@@ -34,8 +33,8 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import { ResourceAccess } from "@/components/ui/resource-access";
 import { Status, type StatusMeta } from "@/components/ui/status";
-import { useAllAgents, useAgentTeams } from "@/lib/queries";
-import { listAccessTeams } from "@/lib/access-teams";
+import { VISIBILITY_LABELS } from "@/lib/access";
+import { useAccessTeams, useAgentTeams, useAllAgents } from "@/lib/queries";
 import type { AgentTeam } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
 
@@ -84,7 +83,7 @@ export default function AgentTeamsPage() {
   const canManage = useCan("settings:write");
   const teams = useAgentTeams();
   const agents = useAllAgents();
-  const accessTeams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams, staleTime: 60_000 });
+  const accessTeams = useAccessTeams();
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
   const [teamFilter, setTeamFilter] = useState("all");
@@ -188,9 +187,9 @@ export default function AgentTeamsPage() {
           </Select>
           <Select aria-label="Filter by visibility" value={visibilityFilter} onChange={(event) => setVisibilityFilter(event.target.value)} className="w-auto min-w-40">
             <option value="all">All access</option>
-            <option value="private">Private</option>
-            <option value="team">Team</option>
-            <option value="org">Organization</option>
+            {Object.entries(VISIBILITY_LABELS).map(([value, label]) => (
+              <option key={value} value={value}>{label}</option>
+            ))}
           </Select>
           {canManage.allowed ? (
             <SelectAllButton

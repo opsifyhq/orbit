@@ -149,4 +149,7 @@ export function isTerminalStatus(status?: string | null): boolean {
   );
 }
 
+/** An address without the slashes at its end. */
+export const trimUrl = (value: string) => value.trim().replace(/\/+$/, "");
+
 export { plural } from "./plural.ts";

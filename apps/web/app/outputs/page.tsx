@@ -102,17 +102,14 @@ export default function OutputsPage() {
   const targetAccess = useMemo(() => {
     const agentMap = new Map((agents.data?.items ?? []).map((agent) => [agent.id, agent]));
     const teamMap = new Map((teams.data ?? []).map((team) => [team.id, team]));
+    // Null when the target has no single access to show: several agents, or one not known here.
     return (output: OutputView) => {
-      if (output.teamId) {
-        const team = teamMap.get(output.teamId);
-        return team ? { ownerTeamId: team.ownerTeamId, visibility: team.visibility } : { ownerTeamId: null, visibility: "private" };
-      }
+      const access = (target?: { ownerTeamId?: string | null; visibility: string }) =>
+        target ? { ownerTeamId: target.ownerTeamId, visibility: target.visibility } : null;
+      if (output.teamId) return access(teamMap.get(output.teamId));
       const ids = output.agentIds?.length ? output.agentIds : output.agentId ? [output.agentId] : [];
       if (!ids.length) return { ownerTeamId: null, visibility: "org" };
-      const agentsForTarget = ids.map((id) => agentMap.get(id)).filter((agent): agent is NonNullable<typeof agent> => Boolean(agent));
-      return agentsForTarget.length === 1
-        ? { ownerTeamId: agentsForTarget[0].ownerTeamId, visibility: agentsForTarget[0].visibility }
-        : { ownerTeamId: null, visibility: "org" };
+      return ids.length === 1 ? access(agentMap.get(ids[0])) : null;
     };
   }, [agents.data, teams.data]);
 
@@ -178,6 +175,7 @@ export default function OutputsPage() {
             {visible.map((output) => {
               const problem = outputProblem(output);
               const target = appliesTo(output);
+              const access = targetAccess(output);
               const when = eventsLabel(output.events);
               const last = lastDeliveryText(output);
               return (
@@ -205,7 +203,7 @@ export default function OutputsPage() {
                   access={
                     <>
                       <span className="block truncate text-[13px] font-medium">{target}</span>
-                      <ResourceAccess {...targetAccess(output)} />
+                      {access ? <ResourceAccess {...access} /> : null}
                     </>
                   }
                   details={

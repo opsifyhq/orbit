@@ -1,6 +1,6 @@
 "use client";
 
-import { safeNextPath } from "@/lib/safe-redirect";
+import { safeNextPath } from "./safe-redirect.ts";
 
 const VERIFIER_KEY = "orbit.oidc.verifier";
 const STATE_KEY = "orbit.oidc.state";
@@ -47,6 +47,8 @@ async function fetchConfig(): Promise<OidcConfig> {
 }
 
 export async function beginOidcLogin(next = "/") {
+  // Browsers offer `crypto.subtle` only over HTTPS or on localhost.
+  if (!crypto.subtle) throw new Error("Single sign-on needs HTTPS. Open ORBIT at its https address.");
   const config = await fetchConfig();
   const verifier = randomString(48);
   const state = randomString(24);

@@ -1132,6 +1132,10 @@ pub struct WorkerProfile {
     pub enabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The variable sets its workers get. Only set by the list.
+    #[sqlx(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_mapping_ids: Option<Vec<Uuid>>,
 }
 
 /// Stored tool policy rule. `matcher` is JSON so the domain type is the single source of
@@ -1304,6 +1308,7 @@ mod redaction_tests {
             enabled: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            env_mapping_ids: None,
         }
     }
 

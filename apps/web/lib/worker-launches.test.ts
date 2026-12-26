@@ -5,6 +5,7 @@ import {
   freshFailedLaunches,
   lastLaunchByProfile,
   launchErrorParts,
+  launchesToReplace,
   pinnedTagState,
 } from "./worker-launches.ts";
 
@@ -72,4 +73,14 @@ test("only a tag that reads as an older version is behind the platform", () => {
   // #706: a tag pinned by digest is compared by its version.
   assert.equal(pinnedTagState(`0.37.0@sha256:${"a".repeat(64)}`, "0.37.0"), "current");
   assert.equal(pinnedTagState(`0.36.0@sha256:${"a".repeat(64)}`, "0.37.0"), "older");
+});
+
+test("a relaunch leaves a worker alone that runs one step", () => {
+  const setup = [
+    { id: 1, profileId: "p1", status: "running", singleExecution: false },
+    { id: 2, profileId: "p1", status: "running", singleExecution: true },
+    { id: 3, profileId: "p1", status: "stopped", singleExecution: false },
+    { id: 4, profileId: "p2", status: "running", singleExecution: false },
+  ];
+  assert.deepEqual(launchesToReplace(setup, "p1").map((launch) => launch.id), [1]);
 });

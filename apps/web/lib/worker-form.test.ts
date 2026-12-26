@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { WorkerProfile } from "./types.ts";
-import { buildProfileBody, restartFieldsChanged, valuesFromProfile } from "./worker-form.ts";
+import { buildProfileBody, restartFieldsChanged, targetChange, valuesFromProfile } from "./worker-form.ts";
 
 /** A stored profile. The API returns the keys of `resources` in alphabetical order. */
 const stored = (patch: Record<string, unknown> = {}) =>
@@ -65,4 +65,10 @@ test("only edits a worker reads at startup ask for a relaunch", () => {
   assert.equal(changed({ envMappingIds: ["s2", "s1"] }, ["s1", "s2"]), false);
   assert.equal(changed({ envMappingIds: ["s1"] }, ["s1", "s2"]), true);
   assert.equal(restartFieldsChanged(null, values, null), false);
+});
+
+test("a setup that leaves Kubernetes has one replica again", () => {
+  const values = valuesFromProfile(stored({ target: "kubernetes", replicas: 3 }));
+  assert.equal({ ...values, ...targetChange("docker") }.replicas, "1");
+  assert.deepEqual(targetChange("kubernetes"), { target: "kubernetes", driver: "process" });
 });

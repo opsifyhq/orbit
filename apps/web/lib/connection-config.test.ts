@@ -5,10 +5,12 @@ import {
   applyUrl,
   connectionSectionOfPath,
   describeLimit,
+  emptyUrlError,
   formatList,
   parseList,
   setConfigField,
   urlFromConfig,
+  withoutBlankKubernetesFields,
 } from "./connection-config.ts";
 
 test("sets only the changed key and coerces by schema type", () => {
@@ -136,6 +138,21 @@ test("the webhook URL field writes url only when edited", () => {
     url: "https://hooks.example.test/new",
     secretHeader: "x",
   });
+});
+
+test("an address that was set cannot be saved empty", () => {
+  assert.match(emptyUrlError("gitlab", " ", "https://gitlab.example.test") ?? "", /Enter the URL/);
+  assert.equal(emptyUrlError("gitlab", "", ""), null);
+  assert.equal(emptyUrlError("gitlab", "https://gitlab.example.test", ""), null);
+  assert.equal(emptyUrlError("webhook", "", ""), "Enter the webhook URL.");
+});
+
+test("a cleared Kubernetes field is left out, not stored as empty text", () => {
+  assert.deepEqual(
+    withoutBlankKubernetesFields({ authMode: "kubeconfig", context: "", caCert: " ", defaultNamespace: "", apiServer: "" }),
+    { authMode: "kubeconfig", apiServer: "" },
+  );
+  assert.deepEqual(withoutBlankKubernetesFields({ context: "prod" }), { context: "prod" });
 });
 
 test("server paths open the connection section that shows the field", () => {

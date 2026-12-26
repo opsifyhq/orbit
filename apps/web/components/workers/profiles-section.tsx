@@ -1,6 +1,5 @@
 import { Plus, Server } from "lucide-react";
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
 
 import { useCan } from "@/components/role-gate";
 import { BulkAccessDialog } from "@/components/bulk-access-dialog";
@@ -13,7 +12,8 @@ import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
-import { listAccessTeams } from "@/lib/access-teams";
+import { VISIBILITY_LABELS } from "@/lib/access";
+import { useAccessTeams } from "@/lib/queries";
 import type { useWorkerProfiles } from "@/lib/queries";
 import type { WorkerLaunch, WorkerProfile } from "@/lib/types";
 import { lastLaunchByProfile } from "@/lib/worker-launches";
@@ -81,7 +81,7 @@ export function ProfilesSection({
   const [visibilityFilter, setVisibilityFilter] = useState("all");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulkOpen, setBulkOpen] = useState(false);
-  const accessTeams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams, staleTime: 60_000 });
+  const accessTeams = useAccessTeams();
   const visible = useMemo(
     () =>
       (profiles.data ?? []).filter((profile) => {
@@ -162,9 +162,9 @@ export function ProfilesSection({
             </Select>
             <Select aria-label="Filter setups by visibility" value={visibilityFilter} onChange={(event) => setVisibilityFilter(event.target.value)} className="w-auto min-w-40">
               <option value="all">All access</option>
-              <option value="private">Private</option>
-              <option value="team">Team</option>
-              <option value="org">Organization</option>
+              {Object.entries(VISIBILITY_LABELS).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
             </Select>
             {canManage.allowed ? (
               <SelectAllButton count={visible.length} selected={selectedIds.length} onSelectAll={() => setSelected(new Set(visible.map((profile) => profile.id)))} />

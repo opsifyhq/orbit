@@ -26,7 +26,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Status } from "@/components/ui/status";
 import { api } from "@/lib/api";
 import { connectionStatus, useConnection, type Capability } from "@/lib/connections";
-import { EFFECT_NAME, EFFECT_ORDER, effectGroup } from "@/lib/connection-list";
+import { credentialOptional, EFFECT_NAME, EFFECT_ORDER, effectGroup } from "@/lib/connection-list";
 import { refusedCapabilities } from "@/lib/connection-usage-meta";
 import { connectionUsageSummary, kindWord, useConnectionUsage } from "@/lib/connection-usage";
 import { request } from "@/lib/http";
@@ -210,7 +210,7 @@ export default function ConnectionPage() {
           ) : null}
         </Callout>
       ) : null}
-      {!data.hasCredential ? (
+      {!data.hasCredential && !connectors.isLoading && !credentialOptional(connector?.auth) ? (
         <Callout
           tone="warning"
           title="No credential stored"

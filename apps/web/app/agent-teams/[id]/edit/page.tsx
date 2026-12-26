@@ -97,7 +97,7 @@ function EditAgentTeamEditor({ teamId }: { teamId: string }) {
         title={`Team Studio: ${team.data.name}`}
         description="Changes apply to runs started after you save."
       />
-      <RoleGate permission="settings:write" action="edit agent teams">
+      <RoleGate permission="settings:write" canManage={team.data.canManage} action="edit this agent team">
         <TeamForm
           team={team.data}
           submitLabel="Save changes"

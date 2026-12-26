@@ -1,3 +1,5 @@
+import { trimUrl } from "./utils.ts";
+
 /** A JSON-schema property, narrowed to what the connection form needs to coerce a value. */
 export type ConfigProperty = { type?: string };
 
@@ -97,7 +99,6 @@ export function setConfigField(
   return { configText: JSON.stringify(config, null, 2) };
 }
 
-const trimUrl = (value: string) => value.trim().replace(/\/+$/, "");
 const gitlabRoot = (value: string) => trimUrl(value).replace(/\/api\/v4$/, "");
 
 /**
@@ -137,6 +138,24 @@ export function applyUrl(
   }
   if (slug === "webhook") return { ...config, url: clean };
   return config;
+}
+
+/** What is wrong with an empty URL field, or null when it may be empty. */
+export function emptyUrlError(slug: string, url: string, startUrl: string): string | null {
+  if (url.trim()) return null;
+  if (slug === "webhook") return "Enter the webhook URL.";
+  // Without this, Save would keep the old address and still say that it saved.
+  return startUrl ? "Enter the URL. An address that is set can be changed, not removed." : null;
+}
+
+/** Kubernetes settings that apply when present, so a cleared field must leave no empty text. */
+export function withoutBlankKubernetesFields(config: Record<string, unknown>): Record<string, unknown> {
+  const optional = ["context", "caCert", "defaultNamespace"];
+  return Object.fromEntries(
+    Object.entries(config).filter(
+      ([key, value]) => !(optional.includes(key) && typeof value === "string" && !value.trim()),
+    ),
+  );
 }
 
 export type ConnectionSection = "service" | "account" | "capabilities" | "advanced";

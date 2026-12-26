@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { agentDefinitionSchema } from "@orbit/contracts";
 import { errorMessage } from "@orbit/api-client";
+import { isTerminalStatus } from "@/lib/utils";
 import { api } from "@/lib/api";
 import { randomId } from "@/lib/browser";
 import { toAgentDefinitionBody } from "@/lib/agent-body";
@@ -85,8 +86,7 @@ export default function GitlabGuide() {
   )?.gitlabIssue;
   const active =
     run &&
-    (!execution.data ||
-      ["queued", "dispatched", "running", "awaiting_approval"].includes(execution.data.status)) &&
+    !isTerminalStatus(execution.data?.status) &&
     !execution.isError;
   const mayConnect = hasPermission(me.data?.permissions, "connections:write");
   const mayManageWorkers = hasPermission(me.data?.permissions, "settings:write");

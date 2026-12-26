@@ -16,6 +16,7 @@ import { updateOutput, type OutputInput } from "@/lib/outputs";
 import { useOutputs } from "@/lib/queries";
 import { errorMessage } from "@orbit/api-client";
 import { RoleGate } from "@/components/role-gate";
+import { useEditStart } from "@/lib/use-edit-start";
 
 export default function EditOutputPage() {
   const params = useParams<{ id: string }>();
@@ -30,6 +31,7 @@ function EditOutputEditor({ outputId }: { outputId: string }) {
   const queryClient = useQueryClient();
   const outputs = useOutputs();
   const output = outputs.data?.find((item) => item.id === outputId);
+  const startedFrom = useEditStart(output?.updatedAt);
   const [submitting, setSubmitting] = useState(false);
   const [serverIssues, setServerIssues] = useState<Array<{ path: string; message: string }>>([]);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -60,8 +62,9 @@ function EditOutputEditor({ outputId }: { outputId: string }) {
     setSubmitting(true);
     setSaveError(null);
     try {
-      await updateOutput(outputId, input);
+      await updateOutput(outputId, { ...input, expectedUpdatedAt: startedFrom.current ?? undefined });
       await queryClient.invalidateQueries({ queryKey: ["outputs"] });
+      startedFrom.current = null;
       toast.success("Notification saved");
       router.push(`/outputs/${outputId}`);
     } catch (error) {

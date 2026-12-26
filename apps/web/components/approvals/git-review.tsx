@@ -248,7 +248,8 @@ function Checks({ review }: { review: ApprovalReview }) {
           {checks.applicable ? null : (
             <p className="text-[13px] text-muted-foreground">
               Checks are recorded for a commit. This commit does not exist until you approve, so nothing
-              below vouches for it yet; the push request shows the results for the commit itself.
+              below vouches for it yet
+              {review.operation === "repo.deliver" ? "." : "; the push request shows the results for the commit itself."}
             </p>
           )}
           <ul className="space-y-1.5">

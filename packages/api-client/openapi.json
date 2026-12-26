@@ -25270,6 +25270,17 @@
                     "type": "string"
                   }
                 },
+                "envMappingIds": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string",
+                    "format": "uuid"
+                  },
+                  "description": "The variable sets its workers get. Only set by the list."
+                },
                 "executionDriver": {
                   "type": "string"
                 },
@@ -30715,6 +30726,17 @@
             "propertyNames": {
               "type": "string"
             }
+          },
+          "envMappingIds": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The variable sets its workers get. Only set by the list."
           },
           "executionDriver": {
             "type": "string"

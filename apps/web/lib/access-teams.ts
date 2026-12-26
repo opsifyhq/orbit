@@ -1,24 +1,19 @@
 "use client";
 
-import { request } from "./http";
+import type { components } from "@orbit/api-client";
 
-export interface AccessTeam {
-  id: string;
-  name: string;
-  slug: string;
-  createdAt: string;
-  updatedAt: string;
-}
+import { request, requestAll } from "./http";
 
-export interface TeamMemberRecord {
-  teamId: string;
-  userId: string;
-  role: string;
-  createdAt: string;
-}
+type Schemas = components["schemas"];
+
+export type AccessTeam = Schemas["AccessTeam"];
+export type TeamMemberRecord = Schemas["TeamMember"];
+export type TeamAccessSummary = Schemas["TeamAccessSummary"];
+export type TeamResourceItem = Schemas["TeamResourceItem"];
+export type TeamResourcesPage = Schemas["TeamResourcesPage"];
 
 export function listAccessTeams(): Promise<AccessTeam[]> {
-  return request<{ items: AccessTeam[] }>("/api/v1/teams?limit=500").then((page) => page.items);
+  return requestAll<AccessTeam>("/api/v1/teams");
 }
 
 export function createAccessTeam(body: { name: string; slug: string }): Promise<AccessTeam> {
@@ -47,51 +42,6 @@ export function addTeamMember(
 
 export function removeTeamMember(teamId: string, userId: string): Promise<void> {
   return request<void>(`/api/v1/teams/${teamId}/members/${userId}`, { method: "DELETE" });
-}
-
-export interface TeamRoleCounts {
-  lead: number;
-  member: number;
-  viewer: number;
-}
-
-export interface TeamResourceCounts {
-  total: number;
-  agents: number;
-  skills: number;
-  connections: number;
-  providers: number;
-  workerProfiles: number;
-  agentTeams: number;
-  triggers: number;
-  toolPolicies: number;
-  envMappings: number;
-}
-
-export interface TeamAccessSummary {
-  roles: TeamRoleCounts;
-  resources: TeamResourceCounts;
-  orgVisibleCount: number;
-  canManageTeam: boolean;
-}
-
-export interface TeamResourceItem {
-  id: string;
-  resourceType: string;
-  name: string;
-  ownerName: string | null;
-  ownerTeamId: string | null;
-  isOwnerTeam: boolean;
-  visibility: string;
-  effectiveAccess: string[];
-  updatedAt: string;
-}
-
-export interface TeamResourcesPage {
-  items: TeamResourceItem[];
-  nextCursor: string | null;
-  total: number;
-  summary: TeamAccessSummary;
 }
 
 export interface TeamResourceQuery {

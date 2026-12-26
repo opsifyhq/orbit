@@ -7,6 +7,6 @@
   first sign-in" is off, and their name is taken from the identity provider.
 - Saving a sign-in setting keeps team mappings that come from the environment.
 - Self-learning and auto mode can be switched off when their provider is disabled or gone.
-- "Your account" shows only your own API tokens, also to an administrator.
+- The list of API tokens says whose a token is when it is not your own, and when it expired.
 - An approval names who started the run only to people who may see that, and an event stream
   ends when its reader loses access.

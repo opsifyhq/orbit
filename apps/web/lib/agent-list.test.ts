@@ -53,7 +53,7 @@ test("describeFilters names every active filter", () => {
     () => "QA",
   );
   assert.deepEqual(parts, ["“deploy”", "Paused", "team QA", "Private access"]);
-  assert.deepEqual(describeFilters({ ...DEFAULT_PARAMS, team: "none" }, () => ""), ["no team"]);
+  assert.deepEqual(describeFilters({ ...DEFAULT_PARAMS, team: "none" }, () => ""), ["no access team"]);
 });
 
 test("sortAgents sorts by name, update time or last run", () => {

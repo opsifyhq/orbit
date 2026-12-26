@@ -18,7 +18,7 @@ import { TagList } from "@/components/ui/tag-list";
 import { ACCESS_ROUTES, orgRoleLabel, teamRoleLabel } from "@/lib/access";
 import { cn } from "@/lib/utils";
 
-import { canActOn, notSignedInYet, personName, statusLabel, type AccessTeam, type Membership, type Person } from "./data";
+import { notSignedInYet, personName, statusLabel, type AccessTeam, type Membership, type Person } from "./data";
 
 // Columns follow the list's own width (container queries), as the registry lists do: one
 // block on a phone, a role column from 40rem, access teams from 60rem. With manage rights a
@@ -39,7 +39,7 @@ export function PeopleList({
   membershipsByUser,
   teamsById,
   myId,
-  myRole,
+  canAct,
   signInMode,
   actions,
 }: {
@@ -47,7 +47,8 @@ export function PeopleList({
   membershipsByUser: Map<string, Membership[]>;
   teamsById: Map<string, AccessTeam>;
   myId?: string;
-  myRole?: string;
+  /** Whether the signed-in person may change this person's role or status. */
+  canAct: (person: Person) => boolean;
   signInMode?: string;
   /** Present only for people who may manage others; without it rows are read-only. */
   actions?: PersonRowActions;
@@ -130,7 +131,7 @@ export function PeopleList({
                 </div>
                 {actions ? (
                   <div className="relative z-10 -my-1 justify-self-end">
-                    <RowMenu person={person} isSelf={isSelf} myRole={myRole} actions={actions} />
+                    <RowMenu person={person} isSelf={isSelf} allowed={canAct(person)} actions={actions} />
                   </div>
                 ) : null}
               </div>
@@ -145,15 +146,14 @@ export function PeopleList({
 function RowMenu({
   person,
   isSelf,
-  myRole,
+  allowed,
   actions,
 }: {
   person: Person;
   isSelf: boolean;
-  myRole?: string;
+  allowed: boolean;
   actions: PersonRowActions;
 }) {
-  const allowed = canActOn(person, { myRole });
   const name = personName(person);
   return (
     <DropdownMenu>

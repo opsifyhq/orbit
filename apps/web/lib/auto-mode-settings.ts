@@ -3,19 +3,12 @@
  * test against the API's rules (`AutoModeSettings::validate` in the API's decision.rs),
  * with each error next to its field. Kept free of React so `node --test` can import it.
  */
+import type { components } from "@orbit/api-client";
+
 import { parseWholeNumber } from "./number-field.ts";
 
-export type AutoModeSettings = {
-  enabled: boolean;
-  protocol: "openai_compatible" | "system_one";
-  providerId: string | null;
-  model: string | null;
-  timeoutSeconds: number;
-  maxOutputTokens: number;
-  fallback: "ask" | "deny";
-  maxCallsPerExecution: number;
-  maxTokensPerExecution: number;
-};
+/** The API fills in every field that was left out, so a read has them all. */
+export type AutoModeSettings = Required<components["schemas"]["AutoModeSettings"]>;
 
 /** The number fields the form edits; no `max` means only the API's `u32` ceiling. */
 export const AUTO_MODE_LIMITS: Record<AutoModeNumberField, { min: number; max?: number }> = {

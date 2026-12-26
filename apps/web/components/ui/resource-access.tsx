@@ -1,10 +1,9 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
 import { Building2, Lock, Users, type LucideIcon } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import { listAccessTeams } from "@/lib/access-teams";
+import { useAccessTeams } from "@/lib/queries";
 
 // Who can see it is not a health signal, so no green: the icon and word carry it.
 const VISIBILITY: Record<string, { label: string; variant: "secondary" | "info"; icon: LucideIcon }> = {
@@ -29,7 +28,7 @@ export function ResourceAccess({
   inline?: boolean;
   className?: string;
 }) {
-  const teams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams, staleTime: 60_000 });
+  const teams = useAccessTeams();
   const name = ownerTeamId
     ? teams.data?.find((team) => team.id === ownerTeamId)?.name ??
       (teams.isLoading ? "Loading team…" : "Team not visible")

@@ -1,10 +1,8 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
 
 import { idpGroupsForTeam, hasPermission } from "@/lib/access";
-import { request } from "@/lib/http";
-import { useLicense, useMe } from "@/lib/queries";
+import { useLicense, useMe, useOidcSettings } from "@/lib/queries";
 
 /**
  * What the caller may change on access teams. Until the license is known controls stay
@@ -27,20 +25,12 @@ export function useTeamAccess() {
   };
 }
 
-type OidcTeamGroups = { teamGroups?: Record<string, string> | null };
-
 /**
  * IdP groups that set this team's membership at sign-in. Reading the OIDC settings needs
  * settings:write; without it the mapping is unknown and nothing is shown.
  */
 export function useIdpGroups(slug: string | undefined, enabled: boolean) {
-  const oidc = useQuery({
-    queryKey: ["settings", "oidc"],
-    queryFn: () => request<OidcTeamGroups>("/api/v1/settings/oidc"),
-    enabled,
-    staleTime: 60_000,
-    retry: false,
-  });
+  const oidc = useOidcSettings(enabled);
   return slug ? idpGroupsForTeam(oidc.data?.teamGroups, slug) : [];
 }
 

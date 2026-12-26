@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { type CommitAccess } from "@/components/resource-access-fields";
 import type { NewItemAccess } from "@/lib/resource-save";
 import { EnvironmentForm, type EnvironmentInput } from "@/components/environments/environment-form";
+import { LoadFailure } from "@/components/load-failure";
 import { PageHeader } from "@/components/ui/page-header";
 import { Skeleton } from "@/components/ui/skeleton";
 import { createEnvMapping, useEnvMapping } from "@/lib/env-mappings";
@@ -37,6 +38,20 @@ function NewEnvironment() {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  if (duplicateId && !source.data && !source.isLoading) {
+    return (
+      <LoadFailure
+        noun="variable set"
+        error={source.error}
+        // The list loaded without it: deleted, or not visible to this person.
+        status={source.isSuccess ? 404 : undefined}
+        back={{ href: "/environments", label: "Back to worker variables" }}
+        onRetry={() => void source.refetch()}
+        retrying={source.isFetching}
+      />
+    );
   }
 
   return (

@@ -1,53 +1,24 @@
 "use client";
 
+import type { components } from "@orbit/api-client";
+
 import { ApiError } from "./api-error";
 import { requestRaw } from "./http";
 
 /*
  * Portable export/import (#80).
  *
- * These types mirror `orbit_contracts::portable` and are written by hand. The generated
- * client has them too; #454 is about using those instead.
- *
  * Requests deliberately use relative URLs so they go through the same-origin web proxy
  * (`NEXT_PUBLIC_ORBIT_API_URL` may point at an API host the browser cannot reach).
  */
 
-export type ImportMode = "create" | "update" | "upsert";
-export type ImportAction = "create" | "update";
-export type ImportItemStatus = "ok" | "conflict" | "invalid" | "unresolved_references";
+type Schemas = components["schemas"];
+
+export type ImportMode = Schemas["ImportMode"];
+export type ImportItemReport = Schemas["ImportItemReport"];
+export type ImportReport = Schemas["ImportReport"];
+type ImportIssue = Schemas["ValidationIssue"];
 export type ExportFormat = "yaml" | "markdown" | "json";
-
-export interface UnresolvedReference {
-  kind: string;
-  reference: string;
-  path: string;
-}
-
-export interface ImportIssue {
-  path: string;
-  message: string;
-}
-
-export interface ImportItemReport {
-  kind: string;
-  name: string;
-  status: ImportItemStatus;
-  action: ImportAction | null;
-  id: string | null;
-  unresolvedReferences: UnresolvedReference[];
-  issues: ImportIssue[];
-  warnings: string[];
-  credentialsRequired: boolean;
-}
-
-export interface ImportReport {
-  dryRun: boolean;
-  mode: ImportMode;
-  valid: boolean;
-  applied: boolean;
-  items: ImportItemReport[];
-}
 
 /** An error envelope response, with the per-field details the API returns. */
 export class PortableError extends Error {

@@ -29,7 +29,7 @@ export type ApprovalWithExecution = components["schemas"]["ApprovalView"];
 export type WorkerView = components["schemas"]["WorkerView"];
 export type Skill = components["schemas"]["Skill"];
 export type SkillView = components["schemas"]["SkillView"];
-export type WorkerProfile = components["schemas"]["WorkerProfile"];
+export type WorkerProfile = components["schemas"]["WorkerProfileView"];
 export type WorkerBootstrap = components["schemas"]["WorkerBootstrap"];
 // Generated from the API schema so the UI cannot drift from the server contract.
 export type WorkSource = components["schemas"]["WorkSourceDefinition"] & {

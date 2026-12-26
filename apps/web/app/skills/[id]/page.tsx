@@ -34,13 +34,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cleanDescription } from "@/lib/presentation";
 import { useSkillVersions } from "@/lib/changes";
 import { queryKeys, useSkill } from "@/lib/queries";
-import { ACCESS_LABEL } from "@/lib/agent-list";
+import { visibilityLabel } from "@/lib/access";
 import { parseSkill } from "@/lib/skill-md";
 import { deleteSkill } from "@/lib/skills";
 import { useSkillUsage, type SkillUser } from "@/lib/skill-usage";
 import { deleteFailureMessage, deleteQuestion, stillUsedMessage } from "@/lib/delete-impact";
 import { SelfLearningProposals } from "@/components/self-learning-proposals";
-import { cn, formatDateTime, plural, relativeTime, titleCase } from "@/lib/utils";
+import { cn, formatDateTime, plural, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
 const USER_ICON: Record<SkillUser["kind"], React.ReactNode> = {
@@ -185,7 +185,7 @@ export default function SkillPage() {
 
       {!description ? (
         <Callout tone="warning" title="No description" action={canWrite.allowed ? <Button asChild size="sm" variant="outline"><Link href={`/skills/${data.id}/edit`}>Add one</Link></Button> : undefined}>
-          Agents read the description to decide when to load a skill, so without one this skill is rarely used.
+          Agents read the description to decide when to load a skill, so without one they rarely load it.
         </Callout>
       ) : null}
       {nameDrift || descriptionDrift ? (
@@ -357,7 +357,7 @@ export default function SkillPage() {
                     mono: true,
                   },
                   { label: "Version", value: data.version },
-                  { label: "Visibility", value: ACCESS_LABEL[data.visibility] ?? titleCase(data.visibility) },
+                  { label: "Visibility", value: visibilityLabel(data.visibility) },
                   { label: "Created", value: formatDateTime(data.createdAt) },
                   { label: "Updated", value: formatDateTime(data.updatedAt) },
                 ]}

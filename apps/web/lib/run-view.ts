@@ -1,8 +1,10 @@
 /**
  * Pure helpers for how one run is shown (#950 U5): what leads the page, which words say
- * when it started, and when the timeline needs its filters. No runtime imports, so
+ * when it started, and when the timeline needs its filters. Free of React, so
  * `node --test` can load it.
  */
+
+import { isTerminalStatus } from "./utils.ts";
 
 /** A run with more events than this gets the timeline's filters, view switch and search. */
 export const TIMELINE_CONTROLS_AFTER = 12;
@@ -44,10 +46,29 @@ export function runWhen(run: {
       ? "waiting for a worker"
       : run.status === "dispatched"
         ? "a worker picked it up and has not started it yet"
-        : ["succeeded", "failed", "timed_out", "cancelled", "rejected"].includes(run.status)
+        : isTerminalStatus(run.status)
           ? "never started"
           : "not started yet";
   return { label: "Created", at: run.createdAt, note };
+}
+
+/**
+ * Whether the page of a run keeps the live stream open. A finished run needs none, unless its
+ * history was too long to read in full: then the stream replays the rest. A stream that was
+ * opened stays on after the record says that the run ended, because its last events can still
+ * be on their way; the stream closes by itself when all of them are sent.
+ */
+export function streamWanted(run: {
+  /** The first read of the events is not finished. */
+  historyLoading: boolean;
+  /** Undefined while that read has no answer, or failed. */
+  historyComplete?: boolean;
+  ended: boolean;
+  /** This page opened the stream of this run before. */
+  opened: boolean;
+}): boolean {
+  if (run.opened) return true;
+  return !run.historyLoading && (!run.ended || run.historyComplete === false);
 }
 
 const APPROVAL_EVENT = /^approval (requested|approved|rejected|expired)\b/i;

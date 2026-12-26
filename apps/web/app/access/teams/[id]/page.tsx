@@ -25,7 +25,8 @@ import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ACCESS_DOCS, ACCESS_ROUTES, TEAM_RESOURCE_TYPES, TEAM_ROLES } from "@/lib/access";
-import { listAccessTeams, listTeamResources, type TeamAccessSummary } from "@/lib/access-teams";
+import { listTeamResources, type TeamAccessSummary } from "@/lib/access-teams";
+import { useAccessTeams } from "@/lib/queries";
 import { useHashTab } from "@/lib/use-hash-tab";
 import { formatDateTime, relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
@@ -46,7 +47,7 @@ export default function AccessTeamPage() {
     if (window.location.hash === "#access") setExplainerOpen(true);
   }, []);
 
-  const teams = useQuery({ queryKey: ["access-teams"], queryFn: listAccessTeams });
+  const teams = useAccessTeams();
   const team = teams.data?.find((candidate) => candidate.id === teamId);
   useResourceTitle(team?.name, "Access teams");
   const overview = useQuery({

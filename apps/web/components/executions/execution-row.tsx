@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { Status, executionStatusMeta, type StatusMeta } from "@/components/ui/status";
 import { WAITING_FOR_APPROVAL } from "@/components/ui/status-badge";
-import { cn, formatDuration, relativeTime, titleCase } from "@/lib/utils";
+import { cn, formatDuration, isTerminalStatus, relativeTime, titleCase } from "@/lib/utils";
 import { actionMarkers } from "@/lib/run-view";
 import type { ExecutionRecord } from "@/lib/types";
 
@@ -44,7 +44,7 @@ export function ExecutionRow({
   const task = executionTask(execution);
   const title = showAgent ? executionTitle(execution) : task || "Execution";
   const detail = showAgent ? task || "No task recorded" : titleCase(execution.triggerSource);
-  const active = ["queued", "dispatched", "running", "awaiting_approval"].includes(execution.status);
+  const active = !isTerminalStatus(execution.status);
   const waits =
     active && (waitingForApproval || execution.waitingForApproval || execution.status === "awaiting_approval");
   const status: StatusMeta = waits

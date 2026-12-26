@@ -1,9 +1,8 @@
 "use client";
 
 import { useMemo } from "react";
-import { useQueries } from "@tanstack/react-query";
 
-import { request } from "./http";
+import { request, requestAll } from "./http";
 import { type NewItemAccess, withNewItemAccess } from "./resource-save";
 import { useEnvMappings, useWorkerProfiles } from "./queries";
 
@@ -24,14 +23,14 @@ export interface EnvMappingRecord {
   mappings: EnvMappingEntry[];
   ownerTeamId?: string | null;
   visibility?: string | null;
+  /** Whether the caller may change or share it. */
+  canManage?: boolean;
   createdAt: string;
   updatedAt: string;
 }
 
 export function listEnvMappings(): Promise<EnvMappingRecord[]> {
-  return request<{ items: EnvMappingRecord[] }>("/api/v1/env-mappings?limit=500").then(
-    (page) => page.items,
-  );
+  return requestAll<EnvMappingRecord>("/api/v1/env-mappings");
 }
 
 export function workerProfileEnvMappings(profileId: string): Promise<EnvMappingRecord[]> {
@@ -56,7 +55,7 @@ export function deleteEnvMapping(id: string): Promise<void> {
 
 export function updateEnvMapping(
   id: string,
-  body: { name: string; description: string; mappings: EnvMappingEntry[] },
+  body: { name: string; description: string; mappings: EnvMappingEntry[]; expectedUpdatedAt?: string },
 ): Promise<EnvMappingRecord> {
   return request<EnvMappingRecord>(`/api/v1/env-mappings/${id}`, {
     method: "PATCH",
@@ -72,34 +71,21 @@ export function useEnvMapping(id: string) {
   return { ...mappings, data: mappings.data?.find((mapping) => mapping.id === id) };
 }
 
-/**
- * Which worker profiles use each environment. The API answers per profile, so this asks
- * each one; there are only ever a handful. `known` is false until every answer is in.
- */
+/** Which worker setups use each variable set. `known` is false until the setups are read. */
 export function useEnvMappingUsage() {
   const profiles = useWorkerProfiles();
-  const queries = useQueries({
-    queries: (profiles.data ?? []).map((profile) => ({
-      queryKey: ["worker-profile-env-mappings", profile.id],
-      queryFn: () => workerProfileEnvMappings(profile.id),
-      staleTime: 30_000,
-    })),
-  });
-  const known = profiles.isSuccess && queries.every((query) => query.isSuccess);
-  // The query results change identity every render; their data timestamps do not.
-  const stamp = queries.map((query) => query.dataUpdatedAt).join(",");
   const usedBy = useMemo(() => {
     const result = new Map<string, Array<{ id: string; name: string }>>();
-    (profiles.data ?? []).forEach((profile, index) => {
-      for (const mapping of queries[index]?.data ?? []) {
-        result.set(mapping.id, [...(result.get(mapping.id) ?? []), { id: profile.id, name: profile.name }]);
+    for (const profile of profiles.data ?? []) {
+      for (const id of profile.envMappingIds ?? []) {
+        result.set(id, [...(result.get(id) ?? []), { id: profile.id, name: profile.name }]);
       }
-    });
+    }
     return result;
-  }, [profiles.data, stamp]);
+  }, [profiles.data]);
   const allProfiles = useMemo(
     () => (profiles.data ?? []).map((profile) => ({ id: profile.id, name: profile.name })),
     [profiles.data],
   );
-  return { usedBy, known, profiles: allProfiles };
+  return { usedBy, known: profiles.isSuccess, profiles: allProfiles };
 }

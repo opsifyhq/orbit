@@ -7,6 +7,7 @@ import { Bot, Cloud, Eye, EyeOff, Globe, Hash, Mail, MessageSquare, Send, Users,
 import { DocLink } from "@/components/access/policy/doc-link";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { LoadedChoices, LoadError } from "@/components/ui/load-error";
 import { CheckboxField } from "@/components/ui/checkbox";
 import { ChoiceCard } from "@/components/ui/choice-card";
 import { Field } from "@/components/ui/field";
@@ -409,6 +410,8 @@ export function OutputForm({
                     }
                   : {}),
                 config: {
+                  // Keeps what this form has no field for, such as replyTo.
+                  ...(output?.kind === "smtp" ? output.config : {}),
                   host: draft.smtpHost.trim(),
                   port: draft.smtpPort.trim() ? Number(draft.smtpPort) : undefined,
                   security: draft.smtpSecurity,
@@ -905,9 +908,7 @@ export function OutputForm({
               {draft.scope === "agent" ? (
                 <div className="space-y-2">
                   <p className="text-[13px] font-medium">Agents</p>
-                  {agents.isLoading ? (
-                    <p className="text-[13px] text-muted-foreground">Loading agents…</p>
-                  ) : (
+                  <LoadedChoices what="agents" query={agents}>
                     <div className="grid max-h-60 gap-2 overflow-y-auto sm:grid-cols-2">
                       {agentList.map((agent) => (
                         <CheckboxField
@@ -925,11 +926,13 @@ export function OutputForm({
                         />
                       ))}
                     </div>
-                  )}
+                  </LoadedChoices>
                   {partial ? <p className="text-[13px] text-muted-foreground">{partial}</p> : null}
                 </div>
               ) : null}
-              {draft.scope === "team" ? (
+              {draft.scope === "team" && teams.isLoadingError ? (
+                <LoadError title="Agent teams could not be loaded" query={teams} />
+              ) : draft.scope === "team" ? (
                 <Field label="Agent team" htmlFor="output-team">
                   <Select id="output-team" value={draft.teamId} onChange={(event) => set("teamId", event.target.value)}>
                     <option value="">{teams.isLoading ? "Loading teams…" : "Choose a team"}</option>

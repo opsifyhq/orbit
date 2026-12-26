@@ -56,7 +56,9 @@ impl Store {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         Ok(sqlx::query_as::<_, WorkerProfile>(
             r#"
-            SELECT * FROM worker_profiles
+            SELECT p.*, ARRAY(SELECT j.env_mapping_id FROM worker_profile_env_mappings j
+                              WHERE j.profile_id = p.id) AS env_mapping_ids
+            FROM worker_profiles p
             WHERE org_id = $1
               AND ($2::bool OR owner_user_id = $3
                    OR CASE WHEN $5::bool AND owner_team_id IS NOT NULL

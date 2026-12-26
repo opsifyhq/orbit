@@ -34,10 +34,12 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   applyUrl,
   connectionSectionOfPath,
+  emptyUrlError,
   formatList,
   parseList,
   setConfigField,
   urlFromConfig,
+  withoutBlankKubernetesFields,
 } from "@/lib/connection-config";
 import {
   CREDENTIAL_HELP,
@@ -254,6 +256,8 @@ export function ConnectionForm({
     setConfigText(JSON.stringify(config, null, 2));
     setListText({});
     setConfigError(null);
+    // A credential belongs to the service it was typed for.
+    setCredential("");
     setUrl(urlFromConfig(slug, config));
     setStartUrl(urlFromConfig(slug, config));
   }
@@ -287,9 +291,8 @@ export function ConnectionForm({
   const issues: Issue[] = [];
   if (!connector) issues.push({ section: "service", message: "Choose a service." });
   if (!name.trim()) issues.push({ section: "account", message: "Enter a name." });
-  const badUrl = usesUrl ? urlError(url) : null;
+  const badUrl = usesUrl ? (urlError(url) ?? emptyUrlError(connectorSlug, url, startUrl)) : null;
   if (badUrl) issues.push({ section: "account", message: badUrl });
-  if (connectorSlug === "webhook" && !url.trim()) issues.push({ section: "account", message: "Enter the webhook URL." });
   for (const key of schema.required ?? []) {
     if (!usesUrl && schemaValue(key) === "") {
       issues.push({ section: "account", message: `Enter ${schema.properties?.[key]?.title ?? humanizeIdentifier(key)}.` });
@@ -377,7 +380,11 @@ export function ConnectionForm({
     }
     const access = accessForSubmit(accessRef.current);
     if (!access) return;
-    const config = usesUrl ? applyUrl(connectorSlug, parsedConfig ?? {}, url, startUrl) : { ...(parsedConfig ?? {}) };
+    const config = usesUrl
+      ? applyUrl(connectorSlug, parsedConfig ?? {}, url, startUrl)
+      : isKubernetes
+        ? withoutBlankKubernetesFields(parsedConfig ?? {})
+        : { ...(parsedConfig ?? {}) };
     if (isKubernetes) {
       // Derived from the selected capabilities on every save, unless Advanced config holds
       // a deliberate override (a list the loaded capabilities would not derive).

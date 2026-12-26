@@ -222,6 +222,9 @@ export default function AgentDetailPage() {
     onSuccess: (_, hard) => {
       toast.success(hard ? "Agent deleted" : "Agent archived");
       void queryClient.invalidateQueries({ queryKey: queryKeys.agents() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.dashboard });
+      // Not read again here: this page is about to close, and a deleted agent is gone.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.agent(agentId), refetchType: "none" });
       router.push("/agents");
     },
     onError: (error) => toast.error(deleteFailureMessage("agent", error, errorMessage(error))),
@@ -281,7 +284,7 @@ export default function AgentDetailPage() {
   const blocked = unsupportedNetwork || unsupportedCap;
   const autonomy = spec.autonomy;
   const archived = data.status === "archived";
-  const defaultTask = (data.spec as unknown as { runDefaults?: { task?: string } }).runDefaults?.task;
+  const defaultTask = data.spec.runDefaults?.task ?? undefined;
   const yaml = data.definitionYaml || "";
   // Whether a run started now would be picked up, and what is missing if not (#950 U2).
   const runState = agentRunBlockers({
@@ -844,6 +847,14 @@ export default function AgentDetailPage() {
                   <ExecutionRow key={execution.id} execution={execution} showAgent={false} />
                 ),
               )}
+              {executions.data.total > executions.data.items.length ? (
+                <p className="px-5 py-3 text-[13px] text-muted-foreground">
+                  The newest {executions.data.items.length} of {executions.data.total}.{" "}
+                  <Link href={`/executions?agent=${agentId}&view=all`} className="font-medium text-primary underline-offset-4 hover:underline">
+                    All executions
+                  </Link>
+                </p>
+              ) : null}
             </Card>
           ) : executions.isLoadingError ? (
             <LoadError title="Executions could not be loaded" query={executions} />

@@ -341,9 +341,6 @@ export function AgentForm({
       return provider.name === selected || harnessName === selected;
     });
   }, [providers.data, definition.spec.model.provider]);
-  const runDefaults = (
-    definition.spec as unknown as { runDefaults?: { task?: string } }
-  ).runDefaults;
   const modelOptions = useMemo(() => {
     const settings = (selectedProviderRecord?.config as Record<string, unknown> | undefined)
       ?.settings as Record<string, unknown> | undefined;
@@ -847,11 +844,9 @@ export function AgentForm({
             >
               <Textarea
                 id="agent-default-task"
-                value={runDefaults?.task ?? ""}
+                value={spec.runDefaults?.task ?? ""}
                 onChange={(event) =>
-                  updateSpec({
-                    runDefaults: { task: event.target.value || undefined },
-                  } as unknown as Partial<AgentDefinition["spec"]>)
+                  updateSpec({ runDefaults: { task: event.target.value || undefined } })
                 }
               />
             </Field>

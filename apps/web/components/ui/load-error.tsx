@@ -1,5 +1,6 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { errorMessage } from "@orbit/api-client";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
@@ -57,4 +58,22 @@ export function StaleNotice({
       ORBIT could not refresh it: {errorMessage(query.error)}
     </Callout>
   );
+}
+
+/** A picker's choices: while they load, or when they did not, it says so instead of "none yet". */
+export function LoadedChoices({
+  what,
+  query,
+  children,
+}: {
+  /** "agents", "variable sets". */
+  what: string;
+  query: { error: unknown; isLoading: boolean; isLoadingError: boolean; isFetching: boolean; refetch: () => unknown };
+  children: ReactNode;
+}) {
+  if (query.isLoadingError) {
+    return <LoadError title={`${what[0].toUpperCase()}${what.slice(1)} could not be loaded`} query={query} />;
+  }
+  if (query.isLoading) return <p className="text-[13px] text-muted-foreground">Loading {what}…</p>;
+  return children;
 }

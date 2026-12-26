@@ -7,7 +7,7 @@ import { errorMessage } from "@orbit/api-client";
 import { AddPersonDialog } from "@/components/access/people/add-person-dialog";
 import {
   personName,
-  useAccessTeams,
+  useCustomRoles,
   useMemberships,
   usePeoplePermissions,
   useSignInMode,
@@ -23,7 +23,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { HEADER_PRIMARY } from "@/components/ui/page-header";
 import { ListCount, ListSkeleton, ListToolbar, SearchField } from "@/components/ui/resource-list";
 import { Segmented } from "@/components/ui/segmented";
-import { useLicense } from "@/lib/queries";
+import { canActOn, hasPermission } from "@/lib/access";
+import { useAccessTeams, useLicense } from "@/lib/queries";
 import { whoCan } from "@/lib/role-can";
 import { cn } from "@/lib/utils";
 
@@ -65,6 +66,7 @@ export default function PeoplePage() {
   const teams = useAccessTeams(canView);
   const signInMode = useSignInMode();
   const actions = usePersonActions();
+  const customRoles = useCustomRoles(canManage && hasPermission(permissions.permissions, "settings:read")).data ?? [];
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<StatusFilter>("active");
   const [adding, setAdding] = useState(false);
@@ -176,9 +178,9 @@ export default function PeoplePage() {
         ) : null
       ) : (
         <>
-          {memberships.isError ? (
+          {memberships.isError || teams.isError ? (
             <Callout tone="neutral" title="Access teams are not shown">
-              {errorMessage(memberships.error)}
+              {errorMessage(memberships.error ?? teams.error)}
             </Callout>
           ) : null}
           <PeopleList
@@ -186,7 +188,7 @@ export default function PeoplePage() {
             membershipsByUser={membershipsByUser}
             teamsById={teamsById}
             myId={myId}
-            myRole={myRole}
+            canAct={(person) => canActOn(person, { myRole, permissions: permissions.permissions, customRoles })}
             signInMode={signInMode}
             actions={canManage ? actions : undefined}
           />

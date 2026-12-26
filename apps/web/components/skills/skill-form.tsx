@@ -301,7 +301,10 @@ export function SkillForm({
 
   const [showIssues, setShowIssues] = useState(false);
   useEffect(() => {
-    if (serverIssues.length) setShowIssues(true);
+    if (!serverIssues.length) return;
+    setShowIssues(true);
+    go(issues[0].section);
+    // Keyed on the server answer alone: only a new one opens a section.
   }, [serverIssues]);
   const nameError = showIssues && nameProblem ? nameProblem : undefined;
   const issueCount = (id: SectionId) => (showIssues ? issues.filter((issue) => issue.section === id).length : 0);

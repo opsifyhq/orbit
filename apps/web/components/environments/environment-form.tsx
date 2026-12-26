@@ -31,6 +31,8 @@ import { Segmented } from "@/components/ui/segmented";
 import { Select } from "@/components/ui/select";
 import {
   draftIssues,
+  keepsValue,
+  lacksName,
   emptyRow,
   nameError,
   suggestName,
@@ -93,7 +95,7 @@ export function EnvironmentForm({
   const connections = useConnections();
   const [name, setName] = useState(mapping?.name ?? (copyOf ? `${copyOf.name} copy` : ""));
   const [description, setDescription] = useState(start?.description ?? "");
-  const [rows, setRows] = useState<VariableRow[]>(() => (start?.mappings.length ? toRows(start) : [emptyRow()]));
+  const [rows, setRows] = useState<VariableRow[]>(() => (start?.mappings.length ? toRows(start, !editing) : [emptyRow()]));
   const [accessDirty, setAccessDirty] = useState(false);
   useUnsavedChanges({ name, description, rows, accessDirty });
   const accessRef = useRef<ResourceAccessHandle>(null);
@@ -281,7 +283,7 @@ export function EnvironmentForm({
               <ul className="space-y-2">
                 {rows.map((row, index) => {
                   const trimmed = row.envVar.trim();
-                  const error = nameError(row, names);
+                  const error = nameError(row, names) ?? (showIssues && lacksName(row) ? "Name the variable, or remove this row" : undefined);
                   const chosen = connectionById.get(row.connectionId);
                   const missingSource =
                     showIssues &&
@@ -290,7 +292,7 @@ export function EnvironmentForm({
                       ? !row.connectionId
                       : row.source === "secret"
                         ? !row.secretKey.trim() && !row.secretRef
-                        : !row.value.trim() && !row.hasValue);
+                        : !row.value.trim() && !keepsValue(row));
                   return (
                     <li key={index} className="rounded-lg border bg-subtle/60 p-3">
                       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto]">
@@ -356,7 +358,9 @@ export function EnvironmentForm({
                                 type="password"
                                 autoComplete="off"
                                 value={row.value}
-                                placeholder={row.hasValue ? "Stored value — leave blank to keep" : "Value"}
+                                placeholder={
+                                  keepsValue(row) ? "Stored value — leave blank to keep" : row.storedName ? "Enter the value again" : "Value"
+                                }
                                 spellCheck={false}
                                 onChange={(event) => updateRow(index, { value: event.target.value })}
                               />

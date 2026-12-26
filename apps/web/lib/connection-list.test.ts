@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   DEFAULT_PARAMS,
   connectionHealth,
+  credentialOptional,
   effectGroup,
   hasAnyFilter,
   listConnections,
@@ -66,6 +67,18 @@ test("problems sort first, then by name", () => {
     ["Gone", "Broken", "Bare", "Alpha", "Zed"],
   );
   assert.deepEqual(counts, { all: 5, blocked: 1, error: 1, unchecked: 1, connected: 2 });
+});
+
+test("a service that needs no credential does not need attention for having none", () => {
+  assert.equal(credentialOptional(["hmac_webhook", "none"]), true);
+  assert.equal(credentialOptional(["api_token"]), false);
+  assert.equal(credentialOptional(undefined), false);
+  const rows = [
+    connection("Hook", { connectorSlug: "webhook", hasCredential: false }),
+    connection("Bare", { hasCredential: false }),
+  ];
+  const { visible } = listConnections(rows, DEFAULT_PARAMS, undefined, (slug) => slug === "webhook");
+  assert.deepEqual(visible.map((row) => row.name), ["Bare", "Hook"]);
 });
 
 test("status filters rows but counts stay within search", () => {

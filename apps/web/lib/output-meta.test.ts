@@ -21,6 +21,7 @@ const base: OutputView = {
   name: "Alerts",
   kind: "slack",
   agentId: null,
+  agentIds: [],
   teamId: "t1",
   events: ["succeeded", "failed", "cancelled"],
   template: "Ping",
@@ -62,7 +63,7 @@ test("outputState says whether an output will send", () => {
 });
 
 test("a failed or abandoned last delivery marks an output that is on as failing", () => {
-  const delivery = { id: "d", attempts: 1, createdAt: "", updatedAt: "" };
+  const delivery = { id: "d", approval: false, attempts: 1, createdAt: "", updatedAt: "" };
   assert.equal(outputState({ ...base, lastDelivery: { ...delivery, status: "failed" } }), "failing");
   assert.equal(outputState({ ...base, lastDelivery: { ...delivery, status: "dead" } }), "failing");
   assert.equal(outputState({ ...base, lastDelivery: { ...delivery, status: "succeeded" } }), "sending");

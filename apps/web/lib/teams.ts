@@ -1,7 +1,7 @@
 "use client";
 
 import type { components } from "@orbit/api-client";
-import { request } from "./http";
+import { request, requestAll } from "./http";
 import { type NewItemAccess, withNewItemAccess } from "./resource-save";
 import type { Workflow } from "./workflow";
 import type {
@@ -30,9 +30,7 @@ export type TeamAutonomy = {
 };
 
 export function listAgentTeams(): Promise<AgentTeam[]> {
-  return request<{ items: AgentTeam[] }>("/api/v1/agent-teams?limit=500").then(
-    (page) => page.items,
-  );
+  return requestAll<AgentTeam>("/api/v1/agent-teams");
 }
 
 export function getAgentTeam(teamId: string): Promise<AgentTeam> {

@@ -33,6 +33,8 @@ export const queryKeys = {
   workerAuthSecrets: ["worker-profiles", "auth-secrets"] as const,
   workerLaunches: ["worker-launches"] as const,
   triggers: ["triggers"] as const,
+  accessTeams: ["access-teams"] as const,
+  oidcSettings: ["settings", "oidc"] as const,
   agentTeams: ["agent-teams"] as const,
   agentTeam: (id: string) => ["agent-teams", id] as const,
   teamQueue: (id: string) => ["agent-teams", id, "queue"] as const,

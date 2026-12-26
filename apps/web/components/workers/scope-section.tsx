@@ -1,10 +1,10 @@
 import { ChoiceCard } from "@/components/ui/choice-card";
 
 import { SkillPicker } from "@/components/skill-picker";
+import { LoadedChoices } from "@/components/ui/load-error";
+import type { useAllAgents } from "@/lib/queries";
 
 import type { WorkerFormApi } from "./worker-form";
-
-type Named = { id: string; name: string; description?: string | null };
 
 const AGENT_NOUN = { one: "agent", many: "agents" };
 
@@ -17,7 +17,11 @@ function FieldError({ id, message }: { id: string; message?: string }) {
 }
 
 /** Which agents the worker may claim. */
-export function AgentScopeFields({ form, agents, partial }: { form: WorkerFormApi; agents: Named[]; partial?: string | null }) {
+export function AgentScopeFields({ form, agents, partial }: {
+  form: WorkerFormApi;
+  agents: ReturnType<typeof useAllAgents>;
+  partial?: string | null;
+}) {
   const { values, set } = form;
   return (
     <>
@@ -42,14 +46,20 @@ export function AgentScopeFields({ form, agents, partial }: { form: WorkerFormAp
         />
       </div>
       {values.agentScope === "selected" ? (
-        <SkillPicker
-          noun={AGENT_NOUN}
-          partial={partial}
-          skills={agents.map((agent) => ({ slug: agent.id, name: agent.name, description: agent.description }))}
-          value={values.agentIds}
-          onChange={(agentIds) => set({ agentIds })}
-          empty="There are no agents to select yet."
-        />
+        <LoadedChoices what="agents" query={agents}>
+          <SkillPicker
+            noun={AGENT_NOUN}
+            partial={partial}
+            skills={(agents.data?.items ?? []).map((agent) => ({
+              slug: agent.id,
+              name: agent.name,
+              description: agent.description,
+            }))}
+            value={values.agentIds}
+            onChange={(agentIds) => set({ agentIds })}
+            empty="There are no agents to select yet."
+          />
+        </LoadedChoices>
       ) : null}
       <FieldError id="wp-agents-error" message={form.errors.agents} />
     </>

@@ -23,7 +23,6 @@ export const SORT_LABEL: Record<SkillSort, string> = {
   updated: "Recently updated",
   usage: "Most used",
 };
-export const ACCESS_LABEL: Record<string, string> = { private: "Private", team: "Team", org: "Organization" };
 
 const USAGE = new Set<string>(["all", "used", "unused"]);
 const SORTS = new Set<string>(["name", "updated", "usage"]);

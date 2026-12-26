@@ -17,6 +17,8 @@ export interface VariableRow {
   /** A literal value, write-only; hasValue means one is already stored. */
   value: string;
   hasValue: boolean;
+  /** The name a stored value was read under; the API keeps the value only for that name. */
+  storedName?: string;
   /** True once the name was typed by hand, so suggestions stop overwriting it. */
   named: boolean;
 }
@@ -39,7 +41,8 @@ export function suggestName(connectorSlug: string): string {
   return `${connectorSlug.replace(/[^A-Za-z0-9]+/g, "_").toUpperCase()}_TOKEN`;
 }
 
-export function toRows(mapping: Pick<EnvMappingRecord, "mappings">): VariableRow[] {
+/** The rows of a stored set. A copy holds no stored values: the API does not copy them. */
+export function toRows(mapping: Pick<EnvMappingRecord, "mappings">, copy = false): VariableRow[] {
   return mapping.mappings.map((entry) => ({
     envVar: entry.envVar,
     source: entry.connectionId ? "connection" : entry.secretKey || entry.secretRef ? "secret" : "value",
@@ -47,9 +50,23 @@ export function toRows(mapping: Pick<EnvMappingRecord, "mappings">): VariableRow
     secretKey: entry.secretKey ?? "",
     secretRef: entry.secretRef,
     value: "",
-    hasValue: Boolean(entry.hasValue),
+    hasValue: Boolean(entry.hasValue) && !copy,
+    ...(entry.hasValue ? { storedName: entry.envVar } : {}),
     named: true,
   }));
+}
+
+/** Whether saving without a typed value keeps the stored one. */
+export function keepsValue(row: VariableRow): boolean {
+  return row.hasValue && row.envVar.trim() === row.storedName;
+}
+
+/** A row that says where a value comes from but not for which variable; it would be dropped. */
+export function lacksName(row: VariableRow): boolean {
+  return (
+    !row.envVar.trim() &&
+    Boolean(row.connectionId || row.secretKey.trim() || row.secretRef || row.value.trim() || row.hasValue)
+  );
 }
 
 /**
@@ -74,7 +91,7 @@ export function toEntries(rows: VariableRow[]): EnvMappingEntry[] {
               connectionId: null,
               secretKey: null,
               ...(row.value.trim() ? { value: row.value } : {}),
-              ...(row.hasValue ? { hasValue: true } : {}),
+              ...(keepsValue(row) ? { hasValue: true } : {}),
             },
     );
 }
@@ -96,7 +113,9 @@ export function draftIssues(name: string, rows: VariableRow[]): Array<{ section:
   if (!name.trim()) issues.push({ section: "details", message: "Give the variable set a name." });
   const filled = rows.filter((row) => row.envVar.trim());
   const names = filled.map((row) => row.envVar.trim());
-  if (!filled.length) issues.push({ section: "variables", message: "Add at least one variable." });
+  if (rows.some(lacksName)) {
+    issues.push({ section: "variables", message: "Name every variable, or remove the rows without a name." });
+  } else if (!filled.length) issues.push({ section: "variables", message: "Add at least one variable." });
   if (filled.some((row) => !ENV_NAME.test(row.envVar.trim()))) {
     issues.push({ section: "variables", message: "Fix the variable names marked in red." });
   }
@@ -108,9 +127,15 @@ export function draftIssues(name: string, rows: VariableRow[]): Array<{ section:
         ? !row.connectionId
         : row.source === "secret"
           ? !row.secretKey.trim() && !row.secretRef
-          : !row.value.trim() && !row.hasValue;
+          : !row.value.trim() && !keepsValue(row);
     if (missingSource) {
-      issues.push({ section: "variables", message: `Choose where ${row.envVar.trim()} comes from.` });
+      issues.push({
+        section: "variables",
+        message:
+          row.source === "value" && row.storedName
+            ? `Enter the value of ${row.envVar.trim()} again. A stored value is not copied to another set or name.`
+            : `Choose where ${row.envVar.trim()} comes from.`,
+      });
     }
   }
   return issues;

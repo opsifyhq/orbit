@@ -1,8 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { Suspense, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { Suspense } from "react";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { GitPullRequestArrow } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -21,8 +21,8 @@ import type { ChangeProposal } from "@/lib/types";
 import { relativeTime } from "@/lib/utils";
 import { errorMessage } from "@orbit/api-client";
 
-type Filter = "pending" | "approved" | "rejected" | "all";
-
+const FILTERS = ["pending", "approved", "rejected", "all"] as const;
+type Filter = (typeof FILTERS)[number];
 
 export default function ChangesPage() {
   return (
@@ -35,7 +35,17 @@ export default function ChangesPage() {
 function ChangesList() {
   const params = useSearchParams();
   const resourceId = params.get("resourceId") ?? undefined;
-  const [filter, setFilter] = useState<Filter>("pending");
+  // In the address, so Back from a change returns to the same list and a view can be linked.
+  const filter = FILTERS.find((value) => value === params.get("status")) ?? "pending";
+  const router = useRouter();
+  const pathname = usePathname();
+  function setFilter(value: Filter) {
+    const next = new URLSearchParams(params.toString());
+    if (value === "pending") next.delete("status");
+    else next.set("status", value);
+    const query = next.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }
   const review = useChangeReview();
   const proposals = useChangeProposalPages({
     status: filter === "all" ? undefined : filter,

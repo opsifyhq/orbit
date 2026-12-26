@@ -7,13 +7,11 @@ import { MoreHorizontal, UserCheck, UserX } from "lucide-react";
 import { errorMessage } from "@orbit/api-client";
 
 import {
-  canActOn,
   isBuiltinRole,
   isPrivilegedRole,
   notSignedInYet,
   personName,
   statusLabel,
-  useAccessTeams,
   useCustomRoles,
   useMemberships,
   usePeoplePermissions,
@@ -40,7 +38,8 @@ import {
 import { PageHeader } from "@/components/ui/page-header";
 import { Section } from "@/components/ui/section";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ACCESS_ROUTES, ORG_ROLE_HINTS, orgRoleLabel, permissionLabel } from "@/lib/access";
+import { ACCESS_ROUTES, canActOn, hasPermission, ORG_ROLE_HINTS, orgRoleLabel, permissionLabel } from "@/lib/access";
+import { useAccessTeams } from "@/lib/queries";
 import { formatDate, formatDateTime } from "@/lib/utils";
 
 const BACK = { href: ACCESS_ROUTES.people, label: "People" };
@@ -117,6 +116,7 @@ export default function PersonPage() {
   const signInMode = useSignInMode();
   const { licensed } = useTeamsLicensed();
   const actions = usePersonActions();
+  const customRoles = useCustomRoles(canManage && hasPermission(permissions.permissions, "settings:read")).data ?? [];
   const person = users.data?.find((candidate) => candidate.id === id);
   useResourceTitle(person ? personName(person) : null, "People");
 
@@ -137,7 +137,7 @@ export default function PersonPage() {
   if (!person) return <LoadFailure noun="person" status={404} back={BACK} />;
 
   const isSelf = person.id === myId;
-  const allowed = canManage && canActOn(person, { myRole });
+  const allowed = canManage && canActOn(person, { myRole, permissions: permissions.permissions, customRoles });
   const active = person.status === "active";
   const personMemberships = (memberships.data ?? []).filter((membership) => membership.userId === person.id);
   // The platform lets Owners, Admins and the lead of a team change its members.
@@ -213,7 +213,11 @@ export default function PersonPage() {
         </Callout>
       ) : null}
       {canManage && !allowed ? (
-        <Callout tone="neutral">Only an owner can change another owner.</Callout>
+        <Callout tone="neutral">
+          {person.role === "owner"
+            ? "Only an owner can change another owner."
+            : "This person's role has permissions that you do not have, so you cannot change their role or deactivate them."}
+        </Callout>
       ) : null}
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_21rem] xl:items-start">

@@ -64,7 +64,7 @@ import {
   workerOnlineSentence,
 } from "@/lib/worker-readiness";
 import { saveDefaultHarness } from "@/lib/default-harness";
-import { toAgentDefinitionBody } from "@/lib/agent-body";
+import type { AgentDefinitionBody } from "@/lib/agent-body";
 import { errorMessage } from "@orbit/api-client";
 import { partialAgents } from "@/lib/agent-list";
 import { ownerOnlySentence } from "@/lib/role-can";
@@ -317,24 +317,23 @@ function WorkComposer() {
     const detail = unwrap(
       await api.GET("/api/v1/agents/{agent_id}", { params: { path: { agent_id: who } } }),
     );
-    const spec = detail.spec as unknown as { triggers?: unknown[] };
     const trigger = {
-      type: "schedule",
+      type: "schedule" as const,
       cron: schedule.cron.trim(),
       ...(schedule.timezone ? { timezone: schedule.timezone } : {}),
       task: task.trim(),
     };
-    const definition = {
+    const definition: AgentDefinitionBody = {
       apiVersion: "orbit.io/v1",
       kind: "Agent",
       metadata: {
         name: detail.name,
         description: detail.description,
-        labels: detail.labels ?? {},
+        labels: (detail.labels ?? {}) as Record<string, string>,
       },
       spec: {
-        ...spec,
-        triggers: [...(spec.triggers ?? []), trigger],
+        ...detail.spec,
+        triggers: [...(detail.spec.triggers ?? []), trigger],
       },
     };
     try {
@@ -343,7 +342,7 @@ function WorkComposer() {
           params: { path: { agent_id: who } },
           // Read-then-write of the whole definition: refuse to clobber an edit made in between.
           body: {
-            definition: toAgentDefinitionBody(definition as never),
+            definition,
             expectedVersion: detail.currentVersion,
           },
         }),
@@ -352,7 +351,7 @@ function WorkComposer() {
       if (!isReviewRequired(error)) throw error;
       // The organization reviews agent changes: the schedule becomes a proposal.
       const proposal = await proposeAgentChange(who, {
-        definition: toAgentDefinitionBody(definition as never),
+        definition,
         baseVersion: detail.currentVersion,
         reason: `Add a schedule (${trigger.cron}) from Start work`,
       });
@@ -524,19 +523,21 @@ function WorkComposer() {
     whoType === "agent" && selectedAgent
       ? (runHarnessFor({ chosen: chosenHarness, agentHarness: selectedAgent.harness, defaultHarness }) ?? "")
       : harness;
-  const workerStep = readiness.nextStep(checkHarness || null, where, whoType === "agent" ? who : null);
+  // A team run carries no placement: each step follows its own agent's.
+  const placement = whoType === "agent" ? where : "auto";
+  const workerStep = readiness.nextStep(checkHarness || null, placement, whoType === "agent" ? who : null);
   const harnessProfiles = (workerProfiles.data ?? []).filter((p) => p.harnessKind === checkHarness);
   // A worker only takes runs placed on its own target (or placed anywhere). Null while
   // the worker list is not loaded: then nothing is said about workers.
   // For an agent, only workers whose setup takes that agent's runs; a team picks per step.
   const scopeAgentId = whoType === "agent" && selectedAgent ? selectedAgent.id : null;
-  const liveForHarness = liveWorkerCount(workers.data, checkHarness, where, {
+  const liveForHarness = liveWorkerCount(workers.data, checkHarness, placement, {
     agentId: scopeAgentId,
     setups: readiness.setups,
   });
   /** "Worker online" or "No worker online" under a harness choice, for this placement. */
   const workerNote = (kind: string | null | undefined) => {
-    const note = kind ? readiness.note(kind, where, scopeAgentId) : null;
+    const note = kind ? readiness.note(kind, placement, scopeAgentId) : null;
     if (!note) return null;
     return (
       <span className="mt-0.5 flex items-center gap-1.5">
@@ -622,9 +623,13 @@ function WorkComposer() {
     scheduled ? scheduleSummary : "Now, once",
     scheduled
       ? `any free worker${scheduleHarness ? ` with ${brandName(scheduleHarness)}` : ""}`
-      : `${where === "auto" ? "anywhere" : `on ${where === "local" ? "this host" : titleCase(where)}`}${chosenHarness ? ` with ${brandName(chosenHarness)}` : ""}`,
+      : whoType === "team"
+        ? chosenHarness && `with ${brandName(chosenHarness)}`
+        : `${where === "auto" ? "anywhere" : `on ${where === "local" ? "this host" : titleCase(where)}`}${chosenHarness ? ` with ${brandName(chosenHarness)}` : ""}`,
     visibleOutputs.length ? plural(visibleOutputs.length, "notification") : "no notifications",
-  ].join(", ");
+  ]
+    .filter(Boolean)
+    .join(", ");
 
   const sectionIssues = (id: SectionId) =>
     showIssues && issues.some((issue) => issue.section === id) ? (
@@ -1006,23 +1011,30 @@ function WorkComposer() {
               </Callout>
             ) : (
               <>
-                <div role="radiogroup" aria-label="Placement" className="choice-grid choice-grid-4">
-                  {([
-                    { value: "auto", label: "Anywhere", desc: "Any worker that matches", icon: <Sparkles /> },
-                    { value: "local", label: "Local", desc: "A worker on this host", icon: <Server /> },
-                    { value: "docker", label: "Docker", desc: "A Docker worker", icon: <Server /> },
-                    { value: "kubernetes", label: "Kubernetes", desc: "A Kubernetes worker", icon: <Server /> },
-                  ] as const).map((opt) => (
-                    <ChoiceCard
-                      key={opt.value}
-                      selected={where === opt.value}
-                      onSelect={() => setWhere(opt.value)}
-                      title={opt.label}
-                      description={opt.desc}
-                      icon={opt.icon}
-                    />
-                  ))}
-                </div>
+                {whoType === "team" ? (
+                  <p className="text-[13px] text-muted-foreground">
+                    Each step runs where the settings of its agent say, or on any matching worker. The placement
+                    cannot be chosen for a team run.
+                  </p>
+                ) : (
+                  <div role="radiogroup" aria-label="Placement" className="choice-grid choice-grid-4">
+                    {([
+                      { value: "auto", label: "Anywhere", desc: "Any worker that matches", icon: <Sparkles /> },
+                      { value: "local", label: "Local", desc: "A worker on this host", icon: <Server /> },
+                      { value: "docker", label: "Docker", desc: "A Docker worker", icon: <Server /> },
+                      { value: "kubernetes", label: "Kubernetes", desc: "A Kubernetes worker", icon: <Server /> },
+                    ] as const).map((opt) => (
+                      <ChoiceCard
+                        key={opt.value}
+                        selected={where === opt.value}
+                        onSelect={() => setWhere(opt.value)}
+                        title={opt.label}
+                        description={opt.desc}
+                        icon={opt.icon}
+                      />
+                    ))}
+                  </div>
+                )}
                 {asksHarness ? null : (
                 <div className="space-y-1.5">
                   <p className="text-[13px] font-medium">Harness</p>
@@ -1096,7 +1108,7 @@ function WorkComposer() {
                       action={
                         canChangeSettings.allowed ? (
                           <Button asChild size="sm" variant="outline">
-                            <Link href={`/workers?create=1&harness=${checkHarness}&placement=${where}`} onClick={saveWorkDraft}>
+                            <Link href={`/workers?create=1&harness=${checkHarness}&placement=${placement}`} onClick={saveWorkDraft}>
                               Create setup
                             </Link>
                           </Button>
@@ -1159,7 +1171,7 @@ function WorkComposer() {
                   {who
                     ? `Nothing is notified when this ${whoType === "agent" ? "agent" : "team"} finishes. ${
                         canChangeSettings.allowed
-                          ? "Add a Slack, Mattermost, Telegram or webhook notification to change that."
+                          ? "Add a notification to change that."
                           : "Ask an Owner to add a notification."
                       }`
                     : "Choose who does the work to see where results are sent."}

@@ -69,7 +69,7 @@ export default function LoginPage() {
           <Skeleton className="h-9 w-full bg-ink-border" />
         </div>
       ) : !meta.data ? (
-        // This card is dark in both themes; the message brings its own background.
+        // This card uses the frame's colours; the message brings the page's own background.
         <div className="mt-5 rounded-lg bg-card">
           <LoadError title="The sign-in options could not be loaded" query={meta} />
         </div>

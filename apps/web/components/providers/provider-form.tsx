@@ -28,6 +28,7 @@ import {
 import { Select } from "@/components/ui/select";
 import { Status } from "@/components/ui/status";
 import { Textarea } from "@/components/ui/textarea";
+import { trimUrl } from "@/lib/utils";
 import {
   ANTHROPIC_BASE_URL,
   COMPAT_FLAGS,
@@ -122,7 +123,7 @@ export function ProviderForm({
   const models = parseModels(modelsText);
   const isEndpoint = draft.kind !== "harness_managed";
   const storedBaseUrl = provider ? String((provider.config as Record<string, unknown> | undefined)?.baseUrl ?? "") : "";
-  const baseUrlChanged = editing && draft.baseUrl.trim().replace(/\/$/, "") !== storedBaseUrl.replace(/\/$/, "");
+  const baseUrlChanged = editing && trimUrl(draft.baseUrl) !== trimUrl(storedBaseUrl);
   const order: SectionId[] = [
     "type",
     "connection",

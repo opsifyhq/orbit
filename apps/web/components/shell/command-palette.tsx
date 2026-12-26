@@ -30,7 +30,7 @@ import { hasPermission } from "@/lib/access";
 import { api } from "@/lib/api";
 import { listOutputs } from "@/lib/outputs";
 import { partialAgents } from "@/lib/agent-list";
-import { useAllAgents, useMe, unwrap } from "@/lib/queries";
+import { fetchConnections, fetchProviders, fetchSkills, useAllAgents, useMe, unwrap } from "@/lib/queries";
 import { queryKeys } from "@/lib/query-keys";
 import { listAgentTeams } from "@/lib/teams";
 import { START_WORK_PERMISSION, searchPagesFor } from "@/lib/navigation";
@@ -93,17 +93,17 @@ export function CommandPaletteProvider({ children }: { children: React.ReactNode
   const skills = useQuery({
     ...lookup,
     queryKey: queryKeys.skills,
-    queryFn: async () => unwrap(await api.GET("/api/v1/skills", { params: { query: { limit: 500 } } })).items,
+    queryFn: fetchSkills,
   });
   const connections = useQuery({
     ...lookup,
     queryKey: queryKeys.connections,
-    queryFn: async () => unwrap(await api.GET("/api/v1/connections", { params: { query: { limit: 500 } } })).items,
+    queryFn: fetchConnections,
   });
   const providers = useQuery({
     ...lookup,
     queryKey: queryKeys.providers,
-    queryFn: async () => unwrap(await api.GET("/api/v1/providers", { params: { query: { limit: 500 } } })).items,
+    queryFn: fetchProviders,
   });
   const agentTeams = useQuery({ ...lookup, queryKey: queryKeys.agentTeams, queryFn: listAgentTeams });
   const outputs = useQuery({ ...lookup, queryKey: ["outputs"], queryFn: listOutputs });

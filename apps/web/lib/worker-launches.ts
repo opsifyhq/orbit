@@ -17,6 +17,17 @@ export function isActiveLaunch(launch: { status: string }): boolean {
   return ACTIVE_LAUNCH_STATUSES.includes(launch.status);
 }
 
+/**
+ * The running launches of a setup that a relaunch replaces. One that was started for a
+ * single run is left alone: stopping it would end that run, and nothing would replace it.
+ */
+export function launchesToReplace<T extends { profileId: string; status: string; singleExecution?: boolean }>(
+  launches: readonly T[],
+  profileId: string,
+): T[] {
+  return launches.filter((launch) => launch.profileId === profileId && isActiveLaunch(launch) && !launch.singleExecution);
+}
+
 /** Only fresh failures raise the alarm. Old ones stay in History, where they are a record. */
 export const FRESH_FAILURE_MS = 15 * 60 * 1000;
 

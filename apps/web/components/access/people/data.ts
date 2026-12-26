@@ -3,10 +3,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@orbit/api-client";
 
-import { listAccessTeams, type AccessTeam } from "@/lib/access-teams";
-import { BUILTIN_ORG_ROLES, BUILTIN_ROLE_PERMISSIONS, hasPermission } from "@/lib/access";
+import type { AccessTeam } from "@/lib/access-teams";
+import { BUILTIN_ORG_ROLES, hasPermission } from "@/lib/access";
 import { api } from "@/lib/api";
-import { request } from "@/lib/http";
+import { request, requestAll } from "@/lib/http";
 import { unwrap, useLicense, useMe, useMeta } from "@/lib/queries";
 
 export type Person = components["schemas"]["User"];
@@ -19,15 +19,13 @@ export const PEOPLE_KEYS = {
   users: ["users"] as const,
   memberships: ["team-memberships"] as const,
   roles: ["custom-roles"] as const,
-  teams: ["access-teams"] as const,
   license: ["license"] as const,
 };
 
 export function useUsers() {
   return useQuery({
     queryKey: PEOPLE_KEYS.users,
-    queryFn: async () =>
-      unwrap(await api.GET("/api/v1/users", { params: { query: { limit: 500 } } })).items,
+    queryFn: () => requestAll<Person>("/api/v1/users"),
   });
 }
 
@@ -45,10 +43,6 @@ export function useCustomRoles(enabled = true) {
     queryFn: async () => (await request<{ items: CustomRole[] }>("/api/v1/roles?limit=500")).items,
     enabled,
   });
-}
-
-export function useAccessTeams(enabled = true) {
-  return useQuery({ queryKey: PEOPLE_KEYS.teams, queryFn: listAccessTeams, enabled });
 }
 
 /** Whether the install signs people in with OIDC, so "Not signed in yet" means something. */
@@ -91,31 +85,6 @@ export function isPrivilegedRole(role: string): boolean {
 
 export function isBuiltinRole(role: string): boolean {
   return (BUILTIN_ORG_ROLES as readonly string[]).includes(role);
-}
-
-/**
- * Mirrors the API's role ceiling so the pickers do not offer what the server refuses: only an
- * owner grants Owner, and nobody grants a role with a permission they lack.
- */
-export function canGrantRole(
-  role: string,
-  context: { myRole?: string; permissions: string[]; customRoles: CustomRole[] },
-): boolean {
-  if (context.myRole === "owner") return true;
-  if (role === "owner") return false;
-  const needed =
-    role in BUILTIN_ROLE_PERMISSIONS
-      ? BUILTIN_ROLE_PERMISSIONS[role as keyof typeof BUILTIN_ROLE_PERMISSIONS]
-      : context.customRoles.find((item) => item.name === role)?.permissions;
-  if (!needed) return false;
-  return needed.every((permission) =>
-    permission === "*" ? context.permissions.includes("*") : hasPermission(context.permissions, permission),
-  );
-}
-
-/** A non-owner cannot change, deactivate or reactivate an owner. */
-export function canActOn(person: Person, context: { myRole?: string }): boolean {
-  return person.role !== "owner" || context.myRole === "owner";
 }
 
 /** Change a person's organization role. */

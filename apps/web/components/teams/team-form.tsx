@@ -30,6 +30,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
+import { LoadedChoices, LoadError } from "@/components/ui/load-error";
 import { Checkbox, CheckboxField } from "@/components/ui/checkbox";
 import { ChoiceCard } from "@/components/ui/choice-card";
 import { Disclosure } from "@/components/ui/disclosure";
@@ -736,6 +737,7 @@ export function TeamForm({
                 />
               ))}
             </div>
+            {agents.isLoadingError ? <LoadError title="Agents could not be loaded" query={agents} /> : null}
             {partial ? <p className="text-[13px] text-muted-foreground">{partial}</p> : null}
 
             {isWorkflow ? (
@@ -1365,20 +1367,22 @@ export function TeamForm({
 
           <FormSection id="skills" active={active} go={go} description="Skills every agent in the team can use, on top of its own.">
             {sectionIssues("skills")}
-            <SkillPicker
-              skills={skills.data ?? []}
-              value={draft.skills}
-              onChange={(next) => set("skills", next)}
-              empty={
-                <>
-                  No skills yet.{" "}
-                  <Link href="/skills" className="text-primary hover:underline">
-                    Create one
-                  </Link>{" "}
-                  to share it here.
-                </>
-              }
-            />
+            <LoadedChoices what="skills" query={skills}>
+              <SkillPicker
+                skills={skills.data ?? []}
+                value={draft.skills}
+                onChange={(next) => set("skills", next)}
+                empty={
+                  <>
+                    No skills yet.{" "}
+                    <Link href="/skills" className="text-primary hover:underline">
+                      Create one
+                    </Link>{" "}
+                    to share it here.
+                  </>
+                }
+              />
+            </LoadedChoices>
           </FormSection>
 
           <FormSection
@@ -1390,24 +1394,26 @@ export function TeamForm({
             {sectionIssues("connections")}
             <div className="space-y-2">
               <p className="text-sm font-medium">Connections</p>
-              <CheckList
-                options={(connections.data ?? []).map((connection) => ({
-                  id: connection.id,
-                  title: connection.name,
-                  description: brandName(connection.connectorSlug),
-                }))}
-                value={draft.connectionIds}
-                onChange={(next) => set("connectionIds", next)}
-                empty={
-                  <>
-                    No connections yet.{" "}
-                    <Link href="/connections" className="text-primary hover:underline">
-                      Add one
-                    </Link>
-                    .
-                  </>
-                }
-              />
+              <LoadedChoices what="connections" query={connections}>
+                <CheckList
+                  options={(connections.data ?? []).map((connection) => ({
+                    id: connection.id,
+                    title: connection.name,
+                    description: brandName(connection.connectorSlug),
+                  }))}
+                  value={draft.connectionIds}
+                  onChange={(next) => set("connectionIds", next)}
+                  empty={
+                    <>
+                      No connections yet.{" "}
+                      <Link href="/connections" className="text-primary hover:underline">
+                        Add one
+                      </Link>
+                      .
+                    </>
+                  }
+                />
+              </LoadedChoices>
             </div>
             {draft.mode === "native" ? (
               <div className="space-y-2">
@@ -1429,20 +1435,22 @@ export function TeamForm({
             ) : null}
             <div className="space-y-2">
               <p className="text-sm font-medium">Worker variables</p>
-              <CheckList
-                options={(envMappings.data ?? []).map((mapping) => ({ id: mapping.id, title: mapping.name }))}
-                value={draft.envMappingIds}
-                onChange={(next) => set("envMappingIds", next)}
-                empty={
-                  <>
-                    No variable sets yet.{" "}
-                    <Link href="/environments" className="text-primary hover:underline">
-                      Add one
-                    </Link>
-                    .
-                  </>
-                }
-              />
+              <LoadedChoices what="variable sets" query={envMappings}>
+                <CheckList
+                  options={(envMappings.data ?? []).map((mapping) => ({ id: mapping.id, title: mapping.name }))}
+                  value={draft.envMappingIds}
+                  onChange={(next) => set("envMappingIds", next)}
+                  empty={
+                    <>
+                      No variable sets yet.{" "}
+                      <Link href="/environments" className="text-primary hover:underline">
+                        Add one
+                      </Link>
+                      .
+                    </>
+                  }
+                />
+              </LoadedChoices>
             </div>
           </FormSection>
 

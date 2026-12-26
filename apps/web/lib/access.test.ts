@@ -5,6 +5,8 @@ import { test } from "node:test";
 import {
   ALL_PERMISSIONS,
   BUILTIN_ROLE_PERMISSIONS,
+  canActOn,
+  canGrantRole,
   NO_OWNER_TEAM,
   ORG_ROLE_HINTS,
   PERMISSION_LABELS,
@@ -58,6 +60,7 @@ test("every API permission has a label and a group", () => {
 test("a resource of an access team links to its own page", () => {
   assert.equal(teamResourceHref("providers", "p1"), "/models/p1");
   assert.equal(teamResourceHref("worker_profiles", "w1"), "/workers?edit=w1");
+  assert.equal(teamResourceHref("tool_policies", "p1"), "/settings/tool-policies");
   assert.equal(teamResourceHref("triggers", "t1", { agentTeamId: "a1" }), "/agent-teams/a1");
   // A trigger is on the page of what it starts, which can still be unknown.
   assert.equal(teamResourceHref("triggers", "t1"), null);
@@ -119,4 +122,20 @@ test("there is nothing to save without a choice, or for a team that is not named
   assert.equal(bulkAccessChange([], "private", ""), null);
   assert.equal(bulkAccessChange(["a"], "team", ""), null);
   assert.equal(bulkAccessChange(["a"], "team", NO_OWNER_TEAM), null);
+});
+
+test("nobody changes a person whose role has permissions they lack", () => {
+  const customRoles = [
+    { name: "people", permissions: ["members:read", "members:write"] },
+    { name: "auditor", permissions: ["audit:read"] },
+  ];
+  const helper = { myRole: "people", permissions: ["members:read", "members:write"], customRoles };
+  const may = (role: string, context = helper) => [canActOn({ role }, context), canGrantRole(role, context)];
+  assert.deepEqual(may("owner"), [false, false]);
+  assert.deepEqual(may("admin"), [false, false]);
+  assert.deepEqual(may("auditor"), [false, false]);
+  assert.deepEqual(may("people"), [true, true]);
+  // A deleted role gives nothing: its holder can get another role, but nobody can get this one.
+  assert.deepEqual(may("gone"), [true, false]);
+  assert.deepEqual(may("owner", { ...helper, myRole: "owner" }), [true, true]);
 });

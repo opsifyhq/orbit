@@ -984,3 +984,26 @@ async fn an_agents_metadata_is_checked_like_its_definition() {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 }
+
+/// The list of setups says which variable sets each one uses.
+#[tokio::test]
+async fn the_setup_list_names_the_variable_sets_in_use() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let set = json!({ "name": "in use", "mappings": [{ "envVar": "PLAIN", "value": "x" }] });
+    let (status, set) = send(&app.router, post("/api/v1/env-mappings", set)).await;
+    assert_eq!(status, StatusCode::CREATED, "{set}");
+    let mut setups = Vec::new();
+    for ids in [json!([set["id"]]), json!([])] {
+        let body = json!({ "name": format!("setup-{}", Uuid::now_v7()), "harnessKind": "mock",
+            "envMappingIds": ids });
+        let (status, body) = send(&app.router, post("/api/v1/worker-profiles", body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        setups.push((body["id"].as_str().unwrap().parse().unwrap(), ids));
+    }
+    let (_, page) = send(&app.router, get("/api/v1/worker-profiles?limit=500")).await;
+    for (id, ids) in setups {
+        assert_eq!(item(&page, id)["envMappingIds"], ids);
+    }
+}

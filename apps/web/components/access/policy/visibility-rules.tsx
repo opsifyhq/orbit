@@ -31,6 +31,11 @@ export function VisibilityRules() {
               <dt className="text-sm font-semibold">{rule.label}</dt>
               <dd className="text-sm text-muted-foreground">
                 {rule.detail}
+                {rule.value === "private" && isolation ? (
+                  <span className="mt-0.5 block text-[13px]">
+                    Strict team isolation is on: every member of the owning access team also sees it.
+                  </span>
+                ) : null}
                 {rule.value === "org" && isolation !== undefined ? (
                   <span className="mt-0.5 block text-[13px]">
                     {isolation
