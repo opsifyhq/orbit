@@ -9,6 +9,18 @@ agent's prompt.
 Proposed changes to agents and skills are reviewed separately, under **Changes** (see
 [Versions and change review](change-review.md)).
 
+## You were sent a link
+
+- The card shows the agent, the task of its run, the exact action and where it happens.
+  For a code change it also shows the changed files with their diffs.
+- Check that the action and its target are what you expect, and read the whole change.
+- Reject when something is not what you expect, or when you cannot see the complete change.
+  A decision cannot be undone.
+- A request waits 15 minutes, unless this installation sets another time. After that the
+  action is refused.
+- You need the `approvals:decide` permission (the Owner and Admin roles have it) and **use**
+  access to the agent; see [Who can decide](#who-can-decide).
+
 ## Try it with the demo
 
 A fresh installation with demo data has an agent called **Demo: Notes Keeper**. It needs
@@ -21,7 +33,7 @@ instead of calling a model.
    at once.
 3. The agent asks to add one note, "Summary of 3 notes". That is a write, and the agent's
    autonomy level is 3 (Prepare), so the platform holds the call and the run waits.
-4. Open **Approvals**. The request shows the call (`notes.create`), the connection
+4. Open **Review**, then **Approvals**. The request shows the call (`notes.create`), the connection
    ("Demo notes"), "Simulated, nothing outside ORBIT changes", and the full text of the
    note.
 5. Choose **Approve**: the note is created and the run ends with "The platform allowed
@@ -143,7 +155,8 @@ The card shows what you need to decide without a terminal:
 - **What approving does.** A commit request creates one commit in the agent's
   checkout from exactly the staged files; nothing leaves the worker. A push
   request pushes exactly one commit. A pull request request opens a pull request
-  between two branches.
+  between two branches. A combined request (`repo.deliver`) does all three with one
+  decision; see [One review for commit, push and request](#one-review-for-commit-push-and-request).
 - **Target.** The repository the broker resolved (not the one the agent named),
   the source issue when the run came from an issue queue, the branch, the base
   with its commit, and the proposed commit or staged tree, each with its full ID.
@@ -212,7 +225,8 @@ everything the push publishes, against the base branch.
   is retried, and the agent finishes with the separate tools, each with its own
   request. The run's record shows each step with its own entry.
 - Required checks show no result on this card, as on a commit request: the commit
-  does not exist in the checkout until you approve.
+  does not exist in the checkout until you approve. Approving also pushes it, so reject
+  the request if you need a check result first.
 - Rejecting it counts as refusing the delivery, like rejecting a push, unless you
   approve the push or a new combined request later in the same run. To keep three
   separate decisions, do not give the agent `repo.deliver`.
@@ -244,8 +258,10 @@ request request shows the source and target branch and the diff between them.
 - For a self-managed instance the Git remote is `cloneBaseUrl`, or the host of
   `baseUrl` when it is not set.
 
-This was checked against a GitLab stand-in with real Git repositories, not
-against a live GitLab.
+This was checked against a GitLab stand-in with real Git repositories. With a
+scripted agent it also ran against a live GitLab CE 19.6.4, for one narrow project
+setup; see
+[the record](../development/provider-conformance.md#live-project-qualification-762-701).
 
 ### In a checkout
 

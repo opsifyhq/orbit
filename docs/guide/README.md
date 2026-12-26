@@ -5,9 +5,10 @@ outside action against the agent's permission level. A person approves the actio
 need it, and ORBIT keeps the history of every run. Read [Concepts](concepts.md) first: it
 shows the parts in one diagram and follows one run through them.
 
-New to ORBIT? Go from [Run ORBIT locally](../development/local.md) to
-[From the demo to a real run](first-real-run.md). When something does not work, open
-[Troubleshooting](troubleshooting.md).
+New to ORBIT? Start with [Run ORBIT locally](../development/local.md). Then read, in this
+order, [Your first hour](first-hour.md), [From the demo to a real run](first-real-run.md)
+and [From an issue to a pull request or merge request](issue-to-change.md). When something
+does not work, open [Troubleshooting](troubleshooting.md).
 
 The table lists every guide page by topic. For design rationale see
 [architecture](../architecture/overview.md) and [decisions](../decisions/README.md).

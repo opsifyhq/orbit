@@ -54,7 +54,7 @@ Under **Who does the work?**, choose **One agent** or **An agent team**. Then pi
 a card. Agents that are Active or Draft are offered, and a Draft agent carries a "Draft"
 badge: you can run it by hand, but its schedules only fire once it is activated. Each
 agent card shows its description, cut to one line, its harness (or "Any harness") and its
-autonomy level; write in the [description](agents.md) what the agent is for. Archived and Paused
+autonomy level in a few words, such as "asks before changes"; write in the [description](agents.md) what the agent is for. Archived and Paused
 agents are not offered. An agent or team you may only look at is greyed and comes last; the page
 says whom to ask. With more than six, a search field appears and the rest is behind
 **Show N more**.

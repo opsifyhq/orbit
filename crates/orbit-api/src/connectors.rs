@@ -219,13 +219,13 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                 "type": "object",
                 "properties": {
                     "baseUrl": { "type": "string", "default": "https://api.github.com" },
-                    "cloneBaseUrl": { "type": "string", "default": "https://github.com", "description": "Where repo.checkout clones from and repo.push pushes to" },
+                    "cloneBaseUrl": { "type": "string", "default": "https://github.com", "description": "Where the repository is cloned from and pushed to" },
                     "allowedRepositories": {
                         "type": "array",
                         "items": { "type": "string" },
                         "description": "Optional owner/repo allowlist. Empty means any repository the token can access."
                     },
-                    "defaultRepository": { "type": "string", "description": "owner/repo used when tool args omit it" }
+                    "defaultRepository": { "type": "string", "description": "The owner/repo an agent works in when it names none" }
                 }
             }),
             docs_url: Some("https://docs.github.com/en/rest".into()),
@@ -274,7 +274,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                         "items": { "type": "string" },
                         "description": "Optional project path (or id) allowlist for project tools and projects.list. Empty means any project the token can access."
                     },
-                    "defaultProject": { "type": "string", "description": "Project path used when tool args omit it" },
+                    "defaultProject": { "type": "string", "description": "The project path an agent works in when it names none" },
                     "groupId": { "type": "string", "description": "Group path for group issues and boards; group tools may only use this group and allowedGroups" },
                     "allowedGroups": {
                         "type": "array",

@@ -81,3 +81,32 @@ export function formatValidationPath(path: readonly PropertyKey[]): string {
     return result ? `${result}.${key}` : key;
   }, "");
 }
+
+/** The steps `repo.deliver` carries out: each must be allowed next to it, or the request is refused (#672). */
+const DELIVERY_STEPS = ["repo.commit", "repo.push", "pulls.create", "merge_requests.create"];
+
+/**
+ * The line under the capability list of a code host: what the combined request is for, and
+ * which of its steps are still missing once it is ticked. Null for a connector without it.
+ */
+export function deliverHint(
+  capabilities: ReadonlyArray<{ id: string; name: string }>,
+  selected: readonly string[],
+): { text: string; missing: boolean } | null {
+  const deliver = capabilities.find((capability) => capability.id === "repo.deliver");
+  if (!deliver) return null;
+  const steps = capabilities.filter((capability) => DELIVERY_STEPS.includes(capability.id));
+  const list = (items: typeof steps) =>
+    items.map((item) => item.name).join(", ").replace(/, ([^,]*)$/, " and $1");
+  const missing = steps.filter((step) => !selected.includes(step.id));
+  if (selected.includes(deliver.id) && missing.length) {
+    return {
+      text: `"${deliver.name}" is refused until ${list(missing)} ${missing.length === 1 ? "is" : "are"} allowed too.`,
+      missing: true,
+    };
+  }
+  return {
+    text: `"${deliver.name}" asks for one review instead of three. It works only when ${list(steps)} are allowed too.`,
+    missing: false,
+  };
+}

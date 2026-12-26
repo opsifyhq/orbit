@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -71,6 +70,14 @@ export function AddWorkerDialog({
   const queryClient = useQueryClient();
   const harnesses = useHarnesses();
   const variableSets = useEnvMappings();
+  // The link to Worker variables opens a new tab, so the choice made here is kept; lists
+  // do not reload on focus by default.
+  const reloadVariableSets = variableSets.refetch;
+  useEffect(() => {
+    const reload = () => void reloadVariableSets();
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [reloadVariableSets]);
   const [harness, setHarness] = useState("");
   const [target, setTarget] = useState<WorkerTarget>(defaultTarget);
   const [variableSetId, setVariableSetId] = useState("");
@@ -277,11 +284,16 @@ export function AddWorkerDialog({
                     "The worker gets these worker variables when it starts."
                   ) : (
                     <>
-                      There is no variable set yet. Create one under{" "}
-                      <Link href="/environments" className="font-medium text-foreground underline underline-offset-2">
-                        Worker variables
-                      </Link>{" "}
-                      first, or this worker cannot sign in.
+                      There is no variable set yet.{" "}
+                      <a
+                        href="/environments/new"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-medium text-foreground underline underline-offset-2"
+                      >
+                        Create one
+                      </a>{" "}
+                      in a new tab and choose it here, or this worker cannot sign in.
                     </>
                   )
                 }

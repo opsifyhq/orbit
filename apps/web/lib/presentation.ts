@@ -98,6 +98,18 @@ export function autonomyName(level: number | null | undefined): string {
   return AUTONOMY_LEVELS.find((entry) => entry.level === level)?.name ?? `Level ${level}`;
 }
 
+const AUTONOMY_IN_SHORT: Record<number, string> = {
+  1: "reads only",
+  2: "proposes, changes nothing",
+  3: "asks before changes",
+  4: "acts on its own",
+};
+
+/** The level in a few plain words, for a list where "prepare" alone says nothing to a newcomer. */
+export function autonomyInShort(level: number | null | undefined): string {
+  return (level != null && AUTONOMY_IN_SHORT[level]) || autonomyName(level).toLowerCase();
+}
+
 const BRAND_NAMES: Record<string, string> = {
   github: "GitHub",
   gitlab: "GitLab",

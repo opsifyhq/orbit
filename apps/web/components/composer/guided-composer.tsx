@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Bot, Sparkles, Workflow } from "lucide-react";
@@ -122,6 +122,13 @@ export function GuidedComposer({
   const queryClient = useQueryClient();
   const providers = useProviders();
   const connections = useConnections();
+  // "Add a connection" opens a new tab, and lists do not reload on focus here by default.
+  const reloadConnections = connections.refetch;
+  useEffect(() => {
+    const reload = () => void reloadConnections();
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [reloadConnections]);
   const connectors = useConnectors();
   const [resource, setResource] = useState<Resource>(resources.includes(initialResource) ? initialResource : resources[0]);
   const [step, setStep] = useState<StepId>("job");
@@ -523,9 +530,21 @@ export function GuidedComposer({
                       hint={
                         <>
                           {point.connection.why}{" "}
-                          {connectionOptions.length === 0
-                            ? "There is no fitting connection yet. You can add one later under Connections and give it to the agent in Agent Studio."
-                            : point.connection.grants === "code"
+                          {connectionOptions.length === 0 ? (
+                            <>
+                              There is no fitting connection yet.{" "}
+                              {/* A new tab: these answers are not saved yet. */}
+                              <a
+                                href="/connections/new"
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-medium text-foreground underline underline-offset-2"
+                              >
+                                Add a connection
+                              </a>{" "}
+                              in a new tab and choose it here, or give the agent one later in Agent Studio.
+                            </>
+                          ) : point.connection.grants === "code"
                               ? "Through it the agent may read, comment, commit, push a branch and open the pull request. Each of those changes waits for a person to approve it. It may not merge."
                               : "The agent may only read through it."}
                         </>

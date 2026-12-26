@@ -394,7 +394,9 @@ function DecisionDialog({
 }) {
   const [note, setNote] = useState("");
   const approving = decision === "approved";
-  const action = (approval.requestedAction ?? {}) as { effect?: string };
+  const action = (approval.requestedAction ?? {}) as { effect?: string; connector?: string };
+  // The card's own test for the demo connector: nothing outside ORBIT changes.
+  const simulated = action.connector === "mock";
   return (
     <Dialog open onOpenChange={(open) => !open && onCancel()}>
       <DialogContent className="max-w-md">
@@ -404,7 +406,9 @@ function DecisionDialog({
             <ActionSubject approval={approval} />
             <span className="mb-2 block">Asked by <VisibleText>{approval.agentName}</VisibleText></span>
             {approving
-              ? `The agent goes ahead straight away (${effectLabel(action.effect).toLowerCase()}). This cannot be undone here.`
+              ? simulated
+                ? "The agent goes ahead straight away. This is simulated: nothing outside ORBIT changes."
+                : `The agent goes ahead straight away (${effectLabel(action.effect).toLowerCase()}). This cannot be undone here.`
               : "The agent is told no and carries on without it. This cannot be undone here."}
           </DialogDescription>
         </DialogHeader>

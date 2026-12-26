@@ -635,7 +635,11 @@ function ExecutionDetail() {
           }
         >
           {execution.finishedAt ? "This ran" : execution.startedAt ? "This runs" : "It is set to run"} on the mock harness. It
-          shows that ORBIT works end to end, not what an agent would do; choose another harness to get real work.
+          shows that ORBIT works end to end, not what an agent would do. For real work, follow{" "}
+          <Link href="/documentation/guide/first-real-run" className="font-medium text-foreground underline underline-offset-2">
+            From the demo to a real run
+          </Link>
+          .
         </Callout>
       ) : null}
 
@@ -728,7 +732,11 @@ function ExecutionDetail() {
                       description: (
                         <>
                           <ActionSubject approval={pendingApproval} />
-                          <span className="mt-2 block">The agent carries it out as shown. This cannot be undone here.</span>
+                          <span className="mt-2 block">
+                            {(pendingApproval.requestedAction as { connector?: string } | null)?.connector === "mock"
+                              ? "The agent carries it out as shown. This is simulated: nothing outside ORBIT changes."
+                              : "The agent carries it out as shown. This cannot be undone here."}
+                          </span>
                         </>
                       ),
                       confirmLabel: "Approve",

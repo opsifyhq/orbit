@@ -23,6 +23,12 @@ Adding providers needs `providers:write`. Creating and launching worker setups n
 
 ## 1. Add a model provider
 
+One combination has run live from an issue to a pull request: OpenCode 2.3.0 with a
+harness-managed model, on a long-lived Docker worker
+([the recorded run](../development/github-smoke.md#recorded-run-12-december-2026)). The
+table at [the end of this page](#what-has-been-verified-and-what-has-not) says what was
+tested for the others.
+
 Open **Connections → Model providers** and choose **New provider**. The **Type** section
 offers three types. Pick by where the model is and who holds the key:
 
@@ -43,6 +49,11 @@ Two things to know about a model server you run yourself:
   container itself, not your machine.
 - ORBIT refuses loopback addresses unless an administrator allows the host. See
   [An address is refused by the outbound policy](troubleshooting.md#an-address-is-refused-by-the-outbound-policy).
+- On the local quick start the API and the workers run in containers, so use an address
+  the containers can reach, for example your machine's address on your own network. A
+  private address is allowed by default. To allow a host the policy refuses, set
+  `ORBIT_OUTBOUND_ALLOWED_HOSTS` in `.env` and run `./scripts/start-local.py` again;
+  Compose gives the setting to the API, the worker and the launcher.
 
 ## 2. Test the provider
 
@@ -92,29 +103,43 @@ The sign-in files contain secrets. Keep them out of Git, chat and logs.
 
 ### On the local quick start
 
-The quick-start stack includes the launcher, so **Launch** works there too. Two things
-differ:
+The quick-start stack includes the launcher, so ORBIT starts the worker for you there too.
+These steps have not been run for this page.
 
-- The local stack starts workers from images you build yourself, tagged `:dev`. The quick
-  start builds only the mock worker image (`orbit-worker:dev`). Build the image for your
-  harness first. For OpenCode, from the repository root:
+1. Build the worker image for your harness. The local stack starts workers from images you
+   build yourself, tagged `:dev`, and the quick start builds only the mock worker image
+   (`orbit-worker:dev`). From the repository root, run the one for your harness:
 
-  ```bash
-  docker build --build-arg WORKER_BASE=orbit-worker:dev \
-    -f deploy/docker/worker-opencode.Dockerfile -t orbit-worker-opencode:dev .
-  ```
+   ```bash
+   # OpenCode
+   docker build --build-arg WORKER_BASE=orbit-worker:dev \
+     -f deploy/docker/worker-opencode.Dockerfile -t orbit-worker-opencode:dev .
+   # Pi
+   docker build --build-arg WORKER_BASE=orbit-worker:dev \
+     -f deploy/docker/worker-pi.Dockerfile -t orbit-worker-pi:dev .
+   # Claude Code
+   docker build --build-arg WORKER_BASE=orbit-worker:dev \
+     -f deploy/docker/worker-claude.Dockerfile -t orbit-worker-claude:dev .
+   ```
 
-  The Pi and Claude Code images are built from `deploy/docker/worker-pi.Dockerfile` and
-  `deploy/docker/worker-claude.Dockerfile`. See
-  [Run ORBIT locally](../development/local.md#fast-iteration-without-rebuilding-rust-images).
-- For a harness with its own sign-in, set `ORBIT_OPENCODE_AUTH_HOST_PATH` (the exported
-  file) or `ORBIT_PI_AGENT_HOST_DIR` (the Pi agent directory) in `.env` to the path on
-  your machine, then run `./scripts/start-local.py` again so the launcher is recreated
-  with the new setting.
+2. Give the harness its sign-in, from the table above. With a provider ORBIT manages,
+   OpenCode and Pi need nothing here.
+   - OpenCode or Pi with its own sign-in: set `ORBIT_OPENCODE_AUTH_HOST_PATH` (the exported
+     file) or `ORBIT_PI_AGENT_HOST_DIR` (the Pi agent directory) in `.env` to the path on
+     your machine. Then run `./scripts/start-local.py` again, so the launcher is recreated
+     with the new setting.
+   - Claude Code: create the variable set first, under **Settings → Workers → Worker
+     variables**. See [Worker variables](worker-profiles.md#worker-variables).
+3. Open **Settings → Workers** and choose **Add a worker**. Pick the **Harness**, for Claude
+   Code also the variable set under **Variable set with the login**, and choose **Start
+   worker**. See [Add a worker](worker-profiles.md#add-a-worker).
+4. Check that the worker appears under **Live workers** with your harness. Until it does,
+   a run for that harness stays Queued.
 
-You can also skip the setup: when you start work and no matching worker is online, Start
-work creates a setup named `Auto: <harness>`, enables it and launches it. See
-[Choose where it runs](start-work.md#choose-where-it-runs).
+You can also skip steps 3 and 4: when you start work and no matching worker is online,
+Start work creates a setup named `Auto: <harness>`, enables it and launches it. See
+[Choose where it runs](start-work.md#choose-where-it-runs). The image from step 1 and the
+sign-in from step 2 are still needed.
 
 ## 4. Set the model on the agent
 

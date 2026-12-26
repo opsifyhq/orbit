@@ -11,7 +11,7 @@ import { Card } from "@/components/ui/card";
 import { Section } from "@/components/ui/section";
 import { StatusGlyph } from "@/components/ui/status";
 import { useSaveDefaultHarness } from "@/lib/default-harness";
-import { useProviders, useWorkers } from "@/lib/queries";
+import { useConnections, useProviders, useWorkers } from "@/lib/queries";
 import { whoCan } from "@/lib/role-can";
 import { installationReadiness, onlineHarnesses, proposedDefaultHarness, type ReadinessLine } from "@/lib/worker-readiness";
 
@@ -20,6 +20,7 @@ const linkClass = "inline-flex min-h-6 items-center font-medium text-primary und
 const TITLES: Record<ReadinessLine["id"], string> = {
   worker: "Worker",
   provider: "Model",
+  connection: "Connection",
   agent: "Agent",
   run: "First run",
 };
@@ -27,8 +28,8 @@ const TITLES: Record<ReadinessLine["id"], string> = {
 const HIDDEN = "orbit.setup.hidden";
 
 /**
- * The one setup checklist (#966): worker, model, agent, first run on a harness that calls a
- * model. It goes away when all is in place, comes back when no worker is online, and can be
+ * The one setup checklist (#966): worker, model, connection (optional), agent, first run on a
+ * harness that calls a model. It goes away when all is in place, comes back when no worker is online, and can be
  * hidden. Each open line links to the action, or says who can do it.
  */
 export function SetupChecklist({
@@ -63,13 +64,15 @@ export function SetupChecklist({
   const readiness = useWorkerReadiness();
   const workers = useWorkers();
   const providers = useProviders();
+  const connections = useConnections();
   const canCreateAgent = useCan("agents:write");
   const canAddProvider = useCan("providers:write");
+  const canAddConnection = useCan("connections:write");
   const canStartWork = useCan("executions:create");
   const save = useSaveDefaultHarness();
 
   // Wait for the lists: a line must not flash "missing" while its answer is on the way.
-  if (agentCount === undefined || workers.isLoading || providers.isLoading || !readiness.roleKnown || canCreateAgent.loading) {
+  if (agentCount === undefined || workers.isLoading || providers.isLoading || connections.isLoading || !readiness.roleKnown || canCreateAgent.loading) {
     return null;
   }
 
@@ -84,6 +87,8 @@ export function SetupChecklist({
     defaultHarness: readiness.defaultHarness,
     defaultKnown: readiness.defaultKnown,
     providerCount: providers.data?.length,
+    // The demo's mock connection reaches no service.
+    connectionCount: connections.data?.filter((connection) => connection.connectorSlug !== "mock").length,
   });
   // With a list that did not load there may be nothing open to show, and nothing to claim.
   if (complete || lines.every((line) => line.ok)) return null;
@@ -150,6 +155,13 @@ export function SetupChecklist({
         `Ask ${whoCan("providers:write")} to add a model provider.`
       );
     }
+    if (line.id === "connection") {
+      return (
+        <Link href="/connections/new" onClick={followSetup} className={linkClass}>
+          Add a connection
+        </Link>
+      );
+    }
     if (line.id === "agent") {
       return canCreateAgent.allowed ? (
         <Link href="/agents/new" onClick={followSetup} className={linkClass}>
@@ -195,7 +207,7 @@ export function SetupChecklist({
                   <span className="block text-muted-foreground">{line.text}</span>
                 </span>
               </span>
-              {line.ok && !(line.offer && canAddProvider.allowed) ? null : <span className="pl-6 text-muted-foreground sm:max-w-[45%] sm:shrink-0 sm:pl-0">{action(line)}</span>}
+              {line.ok && !(line.offer && (line.id === "connection" ? canAddConnection : canAddProvider).allowed) ? null : <span className="pl-6 text-muted-foreground sm:max-w-[45%] sm:shrink-0 sm:pl-0">{action(line)}</span>}
             </li>
           ))}
         </ol>

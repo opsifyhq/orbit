@@ -54,6 +54,7 @@ import { useConnectionUsage } from "@/lib/connection-usage";
 import { limitedAgents } from "@/lib/connection-usage-meta";
 import { capabilityLabel, effectLabel, effectTone, humanizeIdentifier } from "@/lib/presentation";
 import { tallyEffects, tallySummary } from "@/lib/connection-list";
+import { deliverHint } from "@/lib/connector-validation";
 import type { ConnectionView } from "@/lib/types";
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
 import { kubernetesAuthMode as authModeOf, kubernetesCredentialIssue } from "@/lib/kubernetes-credential";
@@ -784,6 +785,7 @@ export function ConnectionForm({
             {capabilities.length ? (
               <div className="space-y-5">
                 {EFFECT_GROUPS.map((group) => {
+                  const delivery = deliverHint(capabilities, scopes);
                   const items = capabilities.filter((cap) => effectTone(cap.effect) === group.tone);
                   if (!items.length) return null;
                   const allOn = items.every((cap) => scopes.includes(cap.id));
@@ -821,6 +823,9 @@ export function ConnectionForm({
                           />
                         ))}
                       </div>
+                      {items.some((cap) => cap.id === "repo.deliver") && delivery ? (
+                        <p className={`text-[13px] ${delivery.missing ? "text-warning" : "text-muted-foreground"}`}>{delivery.text}</p>
+                      ) : null}
                     </fieldset>
                   );
                 })}

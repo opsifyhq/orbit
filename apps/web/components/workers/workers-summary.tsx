@@ -48,7 +48,8 @@ export function workersSummary({
       />,
     );
   }
-  if (profiles) {
+  // "0 of 0 setups enabled" next to a live worker reads as a fault; a worker can run without a setup.
+  if (profiles?.length) {
     const enabledCount = profiles.filter((profile) => profile.enabled).length;
     summary.push(
       <span key="enabled" className="tabular text-[13px] text-muted-foreground">

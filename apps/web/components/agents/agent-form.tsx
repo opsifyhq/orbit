@@ -71,7 +71,7 @@ import {
   titleCase,
 } from "@/lib/utils";
 import { isOrbitManagedProvider } from "@/lib/provider-meta";
-import { connectorIssues, formatValidationPath } from "@/lib/connector-validation";
+import { connectorIssues, deliverHint, formatValidationPath } from "@/lib/connector-validation";
 import { brandName, cronDescription, effectLabel, UNSEEN_CONNECTION } from "@/lib/presentation";
 import { browserTimeZone } from "@/lib/schedule";
 import { ScheduleEditor } from "@/components/schedule-editor";
@@ -1433,6 +1433,14 @@ export function AgentForm({
                                       </div>
                                     );
                                   })}
+                                  {(() => {
+                                    const delivery = deliverHint(capabilities, binding.capabilities);
+                                    return delivery ? (
+                                      <p className={cn("text-[13px]", delivery.missing ? "text-warning" : "text-muted-foreground")}>
+                                        {delivery.text}
+                                      </p>
+                                    ) : null;
+                                  })()}
                                 </div>
                                 {beyond.length && intended ? (
                                   <p className="text-[13px] text-warning">

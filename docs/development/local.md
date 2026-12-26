@@ -100,11 +100,16 @@ The command says what went wrong. The common cases:
 
 ### Next steps
 
-- [Concepts](../guide/concepts.md): the parts of ORBIT and how one run flows.
-- [Start work](../guide/start-work.md): give a demo agent a task.
-- [From the demo to a real run](../guide/first-real-run.md): a real model and a real
-  harness.
-- [Troubleshooting](../guide/troubleshooting.md).
+In this order:
+
+1. [Your first hour](../guide/first-hour.md): an agent of your own on the simulated worker.
+2. [From the demo to a real run](../guide/first-real-run.md): a real model and a real
+   harness.
+3. [From an issue to a pull request or merge request](../guide/issue-to-change.md): one
+   labelled issue becomes a reviewed change.
+
+[Concepts](../guide/concepts.md) shows the parts of ORBIT and how one run flows. When
+something does not work, open [Troubleshooting](../guide/troubleshooting.md).
 
 ## Part 2: For contributors
 

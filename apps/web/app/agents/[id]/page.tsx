@@ -723,7 +723,10 @@ export default function AgentDetailPage() {
                         value: spec.harness.executionMode === "on_demand" ? "New for each run" : "Kept alive between runs",
                       },
                       spec.harness && { label: "Placement", value: titleCase(spec.harness.placement) },
-                      { label: "Models managed by", value: titleCase(spec.model.management) },
+                      {
+                        label: "Model sign-in",
+                        value: spec.model.management === "platform" ? "A model provider in ORBIT" : "The harness's own account",
+                      },
                       { label: "Provider", value: spec.model.provider ?? "Harness default" },
                       { label: "Model", value: spec.model.model ?? "Harness default" },
                       {
@@ -783,7 +786,17 @@ export default function AgentDetailPage() {
                 </CardHeader>
                 <CardContent>
                   {spec.connectors.length === 0 ? (
-                    <p className="text-sm text-muted-foreground">No external services granted.</p>
+                    <p className="text-sm text-muted-foreground">
+                      No external services granted.
+                      {canWrite.allowed && !archived ? (
+                        <>
+                          {" "}
+                          <Link href={`/agents/${data.id}/edit#connectors`} className="font-medium text-primary underline-offset-4 hover:underline">
+                            Give it a connection
+                          </Link>
+                        </>
+                      ) : null}
+                    </p>
                   ) : (
                     <ul className="space-y-3">
                       {spec.connectors.map((connector) => (

@@ -45,7 +45,8 @@ key, no GitHub account and no build tools. From a clean checkout, run:
 ```
 
 The first run takes several minutes, because Docker compiles the Rust services. The command
-starts everything, runs a demo agent and prints a link to **Approvals**. The agent has read
+starts everything, runs a demo agent and prints a link to **Approvals** (in the sidebar:
+**Review**, then **Approvals**). The agent has read
 its notes and wants to add one: approve or reject that, and open the run to see how it ends.
 Run the command again at any time to check the installation.
 
