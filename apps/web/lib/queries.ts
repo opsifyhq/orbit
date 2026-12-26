@@ -7,7 +7,7 @@ import { isNoAccessError, isPermanentClientError, isSessionError, request, unwra
 import { listEnvMappings, workerProfileEnvMappings } from "./env-mappings";
 import { listOutputs } from "./outputs";
 import { queryKeys } from "./query-keys";
-import type { CatalogTool, PolicyLike, SuggestedRule } from "./worker-tools";
+import type { CatalogTool, SuggestedRule } from "./worker-tools";
 import type {
   AgentDetail,
   AgentPage,
@@ -35,6 +35,7 @@ import type {
   TeamRun,
   TeamRunDetail,
   AuditLogPage,
+  ToolPolicyView,
 } from "./types";
 import { AUDIT_PAGE_SIZE, auditNextCursor } from "./audit";
 import { fetchEventPages, type EventPages } from "./execution-event-pages";
@@ -499,15 +500,15 @@ export function useWorkerToolCatalog() {
 
 /** Every tool policy the caller can see (needs settings:read). */
 export function useToolPolicies(enabled = true) {
-  return useQuery<PolicyLike[]>({
+  return useQuery<ToolPolicyView[]>({
     queryKey: queryKeys.toolPolicies,
     enabled,
     queryFn: async () => {
-      const items: PolicyLike[] = [];
+      const items: ToolPolicyView[] = [];
       let cursor: string | undefined;
       for (let page = 0; page < 20; page += 1) {
         const query = new URLSearchParams({ limit: "100", ...(cursor ? { cursor } : {}) });
-        const body = await request<{ items: PolicyLike[]; nextCursor?: string | null }>(
+        const body = await request<{ items: ToolPolicyView[]; nextCursor?: string | null }>(
           `/api/v1/tool-policies?${query}`,
         );
         items.push(...body.items);

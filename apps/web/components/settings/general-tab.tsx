@@ -38,6 +38,11 @@ function DecisionPolicyPages() {
     >
       <div className="grid gap-3 sm:grid-cols-2">
         <PolicyPageLink
+          href="/settings/tool-policies"
+          title="Tool policies"
+          description="Rules that always ask for approval before a tool call, or refuse it, such as a git push or a change under a folder."
+        />
+        <PolicyPageLink
           href="/settings/auto-mode"
           title="Auto mode"
           description="Configure the optional control-plane decision model, test its connection and review recent decisions."

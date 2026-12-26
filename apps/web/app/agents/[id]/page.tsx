@@ -162,7 +162,7 @@ export default function AgentDetailPage() {
     const confirmed = await confirm({
       title: "Keep this agent running?",
       description:
-        "ORBIT keeps a harness running for this agent on a worker, day and night, so it answers faster and keeps its session. It uses a worker's capacity until you stop it. An ordinary run does not need this.",
+        "ORBIT runs this agent again and again on a worker, day and night, and keeps its session. It uses a worker's capacity until you stop it. An ordinary run does not need this.",
       confirmLabel: "Keep running",
     });
     if (confirmed) startRuntime.mutate();
@@ -717,10 +717,6 @@ export default function AgentDetailPage() {
                       {
                         label: "Harness",
                         value: spec.harness ? brandName(spec.harness.type) : "Chosen per run",
-                      },
-                      spec.harness && {
-                        label: "Harness session",
-                        value: spec.harness.executionMode === "on_demand" ? "New for each run" : "Kept alive between runs",
                       },
                       spec.harness && { label: "Placement", value: titleCase(spec.harness.placement) },
                       {

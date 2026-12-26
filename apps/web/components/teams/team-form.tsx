@@ -53,6 +53,11 @@ import { autonomyDraft, teamAutonomyInput, type TeamApprovalChoice } from "@/lib
 import {
   TEAM_LIMITS,
   parseLabels,
+  RESULT_CHECK_TESTS,
+  resultCheckOf,
+  resultCheckPolicy,
+  resultCheckProblem,
+  type ResultCheck,
   parseTeamNumbers,
   sourceNumbersFrom,
   teamSectionOfPath,
@@ -431,6 +436,15 @@ export function TeamForm({
     issues.push({ section: "agents", message: "One lead with helpers (native subagents) runs on OpenCode only. Choose OpenCode as the team's harness, or let the agents work one after another." });
   if (draft.workSource?.enabled && !draft.workSource.connectionId)
     issues.push({ section: "repository", message: "Choose the connection the work source polls." });
+  const resultProblem = draft.workSource?.enabled ? resultCheckProblem(draft.workSource.completionPolicy) : null;
+  if (resultProblem) issues.push({ section: "repository", message: resultProblem });
+  if (
+    draft.workSource?.enabled &&
+    [draft.workSource.claimLabel, draft.workSource.doneLabel, draft.workSource.failedLabel].some(
+      (label) => label !== undefined && !label.trim(),
+    )
+  )
+    issues.push({ section: "repository", message: "Enter a name for each of the three labels ORBIT sets." });
   if (draft.workSource?.enabled && draft.workSource.provider === "gitlab" && draft.workSource.boardId != null)
     issues.push({ section: "repository", message: "Remove the board from the work source. Issues are selected with labels." });
   const numberErrors = draftNumbers(draft).errors;
@@ -1009,6 +1023,7 @@ export function TeamForm({
                 checked={Boolean(source?.enabled)}
                 onChange={(event) =>
                   set("workSource", {
+                    ...source,
                     provider: source?.provider ?? "github",
                     enabled: event.target.checked,
                     connectionId: source?.connectionId ?? null,
@@ -1125,6 +1140,28 @@ export function TeamForm({
                     />
                   </Field>
                   <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
+                    {(
+                      [
+                        ["claimLabel", "Label while working", "agent-in-progress"],
+                        ["doneLabel", "Label when done", "agent-done"],
+                        ["failedLabel", "Label when failed", "agent-failed"],
+                      ] as const
+                    ).map(([field, label, usual]) => (
+                      <Field key={field} label={label} htmlFor={`ws-${field}`}>
+                        <Input
+                          id={`ws-${field}`}
+                          value={source[field] ?? ""}
+                          placeholder={usual}
+                          onChange={(event) => patchWorkSource({ [field]: event.target.value })}
+                          onBlur={(event) => patchWorkSource({ [field]: event.target.value.trim() || usual })}
+                        />
+                      </Field>
+                    ))}
+                    <p className="text-[13px] text-muted-foreground sm:col-span-3">
+                      ORBIT puts these labels on the issue itself, so they must differ from the ready labels.
+                    </p>
+                  </div>
+                  <div className="grid gap-4 sm:col-span-2 sm:grid-cols-3">
                     <Field label="Max items" htmlFor="ws-max-items" error={numberError("maxItems")}>
                       <Input
                         id="ws-max-items"
@@ -1165,6 +1202,78 @@ export function TeamForm({
                     checked={Boolean(source.autoRun)}
                     onChange={(event) => patchWorkSource({ autoRun: event.target.checked })}
                   />
+                  <Field
+                    className="sm:col-span-2"
+                    label="Result check"
+                    htmlFor="ws-result-check"
+                    hint="What ORBIT reads on the code host when a run ends, before it calls the work done. Without a check, the team page shows Not verified."
+                  >
+                    <Select
+                      id="ws-result-check"
+                      value={resultCheckOf(source.completionPolicy)}
+                      onChange={(event) =>
+                        patchWorkSource({
+                          completionPolicy: resultCheckPolicy(event.target.value as ResultCheck, source.completionPolicy),
+                        })
+                      }
+                    >
+                      <option value="none">No check</option>
+                      <option value="read_only">The run changed nothing (read-only work)</option>
+                      <option value="tested">A pull or merge request with passing tests</option>
+                    </Select>
+                  </Field>
+                  {source.completionPolicy?.goal.kind === "tested_pull_request"
+                    ? ((goal) => {
+                        const patchGoal = (patch: Partial<typeof goal>) =>
+                          patchWorkSource({ completionPolicy: { version: "v1", goal: { ...goal, ...patch } } });
+                        return (
+                          <>
+                            <Field label="Target branch" htmlFor="ws-base-branch" hint="The branch the request must target.">
+                              <Input
+                                id="ws-base-branch"
+                                className="font-mono"
+                                value={goal.baseBranch}
+                                onChange={(event) => patchGoal({ baseBranch: event.target.value })}
+                              />
+                            </Field>
+                            <Field
+                              label="Branch prefix"
+                              htmlFor="ws-head-prefix"
+                              hint="The agent's branch must start with this, for example orbit/."
+                            >
+                              <Input
+                                id="ws-head-prefix"
+                                className="font-mono"
+                                value={goal.headPrefix}
+                                onChange={(event) => patchGoal({ headPrefix: event.target.value })}
+                              />
+                            </Field>
+                            <fieldset className="space-y-2 sm:col-span-2">
+                              <legend className="text-sm font-medium">Tests that must pass</legend>
+                              <p className="text-[13px] text-muted-foreground">
+                                The worker runs them on the committed change, without network access. Its image
+                                needs the tool and the project&apos;s test dependencies. These are not the code
+                                host&apos;s CI checks.
+                              </p>
+                              {RESULT_CHECK_TESTS.map((check) => (
+                                <CheckboxField
+                                  key={check.id}
+                                  title={<span className="font-mono text-[13px]">{check.label}</span>}
+                                  checked={goal.requiredChecks.includes(check.id)}
+                                  onChange={(event) =>
+                                    patchGoal({
+                                      requiredChecks: event.target.checked
+                                        ? [...goal.requiredChecks, check.id]
+                                        : goal.requiredChecks.filter((id) => id !== check.id),
+                                    })
+                                  }
+                                />
+                              ))}
+                            </fieldset>
+                          </>
+                        );
+                      })(source.completionPolicy.goal)
+                    : null}
                 </div>
               ) : null}
             </Disclosure>

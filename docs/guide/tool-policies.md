@@ -7,9 +7,15 @@ never grant a capability.
 ## Rules
 
 `GET/POST /api/v1/tool-policies`, `PATCH/DELETE /api/v1/tool-policies/{id}`. Listing needs
-`settings:read`; creating, changing and deleting need `settings:write`. There is no screen
-for tool policies in the web app: manage them through the API or an
-[import](portable-export-import.md). Rules are scoped to the org and optionally an agent
+`settings:read`; creating, changing and deleting need `settings:write`.
+
+In the web app, open **Settings → General → Tool policies** (`/settings/tool-policies`). The
+page lists every rule in plain words. **New rule** adds one for all agents, the switch on a
+row takes a rule out of effect without deleting it, and **Delete** removes it. To change a
+rule, delete it and add it again. A rule for one agent, a priority and an impact text are
+set through the API or an [import](portable-export-import.md).
+
+Rules are scoped to the org and optionally an agent
 (`agentId`); agent rules extend org rules. A rule has a `name`, `priority`, `enabled`,
 `action`, `matcher`, and an optional `reason` and `impact` (shown in the approval).
 

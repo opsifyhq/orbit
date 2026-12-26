@@ -1,7 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { parseLabels, parseTeamNumbers, sourceNumbersFrom, teamSectionOfPath } from "./team-draft.ts";
+import {
+  parseLabels,
+  parseTeamNumbers,
+  resultCheckOf,
+  resultCheckPolicy,
+  resultCheckProblem,
+  sourceNumbersFrom,
+  teamSectionOfPath,
+} from "./team-draft.ts";
 
 test("ready labels are parsed from the text as typed", () => {
   assert.deepEqual(parseLabels("agent-ready, needs review ,,"), ["agent-ready", "needs review"]);
@@ -52,4 +60,35 @@ test("server paths open the section that shows the field", () => {
   ] as const) {
     assert.equal(teamSectionOfPath(path), section, path);
   }
+});
+
+test("the result check of a work source is one of three choices", () => {
+  assert.equal(resultCheckOf(null), "none");
+  assert.equal(resultCheckPolicy("none", null), null);
+  const readOnly = resultCheckPolicy("read_only", null);
+  assert.deepEqual(readOnly, { version: "v1", goal: { kind: "read_only" } });
+  assert.equal(resultCheckOf(readOnly), "read_only");
+  const tested = resultCheckPolicy("tested", readOnly);
+  assert.deepEqual(tested, {
+    version: "v1",
+    goal: { kind: "tested_pull_request", baseBranch: "main", headPrefix: "orbit/", requiredChecks: [] },
+  });
+  assert.equal(resultCheckOf(tested), "tested");
+  // Choosing "tested" again keeps what was set.
+  const set = { version: "v1" as const, goal: { kind: "tested_pull_request" as const, baseBranch: "dev", headPrefix: "bot/", requiredChecks: ["node-test-v1"] } };
+  assert.equal(resultCheckPolicy("tested", set), set);
+});
+
+test("a tested change needs a target, a prefix with a slash and a test", () => {
+  const policy = (goal: { baseBranch: string; headPrefix: string; requiredChecks: string[] }) => ({
+    version: "v1" as const,
+    goal: { kind: "tested_pull_request" as const, ...goal },
+  });
+  assert.equal(resultCheckProblem(null), null);
+  assert.equal(resultCheckProblem({ version: "v1", goal: { kind: "read_only" } }), null);
+  assert.match(resultCheckProblem(policy({ baseBranch: " ", headPrefix: "orbit/", requiredChecks: ["a"] })) ?? "", /branch a change must target/);
+  assert.match(resultCheckProblem(policy({ baseBranch: "main", headPrefix: "orbit", requiredChecks: ["a"] })) ?? "", /end in a slash/);
+  assert.match(resultCheckProblem(policy({ baseBranch: "orbit/main", headPrefix: "orbit/", requiredChecks: ["a"] })) ?? "", /cannot lie under/);
+  assert.match(resultCheckProblem(policy({ baseBranch: "main", headPrefix: "orbit/", requiredChecks: [] })) ?? "", /at least one test/);
+  assert.equal(resultCheckProblem(policy({ baseBranch: "main", headPrefix: "orbit/", requiredChecks: ["node-test-v1"] })), null);
 });
