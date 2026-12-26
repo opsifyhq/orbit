@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Callout } from "@/components/ui/callout";
 import { useConfirm } from "@/components/ui/confirm";
 import { PageHeader } from "@/components/ui/page-header";
+import { useFormSection } from "@/components/ui/form-section";
 import {
   SectionCard,
   SectionPills,
@@ -180,8 +181,10 @@ export function WorkerEditor({
   // One section is on screen at a time. The URL hash remembers which, so a reload or a
   // shared link opens the same section. Opening the editor adds one history entry, so the
   // browser's Back button closes it instead of leaving the page.
-  const [active, setActive] = useState<SectionId>(editor.section ?? (attachMappingId ? "environment" : "runtime"));
-  const [focusRequest, setFocusRequest] = useState(0);
+  const { active, setActive, go: goToSection } = useFormSection<SectionId>(
+    editor.section ?? (attachMappingId ? "environment" : "runtime"),
+    null,
+  );
   // Team and private access are licensed. Without the license the section would hold one
   // sentence, so it is not a step; one line by the save button says who can see the setup.
   const access = useAccessControlAvailable();
@@ -261,30 +264,12 @@ export function WorkerEditor({
   }
 
   useEffect(() => {
-    if (!focusRequest) return;
-    const node = document.getElementById(`section-${active}`);
-    node?.scrollIntoView({ block: "start" });
-    // After a failed save the field to fix comes first; otherwise the section's first control.
-    const target =
-      node?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
-      node?.querySelector<HTMLElement>("input:not([type=hidden]), textarea, select");
-    target?.focus({ preventScroll: true });
-    if (target?.getAttribute("aria-invalid") === "true") target.scrollIntoView({ block: "center" });
-  }, [focusRequest, active]);
-
-  useEffect(() => {
     if (!attachMappingId) return;
     const timer = window.setTimeout(() => {
       document.getElementById("wp-reusable-mappings")?.scrollIntoView({ block: "center" });
     }, 300);
     return () => window.clearTimeout(timer);
   }, [attachMappingId]);
-
-  function goToSection(id: SectionId) {
-    setActive(id);
-    setFocusRequest((count) => count + 1);
-    window.history.replaceState(null, "", `#${id}`);
-  }
 
   const save = useMutation({
     mutationFn: async (applyNow: boolean) => {

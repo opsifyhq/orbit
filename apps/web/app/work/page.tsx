@@ -27,6 +27,7 @@ import { LoadError } from "@/components/ui/load-error";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ChoiceCard } from "@/components/ui/choice-card";
+import { focusSection } from "@/components/ui/form-section";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { PageHeader } from "@/components/ui/page-header";
@@ -604,12 +605,7 @@ function WorkComposer() {
     return () => window.removeEventListener("hashchange", sync);
   }, []);
   useEffect(() => {
-    if (!target) return;
-    const node = document.getElementById(`section-${target.id}`);
-    node?.scrollIntoView({ block: "start" });
-    node
-      ?.querySelector<HTMLElement>("[role=radio][aria-checked=true], input:not([type=hidden]), textarea, select")
-      ?.focus({ preventScroll: true });
+    if (target) focusSection(target.id);
   }, [target]);
   function go(id: SectionId, onSchedule = scheduled) {
     if (OPTION_IDS.includes(id) && !(id === "when" && onSchedule)) setOptionsOpen(true);

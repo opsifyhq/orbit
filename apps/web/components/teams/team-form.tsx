@@ -1,7 +1,7 @@
 "use client";
 
 import { useUnsavedChanges } from "@/lib/use-unsaved-changes";
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
 
@@ -20,11 +20,10 @@ import { DocLink } from "@/components/access/policy/doc-link";
 import { APPROVAL_MODE_CHOICES } from "@/components/agents/approval-mode";
 import { ScheduleEditor } from "@/components/schedule-editor";
 import { SkillPicker } from "@/components/skill-picker";
+import { FormSection, FormSections, useFormSection } from "@/components/ui/form-section";
 import {
-  SectionCard,
   SectionPills,
   SectionRail,
-  sectionNeighbours,
   type NavSection,
 } from "@/components/ui/section-nav";
 import { Badge } from "@/components/ui/badge";
@@ -243,48 +242,6 @@ interface Issue {
   message: string;
 }
 
-/**
- * The sections this form has. Access control is left out when the license leaves nothing
- * to choose in it; the last section then says who can see the item (phones).
- */
-const SectionOrderContext = createContext<{ order: SectionId[]; accessNote: boolean }>({
-  order: SECTION_ORDER,
-  accessNote: false,
-});
-
-function FormSection({
-  id,
-  active,
-  go,
-  description,
-  keepMounted,
-  children,
-}: {
-  id: SectionId;
-  active: SectionId;
-  go: (id: SectionId) => void;
-  description: string;
-  /** Hide instead of unmounting, for a section whose own state Save still reads. */
-  keepMounted?: boolean;
-  children: ReactNode;
-}) {
-  const { order, accessNote } = useContext(SectionOrderContext);
-  return (
-    <SectionCard
-      id={id}
-      active={active}
-      title={SECTION_TITLES[id]}
-      description={description}
-      onGo={go}
-      keepMounted={keepMounted}
-      {...sectionNeighbours(order, SECTION_TITLES, id)}
-    >
-      {children}
-      {accessNote && order[order.length - 1] === id ? <OrganizationVisibilityNote className="lg:hidden" /> : null}
-    </SectionCard>
-  );
-}
-
 /** Pick ids from a list with checkboxes; scrolls past a handful of options. */
 function CheckList({
   options,
@@ -482,8 +439,10 @@ export function TeamForm({
 
   // ------------------------------------------------------------------ sections
   // One section on screen at a time; the URL hash remembers which.
-  const [active, setActive] = useState<SectionId>("goal");
-  const [focusRequest, setFocusRequest] = useState(0);
+  const { active, setActive, go } = useFormSection<SectionId>("goal", sectionFromHash, (id) => {
+    // A link to the section, a problem in it, or anything else that leads there shows it.
+    if (id === "repository") setCodeWork(true);
+  });
   // Team and private access are licensed. Without the license the section would hold one
   // sentence, so it is not a step; one line by the save button says who can see the team.
   const access = useAccessControlAvailable();
@@ -497,30 +456,6 @@ export function TeamForm({
   useEffect(() => {
     if (!codeWork && active === "repository") setActive(SECTION_ORDER[0]);
   }, [codeWork, active]);
-  useEffect(() => {
-    const sync = () => {
-      const fromHash = sectionFromHash(window.location.hash.replace(/^#/, ""));
-      // A link to the section, old or new, shows it whatever the answer was.
-      if (fromHash === "repository") setCodeWork(true);
-      if (fromHash) setActive(fromHash);
-    };
-    sync();
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
-  }, []);
-  useEffect(() => {
-    if (!focusRequest) return;
-    const node = document.getElementById(`section-${active}`);
-    node?.scrollIntoView({ block: "start" });
-    node?.querySelector<HTMLElement>("input:not([type=hidden]):not(:disabled), textarea, select")?.focus({ preventScroll: true });
-  }, [focusRequest, active]);
-  function go(id: SectionId) {
-    // A problem in the section, or anything else that leads there, brings the section back.
-    if (id === "repository") setCodeWork(true);
-    setActive(id);
-    setFocusRequest((count) => count + 1);
-    window.history.replaceState(null, "", `#${id}`);
-  }
 
   async function submit() {
     if (issues.length) {
@@ -620,7 +555,7 @@ export function TeamForm({
   );
 
   return (
-    <SectionOrderContext.Provider value={{ order, accessNote }}>
+    <FormSections active={active} go={go} order={order} titles={SECTION_TITLES} accessNote={accessNote}>
     <div className="pb-24 lg:pb-0">
       {/* Phones and tablets: the sections as a scrollable row of steps. */}
       <SectionPills label="Team sections" sections={navSections} active={active} onGo={go} className="mb-4" />
@@ -646,7 +581,7 @@ export function TeamForm({
 
         {/* The workflow canvas needs the room a form column does not. */}
         <div className={cn("min-w-0 space-y-5", isWorkflow && active === "agents" ? "max-w-6xl" : "max-w-3xl")}>
-          <FormSection id="goal" active={active} go={go} description="What the team is called and what it works toward.">
+          <FormSection id="goal" description="What the team is called and what it works toward.">
             {sectionIssues("goal")}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Name" htmlFor="team-name" hint="For example: Support summary team">
@@ -712,8 +647,6 @@ export function TeamForm({
 
           <FormSection
             id="agents"
-            active={active}
-            go={go}
             description={
               isWorkflow
                 ? "Who is on the team and how they work together. Each step runs one agent; the lines decide what happens next."
@@ -909,8 +842,6 @@ export function TeamForm({
 
           <FormSection
             id="repository"
-            active={active}
-            go={go}
             description="Where the team works and where its work comes from. A run can choose another repository."
           >
             {sectionIssues("repository")}
@@ -1283,8 +1214,6 @@ export function TeamForm({
 
           <FormSection
             id="triggers"
-            active={active}
-            go={go}
             description="When this team runs by itself. Scheduled runs start a normal team run."
           >
             {sectionIssues("triggers")}
@@ -1365,7 +1294,7 @@ export function TeamForm({
             </div>
           </FormSection>
 
-          <FormSection id="skills" active={active} go={go} description="Skills every agent in the team can use, on top of its own.">
+          <FormSection id="skills" description="Skills every agent in the team can use, on top of its own.">
             {sectionIssues("skills")}
             <LoadedChoices what="skills" query={skills}>
               <SkillPicker
@@ -1387,8 +1316,6 @@ export function TeamForm({
 
           <FormSection
             id="connections"
-            active={active}
-            go={go}
             description="Connections and worker variables the team's runs get, in addition to each agent's own."
           >
             {sectionIssues("connections")}
@@ -1454,7 +1381,7 @@ export function TeamForm({
             </div>
           </FormSection>
 
-          <FormSection id="worker" active={active} go={go} description="Where the team's runs execute and how long they may take.">
+          <FormSection id="worker" description="Where the team's runs execute and how long they may take.">
             {sectionIssues("worker")}
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Worker setup" htmlFor="team-worker" optional>
@@ -1567,8 +1494,6 @@ export function TeamForm({
           {access.available ? (
             <FormSection
               id="access-control"
-              active={active}
-              go={go}
               keepMounted
               description="Who can see, run and change this team. Saved together with the team."
             >
@@ -1595,6 +1520,6 @@ export function TeamForm({
         </div>
       </div>
     </div>
-    </SectionOrderContext.Provider>
+    </FormSections>
   );
 }

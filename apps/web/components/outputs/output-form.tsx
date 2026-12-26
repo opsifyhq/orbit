@@ -12,6 +12,7 @@ import { CheckboxField } from "@/components/ui/checkbox";
 import { ChoiceCard } from "@/components/ui/choice-card";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { useFormSection } from "@/components/ui/form-section";
 import {
   SectionCard,
   SectionPills,
@@ -328,30 +329,7 @@ export function OutputForm({
   const issueCount = (id: SectionId) => (showIssues ? issues.filter((issue) => issue.section === id).length : 0);
 
   // ------------------------------------------------------------------ sections
-  const [active, setActive] = useState<SectionId>("destination");
-  const [focusRequest, setFocusRequest] = useState(0);
-  useEffect(() => {
-    const sync = () => {
-      const fromHash = window.location.hash.replace(/^#/, "");
-      if (isSectionId(fromHash)) setActive(fromHash);
-    };
-    sync();
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
-  }, []);
-  useEffect(() => {
-    if (!focusRequest) return;
-    const node = document.getElementById(`section-${active}`);
-    node?.scrollIntoView({ block: "start" });
-    node
-      ?.querySelector<HTMLElement>("[role=radio][aria-checked=true], input:not([type=hidden]):not(:disabled), textarea, select")
-      ?.focus({ preventScroll: true });
-  }, [focusRequest, active]);
-  function go(id: SectionId) {
-    setActive(id);
-    setFocusRequest((count) => count + 1);
-    window.history.replaceState(null, "", `#${id}`);
-  }
+  const { active, go } = useFormSection<SectionId>("destination", (hash) => (isSectionId(hash) ? hash : null));
   // A failed save opens the first section the server found a problem in.
   useEffect(() => {
     if (!serverIssues.length) return;

@@ -18,6 +18,7 @@ import { CheckboxField } from "@/components/ui/checkbox";
 import { ChoiceCard } from "@/components/ui/choice-card";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { useFormSection } from "@/components/ui/form-section";
 import {
   SectionCard,
   SectionPills,
@@ -150,34 +151,7 @@ export function ProviderForm({
   const errorOf = (field: DraftField) => (showIssues ? issues.find((issue) => issue.field === field)?.message : undefined);
 
   // ------------------------------------------------------------------ sections
-  const [active, setActive] = useState<SectionId>(editing ? "connection" : "type");
-  const [focusRequest, setFocusRequest] = useState(0);
-  useEffect(() => {
-    const sync = () => {
-      const fromHash = window.location.hash.replace(/^#/, "");
-      if (isSectionId(fromHash)) setActive(fromHash);
-    };
-    sync();
-    window.addEventListener("hashchange", sync);
-    return () => window.removeEventListener("hashchange", sync);
-  }, []);
-  useEffect(() => {
-    if (!focusRequest) return;
-    const node = document.getElementById(`section-${active}`);
-    node?.scrollIntoView({ block: "start" });
-    // A selector list matches in document order, so the invalid field is asked for first.
-    const target =
-      node?.querySelector<HTMLElement>("[aria-invalid=true]") ??
-      node?.querySelector<HTMLElement>(
-        "[role=radio][aria-checked=true], input:not([type=hidden]):not(:disabled), textarea, select",
-      );
-    target?.focus({ preventScroll: true });
-  }, [focusRequest, active]);
-  function go(id: SectionId) {
-    setActive(id);
-    setFocusRequest((count) => count + 1);
-    window.history.replaceState(null, "", `#${id}`);
-  }
+  const { active, setActive, go } = useFormSection<SectionId>(editing ? "connection" : "type", (hash) => (isSectionId(hash) ? hash : null));
   // A section that does not exist for this provider (Limits for a harness-managed one,
   // Team & access without the licence) cannot stay open.
   const orderKey = order.join(",");
