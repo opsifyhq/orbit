@@ -156,7 +156,8 @@ the agent is told, and it cannot ask for the same action again in that run.
 
 A request waits for 15 minutes, unless this installation sets another time. After that it expires and counts as a rejection;
 see [An approval expired](troubleshooting.md#an-approval-expired). The run's time limit is
-paused while a request waits. A new agent has 5 minutes of working time; raise it in Agent
+paused while a request waits, up to a total; once that is used up, further requests are
+denied and waiting counts toward the limit. A new agent has 5 minutes of working time; raise it in Agent
 Studio, under **Autonomy and limits → Run limits**, when the change and its tests need
 more. How to review a change
 in detail, including changes too large to show, is in

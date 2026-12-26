@@ -101,11 +101,14 @@ export function autonomyName(level: number | null | undefined): string {
 const AUTONOMY_IN_SHORT: Record<number, string> = {
   1: "reads only",
   2: "proposes, changes nothing",
-  3: "asks before changes",
-  4: "acts on its own",
+  3: "changes need approval",
+  4: "may act within its limits",
 };
 
-/** The level in a few plain words, for a list where "prepare" alone says nothing to a newcomer. */
+/**
+ * The level in a few plain words, for a list where "prepare" alone says nothing to a newcomer.
+ * It says what the level allows, not what a run will do: the approval mode can still ask at level 4.
+ */
 export function autonomyInShort(level: number | null | undefined): string {
   return (level != null && AUTONOMY_IN_SHORT[level]) || autonomyName(level).toLowerCase();
 }
