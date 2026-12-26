@@ -26,7 +26,24 @@ use crate::state::AppState;
 const SETTLE_SECS: i64 = 120;
 const SETTLE_REREAD_SECS: i64 = 15;
 
-const WRITES: [&str; 3] = ["repo.commit", "repo.push", "pulls.create"];
+const WRITES: [&str; 4] = [
+    "repo.commit",
+    "repo.push",
+    "pulls.create",
+    orbit_contracts::proposal::DELIVER,
+];
+
+/// Whether an approval of `approved` takes back an earlier refusal of `refused` on the
+/// same connector: the same action, or the combined delivery (ADR 0034) on one side.
+/// An approved combined delivery covers the commit, push and change request refused
+/// before it. A refused one is taken back by a later approved push, the step that
+/// publishes the change; a change request refused after that still stands by itself.
+fn lifts(approved: &str, refused: &str) -> bool {
+    use orbit_contracts::proposal::DELIVER;
+    approved == refused
+        || (approved == DELIVER && (WRITES.contains(&refused) || BOUND_WRITES.contains(&refused)))
+        || (refused == DELIVER && approved == "repo.push")
+}
 
 /// What the outcome writer needs besides the stored result.
 pub(crate) struct Decided {
@@ -206,7 +223,7 @@ async fn decide_with(
         status == "rejected"
             && !decisions[at + 1..]
                 .iter()
-                .any(|(s, c, k)| s == "approved" && c == connector && k == capability)
+                .any(|(s, c, k)| s == "approved" && c == connector && lifts(k, capability))
     };
     let standing: Vec<&str> = (0..decisions.len())
         .filter(|at| stands(*at))
@@ -471,7 +488,7 @@ async fn decide_bound(
         status == "rejected"
             && !decisions[at + 1..]
                 .iter()
-                .any(|(s, c, k)| s == "approved" && c == connector && k == capability)
+                .any(|(s, c, k)| s == "approved" && c == connector && lifts(k, capability))
     };
     let standing: Vec<&str> = (0..decisions.len())
         .filter(|at| stands(*at))
@@ -794,8 +811,13 @@ async fn settle_bound(
 
 /// Writes that are the task itself, on a code host whose runs carry a version 2
 /// binding. The GitLab connector's names for committing, pushing and opening the
-/// merge request.
-const BOUND_WRITES: [&str; 3] = ["repo.commit", "repo.push", "merge_requests.create"];
+/// merge request, and for the three as one reviewed call.
+const BOUND_WRITES: [&str; 4] = [
+    "repo.commit",
+    "repo.push",
+    "merge_requests.create",
+    orbit_contracts::proposal::DELIVER,
+];
 
 /// The stored verification, read again when a fresh mismatch may only be GitHub
 /// catching up. At most one extra read per `SETTLE_REREAD_SECS`, for `SETTLE_SECS`.

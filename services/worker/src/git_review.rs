@@ -1,6 +1,6 @@
 //! Git plumbing for a human-reviewed object, separate from ordinary auto-mode writes.
 use super::*;
-use orbit_contracts::proposal::{branch_name, valid_oid, GitProposal, Proposal};
+use orbit_contracts::proposal::{branch_name, valid_oid, GitProposal, Proposal, DELIVER};
 use orbit_contracts::review::ReviewEvidence;
 
 /// A proposal of either contract version, as the functions here need it: the Git
@@ -168,6 +168,108 @@ pub(crate) async fn snapshot<P: Reviewed>(
         "invalid or oversized change, or no changes to commit"
     );
     Ok(())
+}
+
+/// What a combined delivery ([`DELIVER`]) would push: the staged workspace as one
+/// commit on top of HEAD, built as an object without moving any ref. The same tree,
+/// parent, message and dispatch give the same commit, so a repeated call proposes the
+/// same change. Everything else is what a push of that commit is reviewed by.
+pub(crate) async fn snapshot_delivery<P: Reviewed>(
+    root: &Path,
+    harness_dir: &Path,
+    proposal: &mut P,
+    message: &str,
+    cancel: &CancellationToken,
+) -> anyhow::Result<()> {
+    ensure_safe_repo_config(root, cancel).await?;
+    let p = proposal.git_mut();
+    anyhow::ensure!(
+        p.operation == DELIVER && !message.trim().is_empty(),
+        "wrong proposal"
+    );
+    let parent = object(root, "HEAD", cancel).await?;
+    stage_workspace_changes(root, harness_dir, cancel).await?;
+    let tree = inspect(root, &["write-tree"], cancel).await?;
+    anyhow::ensure!(
+        tree != object(root, "HEAD^{tree}", cancel).await?,
+        "no changes to commit"
+    );
+    // Git's own date format: seconds and a zone. The dispatch time, not the clock.
+    let date = format!("{} +0000", p.dispatched_at.timestamp());
+    let mut cmd = git_command(root);
+    cmd.env("GIT_NO_REPLACE_OBJECTS", "1")
+        .env("GIT_AUTHOR_DATE", &date)
+        .env("GIT_COMMITTER_DATE", &date)
+        .args(["-c", "user.name=ORBIT Agent"])
+        .args(["-c", "user.email=orbit@localhost"])
+        .args(["commit-tree", &tree, "-p", &parent, "-m", message]);
+    let output = run_git(cmd, cancel, GIT_LOCAL_TIMEOUT, "review").await?;
+    let head = String::from_utf8(output.stdout)?.trim().to_owned();
+    anyhow::ensure!(
+        output.status.success() && valid_oid(&head),
+        "invalid commit"
+    );
+    let base = object(
+        root,
+        &format!("refs/remotes/origin/{}^{{commit}}", p.base),
+        cancel,
+    )
+    .await?;
+    let paths = inspect(
+        root,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            &base,
+            &tree,
+            "--",
+        ],
+        cancel,
+    )
+    .await?;
+    p.paths = paths.split_terminator('\0').map(String::from).collect();
+    p.base_sha = base;
+    p.head = head;
+    p.tree = tree;
+    anyhow::ensure!(proposal.sound(), "invalid or oversized change");
+    Ok(())
+}
+
+/// Before the approval of a combined delivery is spent and before its commit becomes
+/// HEAD: the checkout still gives exactly the reviewed commit.
+pub(crate) async fn recheck_delivery<P: Reviewed>(
+    root: &Path,
+    harness_dir: &Path,
+    p: &P,
+    message: &str,
+    cancel: &CancellationToken,
+) -> anyhow::Result<()> {
+    let mut current = p.clone();
+    snapshot_delivery(root, harness_dir, &mut current, message, cancel).await?;
+    anyhow::ensure!(p.sound() && current == *p, "reviewed change is stale");
+    Ok(())
+}
+
+/// Make the reviewed commit of a combined delivery the head of the checkout. HEAD
+/// moves from the commit's parent to it, compare-and-swap, and only while the staged
+/// workspace is still the reviewed tree. A push of this proposal then passes
+/// [`recheck`] like any reviewed push.
+pub(crate) async fn adopt<P: Reviewed>(
+    root: &Path,
+    harness_dir: &Path,
+    proposal: &P,
+    message: &str,
+    cancel: &CancellationToken,
+) -> anyhow::Result<Value> {
+    recheck_delivery(root, harness_dir, proposal, message, cancel).await?;
+    let p = proposal.git();
+    let parent = object(root, &format!("{}^", p.head), cancel).await?;
+    inspect(root, &["update-ref", "HEAD", &p.head, &parent], cancel).await?;
+    Ok(serde_json::json!({"status":"committed","commit":p.head,"tree":p.tree}))
 }
 
 pub(crate) async fn recheck<P: Reviewed>(
@@ -589,6 +691,66 @@ mod tests {
         assert!(commit(&root, &root, &p, "message", &cancel).await.is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
+    /// #672: the commit of a combined delivery is named before any ref moves, is the
+    /// same for the same change, is compared with the base as everything a push would
+    /// publish, and becomes HEAD only while the workspace is still the reviewed one.
+    #[tokio::test]
+    async fn a_delivery_commit_is_named_first_and_made_only_as_named() {
+        let root = committed_repo("delivery");
+        let cancel = CancellationToken::new();
+        let head = || object(&root, "HEAD", &cancel);
+        git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        // An earlier commit that was never pushed, on a local branch of another name
+        // than the one the delivery pushes to.
+        git(&root, &["checkout", "--quiet", "-b", "work"]);
+        std::fs::write(root.join("earlier"), "earlier").unwrap();
+        crate::git::commit(&root, &root, "earlier", &cancel)
+            .await
+            .unwrap();
+        let parent = head().await.unwrap();
+        let file = root.join("tracked.txt");
+        std::fs::write(&file, "first").unwrap();
+        let mut p = proposal(uuid::Uuid::now_v7());
+        p.operation = DELIVER.into();
+        p.branch = "orbit/12".into();
+        snapshot_delivery(&root, &root, &mut p, "message", &cancel)
+            .await
+            .unwrap();
+        assert_eq!(head().await.unwrap(), parent, "no ref moved");
+        assert_eq!(p.paths, ["earlier", "tracked.txt"]);
+        let first_parent = format!("{}^", p.head);
+        let parent_of = object(&root, &first_parent, &cancel);
+        assert_eq!(parent_of.await.unwrap(), parent);
+        // The same change is the same commit; another message is another commit.
+        let mut again = p.clone();
+        snapshot_delivery(&root, &root, &mut again, "message", &cancel)
+            .await
+            .unwrap();
+        assert_eq!(again, p);
+        snapshot_delivery(&root, &root, &mut again, "other", &cancel)
+            .await
+            .unwrap();
+        assert_ne!(again.head, p.head);
+        // A push of it is not reviewable before it is HEAD.
+        assert!(recheck(&root, &root, &p, &cancel).await.is_err());
+
+        // A later edit, or another message, is not the reviewed commit.
+        std::fs::write(&file, "later").unwrap();
+        assert!(adopt(&root, &root, &p, "message", &cancel).await.is_err());
+        std::fs::write(&file, "first").unwrap();
+        assert!(adopt(&root, &root, &p, "other", &cancel).await.is_err());
+        assert_eq!(head().await.unwrap(), parent);
+
+        let made = adopt(&root, &root, &p, "message", &cancel).await.unwrap();
+        assert_eq!(made["commit"], p.head.as_str());
+        let branch = object(&root, "refs/heads/work", &cancel);
+        assert_eq!(branch.await.unwrap(), p.head);
+        // Now it is reviewed like any push of that commit, and it cannot be made twice.
+        recheck(&root, &root, &p, &cancel).await.unwrap();
+        assert!(adopt(&root, &root, &p, "message", &cancel).await.is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[tokio::test]
     async fn changed_branch_target_or_head_never_reaches_the_remote() {
         let (url, seen) = recording_git_host().await;

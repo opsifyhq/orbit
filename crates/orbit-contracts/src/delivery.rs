@@ -103,10 +103,11 @@ impl GithubWriteIntent {
             }
     }
 
-    /// The reviewed proposal a receipt claims must describe the same write.
+    /// The reviewed proposal a receipt claims must describe the same write. A combined
+    /// proposal ([`crate::proposal::DELIVER`]) describes two: its push and its pull request.
     pub fn matches_proposal(&self, p: &crate::proposal::GitProposal) -> bool {
         self.proposal_digest.as_deref() == Some(p.digest().as_str())
-            && self.capability == p.operation
+            && (self.capability == p.operation || p.operation == crate::proposal::DELIVER)
             && self.connection_id == p.connection_id
             && self.repository == p.repository
             && self.branch == p.branch
@@ -250,11 +251,13 @@ impl BoundWriteIntent {
             }
     }
 
-    /// The reviewed proposal a receipt claims must describe the same write.
+    /// The reviewed proposal a receipt claims must describe the same write. A combined
+    /// proposal ([`crate::proposal::DELIVER`]) describes two: its push and its change
+    /// request.
     pub fn matches_proposal(&self, p: &crate::proposal::BoundProposal) -> bool {
         let change = &p.change;
         self.proposal_digest.as_deref() == Some(p.digest().as_str())
-            && self.capability == change.operation
+            && (self.capability == change.operation || change.operation == crate::proposal::DELIVER)
             && self.connection_id == change.connection_id
             && self.instance == p.instance
             && self.repository_id == p.repository_id
@@ -592,6 +595,79 @@ mod tests {
         let mut unbound = reviewed.clone();
         unbound.proposal_digest = Some(proposal.change.digest());
         assert!(!unbound.matches_proposal(&proposal));
+    }
+
+    /// #672: one combined proposal covers its push and its change request, each for the
+    /// commit, the branch and the base it names, and nothing else.
+    #[test]
+    fn a_combined_proposal_covers_its_push_and_its_change_request() {
+        use crate::proposal::{BoundProposal, GitProposal, DELIVER};
+        let change = GitProposal {
+            version: 1,
+            operation: DELIVER.into(),
+            connection_id: Uuid::nil(),
+            repository: "acme/app".into(),
+            base: "main".into(),
+            branch: "orbit/issue-12".into(),
+            head: SHA.into(),
+            tree: "2".repeat(40),
+            base_sha: "1".repeat(40),
+            paths: vec!["README.md".into()],
+            dispatched_at: "2026-12-12T10:00:00Z".parse().unwrap(),
+            arguments_hash: "b".repeat(64),
+            policy_hash: "c".repeat(64),
+        };
+        let reviewed = |intent: GithubWriteIntent| GithubWriteIntent {
+            approval_id: Some(Uuid::nil()),
+            proposal_digest: Some(change.digest()),
+            sha: Some(SHA.into()),
+            ..intent
+        };
+        for intent in [reviewed(push()), reviewed(pull())] {
+            assert!(
+                intent.valid() && intent.matches_proposal(&change),
+                "{intent:?}"
+            );
+            let changed: [fn(&mut GithubWriteIntent); 3] = [
+                |i| i.branch = "orbit/issue-13".into(),
+                |i| i.sha = Some("3".repeat(40)),
+                |i| i.repository = "acme/other".into(),
+            ];
+            for other in changed {
+                let mut intent = intent.clone();
+                other(&mut intent);
+                assert!(!intent.matches_proposal(&change), "{intent:?}");
+            }
+        }
+        let mut other_base = reviewed(pull());
+        other_base.base = Some("release".into());
+        assert!(!other_base.matches_proposal(&change));
+
+        let bound = BoundProposal {
+            version: 2,
+            instance: gitlab(),
+            repository_id: 4711,
+            attempt_digest: Some("a".repeat(64)),
+            change: GitProposal {
+                version: 2,
+                repository: "acme/platform/app".into(),
+                ..change.clone()
+            },
+        };
+        let reviewed = |intent: BoundWriteIntent| BoundWriteIntent {
+            approval_id: Some(Uuid::nil()),
+            proposal_digest: Some(bound.digest()),
+            ..intent
+        };
+        for intent in [reviewed(bound_push()), reviewed(bound_merge())] {
+            assert!(
+                intent.valid() && intent.matches_proposal(&bound),
+                "{intent:?}"
+            );
+            let mut moved = intent.clone();
+            moved.sha = "3".repeat(40);
+            assert!(!moved.matches_proposal(&bound));
+        }
     }
 }
 

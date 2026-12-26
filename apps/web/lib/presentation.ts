@@ -33,6 +33,7 @@ const CAPABILITY_LABELS: Record<string, string> = {
   "repo.checkout": "Checkout repository",
   "repo.commit": "Commit changes",
   "repo.push": "Push branch",
+  "repo.deliver": "Commit, push and open request",
   "projects.list": "List projects",
   "group_issues.list": "List group issues",
   "boards.list": "List group boards",

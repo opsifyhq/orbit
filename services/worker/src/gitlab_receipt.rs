@@ -49,7 +49,9 @@ pub(super) async fn intent(
     let target = if let Some(p) = reviewed {
         let change = &p.change;
         anyhow::ensure!(
-            approval_id.is_some() && change.operation == tool.capability,
+            approval_id.is_some()
+                && (change.operation == tool.capability
+                    || change.operation == orbit_contracts::proposal::DELIVER),
             "incomplete reviewed write"
         );
         Target {

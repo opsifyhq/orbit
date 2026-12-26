@@ -48,14 +48,15 @@ export function rowValue(value: unknown, limit = 1000): string {
 
 /**
  * Missing evidence blocks only the Git writes that need reviewed objects: a commit, a
- * push, and a pull request (GitHub) or merge request (GitLab). A GitLab proposal is
- * version 2: it names the project by instance and id around the same Git change.
+ * push, a pull request (GitHub) or merge request (GitLab), and the three as one combined
+ * delivery. A GitLab proposal is version 2: it names the project by instance and id
+ * around the same Git change.
  */
 export function gitReview(raw: unknown) {
   const action = (raw ?? {}) as Record<string, unknown>;
   const op = String(action.capability);
   const gitlab = action.connector === "gitlab";
-  const reviewed = ["repo.commit", "repo.push", gitlab ? "merge_requests.create" : "pulls.create"];
+  const reviewed = ["repo.commit", "repo.push", "repo.deliver", gitlab ? "merge_requests.create" : "pulls.create"];
   if (!reviewed.includes(op) || action.connector === "harness") return null;
   const outer = (action.proposal ?? {}) as Record<string, unknown>;
   const proposal = (gitlab ? (outer.change ?? {}) : outer) as Record<string, unknown>;
@@ -81,6 +82,7 @@ export function gitReview(raw: unknown) {
 const KNOWN_CAPABILITIES = new Set([
   "repo.commit",
   "repo.push",
+  "repo.deliver",
   "pulls.create",
   "merge_requests.create",
   "issues.comment",
@@ -141,6 +143,15 @@ export function actionRows(
   }
   if (capability === "repo.commit") push("message", args.message);
   if (capability === "repo.push") push("branch", args.branch);
+  if (capability === "repo.deliver") {
+    // Everything the one decision covers: the commit, where it is pushed, and the request.
+    push("commit message", args.message);
+    push("branch", args.branch);
+    push(gitlab ? "merge request" : "pull request", args.title);
+    push(gitlab ? "target branch" : "base", args.base);
+    push("draft", args.draft);
+    push("description", args.body, 300);
+  }
   if (capability === "pulls.create") {
     push("title", args.title);
     push("head", args.head);
@@ -203,6 +214,8 @@ function actionTitle(requestedAction: unknown): string {
       return `Commit changes${args.message ? `: ${String(args.message).slice(0, 80)}` : ""}`;
     case "repo.push":
       return `Push branch${args.branch ? ` ${args.branch}` : ""}`;
+    case "repo.deliver":
+      return `Commit, push and open ${action.connector === "gitlab" ? "merge" : "pull"} request${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
     case "pulls.create":
       return `Open pull request${args.title ? `: ${String(args.title).slice(0, 80)}` : ""}`;
     case "merge_requests.create":

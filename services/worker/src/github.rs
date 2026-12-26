@@ -208,7 +208,10 @@ pub(crate) async fn reviewed_pull(
     let stale = "PR target changed or could not be verified";
     let (owner, repo) = config.repo(args)?;
     if format!("{owner}/{repo}") != p.repository
-        || p.operation != "pulls.create"
+        || !matches!(
+            p.operation.as_str(),
+            "pulls.create" | orbit_contracts::proposal::DELIVER
+        )
         || args["head"] != p.branch
         || args["base"] != p.base
         || branch(client, config, &p.repository, &p.base)
@@ -865,11 +868,22 @@ mod review_tests {
         moved = p.clone();
         moved.base_sha = "d".repeat(40);
         assert!(reviewed_pull(&http, &config, &args, &moved).await.is_err());
+        // A commit proposal never opens a pull request.
+        moved = p.clone();
+        moved.operation = "repo.commit".into();
+        assert!(reviewed_pull(&http, &config, &args, &moved).await.is_err());
         assert_eq!(posts.load(Ordering::SeqCst), 0);
-        let pr = reviewed_pull(&http, &config, &args, &p).await.unwrap();
+        // #672: the proposal of a combined delivery opens its pull request, for the
+        // same commit and branches.
+        let mut delivery = p.clone();
+        delivery.operation = orbit_contracts::proposal::DELIVER.into();
+        let pr = reviewed_pull(&http, &config, &args, &delivery)
+            .await
+            .unwrap();
         assert_eq!(pr["number"], 12);
         assert_eq!(posts.load(Ordering::SeqCst), 1);
         // A server-side race must never be reported as a verified write, nor as no write.
+        // The second answer of the stand-in names another head commit.
         let raced = reviewed_pull(&http, &config, &args, &p).await.unwrap_err();
         assert_eq!(raced.outcome, orbit_contracts::CallOutcome::Unknown);
         assert_eq!(posts.load(Ordering::SeqCst), 2);

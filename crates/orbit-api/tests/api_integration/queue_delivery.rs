@@ -1978,59 +1978,62 @@ async fn gitlab_policy_is_frozen_evaluated_and_never_verified() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let (status, body, refused_item) = run_queue_item(
-        &app,
-        team,
-        &format!("{project}#16"),
-        json!({"task": "change"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
-    let refused: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
-    let refused_execution = store.list_team_steps(refused).await.unwrap()[0]
-        .execution_id
-        .unwrap();
-    let refusal = store
-        .create_approval(
-            org,
-            refused_execution,
-            json!({"connector": "gitlab", "capability": "repo.push", "connectionId": connection}),
-            None,
+    // The same for the combined call (#672): refusing it refuses the delivery.
+    for (issue, capability) in [(16, "repo.push"), (17, "repo.deliver")] {
+        let (status, body, refused_item) = run_queue_item(
+            &app,
+            team,
+            &format!("{project}#{issue}"),
+            json!({"task": "change"}),
         )
-        .await
-        .unwrap();
-    sqlx::query("UPDATE approvals SET status = 'rejected' WHERE id = $1")
-        .bind(refusal.id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    store
-        .finish_team_run(
-            refused,
-            "succeeded",
-            Some(&json!({"summary": "done"})),
-            None,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    reconcile_own_outcomes(&app).await.unwrap();
-    let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{refused}"))).await;
-    let delivery = &shown["run"]["delivery"];
-    assert_eq!(
-        (delivery["result"].as_str(), delivery["nextAction"].as_str()),
-        (Some("rejected"), Some("review_rejection")),
-        "{delivery}"
-    );
-    assert_eq!(delivery["evidence"]["refused"], json!(["repo.push"]));
-    assert_eq!(
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        let refused: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+        let refused_execution = store.list_team_steps(refused).await.unwrap()[0]
+            .execution_id
+            .unwrap();
+        let refusal = store
+            .create_approval(
+                org,
+                refused_execution,
+                json!({"connector": "gitlab", "capability": capability, "connectionId": connection}),
+                None,
+            )
+            .await
+            .unwrap();
+        sqlx::query("UPDATE approvals SET status = 'rejected' WHERE id = $1")
+            .bind(refusal.id)
+            .execute(&pool)
+            .await
+            .unwrap();
         store
-            .get_team_queue_item(org, refused_item)
+            .finish_team_run(
+                refused,
+                "succeeded",
+                Some(&json!({"summary": "done"})),
+                None,
+            )
             .await
             .unwrap()
-            .status,
-        "failed"
-    );
+            .unwrap();
+        reconcile_own_outcomes(&app).await.unwrap();
+        let (_, shown) = send(&app.router, get(&format!("/api/v1/team-runs/{refused}"))).await;
+        let delivery = &shown["run"]["delivery"];
+        assert_eq!(
+            (delivery["result"].as_str(), delivery["nextAction"].as_str()),
+            (Some("rejected"), Some("review_rejection")),
+            "{delivery}"
+        );
+        assert_eq!(delivery["evidence"]["refused"], json!([capability]));
+        assert_eq!(
+            store
+                .get_team_queue_item(org, refused_item)
+                .await
+                .unwrap()
+                .status,
+            "failed"
+        );
+    }
 
     // A stored binding that no longer reads back is an invalid contract. It is never
     // taken for a run without a policy, and a rerun of it is refused.
@@ -5802,7 +5805,8 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         split: bool,
         /// What GitHub lists: "ok", "other issue", "moved", "foreign", "none".
         remote: &'static str,
-        /// "", "push", "pulls", "bash", "push then approved".
+        /// "", "push", "pulls", "bash", "deliver" (the combined call, #672), and
+        /// "<one> then <other> approved" for an approval that followed the refusal.
         refused: &'static str,
         delivery: &'static str,
         item: (&'static str, i32),
@@ -5940,6 +5944,34 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             remote: "none",
             ..failed("required rejection", "rejected", "review_rejection")
         },
+        // #672: the combined call is a write of the task. Refusing it refuses the
+        // delivery, unless a later approval let the change out after all.
+        Case {
+            refused: "deliver",
+            push: "",
+            pull: "",
+            check: None,
+            remote: "none",
+            ..failed("combined delivery rejected", "rejected", "review_rejection")
+        },
+        Case {
+            name: "combined delivery rejected, then the push approved",
+            refused: "deliver then push approved",
+            delivery: "completed",
+            item: ("succeeded", 0),
+            label: "agent-done",
+            next: "none",
+            ..base_like()
+        },
+        Case {
+            name: "push rejected, then the combined delivery approved",
+            refused: "push then deliver approved",
+            delivery: "completed",
+            item: ("succeeded", 0),
+            label: "agent-done",
+            next: "none",
+            ..base_like()
+        },
         Case {
             refused: "bash",
             push: "",
@@ -5963,7 +5995,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         },
         Case {
             name: "rejected, then a revised push approved",
-            refused: "push then approved",
+            refused: "push then push approved",
             delivery: "completed",
             item: ("succeeded", 0),
             label: "agent-done",
@@ -6288,10 +6320,17 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                     "the second step did not start"
                 );
             };
+            // "<refused> then <approved> approved": what a reviewer let through later.
+            let (refused, approved_later) = match refused.split_once(" then ") {
+                Some((first, "push approved")) => (first, Some("repo.push")),
+                Some((first, "deliver approved")) => (first, Some("repo.deliver")),
+                _ => (refused, None),
+            };
             for capability in match refused {
                 "" => vec![],
                 "bash" => vec![("harness", "bash")],
                 "pulls" => vec![("github", "pulls.create")],
+                "deliver" => vec![("github", "repo.deliver")],
                 _ => vec![("github", "repo.push")],
             } {
                 let approval = app
@@ -6308,13 +6347,14 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
                     .decide_approval(org, approval.id, "rejected", user.id, None)
                     .await
                     .unwrap();
-                if refused == "push then approved" {
-                    // A later request for the same action that a reviewer approved.
+                if let Some(later) = approved_later {
+                    // A later request that a reviewer approved.
                     sqlx::query("INSERT INTO approvals (id, org_id, execution_id, requested_action, status, decided_by, decided_at, created_at)
-                        SELECT $1, org_id, execution_id, requested_action, 'approved', decided_by, now(), created_at + interval '1 second'
+                        SELECT $1, org_id, execution_id, jsonb_set(requested_action, '{capability}', to_jsonb($3::text)), 'approved', decided_by, now(), created_at + interval '1 second'
                         FROM approvals WHERE id=$2")
                         .bind(Uuid::now_v7())
                         .bind(approval.id)
+                        .bind(later)
                         .execute(pool)
                         .await
                         .unwrap();
@@ -6569,7 +6609,7 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
         );
     }
     assert_eq!(done_labels, expected_done);
-    assert_eq!(expected_done, 9);
+    assert_eq!(expected_done, 11);
 
     // History lists the same result as the run and the queue.
     let (_, history) = send(
@@ -6589,9 +6629,9 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
             .filter(|r| r["delivery"]["result"] == result)
             .count()
     };
-    assert_eq!(count("completed"), 7, "{history}");
+    assert_eq!(count("completed"), 9, "{history}");
     assert_eq!(count("uncertain"), 4);
-    assert_eq!(count("rejected"), 2);
+    assert_eq!(count("rejected"), 3);
 
     // GitHub cannot be read: the result stays pending and the item open, with no
     // label, comment or retry, until a read answers or the scheduled reads run out.

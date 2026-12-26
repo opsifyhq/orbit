@@ -136,6 +136,7 @@ where it happens.
 | `repo.commit` | Creates one commit in the agent's checkout from exactly the staged files. Nothing leaves the worker. |
 | `repo.push` | Pushes exactly one commit to the branch shown. |
 | `pulls.create` (GitHub) or `merge_requests.create` (GitLab) | Opens the pull or merge request between the two branches shown. It does not merge it. |
+| `repo.deliver` | Does the three above with one decision: creates the commit shown, pushes it and opens the pull or merge request. Only for agents you gave this capability ([details](approvals.md#one-review-for-commit-push-and-request)). |
 
 For commit, push and the pull or merge request, the card shows the repository or project
 that ORBIT resolved, the branch, the base and the changed files with their diffs. Read

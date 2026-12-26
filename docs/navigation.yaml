@@ -286,3 +286,5 @@ sections:
         title: 0032 Runs without a worker
       - path: decisions/0033-native-subagent-connector-bindings.md
         title: 0033 Native helper connectors
+      - path: decisions/0034-combined-delivery.md
+        title: 0034 One review for a delivery

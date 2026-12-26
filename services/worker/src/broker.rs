@@ -17,6 +17,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use orbit_contracts::proposal::DELIVER;
 use orbit_contracts::{
     x_posts_create_input_schema, CallError, CallOutcome, DecisionOutcome, APPROVAL_REFUSED,
     CALL_HASH, CALL_OUTCOME, CREDENTIAL_REFUSED,
@@ -370,6 +371,21 @@ impl BrokerState {
     async fn with_default_target(&self, tool: &ToolSpec, arguments: &Value) -> Value {
         let binding = self.binding(tool);
         let absent = |key: &str| arguments.get(key).is_none_or(Value::is_null);
+        // A combined delivery is for the run's checkout: its base is the checkout's.
+        if tool.capability == DELIVER && absent("base") && arguments.is_object() {
+            let requested = arguments.get("repository").and_then(Value::as_str);
+            let Ok((root, _, repository)) = self.repo_target(requested, binding.connection.id)
+            else {
+                return arguments.clone();
+            };
+            let spec = self
+                .repo_specs
+                .iter()
+                .find(|spec| Some(&spec.repository) == repository.as_ref());
+            let mut arguments = arguments.clone();
+            arguments["base"] = json!(self.checkout_base(&root, spec).await);
+            return arguments;
+        }
         let (key, repository) = match (&binding.client, tool.capability.as_str()) {
             (ConnectorClient::Github(config), "pulls.create") if absent("base") => (
                 "base",
@@ -599,6 +615,7 @@ fn github_tool_specs(
                     },
                     "required": ["branch"]
                 }),
+                DELIVER => deliver_schema("pull request"),
                 _ => json!({ "type": "object", "properties": {} }),
             };
             let mut description = match capability.as_str() {
@@ -623,6 +640,7 @@ fn github_tool_specs(
                 "checks.list" => "Read CI check runs for a commit or branch (read-only).",
                 "repo.commit" => "Commit all workspace changes. Write action.",
                 "repo.push" => "Push the current workspace HEAD to a branch. External side effect.",
+                DELIVER => "Commit all workspace changes, push the commit to a new branch and open a pull request, reviewed as one action. Use it in place of the separate commit, push and pull request tools when the change is ready. External side effect.",
                 _ => "GitHub capability.",
             }
             .to_string();
@@ -1112,6 +1130,7 @@ fn gitlab_tool_specs(
                     },
                     "required": ["branch"]
                 }),
+                DELIVER => deliver_schema("merge request"),
                 _ => json!({ "type": "object", "properties": {} }),
             };
             let mut description = match capability.as_str() {
@@ -1132,6 +1151,7 @@ fn gitlab_tool_specs(
                 "pipelines.status" => "Read the latest GitLab pipeline status.",
                 "repo.commit" => "Commit workspace changes.",
                 "repo.push" => "Push the workspace branch to GitLab.",
+                DELIVER => "Commit all workspace changes, push the commit to a new branch and open a merge request, reviewed as one action. Use it in place of the separate commit, push and merge request tools when the change is ready.",
                 _ => "GitLab capability.",
             }
             .to_string();
@@ -1149,6 +1169,23 @@ fn gitlab_tool_specs(
             }
         })
         .collect()
+}
+
+/// The arguments of a combined delivery ([`DELIVER`]), the same on every code host.
+fn deliver_schema(request: &str) -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "repository": { "type": "string", "description": "required for multi-repo workspaces" },
+            "message": { "type": "string", "minLength": 1, "maxLength": 2000, "description": "Commit message" },
+            "branch": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Branch to push the commit to" },
+            "title": { "type": "string", "minLength": 1, "maxLength": 256, "description": format!("Title of the {request}") },
+            "body": { "type": "string", "description": format!("Description of the {request}") },
+            "base": { "type": "string", "description": "Target branch; when omitted, the branch the run's checkout is based on" },
+            "draft": { "type": "boolean" }
+        },
+        "required": ["message", "branch", "title"]
+    })
 }
 
 /// Connector types whose tool specs this broker can serve.
@@ -1549,6 +1586,50 @@ async fn call_tool(
         &state.tool_policies,
         &tool_call,
     );
+    // A combined delivery is let through only where each of its three steps is: the
+    // strictest of the four decisions holds, and a rule on any of them counts.
+    let steps = if tool.capability == DELIVER {
+        let Some(steps) = delivery_steps(&state, tool, &call.arguments) else {
+            let reason =
+                "needs the commit, push and change request capabilities of the same connection";
+            record_denied(&state, &tool.capability, Some(connection.id), reason).await;
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": format!("capability '{}' {reason}", tool.capability) })),
+            )
+                .into_response();
+        };
+        let weight = |outcome: &ToolPolicyOutcome| {
+            let decision = match outcome.decision {
+                PolicyDecision::Deny => 2,
+                PolicyDecision::RequireApproval => 1,
+                PolicyDecision::Allow => 0,
+            };
+            (decision, outcome.rule_id.is_some())
+        };
+        for (step, arguments) in &steps {
+            let outcome = orbit_contracts::connector_decision(
+                caller.level,
+                caller.approval_mode,
+                &grants,
+                &state.tool_policies,
+                &ToolCall {
+                    tool: step.name.clone(),
+                    capability: Some(step.capability.clone()),
+                    effect: Some(step.effect),
+                    connection: Some(connection.name.clone()),
+                    arguments: arguments.clone(),
+                    cwd: None,
+                },
+            );
+            if weight(&outcome) > weight(&policy) {
+                policy = outcome;
+            }
+        }
+        Some(steps)
+    } else {
+        None
+    };
     if policy.reason.is_none() {
         policy.reason = caller.helper;
     }
@@ -1598,7 +1679,7 @@ async fn call_tool(
     }
     // A push uses the credential and allowlist of the connection the repository was
     // checked out through. Policy evaluated this binding, so it must be that one.
-    if tool.capability == "repo.push" {
+    if matches!(tool.capability.as_str(), "repo.push" | DELIVER) {
         let requested = call.arguments.get("repository").and_then(Value::as_str);
         if let Ok((_, id, _)) = state.repo_target(requested, connection.id) {
             if id != connection.id {
@@ -1610,6 +1691,7 @@ async fn call_tool(
     if decision == PolicyDecision::RequireApproval {
         let proposal=match github_proposal::prepare(&state,tool,&call.arguments).await{
             Ok(value)=>value,
+            Err(_) if tool.capability == DELIVER => return tool_error(&state, tool, &call.arguments, None, "Cannot assemble one review for this delivery. It needs changes to commit, a new branch name and a base branch that has not moved since the checkout. Otherwise use the separate commit, push and request tools.").await,
             Err(_)=>return tool_error(&state,tool,&call.arguments,None,if state.binding(tool).slug=="gitlab"{"Cannot assemble complete GitLab review evidence. Check project, staged changes and remote refs."}else{"Cannot assemble complete GitHub review evidence. Check repository, staged changes and remote refs."}).await,
         };
         if let Some(p) = &proposal {
@@ -1653,14 +1735,76 @@ async fn call_tool(
 
     // The runner waits for this before it ends the run, see `BrokerHandle::settle`.
     let in_flight = state.in_flight.clone().read_owned().await;
-    let guarded = guarded_write(&state, tool);
+    if let Some(steps) = steps {
+        // The three steps end with their records, not with their caller.
+        let running = tokio::spawn({
+            let state = state.clone();
+            async move {
+                let _in_flight = in_flight;
+                deliver(&state, steps, decision, approval_id, reviewed).await
+            }
+        });
+        return match running.await {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::error!(%error, tool = %tool.name, "tool call ended without a result");
+                let error = CallError::unknown("The tool call ended without a result.");
+                tool_error(&state, tool, &call.arguments, approval_id, error).await
+            }
+        };
+    }
+    let call = match reserve(
+        &state,
+        tool,
+        call.arguments,
+        decision,
+        approval_id,
+        reviewed,
+    )
+    .await
+    {
+        Ok(call) => Arc::new(call),
+        Err(error) => return failed_text(&error),
+    };
+
+    // From here on the call ends with its record, not with its caller: the harness can go
+    // away while the connector works, and what was done must still be written down.
+    let running = tokio::spawn({
+        let (state, call) = (state.clone(), call.clone());
+        async move {
+            let _in_flight = in_flight;
+            carry_out(&state, &call).await
+        }
+    });
+    match running.await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(%error, tool = %call.tool.name, "tool call ended without a result");
+            let error = CallError::unknown("The tool call ended without a result.");
+            tool_error(&state, &call.tool, &call.arguments, approval_id, error).await
+        }
+    }
+}
+
+/// Before a call that policy and, where needed, a person let through is made: store
+/// the receipt of a guarded write. Nothing has reached the code host when this fails,
+/// and a failure is recorded as the call's outcome.
+async fn reserve(
+    state: &BrokerState,
+    tool: &ToolSpec,
+    arguments: Value,
+    decision: PolicyDecision,
+    approval_id: Option<Uuid>,
+    reviewed: Option<orbit_contracts::proposal::Proposal>,
+) -> Result<ReadyCall, CallError> {
+    let guarded = guarded_write(state, tool);
     let write_id = Uuid::now_v7();
     // The receipt is stored before any network I/O. A refusal stops the write.
     let receipt = if guarded {
         match github_receipt::intent(
-            &state,
+            state,
             tool,
-            &call.arguments,
+            &arguments,
             reviewed.as_ref().and_then(|p| match p {
                 orbit_contracts::proposal::Proposal::V1(p) => Some(p),
                 orbit_contracts::proposal::Proposal::V2(_) => None,
@@ -1672,14 +1816,14 @@ async fn call_tool(
         {
             Ok(intent) => intent,
             Err(_) => {
-                return tool_error(
-                    &state,
+                return Err(fail(
+                    state,
                     tool,
-                    &call.arguments,
+                    &arguments,
                     approval_id,
                     "Cannot resolve the GitHub write target. Check the repository, branch and commit.",
                 )
-                .await;
+                .await);
             }
         }
     } else {
@@ -1699,7 +1843,7 @@ async fn call_tool(
     if guarded
         && (!reserved
             || write_marker(
-                &state,
+                state,
                 tool,
                 (write_id, approval_id),
                 reviewed.as_ref(),
@@ -1709,14 +1853,14 @@ async fn call_tool(
             .await
             .is_err())
     {
-        return tool_error(
-            &state,
+        return Err(fail(
+            state,
             tool,
-            &call.arguments,
+            &arguments,
             approval_id,
             "Cannot reserve GitHub write. Inspect earlier writes before retrying.",
         )
-        .await;
+        .await);
     }
     // A GitLab push or merge request, reviewed or not, is recorded by project id before
     // any network I/O (#698). A target that cannot be named or an intent the control
@@ -1727,9 +1871,9 @@ async fn call_tool(
             "repo.push" | "merge_requests.create"
         ) {
         let target = gitlab_receipt::intent(
-            &state,
+            state,
             tool,
-            &call.arguments,
+            &arguments,
             reviewed.as_ref().and_then(|p| match p {
                 orbit_contracts::proposal::Proposal::V2(p) => Some(p),
                 orbit_contracts::proposal::Proposal::V1(_) => None,
@@ -1739,14 +1883,14 @@ async fn call_tool(
         )
         .await;
         let Ok(target) = target else {
-            return tool_error(
-                &state,
+            return Err(fail(
+                state,
                 tool,
-                &call.arguments,
+                &arguments,
                 approval_id,
                 "Cannot resolve the GitLab write target. Check the project, branch and commit.",
             )
-            .await;
+            .await);
         };
         let reserved = state
             .client
@@ -1756,47 +1900,144 @@ async fn call_tool(
             )
             .await;
         if reserved.is_err() {
-            return tool_error(
-                &state,
+            return Err(fail(
+                state,
                 tool,
-                &call.arguments,
+                &arguments,
                 approval_id,
                 "Cannot reserve GitLab write. Inspect earlier writes of this run before retrying.",
             )
-            .await;
+            .await);
         }
         Some(target)
     } else {
         None
     };
-
-    // From here on the call ends with its record, not with its caller: the harness can go
-    // away while the connector works, and what was done must still be written down.
-    let call = Arc::new(ReadyCall {
+    Ok(ReadyCall {
         tool: tool.clone(),
-        arguments: call.arguments,
+        arguments,
         decision,
         approval_id,
         reviewed,
         receipt,
         bound,
         write_id,
-    });
-    let running = tokio::spawn({
-        let (state, call) = (state.clone(), call.clone());
-        async move {
-            let _in_flight = in_flight;
-            carry_out(&state, &call).await
+    })
+}
+
+/// The three calls a combined delivery ([`DELIVER`]) stands for, on its own binding:
+/// the commit, the push and the change request, each with the arguments it takes when
+/// it is called alone. `None` when the agent does not hold all three tools.
+fn delivery_steps(
+    state: &BrokerState,
+    tool: &ToolSpec,
+    arguments: &Value,
+) -> Option<Vec<(ToolSpec, Value)>> {
+    let binding = state.binding(tool);
+    let gitlab = binding.slug == "gitlab";
+    let sibling = |capability: &str| {
+        state
+            .tools
+            .iter()
+            .find(|other| other.binding == tool.binding && other.capability == capability)
+            .cloned()
+    };
+    // The checkout's repository, named to every step the same way.
+    let requested = arguments.get("repository").and_then(Value::as_str);
+    let repository = state
+        .repo_target(requested, binding.connection.id)
+        .ok()
+        .and_then(|(_, _, repository)| repository)
+        .or_else(|| crate::git::input_string(&state.execution.input, "repository"))
+        .or_else(|| match &binding.client {
+            ConnectorClient::Github(config) => config.default_repository.clone(),
+            ConnectorClient::Gitlab(config) => config.default_project.clone(),
+            _ => None,
+        });
+    let named = |mut step: Value| {
+        if let Some(repository) = &repository {
+            step["repository"] = json!(repository);
         }
-    });
-    match running.await {
-        Ok(response) => response,
-        Err(error) => {
-            tracing::error!(%error, tool = %call.tool.name, "tool call ended without a result");
-            let error = CallError::unknown("The tool call ended without a result.");
-            tool_error(&state, &call.tool, &call.arguments, approval_id, error).await
+        step
+    };
+    let (branch, base) = (&arguments["branch"], &arguments["base"]);
+    let mut request = if gitlab {
+        json!({"title": arguments["title"], "sourceBranch": branch, "targetBranch": base})
+    } else {
+        json!({"title": arguments["title"], "head": branch, "base": base})
+    };
+    for (from, to) in [
+        ("body", if gitlab { "description" } else { "body" }),
+        ("draft", "draft"),
+    ] {
+        if !arguments[from].is_null() {
+            request[to] = arguments[from].clone();
         }
     }
+    let request_tool = sibling(if gitlab {
+        "merge_requests.create"
+    } else {
+        "pulls.create"
+    })?;
+    Some(vec![
+        (
+            sibling("repo.commit")?,
+            named(json!({"message": arguments["message"]})),
+        ),
+        (sibling("repo.push")?, named(json!({"branch": branch}))),
+        (request_tool, named(request)),
+    ])
+}
+
+/// Carry out a combined delivery that policy and, where needed, a person let through:
+/// the commit, the push and the change request, in that order. Each goes through the
+/// path of its own tool, so it is checked, recorded and receipted as when it is called
+/// alone. The first step that fails ends the delivery: nothing is retried, and a spent
+/// approval stays spent.
+async fn deliver(
+    state: &BrokerState,
+    steps: Vec<(ToolSpec, Value)>,
+    decision: PolicyDecision,
+    approval_id: Option<Uuid>,
+    reviewed: Option<orbit_contracts::proposal::Proposal>,
+) -> axum::response::Response {
+    let mut done: Vec<(String, Value)> = Vec::new();
+    for (step, arguments) in steps {
+        let ready = reserve(
+            state,
+            &step,
+            arguments,
+            decision,
+            approval_id,
+            reviewed.clone(),
+        )
+        .await;
+        let outcome = match ready {
+            Ok(call) => carry_out_step(state, &call).await,
+            Err(error) => Err(error),
+        };
+        match outcome {
+            Ok(value) => done.push((step.capability, value)),
+            Err(error) => {
+                let before = match done.as_slice() {
+                    [] => "nothing".to_owned(),
+                    done => done
+                        .iter()
+                        .map(|(capability, _)| capability.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                };
+                let message = format!(
+                    "{} failed: {}. Done before it: {before}. Nothing after it was attempted and nothing is retried. Finish with the separate tools.",
+                    step.capability,
+                    error.message.trim_end_matches('.'),
+                );
+                let done: serde_json::Map<String, Value> = done.into_iter().collect();
+                return mcp_text(json!({ "error": message, "done": done }), true);
+            }
+        }
+    }
+    mcp_text(Value::Object(done.into_iter().collect()), false)
 }
 
 /// Whether the control plane keeps a receipt of this write to GitHub.
@@ -1840,6 +2081,15 @@ struct ReadyCall {
 
 /// Make the call, confirm a guarded write and record what came of it.
 async fn carry_out(state: &BrokerState, call: &ReadyCall) -> axum::response::Response {
+    match carry_out_step(state, call).await {
+        Ok(result) => mcp_text(result, false),
+        Err(error) => failed_text(&error),
+    }
+}
+
+/// [`carry_out`], with the result or the recorded error for a caller that answers
+/// for more than this one call.
+async fn carry_out_step(state: &BrokerState, call: &ReadyCall) -> Result<Value, CallError> {
     let ReadyCall {
         tool,
         decision,
@@ -1858,11 +2108,11 @@ async fn carry_out(state: &BrokerState, call: &ReadyCall) -> axum::response::Res
             match state.repo_target(repository, connection.id) {
                 Ok(target) => target,
                 Err(error) => {
-                    return tool_error(state, tool, &call.arguments, approval_id, error).await;
+                    return Err(fail(state, tool, &call.arguments, approval_id, error).await);
                 }
             };
         if tool.capability == "repo.push" && connection_id != connection.id {
-            return tool_error(state, tool, &call.arguments, approval_id, FOREIGN_CHECKOUT).await;
+            return Err(fail(state, tool, &call.arguments, approval_id, FOREIGN_CHECKOUT).await);
         }
         let outcome = if tool.capability == "repo.commit" {
             let message = call
@@ -1871,6 +2121,17 @@ async fn carry_out(state: &BrokerState, call: &ReadyCall) -> axum::response::Res
                 .and_then(Value::as_str)
                 .filter(|value| !value.trim().is_empty());
             match message {
+                // The commit a combined delivery was reviewed as becomes HEAD.
+                Some(message) if reviewed.is_some_and(|p| p.delivers()) => {
+                    crate::git::review::adopt(
+                        &workspace,
+                        &state.harness_dir,
+                        reviewed.expect("checked"),
+                        message,
+                        &state.cancel,
+                    )
+                    .await
+                }
                 Some(message) if reviewed.is_some() => {
                     crate::git::review::commit(
                         &workspace,
@@ -2049,7 +2310,7 @@ async fn carry_out(state: &BrokerState, call: &ReadyCall) -> axum::response::Res
                 "GitHub write unconfirmed. Inspect the remote branch and PRs before retrying.",
             ),
         };
-        return tool_error(state, tool, &call.arguments, approval_id, error).await;
+        return Err(fail(state, tool, &call.arguments, approval_id, error).await);
     }
     // The confirmation is stored once, from what the instance answered by project id.
     // A write that failed, or whose result is not the recorded one, stays unconfirmed:
@@ -2087,7 +2348,7 @@ async fn carry_out(state: &BrokerState, call: &ReadyCall) -> axum::response::Res
                 ),
                 outcome,
             };
-            return tool_error(state, tool, &call.arguments, approval_id, error).await;
+            return Err(fail(state, tool, &call.arguments, approval_id, error).await);
         }
     }
     match result {
@@ -2128,9 +2389,9 @@ async fn carry_out(state: &BrokerState, call: &ReadyCall) -> axum::response::Res
                 }),
             )
             .await;
-            mcp_text(result, false)
+            Ok(result)
         }
-        Err(error) => tool_error(state, tool, &call.arguments, approval_id, error).await,
+        Err(error) => Err(fail(state, tool, &call.arguments, approval_id, error).await),
     }
 }
 
@@ -3131,6 +3392,25 @@ async fn tool_error(
     record_failed_call(state, tool, arguments, approval_id, &error, false).await
 }
 
+/// [`tool_error`] for a caller that answers itself: the failure is recorded and its
+/// error handed back.
+async fn fail(
+    state: &BrokerState,
+    tool: &ToolSpec,
+    arguments: &Value,
+    approval_id: Option<Uuid>,
+    error: impl Into<CallError>,
+) -> CallError {
+    let error = error.into();
+    let _ = record_failed_call(state, tool, arguments, approval_id, &error, false).await;
+    error
+}
+
+/// What the harness is told about a failed call.
+fn failed_text(error: &CallError) -> axum::response::Response {
+    mcp_text(json!({ "error": error.message }), true)
+}
+
 async fn record_failed_call(
     state: &BrokerState,
     tool: &ToolSpec,
@@ -3180,7 +3460,7 @@ async fn record_failed_call(
         }),
     )
     .await;
-    mcp_text(json!({ "error": message }), true)
+    failed_text(error)
 }
 
 /// Ask the control plane's Layer 5 auto-mode classifier about a call that the
@@ -6829,6 +7109,26 @@ mod tests {
         /// Branches the REST API reports, by name: their commit. A request for another
         /// is counted and refused, as any other request the stand-in does not serve.
         branches: std::sync::Mutex<std::collections::HashMap<String, String>>,
+        /// The directory that holds `acme/app.git`, for a stand-in that accepts pushes.
+        /// Its branches and pull requests then answer from that repository.
+        git: std::sync::Mutex<Option<std::path::PathBuf>>,
+    }
+
+    impl MockGithub {
+        /// An object of the stand-in's repository, when it has one and the object.
+        fn object(&self, rev: &str) -> Option<String> {
+            let root = self.git.lock().unwrap().clone()?;
+            let output = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(root.join("acme/app.git"))
+                .args(["rev-parse", "--verify", "--quiet", rev])
+                .output()
+                .unwrap();
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
+        }
     }
 
     const PR_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -6858,6 +7158,24 @@ mod tests {
         Arc<MockGithub>,
         ExecutionRecord,
     ) {
+        start_github_broker_granting(workspace, input, others, level, &[], &[]).await
+    }
+
+    /// [`start_github_broker_with`] for an agent that also holds `extra` capabilities
+    /// (id and effect) and runs under these tool policy rules.
+    async fn start_github_broker_granting(
+        workspace: &std::path::Path,
+        input: Value,
+        others: Vec<(Uuid, Value)>,
+        level: u8,
+        extra: &[(&str, &str)],
+        rules: &[ToolPolicyRule],
+    ) -> (
+        BrokerHandle,
+        Arc<MockControlPlane>,
+        Arc<MockGithub>,
+        ExecutionRecord,
+    ) {
         let github = Arc::new(MockGithub::default());
         *github.head_repository.lock().unwrap() = "acme/app".into();
         let app = Router::new()
@@ -6867,10 +7185,14 @@ mod tests {
                     |State(api): State<Arc<MockGithub>>, Json(body): Json<Value>| async move {
                         let head = api.head_repository.lock().unwrap().clone();
                         api.pulls.lock().unwrap().push(body.clone());
+                        let at = |key: &str, fixed: &str| {
+                            let branch = format!("refs/heads/{}", body[key].as_str().unwrap_or(""));
+                            api.object(&branch).unwrap_or_else(|| fixed.to_owned())
+                        };
                         Json(json!({"id": 5_790_413_900_u64, "number": 7, "state": "open",
                             "html_url": "https://github.com/acme/app/pull/7",
-                            "head": {"ref": body["head"], "sha": PR_HEAD, "repo": {"full_name": head}},
-                            "base": {"ref": body["base"], "sha": PR_BASE, "repo": {"full_name": "acme/app"}}}))
+                            "head": {"ref": body["head"], "sha": at("head", PR_HEAD), "repo": {"full_name": head}},
+                            "base": {"ref": body["base"], "sha": at("base", PR_BASE), "repo": {"full_name": "acme/app"}}}))
                     },
                 ),
             )
@@ -6879,10 +7201,14 @@ mod tests {
                 get(
                     |State(api): State<Arc<MockGithub>>,
                      axum::extract::Path(name): axum::extract::Path<String>| async move {
-                        let sha = api.branches.lock().unwrap().get(&name).cloned();
+                        let pushed = api.object(&format!("refs/heads/{name}"));
+                        let tree = api
+                            .object(&format!("refs/heads/{name}^{{tree}}"))
+                            .unwrap_or_else(|| "c".repeat(40));
+                        let sha = pushed.or_else(|| api.branches.lock().unwrap().get(&name).cloned());
                         match sha {
                             Some(sha) => Json(json!({"name": name, "commit": {"sha": sha,
-                                "commit": {"tree": {"sha": "c".repeat(40)}}}}))
+                                "commit": {"tree": {"sha": tree}}}}))
                             .into_response(),
                             None => {
                                 api.git_requests
@@ -6893,12 +7219,25 @@ mod tests {
                     },
                 ),
             )
-            // Any git smart-HTTP request: count it and refuse, so nothing is pushed.
-            .fallback(|State(api): State<Arc<MockGithub>>| async move {
-                api.git_requests
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                StatusCode::FORBIDDEN
-            })
+            // Any git smart-HTTP request: count it and refuse, so nothing is pushed,
+            // unless the stand-in was given a repository to push to.
+            .fallback(
+                |State(api): State<Arc<MockGithub>>,
+                 method: axum::http::Method,
+                 uri: axum::http::Uri,
+                 headers: axum::http::HeaderMap,
+                 body: axum::body::Bytes| async move {
+                    let root = api.git.lock().unwrap().clone();
+                    match root.filter(|_| uri.path().starts_with("/acme/app.git/")) {
+                        Some(root) => git_cgi(&root, &method, &uri, &headers, &body).await,
+                        None => {
+                            api.git_requests
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            StatusCode::FORBIDDEN.into_response()
+                        }
+                    }
+                },
+            )
             .with_state(github.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -6908,10 +7247,15 @@ mod tests {
         connection["connection"]["config"] = json!({"baseUrl": url, "cloneBaseUrl": url,
             "defaultRepository": "acme/app", "allowedRepositories": ["acme/app"]});
         connection["connector"]["slug"] = json!("github");
-        connection["connector"]["capabilities"] = json!([
-            { "id": "pulls.create", "effect": "write" },
-            { "id": "repo.push", "effect": "external_side_effect" }
-        ]);
+        let mut granted = vec![
+            ("pulls.create", "write"),
+            ("repo.push", "external_side_effect"),
+        ];
+        granted.extend_from_slice(extra);
+        connection["connector"]["capabilities"] = granted
+            .iter()
+            .map(|(id, effect)| json!({ "id": id, "effect": effect }))
+            .collect();
         let (client, control_plane) = spawn_control_plane(connection).await;
         control_plane.connections.lock().unwrap().extend(others);
         let spec: AgentSpec = serde_json::from_value(json!({
@@ -6919,7 +7263,7 @@ mod tests {
             "connectors": [{
                 "connector": "github",
                 "connectionId": connection_id,
-                "capabilities": ["pulls.create", "repo.push"]
+                "capabilities": granted.iter().map(|(id, _)| *id).collect::<Vec<_>>()
             }],
             "autonomy": { "level": level, "approvalMode": "auto" }
         }))
@@ -6931,7 +7275,7 @@ mod tests {
             &spec,
             &execution,
             workspace,
-            &[],
+            rules,
             BrokerRuntime {
                 http: local_http(),
                 pause: orbit_contracts::PauseClock::with_budget(Duration::from_secs(60)),
@@ -7519,6 +7863,60 @@ mod tests {
         }
     }
 
+    /// The real smart HTTP server of Git, run as the CGI program it is, over the
+    /// repositories under `root`.
+    async fn git_cgi(
+        root: &std::path::Path,
+        method: &axum::http::Method,
+        uri: &axum::http::Uri,
+        headers: &axum::http::HeaderMap,
+        body: &[u8],
+    ) -> axum::response::Response {
+        use tokio::io::AsyncWriteExt;
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let mut child = tokio::process::Command::new("git")
+            .arg("http-backend")
+            .env("GIT_PROJECT_ROOT", root)
+            .env("GIT_HTTP_EXPORT_ALL", "1")
+            .env("PATH_INFO", uri.path())
+            .env("REQUEST_METHOD", method.as_str())
+            .env("QUERY_STRING", uri.query().unwrap_or(""))
+            .env("CONTENT_TYPE", header("content-type"))
+            .env("HTTP_CONTENT_ENCODING", header("content-encoding"))
+            .env("CONTENT_LENGTH", body.len().to_string())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(body).await.unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().await.unwrap().stdout;
+        let split = output
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap_or(output.len());
+        let mut response = axum::response::Response::builder();
+        for line in String::from_utf8_lossy(&output[..split]).split("\r\n") {
+            match line.split_once(": ") {
+                Some(("Status", status)) => {
+                    response = response.status(status[..3].parse::<u16>().unwrap());
+                }
+                Some((name, value)) => response = response.header(name, value),
+                None => {}
+            }
+        }
+        let rest = output.get(split + 4..).unwrap_or_default().to_vec();
+        response.body(axum::body::Body::from(rest)).unwrap()
+    }
+
     async fn gitlab_stand_in(
         State(api): State<Arc<MockGitlab>>,
         method: axum::http::Method,
@@ -7534,50 +7932,7 @@ mod tests {
             .unwrap()
             .push(format!("{method} {path}"));
         if path.starts_with("/acme/platform/app.git/") {
-            // The real smart HTTP server of Git, run as the CGI program it is.
-            use tokio::io::AsyncWriteExt;
-            let header = |name: &str| {
-                headers
-                    .get(name)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_owned()
-            };
-            let mut child = tokio::process::Command::new("git")
-                .arg("http-backend")
-                .env("GIT_PROJECT_ROOT", &api.root)
-                .env("GIT_HTTP_EXPORT_ALL", "1")
-                .env("PATH_INFO", &path)
-                .env("REQUEST_METHOD", method.as_str())
-                .env("QUERY_STRING", uri.query().unwrap_or(""))
-                .env("CONTENT_TYPE", header("content-type"))
-                .env("HTTP_CONTENT_ENCODING", header("content-encoding"))
-                .env("CONTENT_LENGTH", body.len().to_string())
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap();
-            let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(&body).await.unwrap();
-            drop(stdin);
-            let output = child.wait_with_output().await.unwrap().stdout;
-            let split = output
-                .windows(4)
-                .position(|w| w == b"\r\n\r\n")
-                .unwrap_or(output.len());
-            let mut response = axum::response::Response::builder();
-            for line in String::from_utf8_lossy(&output[..split]).split("\r\n") {
-                match line.split_once(": ") {
-                    Some(("Status", status)) => {
-                        response = response.status(status[..3].parse::<u16>().unwrap());
-                    }
-                    Some((name, value)) => response = response.header(name, value),
-                    None => {}
-                }
-            }
-            let rest = output.get(split + 4..).unwrap_or_default().to_vec();
-            return response.body(axum::body::Body::from(rest)).unwrap();
+            return git_cgi(&api.root, &method, &uri, &headers, &body).await;
         }
         let id = api.project_id.load(SeqCst);
         let Some(rest) = path.strip_prefix("/api/v4/projects/") else {
@@ -7660,6 +8015,20 @@ mod tests {
         Arc<MockGitlab>,
         tempfile::TempDir,
     ) {
+        start_gitlab_broker_granting(bound_to, level, false).await
+    }
+
+    /// [`start_gitlab_broker_at`], also holding the combined delivery when `deliver`.
+    async fn start_gitlab_broker_granting(
+        bound_to: Option<u64>,
+        level: u8,
+        deliver: bool,
+    ) -> (
+        BrokerHandle,
+        Arc<MockControlPlane>,
+        Arc<MockGitlab>,
+        tempfile::TempDir,
+    ) {
         let root = tempfile::tempdir().unwrap();
         let run = |dir: &std::path::Path, args: &[&str]| {
             let output = std::process::Command::new("git")
@@ -7717,11 +8086,18 @@ mod tests {
         connection["connection"]["config"] = json!({"baseUrl": format!("{url}/api/v4"),
             "cloneBaseUrl": url, "allowedProjects": [GITLAB_PROJECT]});
         connection["connector"]["slug"] = json!("gitlab");
-        connection["connector"]["capabilities"] = json!([
-            { "id": "repo.commit", "effect": "write" },
-            { "id": "repo.push", "effect": "external_side_effect" },
-            { "id": "merge_requests.create", "effect": "write" }
-        ]);
+        let mut granted = vec![
+            ("repo.commit", "write"),
+            ("repo.push", "external_side_effect"),
+            ("merge_requests.create", "write"),
+        ];
+        if deliver {
+            granted.push((DELIVER, "external_side_effect"));
+        }
+        connection["connector"]["capabilities"] = granted
+            .iter()
+            .map(|(id, effect)| json!({ "id": id, "effect": effect }))
+            .collect();
         let (client, control_plane) = spawn_control_plane(connection).await;
         control_plane
             .quick
@@ -7731,7 +8107,7 @@ mod tests {
             "connectors": [{
                 "connector": "gitlab",
                 "connectionId": connection_id,
-                "capabilities": ["repo.commit", "repo.push", "merge_requests.create"]
+                "capabilities": granted.iter().map(|(id, _)| *id).collect::<Vec<_>>()
             }],
             "autonomy": { "level": level, "approvalMode": "auto" }
         }))
@@ -7767,6 +8143,462 @@ mod tests {
         .unwrap()
         .expect("GitLab binding exposes write tools");
         (handle, control_plane, gitlab, root)
+    }
+
+    /// Run git in `dir` and return what it printed.
+    fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    /// The status and body of a call the broker may refuse outright.
+    async fn broker_answer(handle: &BrokerHandle, name: &str, arguments: Value) -> (u16, Value) {
+        let response = reqwest::Client::new()
+            .post(format!("{}/tools/call", handle.url))
+            .bearer_auth(&handle.token)
+            .json(&json!({ "name": name, "arguments": arguments }))
+            .send()
+            .await
+            .unwrap();
+        (response.status().as_u16(), response.json().await.unwrap())
+    }
+
+    /// The phase and capability of every receipt the broker stored, in order.
+    fn receipt_phases(api: &MockControlPlane) -> Vec<Value> {
+        let receipts = api.receipts.lock().unwrap();
+        receipts
+            .iter()
+            .map(|r| json!([r["phase"], r["capability"]]))
+            .collect()
+    }
+
+    /// #672: one review for a commit, a push and a merge request. The proposal names
+    /// the commit that is pushed, its diff is everything the push publishes (here also
+    /// a commit made earlier), the approval is spent once, and each write to the
+    /// instance keeps its own receipt. Real Git against the GitLab stand-in.
+    #[tokio::test]
+    async fn a_combined_delivery_is_one_review_and_three_recorded_writes() {
+        let (handle, api, gitlab, root) = start_gitlab_broker_granting(Some(4711), 3, true).await;
+        let workspace = root.path().join("checkout");
+        let parent = git_in(&workspace, &["rev-parse", "HEAD"]);
+        let base = gitlab.head("main").unwrap();
+        std::fs::write(workspace.join("NOTES.md"), "Why.\n").unwrap();
+
+        let delivered = broker_call(
+            &handle,
+            "gitlab_repo_deliver",
+            json!({"message": "Explain the intro", "branch": "orbit/12",
+                "title": "Fix the intro", "body": "Closes #12"}),
+        )
+        .await;
+        assert_eq!(delivered["isError"], false, "{delivered}");
+        let asked = api.approvals.lock().unwrap().clone();
+        assert_eq!((asked.len(), api.consumed.lock().unwrap().len()), (1, 1));
+
+        // The reviewed commit is the staged workspace on top of what was HEAD, and it
+        // is HEAD now. The broker wrote the base into what the reviewer reads.
+        let head = git_in(&workspace, &["rev-parse", "HEAD"]);
+        assert_eq!(git_in(&workspace, &["rev-parse", "HEAD^"]), parent);
+        let action = &asked[0]["action"];
+        let change = &action["proposal"]["change"];
+        assert_eq!(
+            json!([
+                action["capability"],
+                action["arguments"]["base"],
+                action["proposal"]["repositoryId"],
+                change["operation"],
+                change["base"],
+                change["branch"],
+                change["baseSha"],
+                change["head"],
+                change["tree"],
+                change["paths"]
+            ]),
+            json!([
+                "repo.deliver",
+                "main",
+                4711,
+                "repo.deliver",
+                "main",
+                "orbit/12",
+                base,
+                head,
+                git_in(&workspace, &["rev-parse", "HEAD^{tree}"]),
+                ["NOTES.md", "README.md", "logo.bin"]
+            ])
+        );
+        let read = orbit_contracts::proposal::Proposal::read(action)
+            .unwrap()
+            .unwrap();
+        assert!(read.delivers());
+        assert_eq!(api.consumed.lock().unwrap()[0]["digest"], read.digest());
+        {
+            let uploads = api.uploads.lock().unwrap();
+            assert_eq!(uploads.len(), 1);
+            let upload: orbit_contracts::review::AnyReviewUpload =
+                serde_json::from_value(uploads[0].clone()).unwrap();
+            assert!(upload.evidence().valid_for_proposal(&read));
+            let patches = uploads[0]["evidence"]["files"].to_string();
+            assert!(
+                patches.contains("+Why.") && patches.contains("+New intro."),
+                "{patches}"
+            );
+        }
+
+        // Exactly that commit is on the branch, and one merge request was opened.
+        assert_eq!(gitlab.head("orbit/12").as_deref(), Some(head.as_str()));
+        assert_eq!(
+            *gitlab.merge_requests.lock().unwrap(),
+            vec![
+                json!({"title": "Fix the intro", "source_branch": "orbit/12",
+                "target_branch": "main", "description": "Closes #12"})
+            ]
+        );
+        let result = result_payload(&delivered);
+        assert_eq!(
+            json!([
+                result["repo.commit"]["commit"],
+                result["repo.push"]["sha"],
+                result["merge_requests.create"]["iid"],
+                result["merge_requests.create"]["sha"]
+            ]),
+            json!([head, head, 1, head])
+        );
+
+        // Two writes reached the instance. Each has its own receipt, for the reviewed
+        // commit and under the one approval.
+        assert_eq!(
+            receipt_phases(&api),
+            [
+                json!(["intent", "repo.push"]),
+                json!(["confirmation", "repo.push"]),
+                json!(["intent", "merge_requests.create"]),
+                json!(["confirmation", "merge_requests.create"])
+            ]
+        );
+        let receipts = api.receipts.lock().unwrap().clone();
+        for intent in [&receipts[0], &receipts[2]] {
+            assert_eq!(
+                json!([
+                    intent["sha"],
+                    intent["proposalDigest"],
+                    intent["approvalId"]
+                ]),
+                json!([head, read.digest(), receipts[0]["approvalId"]]),
+                "{intent}"
+            );
+            assert!(intent["approvalId"].is_string());
+        }
+    }
+
+    /// #672: what cannot be reviewed as one change is refused before anyone is asked,
+    /// a change made while the request waits spends nothing, and a step that fails
+    /// ends the delivery with the earlier steps reported and nothing retried.
+    #[tokio::test]
+    async fn a_combined_delivery_stops_at_the_first_thing_that_does_not_hold() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (handle, api, gitlab, root) = start_gitlab_broker_granting(Some(4711), 3, true).await;
+        let workspace = root.path().join("checkout");
+        let parent = git_in(&workspace, &["rev-parse", "HEAD"]);
+        let asked = || api.approvals.lock().unwrap().len();
+        let spent = || api.consumed.lock().unwrap().len();
+        let deliver = |branch: &'static str| {
+            let arguments = json!({"message": "Explain", "branch": branch, "title": "Fix"});
+            broker_call(&handle, "gitlab_repo_deliver", arguments)
+        };
+
+        // Nothing to commit.
+        assert_eq!(deliver("orbit/12").await["isError"], true);
+        std::fs::write(workspace.join("NOTES.md"), "Why.\n").unwrap();
+        // The base branch moved on the instance since the checkout.
+        *gitlab.misreported.lock().unwrap() = Some("main".into());
+        assert_eq!(deliver("orbit/12").await["isError"], true);
+        *gitlab.misreported.lock().unwrap() = None;
+        // A branch delivered into itself.
+        assert_eq!(deliver("main").await["isError"], true);
+        assert_eq!(asked(), 0, "refused before a person is asked");
+
+        // A file appears while the request waits: the approval is not spent, nothing
+        // is committed and nothing leaves the worker.
+        let late = workspace.join("late.txt");
+        let appears = late.clone();
+        *api.while_pending.lock().unwrap() =
+            Some(Box::new(move || std::fs::write(appears, "late").unwrap()));
+        let stale = deliver("orbit/12").await;
+        assert_eq!(stale["isError"], true, "{stale}");
+        assert_eq!((asked(), spent()), (1, 0));
+        assert_eq!(git_in(&workspace, &["rev-parse", "HEAD"]), parent);
+        assert_eq!(gitlab.head("orbit/12"), None);
+        assert!(api.receipts.lock().unwrap().is_empty());
+        std::fs::remove_file(late).unwrap();
+
+        // The instance drops its answer to the merge request: the push stands and is
+        // reported, and the one approval is used up.
+        gitlab.drop_create_reply.store(true, SeqCst);
+        let partial = deliver("orbit/12").await;
+        assert_eq!(partial["isError"], true, "{partial}");
+        let text = partial["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("merge_requests.create failed")
+                && text.contains("Done before it: repo.commit, repo.push"),
+            "{text}"
+        );
+        assert_eq!((asked(), spent()), (2, 1));
+        let head = git_in(&workspace, &["rev-parse", "HEAD"]);
+        assert_eq!(git_in(&workspace, &["rev-parse", "HEAD^"]), parent);
+        assert_eq!(gitlab.head("orbit/12").as_deref(), Some(head.as_str()));
+        assert_eq!(
+            receipt_phases(&api),
+            [
+                json!(["intent", "repo.push"]),
+                json!(["confirmation", "repo.push"]),
+                json!(["intent", "merge_requests.create"])
+            ]
+        );
+        // The same call again finds nothing to commit, and asks nobody.
+        assert_eq!(deliver("orbit/12").await["isError"], true);
+        assert_eq!((asked(), spent()), (2, 1));
+    }
+
+    /// #672: where policy allows the three writes without a review, the combined call
+    /// makes them the same way, each recorded as when it is called alone.
+    #[tokio::test]
+    async fn a_combined_delivery_that_needs_no_review_still_records_each_write() {
+        let (handle, api, gitlab, root) = start_gitlab_broker_granting(Some(4711), 4, true).await;
+        let workspace = root.path().join("checkout");
+        std::fs::write(workspace.join("NOTES.md"), "Why.\n").unwrap();
+        let delivered = broker_call(
+            &handle,
+            "gitlab_repo_deliver",
+            json!({"message": "Explain", "branch": "orbit/12", "title": "Fix"}),
+        )
+        .await;
+        assert_eq!(delivered["isError"], false, "{delivered}");
+        assert!(api.approvals.lock().unwrap().is_empty());
+        let head = git_in(&workspace, &["rev-parse", "HEAD"]);
+        assert_eq!(gitlab.head("orbit/12").as_deref(), Some(head.as_str()));
+        assert_eq!(gitlab.merge_requests.lock().unwrap().len(), 1);
+        assert_eq!(receipt_phases(&api).len(), 4);
+        let receipts = api.receipts.lock().unwrap();
+        assert!(receipts.iter().all(|r| r.get("approvalId").is_none()));
+    }
+
+    /// A GitHub checkout of `acme/app` with one commit on `main`, as cloned, and one
+    /// new file. Returns the directory and the commit.
+    fn github_checkout() -> (tempfile::TempDir, String) {
+        let workspace = tempfile::tempdir().unwrap();
+        let dir = workspace.path();
+        git_in(dir, &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.join("a"), "a").unwrap();
+        git_in(dir, &["add", "a"]);
+        git_in(dir, &["commit", "-qm", "a"]);
+        git_in(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let parent = git_in(dir, &["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("b"), "b").unwrap();
+        (workspace, parent)
+    }
+
+    /// #672 on GitHub, all three steps: one review of the commit, then that commit is
+    /// made, pushed to a host that takes the push, and a pull request is opened for
+    /// it. The push and the pull request each keep their receipt under the approval.
+    #[tokio::test]
+    async fn a_github_delivery_is_one_review_and_three_recorded_writes() {
+        let (workspace, parent) = github_checkout();
+        let dir = workspace.path();
+        let host = tempfile::tempdir().unwrap();
+        let bare = host.path().join("acme/app.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git_in(&bare, &["init", "--bare", "-q", "-b", "main"]);
+        git_in(&bare, &["config", "http.receivepack", "true"]);
+        git_in(dir, &["push", "-q", bare.to_str().unwrap(), "main"]);
+        let all = [("repo.commit", "write"), (DELIVER, "external_side_effect")];
+        let (handle, api, github, _) =
+            start_github_broker_granting(dir, json!({}), Vec::new(), 3, &all, &[]).await;
+        api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+        *github.git.lock().unwrap() = Some(host.path().to_path_buf());
+
+        let delivered = broker_call(
+            &handle,
+            "github_repo_deliver",
+            json!({"message": "Add b", "branch": "orbit/issue-12", "title": "Add b",
+                "body": "Closes #12"}),
+        )
+        .await;
+        assert_eq!(delivered["isError"], false, "{delivered}");
+        let asked = api.approvals.lock().unwrap().clone();
+        assert_eq!((asked.len(), api.consumed.lock().unwrap().len()), (1, 1));
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        assert_eq!(git_in(dir, &["rev-parse", "HEAD^"]), parent);
+        let action = &asked[0]["action"];
+        assert_eq!(
+            json!([
+                action["proposal"]["operation"],
+                action["proposal"]["head"],
+                action["proposal"]["baseSha"],
+                action["proposal"]["paths"]
+            ]),
+            json!(["repo.deliver", head, parent, ["b"]])
+        );
+        // Exactly the reviewed commit is on the host's branch, and one pull request
+        // was opened for it.
+        assert_eq!(
+            github.object("refs/heads/orbit/issue-12").as_deref(),
+            Some(head.as_str())
+        );
+        let pulls = github.pulls.lock().unwrap().clone();
+        assert_eq!(pulls.len(), 1, "{pulls:?}");
+        assert_eq!(
+            json!([
+                pulls[0]["title"],
+                pulls[0]["head"],
+                pulls[0]["base"],
+                pulls[0]["body"]
+            ]),
+            json!(["Add b", "orbit/issue-12", "main", "Closes #12"])
+        );
+        let result = result_payload(&delivered);
+        assert_eq!(
+            json!([
+                result["repo.commit"]["commit"],
+                result["pulls.create"]["number"],
+                result["pulls.create"]["headSha"]
+            ]),
+            json!([head, 7, head]),
+            "{result}"
+        );
+        assert_eq!(
+            receipt_phases(&api),
+            [
+                json!(["intent", "repo.push"]),
+                json!(["confirmation", "repo.push"]),
+                json!(["intent", "pulls.create"]),
+                json!(["confirmation", "pulls.create"])
+            ]
+        );
+        let receipts = api.receipts.lock().unwrap().clone();
+        for intent in [&receipts[0], &receipts[2]] {
+            assert_eq!(
+                json!([intent["proposalDigest"], intent["approvalId"]]),
+                json!([action["proposalDigest"], receipts[0]["approvalId"]]),
+                "{intent}"
+            );
+            assert!(intent["approvalId"].is_string());
+        }
+        assert_eq!(receipts[0]["sha"], head.as_str());
+    }
+
+    /// #672 on GitHub, when a step fails: the stand-in host refuses every push, so
+    /// the delivery ends there: committed, one push receipt under the approval, no
+    /// pull request. The combined call needs its three tools, and a rule on one of
+    /// them is a rule on it.
+    #[tokio::test]
+    async fn a_github_delivery_is_one_review_and_ends_at_a_refused_push() {
+        let (workspace, parent) = github_checkout();
+        let dir = workspace.path();
+        let arguments = json!({"message": "Add b", "branch": "orbit/issue-12", "title": "Add b"});
+        let all = [("repo.commit", "write"), (DELIVER, "external_side_effect")];
+
+        let (handle, api, github, _) =
+            start_github_broker_granting(dir, json!({}), Vec::new(), 3, &all, &[]).await;
+        api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+        let main = ("main".to_owned(), parent.clone());
+        github.branches.lock().unwrap().extend([main.clone()]);
+        let refused = || {
+            github
+                .git_requests
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let before = refused();
+        let ended = broker_call(&handle, "github_repo_deliver", arguments.clone()).await;
+        assert_eq!(ended["isError"], true, "{ended}");
+        let text = ended["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.contains("repo.push failed") && text.contains("Done before it: repo.commit"),
+            "{text}"
+        );
+        // It was the host that refused: the push passed its own checks and was sent.
+        assert!(refused() > before, "{text}");
+        let asked = api.approvals.lock().unwrap().clone();
+        assert_eq!((asked.len(), api.consumed.lock().unwrap().len()), (1, 1));
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        assert_eq!(git_in(dir, &["rev-parse", "HEAD^"]), parent);
+        let action = &asked[0]["action"];
+        let proposal = &action["proposal"];
+        assert_eq!(
+            json!([
+                proposal["version"],
+                proposal["operation"],
+                proposal["repository"],
+                proposal["base"],
+                proposal["branch"],
+                proposal["baseSha"],
+                proposal["head"],
+                proposal["paths"]
+            ]),
+            json!([
+                1,
+                "repo.deliver",
+                "acme/app",
+                "main",
+                "orbit/issue-12",
+                parent,
+                head,
+                ["b"]
+            ])
+        );
+        assert!(orbit_contracts::proposal::Proposal::read(action)
+            .unwrap()
+            .is_some_and(|read| read.delivers()));
+        assert!(github.pulls.lock().unwrap().is_empty());
+        let receipts = api.receipts.lock().unwrap().clone();
+        assert_eq!(receipt_phases(&api), [json!(["intent", "repo.push"])]);
+        assert_eq!(
+            json!([receipts[0]["sha"], receipts[0]["proposalDigest"]]),
+            json!([head, action["proposalDigest"]])
+        );
+        assert!(receipts[0]["approvalId"].is_string());
+
+        // Without the commit tool the agent does not hold the combined call.
+        std::fs::write(dir.join("c"), "c").unwrap();
+        let partial = [(DELIVER, "external_side_effect")];
+        let (handle, api, _, _) =
+            start_github_broker_granting(dir, json!({}), Vec::new(), 3, &partial, &[]).await;
+        let (status, body) = broker_answer(&handle, "github_repo_deliver", arguments.clone()).await;
+        assert_eq!(status, 403, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("needs the commit"));
+        assert!(api.approvals.lock().unwrap().is_empty());
+
+        // A rule that denies the push denies the delivery, before anyone is asked.
+        let no_push = [ToolPolicyRule {
+            id: Uuid::now_v7(),
+            name: "no pushes".into(),
+            priority: 100,
+            enabled: true,
+            action: orbit_domain::ToolPolicyAction::Deny,
+            matcher: orbit_domain::ToolPolicyMatcher {
+                capability: Some("repo.push".into()),
+                ..Default::default()
+            },
+            reason: None,
+            impact: None,
+        }];
+        let (handle, api, github, _) =
+            start_github_broker_granting(dir, json!({}), Vec::new(), 3, &all, &no_push).await;
+        github.branches.lock().unwrap().extend([main]);
+        let (status, body) = broker_answer(&handle, "github_repo_deliver", arguments).await;
+        assert_eq!(status, 403, "{body}");
+        assert!(api.approvals.lock().unwrap().is_empty());
+        assert_eq!(
+            git_in(dir, &["rev-parse", "HEAD"]),
+            head,
+            "nothing committed"
+        );
     }
 
     /// #697: a GitLab push and merge request are reviewed as exact objects of one

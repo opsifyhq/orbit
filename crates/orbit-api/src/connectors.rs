@@ -213,6 +213,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                 capability("repo.checkout", "Checkout repository", "Clones the configured repository into the execution workspace.", CapabilityEffect::Read),
                 capability("repo.commit", "Commit changes", "Commits workspace changes on behalf of the agent.", CapabilityEffect::Write),
                 capability("repo.push", "Push branch", "Pushes a workspace branch to the remote repository.", CapabilityEffect::ExternalSideEffect),
+                capability(orbit_contracts::proposal::DELIVER, "Commit, push and open pull request", "Commits the workspace changes, pushes them and opens a pull request as one reviewed action. Needs the commit, push and pull request capabilities as well.", CapabilityEffect::ExternalSideEffect),
             ],
             config_schema: serde_json::json!({
                 "type": "object",
@@ -256,6 +257,7 @@ pub fn builtin_manifests() -> Vec<ConnectorManifest> {
                 capability("repo.checkout", "Checkout repository", "Clones the configured GitLab project.", CapabilityEffect::Read),
                 capability("repo.commit", "Commit changes", "Commits workspace changes.", CapabilityEffect::Write),
                 capability("repo.push", "Push branch", "Pushes a branch to the GitLab project.", CapabilityEffect::ExternalSideEffect),
+                capability(orbit_contracts::proposal::DELIVER, "Commit, push and open merge request", "Commits the workspace changes, pushes them and opens a merge request as one reviewed action. Needs the commit, push and merge request capabilities as well.", CapabilityEffect::ExternalSideEffect),
             ],
             config_schema: serde_json::json!({
                 "type": "object",
