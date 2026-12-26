@@ -213,7 +213,8 @@ everything the push publishes, against the base branch.
   request. The run's record shows each step with its own entry.
 - Required checks show no result on this card, as on a commit request: the commit
   does not exist in the checkout until you approve.
-- Rejecting it counts as refusing the delivery, like rejecting a push. To keep three
+- Rejecting it counts as refusing the delivery, like rejecting a push, unless you
+  approve the push or a new combined request later in the same run. To keep three
   separate decisions, do not give the agent `repo.deliver`.
 
 This works the same on GitHub and GitLab ([ADR 0034](../decisions/0034-combined-delivery.md)).

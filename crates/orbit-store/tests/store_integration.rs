@@ -8797,6 +8797,47 @@ async fn github_write_receipts_and_delivery_verifications_are_durable_and_bounde
         };
         assert!(record(worker, intent(again)).await.is_err(), "{capability}");
     }
+    // A rejected combined request is a refused write of the task. The run is read
+    // through its queue item.
+    let queued = store
+        .try_enqueue_team_item(org, team.id, "acme/app#1", Some("acme/app"), &json!({}), 3)
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query("UPDATE team_queue_items SET team_run_id=$2 WHERE id=$1")
+        .bind(queued.id)
+        .bind(run.id)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    assert!(store
+        .github_queue_evidence(run.id)
+        .await
+        .unwrap()
+        .rejected
+        .is_none());
+    let refused = store
+        .create_approval(
+            org,
+            execution.id,
+            json!({"capability": "repo.deliver", "connector": "github"}),
+            None,
+        )
+        .await
+        .unwrap();
+    store
+        .decide_approval(org, refused.id, "rejected", user, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .github_queue_evidence(run.id)
+            .await
+            .unwrap()
+            .rejected
+            .as_deref(),
+        Some("repo.deliver")
+    );
 
     // A cancelled execution reserves no new write but may still confirm a finished one.
     let late = GithubWriteIntent {
@@ -12105,10 +12146,22 @@ async fn bound_write_receipts_follow_the_binding_and_are_written_once() {
         )
         .await
         .unwrap();
+    let unrecorded = || {
+        let store = &store;
+        async move {
+            store
+                .unrecorded_bound_writes(run_id, "gitlab")
+                .await
+                .unwrap()
+        }
+    };
+    let before = unrecorded().await;
     store
         .consume_git_approval(&decided, worker, &delivery.digest())
         .await
         .unwrap();
+    // Spent and nothing recorded yet: a write may have been made without a record.
+    assert_eq!(unrecorded().await, before + 1);
     for capability in ["repo.push", "merge_requests.create"] {
         let merge = capability == "merge_requests.create";
         let step = BoundWriteIntent {
@@ -12152,6 +12205,8 @@ async fn bound_write_receipts_follow_the_binding_and_are_written_once() {
             record(&bound, worker, intent(again)).await,
             "combined approval used twice for one step",
         );
+        // From its first receipt on, the combined approval is accounted for.
+        assert_eq!(unrecorded().await, before, "{capability}");
     }
 
     // A cancelled execution reserves no new write but may still confirm a finished one.

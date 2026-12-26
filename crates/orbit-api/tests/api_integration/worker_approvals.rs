@@ -984,7 +984,8 @@ async fn a_combined_delivery_is_one_decision_for_two_recorded_writes() {
     let org = app.org_id;
     let owner = owner_user(&app).await;
     let connection = private_github_connection(&app, owner.id, "combined").await;
-    let all = ["repo.commit", "repo.push", "pulls.create", DELIVER];
+    static ALL: [&str; 4] = ["repo.commit", "repo.push", "pulls.create", DELIVER];
+    let all = ALL;
     let mut executions = Vec::new();
     for (name, capabilities) in [("Combined", &all[..]), ("Combined only", &all[3..])] {
         let mut def: orbit_domain::AgentDefinition = serde_json::from_value(definition()).unwrap();
@@ -1076,6 +1077,24 @@ async fn a_combined_delivery_is_one_decision_for_two_recorded_writes() {
 
     let p = proposal(0);
     let (execution, token) = (executions[0].0, executions[0].1.as_str());
+    // A connection that does not allow one of the steps does not allow the combined
+    // call (ADR 0031), when it is asked for and again when it is decided.
+    let allow = |scopes: &'static [&'static str]| {
+        let pool = store.pool().clone();
+        async move {
+            sqlx::query("UPDATE connections SET scopes = $2 WHERE id = $1")
+                .bind(connection)
+                .bind(scopes)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    let without_push: &[&str] = &["repo.commit", "pulls.create", DELIVER];
+    allow(without_push).await;
+    let (status, body) = send(&app.router, submit(0, &p, &args)).await;
+    assert!(status.is_client_error(), "{body}");
+    allow(&ALL).await;
     let (status, asked) = send(&app.router, submit(0, &p, &args)).await;
     assert_eq!(status, StatusCode::OK, "{asked}");
     let id = asked["id"].as_str().unwrap();
@@ -1088,6 +1107,10 @@ async fn a_combined_delivery_is_one_decision_for_two_recorded_writes() {
     // The reviewer confirms the commit that will be pushed, not its tree.
     let (status, _) = send(&app.router, approve(format!("reviewed {}", p.tree))).await;
     assert_eq!(status, StatusCode::CONFLICT);
+    allow(without_push).await;
+    let (status, _) = send(&app.router, approve(p.review_comment())).await;
+    assert_eq!(status, StatusCode::CONFLICT, "a limit set while it waited");
+    allow(&ALL).await;
     let (status, body) = send(&app.router, approve(p.review_comment())).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let write = |capability: &'static str, sha: &str| {

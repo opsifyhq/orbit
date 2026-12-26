@@ -33,6 +33,18 @@ const WRITES: [&str; 4] = [
     orbit_contracts::proposal::DELIVER,
 ];
 
+/// Whether an approval of `approved` takes back an earlier refusal of `refused` on the
+/// same connector: the same action, or the combined delivery (ADR 0034) on one side.
+/// An approved combined delivery covers the commit, push and change request refused
+/// before it. A refused one is taken back by a later approved push, the step that
+/// publishes the change; a change request refused after that still stands by itself.
+fn lifts(approved: &str, refused: &str) -> bool {
+    use orbit_contracts::proposal::DELIVER;
+    approved == refused
+        || (approved == DELIVER && (WRITES.contains(&refused) || BOUND_WRITES.contains(&refused)))
+        || (refused == DELIVER && approved == "repo.push")
+}
+
 /// What the outcome writer needs besides the stored result.
 pub(crate) struct Decided {
     pub result: DeliveryResult,
@@ -211,7 +223,7 @@ async fn decide_with(
         status == "rejected"
             && !decisions[at + 1..]
                 .iter()
-                .any(|(s, c, k)| s == "approved" && c == connector && k == capability)
+                .any(|(s, c, k)| s == "approved" && c == connector && lifts(k, capability))
     };
     let standing: Vec<&str> = (0..decisions.len())
         .filter(|at| stands(*at))
@@ -476,7 +488,7 @@ async fn decide_bound(
         status == "rejected"
             && !decisions[at + 1..]
                 .iter()
-                .any(|(s, c, k)| s == "approved" && c == connector && k == capability)
+                .any(|(s, c, k)| s == "approved" && c == connector && lifts(k, capability))
     };
     let standing: Vec<&str> = (0..decisions.len())
         .filter(|at| stands(*at))

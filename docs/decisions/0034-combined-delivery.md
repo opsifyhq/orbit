@@ -82,12 +82,17 @@ The combined call never needs less than its parts.
 - Autonomy levels, approval modes and four-eyes are unchanged.
 
 A rejected combined request counts as a refused delivery write, like a rejected push.
-To keep three separate decisions, do not grant the capability.
+As for any refusal, a later approval takes it back: an approved push takes back a
+refused combined request, and an approved combined request takes back a refused
+commit, push or change request. To keep three separate decisions, do not grant the
+capability.
 
 ### Mixed versions
 
-Both directions fail closed. An older control plane does not know the operation and
-refuses the request. An older worker does not offer the tool.
+Both directions fail closed. An older control plane stores the request without its
+proposal check, and refuses to spend the approval ("missing Git proposal"), so nothing
+is written. A newer control plane refuses a request without a complete proposal, and
+an older worker does not offer the tool. Upgrade the control plane first.
 
 ## Consequences
 
@@ -97,14 +102,19 @@ refuses the request. An older worker does not offer the tool.
   checks run on the commit after the run made it.
 - A failure after the push leaves a pushed branch without a change request. This is
   the same state a failed third call left before, and it is reported the same way.
+- An approval that was spent before the commit step failed has no receipt. On GitLab
+  the run then reports a write without a record and waits for a person, although
+  nothing left the worker. This is the same conservative answer as for a spent push
+  approval whose write was never reserved.
 - Agents created from the built-in starting points do not get the capability. Granting
   it is a choice per agent.
 
 ## Verification
 
-Contract tests for both proposal versions. Broker tests with real Git: against a GitLab
-stand-in that accepts pushes (one review, three writes, receipts, each refusal, a late
-change, a lost answer, the unreviewed path) and against a GitHub stand-in that refuses
-pushes (proposal, receipt, ending at the push, missing capability, a deny rule on one
-step). Store and API tests on PostgreSQL for the receipt rule and the capability
-check. Neither host was run live.
+Contract tests for both proposal versions. Broker tests with real Git and a real push
+over HTTP, against a stand-in for each host: one review, three writes and their
+receipts on GitHub and on GitLab; on GitLab also each refusal, a late change, a lost
+answer and the unreviewed path; on GitHub also a refused push, a missing capability
+and a deny rule on one step. Store and API tests on PostgreSQL for the receipt rule,
+the capability check, connection limits and the delivery result of a refused,
+re-approved and delivered combined request. Neither host was run live.

@@ -7109,6 +7109,26 @@ mod tests {
         /// Branches the REST API reports, by name: their commit. A request for another
         /// is counted and refused, as any other request the stand-in does not serve.
         branches: std::sync::Mutex<std::collections::HashMap<String, String>>,
+        /// The directory that holds `acme/app.git`, for a stand-in that accepts pushes.
+        /// Its branches and pull requests then answer from that repository.
+        git: std::sync::Mutex<Option<std::path::PathBuf>>,
+    }
+
+    impl MockGithub {
+        /// An object of the stand-in's repository, when it has one and the object.
+        fn object(&self, rev: &str) -> Option<String> {
+            let root = self.git.lock().unwrap().clone()?;
+            let output = std::process::Command::new("git")
+                .arg("--git-dir")
+                .arg(root.join("acme/app.git"))
+                .args(["rev-parse", "--verify", "--quiet", rev])
+                .output()
+                .unwrap();
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8(output.stdout).unwrap().trim().to_owned())
+        }
     }
 
     const PR_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -7165,10 +7185,14 @@ mod tests {
                     |State(api): State<Arc<MockGithub>>, Json(body): Json<Value>| async move {
                         let head = api.head_repository.lock().unwrap().clone();
                         api.pulls.lock().unwrap().push(body.clone());
+                        let at = |key: &str, fixed: &str| {
+                            let branch = format!("refs/heads/{}", body[key].as_str().unwrap_or(""));
+                            api.object(&branch).unwrap_or_else(|| fixed.to_owned())
+                        };
                         Json(json!({"id": 5_790_413_900_u64, "number": 7, "state": "open",
                             "html_url": "https://github.com/acme/app/pull/7",
-                            "head": {"ref": body["head"], "sha": PR_HEAD, "repo": {"full_name": head}},
-                            "base": {"ref": body["base"], "sha": PR_BASE, "repo": {"full_name": "acme/app"}}}))
+                            "head": {"ref": body["head"], "sha": at("head", PR_HEAD), "repo": {"full_name": head}},
+                            "base": {"ref": body["base"], "sha": at("base", PR_BASE), "repo": {"full_name": "acme/app"}}}))
                     },
                 ),
             )
@@ -7177,10 +7201,14 @@ mod tests {
                 get(
                     |State(api): State<Arc<MockGithub>>,
                      axum::extract::Path(name): axum::extract::Path<String>| async move {
-                        let sha = api.branches.lock().unwrap().get(&name).cloned();
+                        let pushed = api.object(&format!("refs/heads/{name}"));
+                        let tree = api
+                            .object(&format!("refs/heads/{name}^{{tree}}"))
+                            .unwrap_or_else(|| "c".repeat(40));
+                        let sha = pushed.or_else(|| api.branches.lock().unwrap().get(&name).cloned());
                         match sha {
                             Some(sha) => Json(json!({"name": name, "commit": {"sha": sha,
-                                "commit": {"tree": {"sha": "c".repeat(40)}}}}))
+                                "commit": {"tree": {"sha": tree}}}}))
                             .into_response(),
                             None => {
                                 api.git_requests
@@ -7191,12 +7219,25 @@ mod tests {
                     },
                 ),
             )
-            // Any git smart-HTTP request: count it and refuse, so nothing is pushed.
-            .fallback(|State(api): State<Arc<MockGithub>>| async move {
-                api.git_requests
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                StatusCode::FORBIDDEN
-            })
+            // Any git smart-HTTP request: count it and refuse, so nothing is pushed,
+            // unless the stand-in was given a repository to push to.
+            .fallback(
+                |State(api): State<Arc<MockGithub>>,
+                 method: axum::http::Method,
+                 uri: axum::http::Uri,
+                 headers: axum::http::HeaderMap,
+                 body: axum::body::Bytes| async move {
+                    let root = api.git.lock().unwrap().clone();
+                    match root.filter(|_| uri.path().starts_with("/acme/app.git/")) {
+                        Some(root) => git_cgi(&root, &method, &uri, &headers, &body).await,
+                        None => {
+                            api.git_requests
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            StatusCode::FORBIDDEN.into_response()
+                        }
+                    }
+                },
+            )
             .with_state(github.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -7822,6 +7863,60 @@ mod tests {
         }
     }
 
+    /// The real smart HTTP server of Git, run as the CGI program it is, over the
+    /// repositories under `root`.
+    async fn git_cgi(
+        root: &std::path::Path,
+        method: &axum::http::Method,
+        uri: &axum::http::Uri,
+        headers: &axum::http::HeaderMap,
+        body: &[u8],
+    ) -> axum::response::Response {
+        use tokio::io::AsyncWriteExt;
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_owned()
+        };
+        let mut child = tokio::process::Command::new("git")
+            .arg("http-backend")
+            .env("GIT_PROJECT_ROOT", root)
+            .env("GIT_HTTP_EXPORT_ALL", "1")
+            .env("PATH_INFO", uri.path())
+            .env("REQUEST_METHOD", method.as_str())
+            .env("QUERY_STRING", uri.query().unwrap_or(""))
+            .env("CONTENT_TYPE", header("content-type"))
+            .env("HTTP_CONTENT_ENCODING", header("content-encoding"))
+            .env("CONTENT_LENGTH", body.len().to_string())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(body).await.unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().await.unwrap().stdout;
+        let split = output
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .unwrap_or(output.len());
+        let mut response = axum::response::Response::builder();
+        for line in String::from_utf8_lossy(&output[..split]).split("\r\n") {
+            match line.split_once(": ") {
+                Some(("Status", status)) => {
+                    response = response.status(status[..3].parse::<u16>().unwrap());
+                }
+                Some((name, value)) => response = response.header(name, value),
+                None => {}
+            }
+        }
+        let rest = output.get(split + 4..).unwrap_or_default().to_vec();
+        response.body(axum::body::Body::from(rest)).unwrap()
+    }
+
     async fn gitlab_stand_in(
         State(api): State<Arc<MockGitlab>>,
         method: axum::http::Method,
@@ -7837,50 +7932,7 @@ mod tests {
             .unwrap()
             .push(format!("{method} {path}"));
         if path.starts_with("/acme/platform/app.git/") {
-            // The real smart HTTP server of Git, run as the CGI program it is.
-            use tokio::io::AsyncWriteExt;
-            let header = |name: &str| {
-                headers
-                    .get(name)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_owned()
-            };
-            let mut child = tokio::process::Command::new("git")
-                .arg("http-backend")
-                .env("GIT_PROJECT_ROOT", &api.root)
-                .env("GIT_HTTP_EXPORT_ALL", "1")
-                .env("PATH_INFO", &path)
-                .env("REQUEST_METHOD", method.as_str())
-                .env("QUERY_STRING", uri.query().unwrap_or(""))
-                .env("CONTENT_TYPE", header("content-type"))
-                .env("HTTP_CONTENT_ENCODING", header("content-encoding"))
-                .env("CONTENT_LENGTH", body.len().to_string())
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .unwrap();
-            let mut stdin = child.stdin.take().unwrap();
-            stdin.write_all(&body).await.unwrap();
-            drop(stdin);
-            let output = child.wait_with_output().await.unwrap().stdout;
-            let split = output
-                .windows(4)
-                .position(|w| w == b"\r\n\r\n")
-                .unwrap_or(output.len());
-            let mut response = axum::response::Response::builder();
-            for line in String::from_utf8_lossy(&output[..split]).split("\r\n") {
-                match line.split_once(": ") {
-                    Some(("Status", status)) => {
-                        response = response.status(status[..3].parse::<u16>().unwrap());
-                    }
-                    Some((name, value)) => response = response.header(name, value),
-                    None => {}
-                }
-            }
-            let rest = output.get(split + 4..).unwrap_or_default().to_vec();
-            return response.body(axum::body::Body::from(rest)).unwrap();
+            return git_cgi(&api.root, &method, &uri, &headers, &body).await;
         }
         let id = api.project_id.load(SeqCst);
         let Some(rest) = path.strip_prefix("/api/v4/projects/") else {
@@ -8337,12 +8389,9 @@ mod tests {
         assert!(receipts.iter().all(|r| r.get("approvalId").is_none()));
     }
 
-    /// #672 on GitHub: the same one review, with the commit named before anyone is
-    /// asked. The stand-in host refuses every push, so the delivery ends there:
-    /// committed, one push receipt under the approval, no pull request. The combined
-    /// call needs its three tools, and a rule on one of them is a rule on it.
-    #[tokio::test]
-    async fn a_github_delivery_is_one_review_and_ends_at_a_refused_push() {
+    /// A GitHub checkout of `acme/app` with one commit on `main`, as cloned, and one
+    /// new file. Returns the directory and the commit.
+    fn github_checkout() -> (tempfile::TempDir, String) {
         let workspace = tempfile::tempdir().unwrap();
         let dir = workspace.path();
         git_in(dir, &["init", "-q", "-b", "main"]);
@@ -8352,6 +8401,106 @@ mod tests {
         git_in(dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         let parent = git_in(dir, &["rev-parse", "HEAD"]);
         std::fs::write(dir.join("b"), "b").unwrap();
+        (workspace, parent)
+    }
+
+    /// #672 on GitHub, all three steps: one review of the commit, then that commit is
+    /// made, pushed to a host that takes the push, and a pull request is opened for
+    /// it. The push and the pull request each keep their receipt under the approval.
+    #[tokio::test]
+    async fn a_github_delivery_is_one_review_and_three_recorded_writes() {
+        let (workspace, parent) = github_checkout();
+        let dir = workspace.path();
+        let host = tempfile::tempdir().unwrap();
+        let bare = host.path().join("acme/app.git");
+        std::fs::create_dir_all(&bare).unwrap();
+        git_in(&bare, &["init", "--bare", "-q", "-b", "main"]);
+        git_in(&bare, &["config", "http.receivepack", "true"]);
+        git_in(dir, &["push", "-q", bare.to_str().unwrap(), "main"]);
+        let all = [("repo.commit", "write"), (DELIVER, "external_side_effect")];
+        let (handle, api, github, _) =
+            start_github_broker_granting(dir, json!({}), Vec::new(), 3, &all, &[]).await;
+        api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
+        *github.git.lock().unwrap() = Some(host.path().to_path_buf());
+
+        let delivered = broker_call(
+            &handle,
+            "github_repo_deliver",
+            json!({"message": "Add b", "branch": "orbit/issue-12", "title": "Add b",
+                "body": "Closes #12"}),
+        )
+        .await;
+        assert_eq!(delivered["isError"], false, "{delivered}");
+        let asked = api.approvals.lock().unwrap().clone();
+        assert_eq!((asked.len(), api.consumed.lock().unwrap().len()), (1, 1));
+        let head = git_in(dir, &["rev-parse", "HEAD"]);
+        assert_eq!(git_in(dir, &["rev-parse", "HEAD^"]), parent);
+        let action = &asked[0]["action"];
+        assert_eq!(
+            json!([
+                action["proposal"]["operation"],
+                action["proposal"]["head"],
+                action["proposal"]["baseSha"],
+                action["proposal"]["paths"]
+            ]),
+            json!(["repo.deliver", head, parent, ["b"]])
+        );
+        // Exactly the reviewed commit is on the host's branch, and one pull request
+        // was opened for it.
+        assert_eq!(
+            github.object("refs/heads/orbit/issue-12").as_deref(),
+            Some(head.as_str())
+        );
+        let pulls = github.pulls.lock().unwrap().clone();
+        assert_eq!(pulls.len(), 1, "{pulls:?}");
+        assert_eq!(
+            json!([
+                pulls[0]["title"],
+                pulls[0]["head"],
+                pulls[0]["base"],
+                pulls[0]["body"]
+            ]),
+            json!(["Add b", "orbit/issue-12", "main", "Closes #12"])
+        );
+        let result = result_payload(&delivered);
+        assert_eq!(
+            json!([
+                result["repo.commit"]["commit"],
+                result["pulls.create"]["number"],
+                result["pulls.create"]["headSha"]
+            ]),
+            json!([head, 7, head]),
+            "{result}"
+        );
+        assert_eq!(
+            receipt_phases(&api),
+            [
+                json!(["intent", "repo.push"]),
+                json!(["confirmation", "repo.push"]),
+                json!(["intent", "pulls.create"]),
+                json!(["confirmation", "pulls.create"])
+            ]
+        );
+        let receipts = api.receipts.lock().unwrap().clone();
+        for intent in [&receipts[0], &receipts[2]] {
+            assert_eq!(
+                json!([intent["proposalDigest"], intent["approvalId"]]),
+                json!([action["proposalDigest"], receipts[0]["approvalId"]]),
+                "{intent}"
+            );
+            assert!(intent["approvalId"].is_string());
+        }
+        assert_eq!(receipts[0]["sha"], head.as_str());
+    }
+
+    /// #672 on GitHub, when a step fails: the stand-in host refuses every push, so
+    /// the delivery ends there: committed, one push receipt under the approval, no
+    /// pull request. The combined call needs its three tools, and a rule on one of
+    /// them is a rule on it.
+    #[tokio::test]
+    async fn a_github_delivery_is_one_review_and_ends_at_a_refused_push() {
+        let (workspace, parent) = github_checkout();
+        let dir = workspace.path();
         let arguments = json!({"message": "Add b", "branch": "orbit/issue-12", "title": "Add b"});
         let all = [("repo.commit", "write"), (DELIVER, "external_side_effect")];
 
@@ -8360,6 +8509,12 @@ mod tests {
         api.quick.store(true, std::sync::atomic::Ordering::SeqCst);
         let main = ("main".to_owned(), parent.clone());
         github.branches.lock().unwrap().extend([main.clone()]);
+        let refused = || {
+            github
+                .git_requests
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let before = refused();
         let ended = broker_call(&handle, "github_repo_deliver", arguments.clone()).await;
         assert_eq!(ended["isError"], true, "{ended}");
         let text = ended["content"][0]["text"].as_str().unwrap();
@@ -8367,6 +8522,8 @@ mod tests {
             text.contains("repo.push failed") && text.contains("Done before it: repo.commit"),
             "{text}"
         );
+        // It was the host that refused: the push passed its own checks and was sent.
+        assert!(refused() > before, "{text}");
         let asked = api.approvals.lock().unwrap().clone();
         assert_eq!((asked.len(), api.consumed.lock().unwrap().len()), (1, 1));
         let head = git_in(dir, &["rev-parse", "HEAD"]);
