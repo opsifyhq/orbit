@@ -594,7 +594,7 @@ async function main() {
     await row(page, d).getByText("The run was cancelled.").waitFor();
     await row(page, d).getByText("Cannot start: the last attempt wrote to GitLab and needs your decision.").waitFor();
     await row(page, d).getByRole("button", { name: "Recover", exact: true }).waitFor();
-    await row(page, c).getByText("The run ended as failed.").waitFor();
+    await row(page, c).getByText(/^The run failed: .*claude exited with 1/).waitFor();
     await row(page, c).getByText("Cannot start: the last attempt wrote to GitLab and needs your decision.").waitFor();
     await shot(page, "1280-failed-and-cancelled");
     await page.close();
@@ -617,7 +617,7 @@ async function main() {
       await refused(t);
     }
     for (const [t, result, branch] of [
-      [c, "partial: The run ended as failed.", "orbit/failed-c"],
+      [c, /^partial: The run failed: .*claude exited with 1/, "orbit/failed-c"],
       [d, "cancelled: The run was cancelled.", "orbit/cancelled-d"],
     ]) {
       for (const width of [1280, 360]) {
