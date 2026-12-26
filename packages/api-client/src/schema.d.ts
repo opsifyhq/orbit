@@ -7273,7 +7273,10 @@ export interface components {
             updatedAt: string;
             visibility: string;
         };
-        /** @description Explicit endpoint feature flags. "OpenAI-compatible" is not a guarantee. */
+        /**
+         * @description Explicit endpoint feature flags. "OpenAI-compatible" is not a guarantee. They describe
+         *     the endpoint; a run does not use them yet.
+         */
         ProviderCompat: {
             chatCompletions?: boolean;
             embeddings?: boolean;

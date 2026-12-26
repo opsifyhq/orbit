@@ -25981,7 +25981,7 @@
       },
       "ProviderCompat": {
         "type": "object",
-        "description": "Explicit endpoint feature flags. \"OpenAI-compatible\" is not a guarantee.",
+        "description": "Explicit endpoint feature flags. \"OpenAI-compatible\" is not a guarantee. They describe\nthe endpoint; a run does not use them yet.",
         "properties": {
           "chatCompletions": {
             "type": "boolean"
