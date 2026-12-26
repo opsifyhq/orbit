@@ -116,9 +116,35 @@ Status mapping:
 | rejected (executions only) | `rejected` | `TASK_STATE_REJECTED` |
 | any other status | `unknown` | `TASK_STATE_UNSPECIFIED` |
 
-The final execution or team-run output is returned as a text artifact. `message/stream` and
-`tasks/resubscribe` emit task snapshots as SSE until a terminal state. Push notifications and
-an outbound A2A client remain out of scope (the former is explicitly out of scope in #424).
+The final execution or team-run output is returned as a text artifact. Push notifications
+and an outbound A2A client remain out of scope (the former is explicitly out of scope in
+#424).
+
+## Streaming
+
+`message/stream` and `tasks/resubscribe` (1.0: `SendStreamingMessage` and
+`SubscribeToTask`) answer with server-sent events. The Agent Card says so in
+`capabilities.streaming`. Each event has only a `data` line, and that line is a JSON-RPC
+response with the `id` of the request that opened the stream:
+
+| Event | `result` in 0.3 | `result` in 1.0 |
+|---|---|---|
+| First: the task as it is | the task (`kind: task`) | `{ "task": … }` |
+| The status changed | `kind: status-update` with `taskId`, `contextId`, `status`, `final` | `{ "statusUpdate": { "taskId", "contextId", "status" } }` |
+| The run completed with output, before its last status | `kind: artifact-update` with `taskId`, `contextId`, `artifact`, `lastChunk` | `{ "artifactUpdate": { … } }` |
+
+The task is sent once. ORBIT then looks at the run every second and sends an event only
+when its status or text changed. The stream ends after the event of a terminal state
+(completed, failed, canceled or rejected); in 0.3 that event has `final: true`. A run that
+waits for an approval keeps its stream open.
+
+If the task can no longer be read, for example because the agent was unpublished, the
+stream ends with a JSON-RPC error in place of a result: `-32001` when the task is not
+found, `-32603` otherwise. A request that fails before the stream starts is answered with
+ORBIT's error envelope and its HTTP status, like every other A2A call.
+
+Following a task that has already ended differs by version: `tasks/resubscribe` answers
+the task once and ends, `SubscribeToTask` is answered with JSON-RPC `-32004`.
 
 ## Security
 

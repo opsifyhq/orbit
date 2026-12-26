@@ -8,7 +8,7 @@
 use std::time::Duration;
 
 use axum::extract::{Path, State};
-use axum::http::{HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
@@ -303,6 +303,7 @@ async fn rpc(
                 auth.clone(),
                 kind.to_string(),
                 task_id,
+                id,
                 version,
             ))
         }
@@ -319,12 +320,21 @@ async fn rpc(
         }
         Method::Subscribe => {
             let task_id = endpoint_task_id(&params, kind, resource_id)?;
-            let _ = task(state, auth, kind, &task_id).await?;
+            let task = task(state, auth, kind, &task_id).await?;
+            // 1.0 has nothing to follow on a task that has ended; 0.3 answers its last state.
+            if version == Version::V10 && task.state.is_terminal() {
+                return Ok(json_response(
+                    id.clone(),
+                    rpc_error(id, -32004, "the task has ended; read it with GetTask"),
+                    version,
+                ));
+            }
             Ok(stream_task(
                 state.clone(),
                 auth.clone(),
                 kind.to_string(),
                 task_id,
+                id,
                 version,
             ))
         }
@@ -365,30 +375,37 @@ fn json_response(id: Value, result: Value, version: Version) -> Response {
     versioned(Json(body).into_response(), version)
 }
 
+/// A task as server-sent events: the task as it is, then each change of its status and
+/// the output of a completed run, until the run ends. Each event is a JSON-RPC response to
+/// the request that opened the stream, in the shape of its version.
 fn stream_task(
     state: AppState,
     auth: AuthContext,
     kind: String,
     task_id: String,
+    id: Value,
     version: Version,
 ) -> Response {
     let stream = async_stream::stream! {
+        let mut seen: Option<Task> = None;
         loop {
             match task(&state, &auth, &kind, &task_id).await {
                 Ok(task) => {
-                    yield Ok::<_, std::convert::Infallible>(
-                        Event::default().event("task").data(task.json(version).to_string())
-                    );
+                    for result in task.events_after(seen.as_ref(), version) {
+                        yield Ok::<_, std::convert::Infallible>(
+                            Event::default().data(rpc_ok(id.clone(), result).to_string())
+                        );
+                    }
                     if task.state.is_terminal() {
                         break;
                     }
+                    seen = Some(task);
                 }
                 Err(error) => {
+                    // The task is gone for this caller, or it cannot be read right now.
+                    let code = if error.status == StatusCode::NOT_FOUND { -32001 } else { -32603 };
                     yield Ok::<_, std::convert::Infallible>(
-                        Event::default().event("error").data(
-                            json!({ "error": { "code": error.code, "message": error.message } })
-                                .to_string()
-                        )
+                        Event::default().data(rpc_error(id.clone(), code, &error.message).to_string())
                     );
                     break;
                 }
@@ -717,7 +734,7 @@ fn card(
         "version": env!("CARGO_PKG_VERSION"),
         "supportedInterfaces": interfaces,
         "capabilities": {
-            "streaming": false,
+            "streaming": true,
             "pushNotifications": false
         },
         "defaultInputModes": ["text/plain", "application/json"],
@@ -941,11 +958,54 @@ impl Task {
         task
     }
 
-    /// The answer to a sent message: 0.3 answers the task itself, 1.0 names what it holds.
+    /// The answer to a sent message, and the first event of a stream: 0.3 answers the
+    /// task itself, 1.0 names what it holds.
     fn sent(&self, version: Version) -> Value {
         match version {
             Version::V03 => self.json(version),
             Version::V10 => json!({ "task": self.json(version) }),
+        }
+    }
+
+    /// What a stream says after it last showed `seen`: the task itself at first, then
+    /// nothing until the status changes, then the output of a completed run and the new
+    /// status. A client is given the task once and updates after it, as both versions ask.
+    fn events_after(&self, seen: Option<&Task>, version: Version) -> Vec<Value> {
+        let Some(seen) = seen else {
+            return vec![self.sent(version)];
+        };
+        if seen.state == self.state && seen.text == self.text {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        if let Some(artifact) = self.artifact(version) {
+            events.push(self.update(
+                version,
+                "artifact-update",
+                "artifactUpdate",
+                json!({ "artifact": artifact, "lastChunk": true }),
+            ));
+        }
+        let mut status = json!({ "status": self.status(version) });
+        if version == Version::V03 {
+            // 0.3 marks the last event of a stream; 1.0 ends it on a terminal state.
+            status["final"] = json!(self.state.is_terminal());
+        }
+        events.push(self.update(version, "status-update", "statusUpdate", status));
+        events
+    }
+
+    /// An update event about this task: 0.3 tells its type in `kind`, 1.0 in the name
+    /// of the member that holds it.
+    fn update(&self, version: Version, kind: &str, member: &str, mut event: Value) -> Value {
+        event["taskId"] = json!(self.id);
+        event["contextId"] = json!(self.context_id);
+        match version {
+            Version::V03 => {
+                event["kind"] = json!(kind);
+                event
+            }
+            Version::V10 => json!({ member: event }),
         }
     }
 }

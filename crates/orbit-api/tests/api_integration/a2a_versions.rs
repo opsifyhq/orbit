@@ -1,5 +1,6 @@
 //! A2A protocol versions (#990): a request is read and answered in the version it names,
-//! with that version's method names and JSON shapes.
+//! with that version's method names and JSON shapes. A stream carries JSON-RPC responses
+//! that a client of that version can follow to the end of the run (#991).
 
 use super::*;
 
@@ -13,6 +14,8 @@ struct Dialect {
     send: &'static str,
     get: &'static str,
     cancel: &'static str,
+    stream: &'static str,
+    subscribe: &'static str,
     /// The method names of the other version.
     foreign: [&'static str; 5],
     submitted: &'static str,
@@ -27,6 +30,8 @@ const V03: Dialect = Dialect {
     send: "message/send",
     get: "tasks/get",
     cancel: "tasks/cancel",
+    stream: "message/stream",
+    subscribe: "tasks/resubscribe",
     foreign: [
         "SendMessage",
         "SendStreamingMessage",
@@ -46,6 +51,8 @@ const V10: Dialect = Dialect {
     send: "SendMessage",
     get: "GetTask",
     cancel: "CancelTask",
+    stream: "SendStreamingMessage",
+    subscribe: "SubscribeToTask",
     foreign: [
         "message/send",
         "message/stream",
@@ -81,12 +88,88 @@ impl Dialect {
         }
     }
 
-    /// The task in the answer to a sent message.
+    /// The task in the answer to a sent message, or in the first event of a stream.
     fn sent_task<'a>(&self, body: &'a Value) -> &'a Value {
         if self.is_v1() {
             &body["result"]["task"]
         } else {
             &body["result"]
+        }
+    }
+
+    /// The update a stream event holds, after checking it says which kind it is the way
+    /// this version does: 0.3 in `kind`, 1.0 in the name of its only member.
+    fn update<'a>(&self, event: &'a Value, kind: &str, member: &str) -> &'a Value {
+        let result = &event["result"];
+        if self.is_v1() {
+            let members: Vec<&String> = result.as_object().unwrap().keys().collect();
+            assert_eq!(members, [member], "{event}");
+            assert!(!event.to_string().contains("\"kind\""), "{event}");
+            assert!(result[member].get("final").is_none(), "{event}");
+            &result[member]
+        } else {
+            assert_eq!(result["kind"], kind, "{event}");
+            result
+        }
+    }
+}
+
+/// An event stream that is read one event at a time, while the run changes under it.
+struct Followed {
+    body: Body,
+    unread: String,
+}
+
+impl Followed {
+    /// Opens a stream with one JSON-RPC call and checks it is one, of this version.
+    async fn open(router: &axum::Router, path: &str, dialect: Dialect, call: Value) -> Self {
+        let mut request = post(path, call);
+        if let Some(version) = dialect.header {
+            request
+                .headers_mut()
+                .insert("a2a-version", version.parse().unwrap());
+        }
+        let response = router.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        assert_eq!(response.headers()["a2a-version"], dialect.answers);
+        Self {
+            body: response.into_body(),
+            unread: String::new(),
+        }
+    }
+
+    /// The JSON of the next event, or nothing once the stream has ended. Every event is
+    /// a JSON-RPC response to request `id`, and none has an event name: a client reads
+    /// the data lines alone.
+    async fn next(&mut self, id: u64) -> Option<Value> {
+        loop {
+            if let Some(end) = self.unread.find("\n\n") {
+                let event: String = self.unread.drain(..end + 2).collect();
+                assert!(!event.contains("event:"), "{event}");
+                let data: Vec<&str> = event
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data:"))
+                    .collect();
+                if data.is_empty() {
+                    continue; // a keep-alive comment
+                }
+                let json: Value = serde_json::from_str(&data.join("\n")).expect("JSON data");
+                assert_eq!(json["jsonrpc"], "2.0", "{json}");
+                assert_eq!(json["id"], id, "{json}");
+                assert!(
+                    json.get("result").is_some() != json.get("error").is_some(),
+                    "{json}"
+                );
+                return Some(json);
+            }
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(10), self.body.frame())
+                .await
+                .expect("the stream stalled")?
+                .unwrap();
+            if let Ok(data) = frame.into_data() {
+                self.unread.push_str(std::str::from_utf8(&data).unwrap());
+            }
         }
     }
 }
@@ -362,6 +445,8 @@ async fn the_card_names_both_versions_in_the_shape_asked_for() {
     assert_eq!(named, "0.3.0");
     assert_eq!(card["protocolVersion"], "0.3.0");
     assert_eq!(card["preferredTransport"], "JSONRPC");
+    assert_eq!(card["capabilities"]["streaming"], true, "{card}");
+    assert_eq!(card["capabilities"]["pushNotifications"], false, "{card}");
     assert_eq!(card["security"], json!([{ "bearer": [] }]));
     assert_eq!(card["securitySchemes"]["bearer"]["type"], "http");
     assert!(card["url"]
@@ -387,7 +472,10 @@ async fn the_card_names_both_versions_in_the_shape_asked_for() {
         for dropped in ["url", "protocolVersion", "preferredTransport", "security"] {
             assert!(v1.get(dropped).is_none(), "{dropped}: {v1}");
         }
-        assert!(v1["capabilities"].get("stateTransitionHistory").is_none());
+        assert_eq!(
+            v1["capabilities"],
+            json!({ "streaming": true, "pushNotifications": false })
+        );
         assert_eq!(
             v1["securitySchemes"],
             json!({ "bearer": { "httpAuthSecurityScheme": { "scheme": "bearer" } } })
@@ -412,4 +500,138 @@ async fn the_card_names_both_versions_in_the_shape_asked_for() {
     )
     .await;
     assert_envelope(status, &body, StatusCode::BAD_REQUEST, "bad_request");
+}
+
+/// #991: a stream is a sequence of JSON-RPC responses: the task once, then each change of
+/// its status and the output of a completed run, and it ends with the run.
+#[tokio::test]
+async fn a_stream_carries_json_rpc_responses_until_the_run_ends() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let agent = app.agent_id;
+    let publication = format!("/api/v1/agents/{agent}/a2a");
+    publish(&app, &publication).await;
+    let path = format!("/a2a/agents/{agent}");
+    let pool = raw_pool().await;
+    let finish = |task_id: String| {
+        let pool = pool.clone();
+        async move {
+            let execution: Uuid = task_id.rsplit(':').next().unwrap().parse().unwrap();
+            sqlx::query(
+                "UPDATE executions SET status = 'succeeded', output = $2, finished_at = now() \
+                 WHERE id = $1",
+            )
+            .bind(execution)
+            .bind(json!({ "text": "all done" }))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+
+    for dialect in [V03, V10] {
+        let case = format!("A2A {}", dialect.answers);
+        let new_task = || async {
+            let message = dialect.message(&Uuid::now_v7().to_string(), "follow me");
+            let call = rpc(1, dialect.send, json!({ "message": message }));
+            let (_, _, sent) = versioned(&app.router, post(&path, call), dialect.header).await;
+            dialect.sent_task(&sent)["id"].as_str().unwrap().to_string()
+        };
+
+        // Send and follow: the task comes first, in the answer's own shape.
+        let message = dialect.message(&Uuid::now_v7().to_string(), "follow me");
+        let call = rpc(41, dialect.stream, json!({ "message": message }));
+        let mut stream = Followed::open(&app.router, &path, dialect, call).await;
+        let first = stream.next(41).await.expect("the task");
+        let task = dialect.sent_task(&first);
+        let task_id = task["id"].as_str().unwrap_or_default().to_string();
+        assert!(task_id.starts_with("agent:"), "{case}: {first}");
+        assert_eq!(task["status"]["state"], dialect.submitted, "{case}");
+        assert_eq!(task["kind"].is_null(), dialect.is_v1(), "{case}: {first}");
+
+        // The run completes: its output, then its last status, then the stream ends.
+        finish(task_id.clone()).await;
+        let event = stream.next(41).await.expect("the output");
+        let output = dialect.update(&event, "artifact-update", "artifactUpdate");
+        assert_eq!(output["taskId"], task_id.as_str(), "{case}: {event}");
+        assert_eq!(output["contextId"], task["contextId"], "{case}: {event}");
+        assert_eq!(output["lastChunk"], true, "{case}: {event}");
+        assert_eq!(
+            output["artifact"]["parts"],
+            json!([dialect.text_part("all done")]),
+            "{case}: {event}"
+        );
+        let event = stream.next(41).await.expect("the last status");
+        let status = dialect.update(&event, "status-update", "statusUpdate");
+        assert_eq!(status["taskId"], task_id.as_str(), "{case}: {event}");
+        assert_eq!(status["contextId"], task["contextId"], "{case}: {event}");
+        assert_eq!(status["status"]["state"], dialect.completed, "{case}");
+        assert_eq!(status["status"]["message"]["role"], dialect.agent_role);
+        if !dialect.is_v1() {
+            assert_eq!(status["final"], true, "{case}: {event}");
+        }
+        assert_eq!(stream.next(41).await, None, "{case}");
+
+        // Following a task that has ended: 0.3 answers its last state and ends, 1.0
+        // has nothing to follow.
+        let call = rpc(42, dialect.subscribe, json!({ "id": task_id }));
+        if dialect.is_v1() {
+            let (status, named, body) =
+                versioned(&app.router, post(&path, call), dialect.header).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert_eq!(named, dialect.answers);
+            assert_eq!(body["error"]["code"], -32004, "{body}");
+            assert_eq!(body["id"], 42, "{body}");
+        } else {
+            let mut stream = Followed::open(&app.router, &path, dialect, call).await;
+            let only = stream.next(42).await.expect("the task");
+            assert_eq!(only["result"]["kind"], "task", "{only}");
+            assert_eq!(only["result"]["status"]["state"], dialect.completed);
+            assert_eq!(
+                only["result"]["artifacts"][0]["parts"],
+                json!([dialect.text_part("all done")])
+            );
+            assert_eq!(stream.next(42).await, None, "{case}");
+        }
+
+        // Following a task that is then cancelled: the task, then one status, the last.
+        let running = new_task().await;
+        let call = rpc(43, dialect.subscribe, json!({ "id": running }));
+        let mut stream = Followed::open(&app.router, &path, dialect, call).await;
+        let first = stream.next(43).await.expect("the task");
+        assert_eq!(dialect.sent_task(&first)["id"], running.as_str(), "{first}");
+        // The stream looks at the run once a second. While nothing changes it says
+        // nothing.
+        let quiet = std::time::Duration::from_millis(1500);
+        let said = tokio::time::timeout(quiet, stream.next(43)).await;
+        assert!(said.is_err(), "{case}: {said:?}");
+        let call = rpc(2, dialect.cancel, json!({ "id": running }));
+        let (status, _, body) = versioned(&app.router, post(&path, call), dialect.header).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let event = stream.next(43).await.expect("the cancellation");
+        let status = dialect.update(&event, "status-update", "statusUpdate");
+        assert_eq!(
+            status["status"]["state"], dialect.canceled,
+            "{case}: {event}"
+        );
+        if !dialect.is_v1() {
+            assert_eq!(status["final"], true, "{case}: {event}");
+        }
+        assert_eq!(stream.next(43).await, None, "{case}");
+
+        // A task that goes away under a stream ends it with a JSON-RPC error.
+        let lost = new_task().await;
+        let call = rpc(44, dialect.subscribe, json!({ "id": lost }));
+        let mut stream = Followed::open(&app.router, &path, dialect, call).await;
+        assert!(stream.next(44).await.is_some(), "{case}");
+        let (status, body) =
+            send(&app.router, post(&publication, json!({ "enabled": false }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let event = stream.next(44).await.expect("the error");
+        assert_eq!(event["error"]["code"], -32001, "{case}: {event}");
+        assert!(event["error"]["message"].is_string(), "{case}: {event}");
+        assert_eq!(stream.next(44).await, None, "{case}");
+        publish(&app, &publication).await;
+    }
 }
