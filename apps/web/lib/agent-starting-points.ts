@@ -140,7 +140,8 @@ export const STARTING_POINTS: readonly StartingPoint[] = [
     answers: {
       purpose: "Take one issue, make the change in the repository, test it and open a pull request for review.",
       outputs: "A pull request that names the issue, says what changed and how it was tested.",
-      constraints: "Work on a new branch. Never push to the main branch.\nKeep the change as small as the issue allows.",
+      constraints:
+        "Work on a new branch. Never push to the main branch.\nKeep the change as small as the issue allows.\nAsk for the commit, the push and the pull request as one review when you can.",
       forbidden: "Merge a pull request or change files the issue does not concern.",
       failure: "Stop, leave the branch as it is and say what failed.",
       format: "A short Markdown summary with a link to the pull request.",
@@ -314,8 +315,9 @@ export type DraftBinding = { connector: string; connectionId: string; capabiliti
 
 /**
  * What "Issue to pull request" may do besides reading: comment, commit, push a branch and
- * open the request. Merging and approving are left out on purpose: the platform, not the
- * instructions, is what keeps the agent from doing them.
+ * open the request, as three reviews or as one (`repo.deliver`, #672). Merging and approving
+ * are left out on purpose: the platform, not the instructions, is what keeps the agent from
+ * doing them.
  */
 export const CODE_WORK_CAPABILITIES: readonly string[] = [
   "issues.comment",
@@ -323,20 +325,27 @@ export const CODE_WORK_CAPABILITIES: readonly string[] = [
   "repo.push",
   "pulls.create",
   "merge_requests.create",
+  "repo.deliver",
 ];
 
 /**
  * The capabilities a starting point grants on a connector, taken from the connector's own
- * list: everything that only reads, plus for code work the short list above.
+ * list: everything that only reads, plus for code work the short list above. The combined
+ * request is granted only when the connection (`allowed`, its own list) allows it: without
+ * that every such request is refused, and a first run would open with a failed action.
  */
 export function grantedCapabilities(
   grants: "read" | "code",
   capabilities: ReadonlyArray<{ id: string; effect: string }>,
+  allowed?: readonly string[],
 ): string[] {
   return capabilities
     .filter(
       (capability) =>
-        capability.effect === "read" || (grants === "code" && CODE_WORK_CAPABILITIES.includes(capability.id)),
+        capability.effect === "read" ||
+        (grants === "code" &&
+          CODE_WORK_CAPABILITIES.includes(capability.id) &&
+          (capability.id !== "repo.deliver" || Boolean(allowed?.includes(capability.id)))),
     )
     .map((capability) => capability.id);
 }

@@ -34,7 +34,7 @@ Under **Start from**, pick one, or **Something else** to start with empty answer
 | **Read-only assistant** | Autonomy level 1 (Observe). No schedule, no connection. |
 | **Issue triage** | Autonomy level 2 (Recommend). Read capabilities of the GitHub or GitLab connection you choose. |
 | **Scheduled report** | Autonomy level 1 (Observe), a schedule on working days at 09:00 in your time zone, and read capabilities of the connection you choose. |
-| **Issue to pull request** | Autonomy level 3 (Prepare), so each change waits for approval. On the GitHub or GitLab connection you choose: the read capabilities, plus comment on an issue, commit, push a branch and open the pull or merge request. Never merge or approve. |
+| **Issue to pull request** | Autonomy level 3 (Prepare), so each change waits for approval. On the GitHub or GitLab connection you choose: the read capabilities, plus comment on an issue, commit, push a branch and open the pull or merge request. When the connection allows **Commit, push and open pull request**, the agent gets that too and can ask for the three as [one review](approvals.md#one-review-for-commit-push-and-request). Never merge or approve. |
 
 A starting point fills in the answers and the examples under the questions. You can
 change every answer; an answer you wrote is kept when you pick another starting point. A

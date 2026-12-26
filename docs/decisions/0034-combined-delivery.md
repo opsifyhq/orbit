@@ -107,8 +107,9 @@ an older worker does not offer the tool. Upgrade the control plane first.
   the run then reports a write without a record and waits for a person, although
   nothing left the worker. This is the same conservative answer as for a spent push
   approval whose write was never reserved.
-- Agents created from the built-in starting points do not get the capability. Granting
-  it is a choice per agent.
+- Other agents get the capability only when someone ticks it. The **Issue to pull request**
+  starting point of guided setup grants it when the chosen connection allows it (added on
+  26 December 2026, after this record was accepted).
 
 ## Verification
 

@@ -5,4 +5,6 @@
   needs. Start work, the agent page and three connection hints use plainer words, and
   approving a simulated action no longer says it cannot be undone. The guides have one
   reading order, numbered steps for a real worker on the local stack and a short section for
-  a person who was only sent an approval link.
+  a person who was only sent an approval link. The **Issue to pull request** starting point
+  of guided setup now grants the combined request when the chosen connection allows it, so
+  a new agent can ask for the commit, the push and the request as one review (#672).

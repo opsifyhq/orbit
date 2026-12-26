@@ -225,7 +225,7 @@ export function GuidedComposer({
     return {
       connector: connection.connectorSlug,
       connectionId: connection.id,
-      capabilities: grantedCapabilities(point.connection.grants, capabilities),
+      capabilities: grantedCapabilities(point.connection.grants, capabilities, connection.scopes),
     };
   }
 
@@ -545,7 +545,11 @@ export function GuidedComposer({
                               in a new tab and choose it here, or give the agent one later in Agent Studio.
                             </>
                           ) : point.connection.grants === "code"
-                              ? "Through it the agent may read, comment, commit, push a branch and open the pull request. Each of those changes waits for a person to approve it. It may not merge."
+                              ? `Through it the agent may read, comment, commit, push a branch and open the pull request. Each of those changes waits for a person to approve it${
+                                  connectionOptions.find((item) => item.id === connectionId)?.scopes.includes("repo.deliver")
+                                    ? "; the commit, the push and the request can wait as one review"
+                                    : ""
+                                }. It may not merge.`
                               : "The agent may only read through it."}
                         </>
                       }
