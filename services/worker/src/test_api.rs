@@ -57,6 +57,7 @@ pub async fn serve(
         archive_after_days: None,
         output_delivery_retention_days: None,
         shutdown: shutdown.clone(),
+        access_recheck: std::time::Duration::from_secs(1),
         outbound: orbit_security::OutboundPolicy::default(),
         license: orbit_security::LicenseHandle::load(orbit_security::LicenseSource {
             token: None,

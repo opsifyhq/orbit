@@ -282,10 +282,6 @@ pub async fn shutdown(state: &WorkerState, grace: Duration) {
     while !active_ids(state).is_empty() && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // Turns were interrupted above; now end the harness instances themselves.
-    if let Some(instances) = &state.instances {
-        instances.stop_all().await;
-    }
     let remaining = active_ids(state);
     if !remaining.is_empty() {
         tracing::warn!(
@@ -293,13 +289,24 @@ pub async fn shutdown(state: &WorkerState, grace: Duration) {
             "executions still active after shutdown grace; reporting them failed"
         );
     }
-    for execution_id in remaining {
-        if let Err(error) =
-            report_unfinished(state, execution_id, SHUTDOWN_CODE, SHUTDOWN_MESSAGE).await
-        {
-            tracing::error!(%execution_id, %error, "could not report execution at shutdown; control-plane reaper will end it");
+    let report = async {
+        for execution_id in remaining {
+            if let Err(error) =
+                report_unfinished(state, execution_id, SHUTDOWN_CODE, SHUTDOWN_MESSAGE).await
+            {
+                tracing::error!(%execution_id, %error, "could not report execution at shutdown; control-plane reaper will end it");
+            }
         }
-    }
+    };
+    // Turns were interrupted above; now end the harness instances themselves. At the same
+    // time as the reports: little is left of the shutdown's budget, and neither may use it
+    // up for the other.
+    let stop = async {
+        if let Some(instances) = &state.instances {
+            instances.stop_all().await;
+        }
+    };
+    tokio::join!(report, stop);
 }
 
 /// Single-execution container mode: bind one dispatched execution to this worker and run
@@ -827,47 +834,49 @@ async fn run_execution_inner(
                     .any(|capability| capability == "repo.checkout")
         })
         .and_then(|binding| binding.connection_id);
-    let checkout = tokio::select! {
-        _ = cancel.cancelled() => Err(anyhow::Error::new(crate::git::GitAbort::Cancelled)),
-        result = crate::git::checkout_workspace(
-            &state.client,
-            execution_id,
-            checkout_connection,
-            &execution.input,
-            &workspace,
-            &cancel,
-        ) => result,
+    let (notes_tx, mut notes) = mpsc::unbounded_channel::<crate::git::CheckoutNote>();
+    let checkout = async {
+        // Dropped with this block: the notes end when the checkout does.
+        let notes_tx = notes_tx;
+        tokio::select! {
+            _ = cancel.cancelled() => Err(anyhow::Error::new(crate::git::GitAbort::Cancelled)),
+            result = crate::git::checkout_workspace(
+                &state.client,
+                execution_id,
+                checkout_connection,
+                &execution.input,
+                &workspace,
+                &notes_tx,
+                &cancel,
+            ) => result,
+        }
     };
-    match checkout {
-        Ok(notes) => {
-            for note in notes {
-                append_event(
-                    &state,
-                    &execution,
-                    ExecutionEventKind::Status,
-                    LogLevel::Info,
-                    &note.message,
-                    note.event_data(),
-                )
-                .await;
+    let report = async {
+        while let Some(note) = notes.recv().await {
+            append_event(
+                &state,
+                &execution,
+                ExecutionEventKind::Status,
+                LogLevel::Info,
+                &note.message,
+                note.event_data(),
+            )
+            .await;
+        }
+    };
+    if let (Err(error), ()) = tokio::join!(checkout, report) {
+        let abort = error.downcast_ref::<crate::git::GitAbort>().copied();
+        let error = match abort {
+            _ if cancel.is_cancelled() || abort == Some(crate::git::GitAbort::Cancelled) => {
+                return end_cancelled(&state, &execution, watcher.user_cancelled()).await;
             }
-        }
-        Err(error) => {
-            let abort = error.downcast_ref::<crate::git::GitAbort>().copied();
-            let error = match abort {
-                _ if cancel.is_cancelled() || abort == Some(crate::git::GitAbort::Cancelled) => {
-                    return end_cancelled(&state, &execution, watcher.user_cancelled()).await;
-                }
-                Some(crate::git::GitAbort::TimedOut { seconds, .. }) => {
-                    HarnessError::timeout(seconds)
-                }
-                _ => HarnessError::new(
-                    HarnessErrorKind::ExecutionFailed,
-                    format!("repository checkout failed: {error}"),
-                ),
-            };
-            return fail_execution(&state, &execution, error).await;
-        }
+            Some(crate::git::GitAbort::TimedOut { seconds, .. }) => HarnessError::timeout(seconds),
+            _ => HarnessError::new(
+                HarnessErrorKind::ExecutionFailed,
+                format!("repository checkout failed: {error}"),
+            ),
+        };
+        return fail_execution(&state, &execution, error).await;
     }
 
     // Before ORBIT writes its own harness files: a checkout must not add plugins, tools or
@@ -917,8 +926,8 @@ async fn run_execution_inner(
 
     // Shared with the broker: it pauses the run's clock while a person decides on an
     // approval, so that wait does not eat into the execution timeout.
-    // Total approval time is capped (ORBIT_MAX_APPROVAL_WAIT_SECONDS); past it the run
-    // ends as timed out.
+    // Total approval time is capped (ORBIT_MAX_APPROVAL_WAIT_SECONDS); past it, waiting
+    // counts toward the timeout.
     let pause = orbit_contracts::PauseClock::with_budget(Duration::from_secs(
         orbit_contracts::max_approval_wait_seconds(),
     ));
@@ -1060,7 +1069,9 @@ async fn run_execution_inner(
             ExecutionEventKind::Status,
             LogLevel::Info,
             &format!("materialized {} skill(s)", materialized_skills.len()),
-            serde_json::json!({ "skills": materialized_skills }),
+            serde_json::json!({
+                "skills": materialized_skills.iter().map(|skill| &skill.slug).collect::<Vec<_>>()
+            }),
         )
         .await;
     }
@@ -1147,6 +1158,11 @@ async fn run_execution_inner(
         }
         harness_config["webSearch"] = serde_json::json!(state.allow_web_search);
         harness_config["webFetch"] = serde_json::json!(state.allow_web_fetch);
+    }
+    if harness_kind == HarnessKind::ClaudeCode {
+        // Claude Code does not look for the skill files itself. Always set, so a value
+        // from the agent spec never stands in for them.
+        harness_config["orbitSkills"] = serde_json::json!(materialized_skills);
     }
     if harness_kind == HarnessKind::OpenCode && state.native_tool_permissions.is_object() {
         harness_config["nativeToolPermissions"] = state.native_tool_permissions.clone();
@@ -1298,11 +1314,10 @@ async fn run_execution_inner(
         pause: pause.clone(),
     };
 
-    let timeout_seconds = if checks.plan.is_some_and(|p| p.baseline()) {
-        checks.remaining().as_secs().max(1)
-    } else {
-        request.resources.timeout_seconds
-    };
+    // The configured limit, also where baseline checks used a part of it: that is the
+    // number a person can look up. The deadline from `checks.started` below holds the run
+    // to what is left.
+    let timeout_seconds = request.resources.timeout_seconds;
     let started = std::time::Instant::now();
     let run: std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<ExecutionOutcome, HarnessError>> + Send + '_>,
@@ -1328,6 +1343,8 @@ async fn run_execution_inner(
         _ => Box::pin(adapter.execute(request)),
     };
     let mut outcome = if checks.plan.is_some() && checks.remaining().is_zero() {
+        // It holds the sender of the events, whose end is awaited below.
+        drop(run);
         outcome_from_error(HarnessError::timeout(timeout_seconds))
     } else {
         let adapter_run = drive_adapter(run, &cancel, &pause, timeout_seconds, CANCEL_BACKSTOP);
@@ -2774,6 +2791,8 @@ mod lifecycle_tests {
         event_failures: Arc<AtomicUsize>,
         event_failure_status: u16,
         event_delay_ms: u64,
+        /// How long storing the receipt of a check takes.
+        check_delay_ms: u64,
         env_failures: Arc<AtomicUsize>,
         env_calls: Arc<AtomicUsize>,
         cancel_requested: Arc<AtomicBool>,
@@ -2863,6 +2882,11 @@ mod lifecycle_tests {
         Json(api.context.lock().unwrap().clone().unwrap_or(json!({})))
     }
 
+    async fn check(State(api): State<Api>) -> StatusCode {
+        tokio::time::sleep(Duration::from_millis(api.check_delay_ms)).await;
+        StatusCode::NO_CONTENT
+    }
+
     async fn ok_empty() -> StatusCode {
         StatusCode::NO_CONTENT
     }
@@ -2877,6 +2901,7 @@ mod lifecycle_tests {
             .route("/api/v1/worker/executions/{id}/cancel", get(cancel))
             .route("/api/v1/worker/executions/{id}/context", get(context))
             .route("/api/v1/worker/executions/{id}/running", post(ok_empty))
+            .route("/api/v1/worker/executions/{id}/checks", post(check))
             .route("/api/v1/worker/env", get(env))
             .route("/api/v1/worker/connections/{id}", get(connection))
             .with_state(api.clone());
@@ -2971,6 +2996,41 @@ mod lifecycle_tests {
                 "capabilities": ["repo.checkout"]
             }]
         })
+    }
+
+    /// Baseline checks use a part of the run's time. A run that ends at its limit names
+    /// the limit a person configured, not what the checks had left of it.
+    #[tokio::test]
+    async fn a_timeout_after_baseline_checks_names_the_configured_limit() {
+        // The checks use all of the time, or a half of it before a harness that is slow.
+        for check_delay_ms in [2100, 1000] {
+            let (api, state) = serve(Api {
+                check_delay_ms,
+                ..Default::default()
+            })
+            .await;
+            let mut spec = plain_spec();
+            spec["harnessConfig"] = json!({ "mock": { "slowMs": 20_000 } });
+            let mut context = context_json("be slow", "mock", spec);
+            context["execution"]["timeoutSeconds"] = json!(2);
+            context["execution"]["startedAt"] = json!(chrono::Utc::now());
+            context["checkPlan"] = json!({"repository": "acme/app", "connectionId": Uuid::now_v7(),
+                "required": ["unknown-v1"], "baseline": true});
+            let context: WorkerExecutionContext = serde_json::from_value(context).unwrap();
+            assert!(context.check_plan.is_some());
+            let started = Instant::now();
+            let _ = run_execution(state, context, CancellationToken::new()).await;
+            // At the limit, not at the limit plus the time of the checks. The receipt of
+            // the check after the run takes its time once more.
+            let took = started.elapsed() - Duration::from_millis(check_delay_ms);
+            assert!(took < Duration::from_millis(2900), "{took:?}");
+            let completes = api.completes();
+            assert_eq!(completes[0]["status"], "timed_out", "{completes:?}");
+            assert_eq!(
+                completes[0]["error"]["message"],
+                "execution timed out after 2s"
+            );
+        }
     }
 
     /// #950: a mock binding that names no connection has nothing to serve. The mock

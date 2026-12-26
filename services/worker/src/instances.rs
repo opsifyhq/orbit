@@ -783,14 +783,22 @@ impl InstanceSupervisor {
         count
     }
 
-    /// Stop every instance. Called at worker shutdown, after executions were interrupted.
-    pub async fn stop_all(&self) {
+    /// Stop every instance, all at the same time: a shutdown has one short budget for all
+    /// of them. Called at worker shutdown, after executions were interrupted.
+    pub async fn stop_all(self: &Arc<Self>) {
         let all: Vec<Arc<Entry>> = {
             let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *entries).into_values().collect()
         };
+        let mut stops = tokio::task::JoinSet::new();
         for entry in all {
-            self.retire(entry, "worker shutdown", false).await;
+            let supervisor = self.clone();
+            stops.spawn(async move { supervisor.retire(entry, "worker shutdown", false).await });
+        }
+        while let Some(stopped) = stops.join_next().await {
+            if let Err(error) = stopped {
+                tracing::error!(%error, "a harness instance did not stop cleanly");
+            }
         }
     }
 
@@ -1619,6 +1627,24 @@ mod tests {
         supervisor.stop_all().await;
         assert_eq!(supervisor.len(), 0);
         assert!(instance.status().await.state.is_terminal());
+    }
+
+    /// Every instance gets the whole stop time: a slow one does not use up the time of the
+    /// others. Here each is held by a turn that does not end.
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_stops_the_instances_at_the_same_time() {
+        let (supervisor, _root) = supervisor(settings());
+        let first = supervisor.route(Uuid::now_v7()).await.unwrap();
+        let second = supervisor.route(Uuid::now_v7()).await.unwrap();
+        let _held = (
+            first.entry.slot.lock().await,
+            second.entry.slot.lock().await,
+        );
+        let started = tokio::time::Instant::now();
+        supervisor.stop_all().await;
+        assert_eq!(supervisor.len(), 0);
+        let took = started.elapsed();
+        assert!(took < settings().stop_grace * 2, "{took:?}");
     }
 
     /// A stand-in for a turn's broker: answers every route with its own name.

@@ -10,12 +10,24 @@ use anyhow::Context;
 use orbit_domain::AgentSpec;
 use orbit_store::Skill;
 
+/// A skill whose files are in the workspace: what a harness that does not look for skills
+/// itself needs to tell its agent.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct MaterializedSkill {
+    #[serde(skip)]
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    /// Its `SKILL.md`, relative to the root of the workspace.
+    pub path: String,
+}
+
 pub async fn materialize(
     spec: &AgentSpec,
     execution_skill_slugs: &[String],
     skills: &[Skill],
     workspace: &Path,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<Vec<MaterializedSkill>> {
     let mut slugs: Vec<String> = spec.skills.clone();
     slugs.extend(execution_skill_slugs.iter().cloned());
     slugs.sort();
@@ -62,7 +74,12 @@ pub async fn materialize(
                 }
             }
         }
-        materialized.push(skill.slug.clone());
+        materialized.push(MaterializedSkill {
+            slug: skill.slug.clone(),
+            name: skill.name.clone(),
+            description: skill.description.clone(),
+            path: format!(".opencode/skills/{}/SKILL.md", skill.slug),
+        });
     }
     Ok(materialized)
 }
@@ -135,7 +152,22 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(written, vec!["example".to_string()]);
+        assert_eq!(
+            written,
+            [MaterializedSkill {
+                slug: "example".into(),
+                name: "Example".into(),
+                description: String::new(),
+                path: ".opencode/skills/example/SKILL.md".into(),
+            }]
+        );
+        assert!(workspace.path().join(&written[0].path).is_file());
+        // The Claude Code adapter takes these fields and no others.
+        assert_eq!(
+            serde_json::to_value(&written).unwrap(),
+            serde_json::json!([{ "name": "Example", "description": "",
+                "path": ".opencode/skills/example/SKILL.md" }])
+        );
         assert_eq!(
             tokio::fs::read_to_string(workspace.path().join(".pi/skills/example/SKILL.md"))
                 .await

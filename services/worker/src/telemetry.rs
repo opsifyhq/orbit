@@ -334,6 +334,8 @@ pub async fn pod_signals(
     args: &Value,
 ) -> Result<Value> {
     let mut request = args.as_object().cloned().ok_or("expected an object")?;
+    // An optional field that a model fills in with null is a field left out.
+    request.retain(|_, value| !value.is_null());
     if request.keys().any(|k| {
         !matches!(
             k.as_str(),
@@ -497,6 +499,18 @@ mod tests {
         assert_eq!(
             pod_signals(&client, uuid::Uuid::nil(), &args).await,
             Err("pod log source unavailable")
+        );
+        // Null is a field left out; a value that is no window is still refused.
+        args["previous"] = Value::Null;
+        args["sinceSeconds"] = Value::Null;
+        assert_eq!(
+            pod_signals(&client, uuid::Uuid::nil(), &args).await,
+            Err("pod log source unavailable")
+        );
+        args["sinceSeconds"] = 0.into();
+        assert_eq!(
+            pod_signals(&client, uuid::Uuid::nil(), &args).await,
+            Err("invalid window")
         );
     }
 
