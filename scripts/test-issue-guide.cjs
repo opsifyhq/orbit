@@ -99,8 +99,8 @@ async function main() {
         await until(() => sql("select count(*) from worker_heartbeats") === "1", "worker heartbeat");
       }
       await page.reload();
-      await page.locator("input[type=url]").evaluate((e) => e.focus());
-      await page.waitForFunction((value) => document.querySelector("input[type=url]")?.value === value, url);
+      await field.focus();
+      await until(async () => (await field.inputValue()) === url, "the draft after a reload");
       await page
         .getByRole("button", {
           name: width === 1280 ? "Create reader and read issue" : "Read issue",
