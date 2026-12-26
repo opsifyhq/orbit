@@ -12,7 +12,7 @@ provider-specific code is required beyond the issuer URL and client registration
 | Audience | `ORBIT_OIDC_AUDIENCE` | `orbit` |
 | Client ID | `ORBIT_OIDC_CLIENT_ID` | `orbit` |
 | Client secret | `ORBIT_OIDC_CLIENT_SECRET` | optional for public PKCE clients |
-| Redirect URI | `ORBIT_OIDC_REDIRECT_URI` | `http://orbit.example.com/auth/callback` |
+| Redirect URI | `ORBIT_OIDC_REDIRECT_URI` | `https://orbit.example.com/auth/callback` |
 | Scopes | `ORBIT_OIDC_SCOPES` | `openid profile email groups` |
 | JWKS | `ORBIT_OIDC_JWKS_URL` | issuer keys URL (required) |
 | Auto-provision | `ORBIT_OIDC_AUTO_PROVISION` | `true` (create users on first login) |
@@ -31,6 +31,10 @@ provider-specific code is required beyond the issuer URL and client registration
 mode; the API refuses to start without them. `ORBIT_OIDC_CLIENT_ID` defaults to the
 audience, and `ORBIT_OIDC_REDIRECT_URI` defaults to `http://localhost:3000/auth/callback`.
 The redirect URI must be registered exactly at the provider.
+
+People must open ORBIT over HTTPS, or on `localhost`. Sign-in uses PKCE, and browsers offer
+the function it needs (`crypto.subtle`) only there. On a plain `http://` address with
+another host name, sign-in cannot start.
 
 The API fetches:
 
@@ -57,7 +61,7 @@ staticClients:
     name: ORBIT
     secret: optional-for-confidential-client
     redirectURIs:
-      - http://orbit.example.com/auth/callback
+      - https://orbit.example.com/auth/callback
 ```
 
 Set:
@@ -66,7 +70,7 @@ Set:
 ORBIT_OIDC_ISSUER=https://dex.example.com
 ORBIT_OIDC_AUDIENCE=orbit
 ORBIT_OIDC_CLIENT_ID=orbit
-ORBIT_OIDC_REDIRECT_URI=http://orbit.example.com/auth/callback
+ORBIT_OIDC_REDIRECT_URI=https://orbit.example.com/auth/callback
 ORBIT_OIDC_JWKS_URL=https://dex.example.com/keys
 ```
 
@@ -80,8 +84,8 @@ Create an OpenID Connect client:
 - Client ID: `orbit`
 - Client authentication: off for public PKCE client, or on with a client secret
 - Standard flow: enabled
-- Valid redirect URI: `http://orbit.example.com/auth/callback`
-- Web origins: `http://orbit.example.com`
+- Valid redirect URI: `https://orbit.example.com/auth/callback`
+- Web origins: `https://orbit.example.com`
 
 Issuer:
 
@@ -146,8 +150,10 @@ users:
 - The user has no OIDC identity yet (an admin invited them): the identity is linked to
   that user.
 - The user is already bound to a different identity: the login is refused with `403`
-  ("this email is already linked to another sign-in identity") and nothing changes. An
-  admin must resolve it, e.g. by removing the old user.
+  ("this email is already linked to another sign-in identity") and nothing changes.
+  ORBIT has no screen or API call to unlink an identity, and a person cannot be deleted.
+  The person can sign in again when the provider presents the old identity (the same issuer
+  and subject).
 - `email_verified: false` in the token: the identity is never linked by email (`403`).
 - `email_verified` absent: the identity is not linked by email either (`403`), because
   `requireVerifiedEmail` is on by default.
@@ -248,7 +254,7 @@ auth:
     issuer: https://dex.example.com
     audience: orbit
     clientId: orbit
-    redirectUri: http://orbit.example.com/auth/callback
+    redirectUri: https://orbit.example.com/auth/callback
     jwksUrl: https://dex.example.com/keys
     scopes: "openid profile email groups"
     autoProvision: true

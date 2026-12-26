@@ -215,13 +215,3 @@ max by (resource) (orbit_license_usage) / max by (resource) (orbit_license_limit
 # The control plane is ending runs for workers
 sum by (reason) (increase(orbit_executions_reaped_total[1h])) > 0
 ```
-
-## Changes from earlier releases
-
-- `orbit_http_requests_total`, `orbit_executions_created_total` and
-  `orbit_provider_probes_total` now carry labels. Queries that read them without labels
-  need `sum(...)`.
-- `orbit_provider_probe_failures_total` is replaced by
-  `orbit_provider_probes_total{result="error"}`.
-- `orbit_info` is one series with both `version` and `environment`, instead of one series
-  per label.

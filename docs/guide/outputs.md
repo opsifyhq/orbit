@@ -17,12 +17,19 @@ calls a notification an output.
    keys or an SMTP user name and password. The credential is write-only. A webhook URL
    is shown while you type it, with **Hide** next to the field for when someone is
    looking on; after you save, it is not shown again. Tokens and passwords stay masked.
+   Telegram also needs a numeric **chat id** and takes an optional **message thread id**
+   for a forum topic.
 3. **Trigger**: choose **Every agent**, several agents or **One agent team**, and which
-   results send a message: succeeded, failed, cancelled. **Waits for approval** sends one
+   results send a message: succeeded, failed, cancelled. With several agents, each agent
+   run sends its own message. **Waits for approval** sends one
    when an action needs a decision ([Approvals](approvals.md#hear-about-it-elsewhere)).
-4. **Message**: add an optional note. The section shows an example of the message.
+4. **Message**: add an optional note under the run summary, and choose whether the
+   notification is on. The section shows an example of the message.
 5. Choose **Create notification**.
 6. On the notification's page, choose **Send test** and check that the message arrives.
+
+To change a notification, choose **Edit** on its page. Leave the credential empty to keep
+the stored one. **Turn off** (or **Turn on**) and **Delete** are under ⋯.
 
 If the save is refused, the reason sits at the field it is about. "This address is not
 allowed from this installation" means the installation's outbound policy refuses the
@@ -34,7 +41,8 @@ A notification for every agent can only be created by an owner or admin who also
 
 ## See whether it works
 
-The Notifications list shows each one as **On**, **Failing**, **Off** or **Cannot send**.
+The Notifications list shows each one as **On**, **Failing** (its last message was refused
+or gave up), **Off** or **Cannot send** (it has no credential or no events).
 A notification's page lists **Recent deliveries** with the result of each. Runs that end
 while a notification is off are not sent later.
 
@@ -44,7 +52,11 @@ message stays until you dismiss it or **Send test again** succeeds. A test is no
 Recent deliveries, so the status goes back to the last real delivery when you reload.
 
 You can also start from an agent or agent team page: **Add notification** opens the studio
-with that agent or team chosen, and **Link existing** attaches one you already have. A
+with that agent or team chosen, and **Link existing** attaches one you already have. The
+addresses `/outputs/new?agent=<id>` and `/outputs/new?team=<id>` do the same as **Add
+notification**. On **Start work**, **More options → What happens after?**
+([Start work](start-work.md)) lists the enabled notifications that apply to the chosen agent
+or team before the run starts. A
 notification sends for agents or for one agent team. When linking would take it away from what
 it sends for now, the dialog says so first. An agent's page also lists the notifications for
 every agent.
@@ -54,39 +66,7 @@ every agent.
 The rest of this page is reference: each destination in detail, the API and how delivery
 works.
 
-Notifications deliver an execution result after it reaches a terminal state. Manage them under
-**Connections → Notifications** (or via the API below).
-
-### UI
-
-Agent and Agent Team detail pages show their linked notifications, an **Add notification** link that
-opens the **New notification** form with that agent/team preselected, and **Link existing** to attach an
-already configured notification. On **Start work**, **More options → What happens
-after?** ([Start work](start-work.md)) lists the enabled notifications that apply to the selected
-agent or team before the run is created.
-
-**Notifications** lists every notification with whether it will send: **On**, **Failing** (its last
-message was refused or gave up), **Off**, or **Cannot send** (no credential or no events),
-and how its last delivery went. **New notification** opens the form:
-
-- **Destination**: Slack, Mattermost, Telegram, Webhook, S3 or Email (SMTP), a name, and
-  the destination credential (incoming webhook URL, Telegram bot token, S3 access-key JSON,
-  or SMTP username/password; write-only — leave it empty when editing to keep the stored one).
-- **Trigger**: every agent, several agents, or one agent team, and which results send a
-  message (succeeded, failed, cancelled). Agent and team targets are stored separately;
-  selecting several agents sends one message per selected agent run.
-- **Message**: an optional note added under the run summary, an example of the message, and
-  whether the notification is on.
-
-For Telegram, the form also asks for a numeric **chat id** and an optional numeric
-**message thread id** (forum topic). The bot token is password-masked and write-only; the chat
-id and topic id are returned by the API so they remain editable.
-
-`/outputs/new?agent=<id>` or `?team=<id>` starts with that agent or team chosen. The notification
-page has **Send test** (a test message, with the note), **Edit**, and **Turn off/on** and
-**Delete** under ⋯. Runs that finish while a notification is off are not sent later.
-
-Creating, changing, deleting and testing notifications needs `settings:write`.
+A notification is sent when a run ends or when an approval waits.
 
 ### S3 object storage
 
@@ -163,7 +143,7 @@ Example API body:
 outbound policy before connecting. The stored username and password are sent only to the
 server they were entered for: an update that changes the host, port or security mode must
 send `smtpCredential` again, or it is refused. Authentication is required; an anonymous IP relay is
-not supported by this first slice.
+not supported.
 
 ### Telegram bot setup
 
@@ -209,7 +189,7 @@ curl -X POST "$API/api/v1/outputs" \
   agents: every answer of the API contains it.
 - `teamId` fires once when the team run finishes, not per child execution.
 - `events`: `succeeded`, `failed`, `cancelled` (default: these three) and
-  `approval_requested`
+  `approval_requested`. `failed` includes a run that reached its time limit
 - `webhookUrl`: write-only for webhook kinds; encrypted at rest and never returned
 - `botToken`: write-only for Telegram; encrypted at rest, never returned, logged or published
   in an event. On `PATCH`, omit it to keep the stored token; changing the kind requires a new
@@ -222,10 +202,13 @@ curl -X POST "$API/api/v1/outputs" \
 
 For Slack/Mattermost use an **incoming webhook URL**. The body is `{"text": "..."}`.
 
-The text is `<agent> <status> — <task>` (or `Agent team run <status> — <task>`), then up to
-3,000 characters of the output or error, then the note after a blank line.
+The text is `<agent> <status> — <task>` (or `Agent team run <status> — <task>`), with up to
+500 characters of the task, then up to 3,000 characters of the output or error, then the note
+after a blank line. For Slack, `&`, `<` and `>` in the text of the run are escaped, so a run
+cannot mention people or hide a link; your own note is sent as you wrote it.
 
-For `webhook`, ORBIT POSTs JSON with `event` (`execution.<status>`, `team_run.<status>`,
+For `webhook`, ORBIT POSTs JSON with `event` (`execution.<status>`, where a run that reached
+its time limit has the status `timed_out`, `team_run.<status>`,
 `approval.requested` or `test`), `deliveryId`, `text`, an `execution` object (`id`, `agentName`, `status`, `output`,
 `error`) and, for a team run, a `teamRun` object (`id`, `teamId`, `status`, `output`,
 `error`). For a waiting approval, an `approval` object has its `id`, `action` and `expiresAt`;
@@ -282,8 +265,9 @@ delivery fails. Telegram 401/403 map to "bot token or chat access invalid"; chat
 include the group/channel administrator hint. Tokens are redacted from all error text.
 
 Webhook URLs and the fully assembled Telegram URL (including the token path) are checked
-against the outbound network policy before any request (loopback, link-local and
-cloud-metadata targets are refused; see [Providers](providers.md#outbound-network-policy)).
+against the outbound network policy before any request. Cloud-metadata targets are always
+refused; loopback and link-local targets are refused unless the installer allows the host
+(see [Providers](providers.md#outbound-network-policy)).
 The Telegram host is fixed to `api.telegram.org`. An operator may set
 `ORBIT_TELEGRAM_API_BASE_URL` for a proxy, mock server or test harness; the override is
 still guarded on every send and is never tenant-configurable.
@@ -351,24 +335,5 @@ Terminal delivery rows (`succeeded`, `failed`, `dead`, `skipped`) are pruned aft
 by the background reaper; pending and in-flight deliveries are never removed. Set
 `ORBIT_OUTPUT_DELIVERY_RETENTION_DAYS` (Helm `platform.outputDeliveryRetentionDays`) to a
 different number of days, or `0` to keep delivery history forever.
-
-### Testing Telegram
-
-No real bot token or chat id is needed for the automated mock-server suite; it covers
-success, 401 auth failure, chat-not-found, long text splitting and the outbound guard.
-
-### Optional live E2E
-
-A live check is deliberately manual because it needs a real bot token and destination:
-
-1. Create a private group, add the bot, and read its numeric chat id.
-2. Create a Telegram notification with that token/chat id in a disposable ORBIT organisation.
-3. Press **Send test** and confirm the group receives
-   `ORBIT test notification — your output is configured correctly.`
-4. Run a short agent execution subscribed to `succeeded` and confirm its rendered summary
-   (plus template note) arrives. Optionally force a `failed` run and a very long output to
-   verify the error description and message splitting.
-5. Delete or disable the notification afterwards. Never commit the token or chat id to a workspace,
-   fixture or issue.
 
 Not yet implemented: HMAC signing for generic webhooks and placeholders in the note.

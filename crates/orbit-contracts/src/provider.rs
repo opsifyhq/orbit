@@ -39,7 +39,8 @@ impl ProviderKind {
     }
 }
 
-/// Explicit endpoint feature flags. "OpenAI-compatible" is not a guarantee.
+/// Explicit endpoint feature flags. "OpenAI-compatible" is not a guarantee. They describe
+/// the endpoint; a run does not use them yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderCompat {
@@ -90,6 +91,7 @@ pub struct OpenAiCompatibleConfig {
     pub secret_ref: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// Stored and returned. No harness gets them yet, so they do not change a run.
     #[serde(default)]
     pub request_params: serde_json::Value,
     #[serde(default)]

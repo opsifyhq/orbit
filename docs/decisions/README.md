@@ -1,7 +1,12 @@
 # Architecture decision records
 
 Decisions that shape ORBIT, in the order they were made. Add a new numbered file for each
-new decision; do not edit an accepted one, supersede it.
+new decision. Do not rewrite an accepted one:
+
+- when a detail of it is no longer true, add a short dated note below the paragraph
+  ("Note, 2026-12-26: ...");
+- when a part of it changed, add a dated amendment at the end ("Amendment (date): ...");
+- when the decision itself changed, write a new record that supersedes it.
 
 - [0001 — Monorepo with a modular monolith control plane](0001-monorepo-modular-monolith.md)
 - [0002 — Runtime adapters behind a trait, executed only in workers](0002-runtime-boundary.md)

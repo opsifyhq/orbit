@@ -32,10 +32,10 @@ Config documents use camelCase keys and reject unknown fields (`deny_unknown_fie
   "model": "qwen3-coder",
   "secretRef": "provider/9f0c…",                 // never returned by the API
   "headers": { "X-Tenant": "orbit" },            // optional, non-secret custom headers
-  "requestParams": { "temperature": 0.2 },       // optional, adapter passthrough
+  "requestParams": { "temperature": 0.2 },       // optional; stored, no harness gets it yet
   "contextWindow": 131072,
   "maxOutputTokens": 16384,
-  "compat": {
+  "compat": {                                    // stored; a run does not use it yet
     "chatCompletions": true,
     "responsesApi": false,
     "tools": true,
@@ -286,6 +286,24 @@ Older confirmations remain valid without a link. No summary text is trusted as
 evidence of a GitHub write.
 
 This guard covers broker calls only. A new manual run has a new scope.
+
+### Reviewed Git writes
+
+The broker commits the reviewed tree with its expected parent and updates the
+named ref conditionally. It pushes the full reviewed SHA. PostgreSQL records when
+an approval was used, once.
+
+Push review requires a local remote-tracking ref for the branch the checkout was
+cloned from: a team repository's own `branch`, the run's branch when the run has no
+repository list, else the remote's default branch as the clone recorded it
+(`origin/HEAD`), else `main`. A pull request without a `base` targets that branch. A
+pull request requires permission to read the head and base on the same GitHub
+repository.
+
+GitHub accepts mutable branch names when creating a pull request. The worker checks
+both revisions immediately before submission and checks the response. A server-side
+race can still create an unexpected pull request. A mismatch is an unconfirmed write
+and requires remote inspection. This flow does no automatic retry or cleanup.
 
 ### Repository and resource scope
 

@@ -43,7 +43,7 @@ complete list.
 | `agent_instances` | **legacy**: no code reads or writes it; kept because migrations are append-only |
 | `providers`, `connectors`, `connections`, `secrets` | model providers, connector manifests, authorized accounts, encrypted secrets |
 | `executions`, `execution_events`, `approvals` | runs, append-only events, human decisions |
-| `triggers` | manual and schedule triggers (webhook and event kinds are stored, never fire) |
+| `triggers` | manual and schedule triggers (webhook and event kinds are stored, never fire). The column `webhook_token_hash` is unused |
 | `tool_policies` | per-call allow, require-approval and deny rules for tools |
 | `policies` | **legacy**: created in migration 0001; no store or handler code reads or writes it |
 | `processed_events` | **unused**: created in migration 0001, nothing writes to it |
@@ -68,6 +68,7 @@ complete list.
 | `artifacts`, `artifact_contents`, `artifact_revocations`, `artifact_expirations`, `report_acceptances` | what a run made, with its content, and who accepted a report |
 | `intake_sources`, `intake_records`, `intake_openings`, `intake_deliveries`, `intake_gaps`, `intake_rejections` | what sources outside ORBIT reported |
 | `incidents`, `incident_transitions` | incident history of an intake source |
+| `deployment_duties`, `deployment_investigations`, `deployment_attempts`, `deployment_reports`, `deployment_inbox` | [observation of one Deployment](../guide/kubernetes-connector.md#observe-one-deployment): its binding, investigation requests, attempts, reports and the owner's inbox |
 | `self_learning_analyses`, `self_learning_proposals` | analyzed runs and the [proposals](../guide/self-learning.md) made from them |
 
 Shareable resources (agents, skills, connections, providers, worker profiles, triggers,

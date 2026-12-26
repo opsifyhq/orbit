@@ -13,25 +13,6 @@ Adapters: `crates/orbit-harness/src/{mock,opencode,pi,claude_code,planned}.rs`, 
 - Adapters communicate progress only through the supplied event channel; they never
   write to `execution_events` directly.
 
-### Operational report evidence
-
-Planned: these are contract types with tests. No part of ORBIT makes such a report yet.
-
-A report plan freezes the required source identities, audience, freshness,
-template and half-open UTC period. Daily boundaries use local midnights.
-An ambiguous or missing midnight requires an explicit period. The renderer
-accepts only scoped counts and references and checks artifact visibility.
-Its report is a version 1 artifact. Resolve evidence references with current
-permissions. Do not send without current audience and destination access.
-Storage, sending, uncertain acceptance, confirmed rejection and acceptance
-are distinct. Reconcile a lost response before any retry.
-
-Read-only incident correlation joins authorized facts on connection,
-namespace, pod UID, revision and time. A pair of new distinct warning
-artifacts in one window can produce a report. A caller supplies the durable
-set already handled. Conflicting or unavailable observations reduce confidence.
-A recommendation grants no mutation authority.
-
 ## Trait
 
 ```rust
@@ -468,8 +449,8 @@ more than that has not been tried.
 `ToolCall`, `OutputDelta`, `Usage` or `Error`. Variant-specific values such as tool
 input and output or token counts travel in `data`.
 
-Events are forwarded by the worker to `execution_events` (with a monotonic `seq`) and to
-`orbit.execution.updated` for subscribers. Adapters should emit events incrementally,
+Events are forwarded by the worker to `execution_events` (with a monotonic `seq`) and
+published as `orbit.execution.event`. Adapters should emit events incrementally,
 not only at completion.
 
 The worker retries an event post on a transport error, 5xx, 408 or 429, and sends the same
@@ -1062,8 +1043,8 @@ on the broker or `/policy` being present:
   (with `parentToolCallId`) and is checked by `/policy` with its own effect. The broker
   therefore classifies the `codemode` call itself as `read`, like `task`/`subagent`.
   Scripts can also run Pi's classifier models (`models.classify()`), which use the
-  configured model provider. This was read from the Pi 0.99.2 sources; it has not been
-  checked against a live run of the tested Pi version.
+  configured model provider. This was read from the sources of Pi 0.99.2. It has not been
+  checked with a run of the tested version, 1.5.2.
 - OpenCode: at `<= RECOMMEND` the generated `opencode.json` denies `bash`, `edit`,
   `write`, `patch`, `multiedit` and `apply_patch` (`permission` = `deny`, and hidden via
   `tools` = `false`), and `--auto` is never passed, regardless of the `autoApprove`
@@ -1077,79 +1058,69 @@ Approval mode therefore applies to native tools in every run of these harnesses,
 for an agent without connectors or tool policy rules (#303; previously the broker only
 started when one of those existed, see #110).
 
+## Evidence and inventory
+
+What ORBIT records about a run, and the capabilities that read facts instead of text.
+
+### Dispatch manifests
+
+When a worker fetches the context of a run, ORBIT stores what it gave out, and a later fetch
+cannot replace that record. The execution ID and the time of the dispatch say which attempt
+it belongs to. It holds:
+
+- the versions of the agent and its subagents, and the model and harness as far as known;
+- digests of the skills (content and files) and of the resolved rules, grants and effective
+  autonomy;
+- whether `gh` or `glab` got a token, never the token.
+
+It holds no prompt, skill text, rule text, environment value, provider configuration or tool
+argument. What the harness then chose itself is not known here. Versions and image digests
+that nobody reported are null; an image tag or a harness version tested in CI does not prove
+which program ran. Older runs have no manifest. A rerun resolves permissions again.
+
 ### Kubernetes inventory
 
-The read capability `workloads.inventory` projects a namespace PodList to a
-version 1 snapshot of pod-backed containers. The broker supplies the connection
-identity. A revision is the controller revision hash or pod template hash when
-present. The owner is the immediate controlling object. Desired images come
-from pod specs, observed IDs from matching container statuses. Missing runtime
-IDs are unknown. For desired state, grant
-`deployments.inventory` separately and allow the deployments resource.
-This lists Deployment templates in one namespace, including zero replicas,
-with deployment UID, rollout revision when present, replica target and init
-and regular images. No pod or cluster reads are needed. The independently
-paged `deployment-list-v1` projection has its own coverage and resource
-version. Differences count template containers keyed by deployment UID,
-container type and name. A replica or revision change also changes the row.
-Never infer running content from desired state or compare across projections.
-Compare authorized snapshots only within one connection and namespace.
-Incomplete scans cannot establish absence. Never use a snapshot as authority
-to change a workload.
+`workloads.inventory` lists the containers that run in one namespace: for each pod the owner,
+the revision, the image that was asked for and the image ID that runs. An image ID that
+Kubernetes does not report stays unknown.
 
-Optional `artifactName` selects a declared inventory output. The broker stores
-the projection through the existing artifact API. Limits fail explicitly.
-`compareWith` accepts only an inventory reference handed to this step.
-Differences from an earlier agent artifact are advisory. A stored artifact
-does not independently establish the truth of its contents.
+`deployments.inventory` is a separate capability and needs the `deployments` resource. It
+lists what the Deployments ask for: UID, rollout revision, replicas, and the regular and init
+images, also with zero replicas. It reads no pods.
 
-## Dispatch manifests
+- An incomplete list never proves that something is absent.
+- What a Deployment asks for does not say what runs.
+- A list never gives the right to change anything.
+- With `artifactName` the result is stored as an artifact, under the name of an inventory
+  output that the step declares.
+- With `compareWith` it is compared with an inventory that was handed to this step, of the
+  same capability, connection and namespace. The differences are advice: a stored artifact
+  does not prove its own content.
 
-At successful worker context resolution, ORBIT records an immutable manifest for
-the dispatch before releasing the context. The execution ID and dispatch start
-time identify the attempt. A later context fetch cannot replace its record.
-No prompt, skill source, environment value, provider configuration, tool argument
-or rule text belongs in this contract. The skill digest covers content and files.
-The policy digest covers resolved rules, grants and effective autonomy. CLI flags
-record the presence of injected tokens, never their values.
+### Signals from pod logs
 
-The manifest describes what the API resolved at dispatch. A harness may select
-a model internally. Unreported versions and image digests are null. A mutable
-image tag or a harness release tested in CI cannot establish binary identity.
-Older runs have no backfilled manifest. Reruns resolve current permissions again.
+`pods.log_signals` returns the kind and time of problems in the log of one container, never
+the text. `pods.revision_signals` does the same for one exact pod and revision: it checks the
+pod before and after the read and returns nothing when the pod or its container changed. It
+needs both the `pods` and the `pods/log` resource. Only this one proves which workload the
+signals belong to. `pods.logs` returns the text itself, which is untrusted; do not grant it to
+a role that only needs signals.
 
-### Telemetry evidence
+### Not connected yet
 
-The separately granted Kubernetes read capability `pods.log_signals` requires
-an explicit namespace, pod and container. It uses the pod log allowlist and
-returns only timestamped signal categories. The legacy `pods.logs` capability
-exposes untrusted text and should be withheld from signal-only roles.
+Three parts exist as code with tests. No setting or capability uses them.
 
-Grant `pods.revision_signals` separately for incident correlation. It requires
-both pod and pod log resource access. Supply the inventory pod UID and
-revision along with namespace, pod and container. The reader checks the pod
-identity, template hash, container ID and restart count before and after the
-log read. Previous logs require the last terminated container ID. Missing
-or changed identity discards the result. These checks detect observed changes
-across a read. Kubernetes does not offer an atomic pod and log snapshot.
-Name-only signals cannot establish workload identity.
-
-**Not connected yet:** the reads of Prometheus, Loki and log files described below are
-library code in the worker (`services/worker/src/telemetry.rs`). No setting or capability
-uses them.
-
-For revision-bound Prometheus and Loki reads, configure exact labels for
-namespace, pod UID and revision. Responses missing any requested match are
-refused. Do not silently downgrade to a broader selector.
-
-Scoped log readers emit typed signals and timestamps. Messages and labels are
-untrusted and excluded. A log window is half open. A metrics window samples
-one series at one-minute intervals through its end, for at most an hour.
-Minimum (service health), maximum (pressure) and counter increase (restarts)
-are operator rules. Empty, delayed, discontinuous or reset evidence cannot
-establish recovery. The reader accepts a fixed metric or stream selector from
-trusted configuration. The caller must reauthorize every read. No general
-query, host path or shell is an agent input.
+- **Reads of Prometheus, Loki and log files** (`services/worker/src/telemetry.rs`). They read
+  a fixed metric or stream for one exact namespace, pod UID and revision, refuse an answer
+  that lacks one of these labels, and return signals and times without text. Missing, late or
+  interrupted data never counts as recovery.
+- **Image checks against a registry** (`services/worker/src/registry.rs`). They read manifests
+  and the image configuration from one configured HTTPS origin and repository, follow no
+  redirects, read no layers and verify every digest. Anything they cannot read or match to one
+  platform stays unverified.
+- **Scheduled operational reports** (`crates/orbit-contracts/src/reporting.rs`). The types say
+  which sources a report needs, who may read it, how fresh the facts must be and which period
+  it covers. ORBIT makes no such report yet.
 
 ### Incident review
 
@@ -1166,31 +1137,6 @@ severity to `POST /api/v1/incidents/{id}/history` using the current
 the owner of that transition. Reload on conflict. Resolution requires fresh
 quiet evidence after entering observation. No phase change starts a run,
 authorizes recovery or writes to the observed system.
-
-### Registry evidence
-
-**Not connected yet:** this section describes library code in the worker
-(`services/worker/src/registry.rs`). No setting or capability uses it.
-
-Only an explicitly configured HTTPS origin and repository may supply manifest
-metadata. Resolve tags without redirects, discovery, blob reads or writes. Verify
-the raw content digest and retain the reference and platform selection.
-An index needs an unambiguous platform match. Single manifests have no
-independently verified platform until matched with external platform evidence.
-
-For inventory verification the operator binds the runtime repository to
-the registry repository explicitly, including any mirror mapping. Accept
-only a repository-qualified runtime digest from that exact image scope.
-Re-read the immutable manifest, resolve any index to a unique platform
-descriptor and verify the child by digest. Verify the digest and platform
-fields of its image configuration before comparison. Only the platform
-manifest digest is returned. Configuration bytes stay local to the reader.
-This separate check reads only the referenced image config blob, never layers.
-These reads are bounded and follow no redirects. A missing platform or
-unreadable image leaves the result unverified.
-An opaque runtime image ID cannot establish manifest compliance. Compare only
-known manifest identities against a trusted baseline for the same repository
-and platform. No inferred version ordering or deployment authority.
 
 ### Internal report acceptance
 

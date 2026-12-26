@@ -31,7 +31,7 @@ settings. An Admin cannot. This is by design. Anyone who can run agents can also
 agent team that already exists.
 
 The table is about the role. One agent, skill or connection adds its own rule: only its
-owner, a lead of the team that owns it, an Owner or an Admin can change, pause, archive
+owner, a Manager of the team that owns it, an Owner or an Admin can change, pause, archive
 or delete it. An Operator who opens somebody else's agent can read and run it; the
 buttons that change it are not shown, and its edit page says who can.
 
@@ -160,5 +160,5 @@ team.
 
 ## Not implemented yet
 
-Per-resource grants to individual users, shared connections with scoped access, and
-marketplace entitlements. See #15.
+Access for one person to one resource, shared connections with limited access, and a
+marketplace.

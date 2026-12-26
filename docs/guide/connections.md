@@ -124,8 +124,9 @@ setup or responsibility still uses cannot be removed: the page names them (the A
 The result is advisory. A failed test marks the connection "Check failed" and shows "The
 last check failed", but agents can still use it; fix the URL or credential, then test
 again. A passing test shows "Connected". A new connection starts as "Not checked". Only
-a connection whose status is `expired` or `revoked` is refused when an agent tries to use
-it, and a test never changes those two statuses. Test
+a connection whose status is `expired` or `revoked` gives no credential to a run and is
+refused when an agent tries to use it. Nothing in ORBIT sets or clears these two statuses, a
+test does not either: make a new connection. Test
 requests go through the outbound network policy
 ([Providers](providers.md#outbound-network-policy)).
 

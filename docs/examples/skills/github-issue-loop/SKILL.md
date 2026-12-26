@@ -10,8 +10,8 @@ Use this skill when the team goal is to resolve one GitHub issue in a repository
 This skill needs a native-mode agent team whose primary agent uses the OpenCode harness,
 with builder, tester and reviewer agents as the subagents. It also needs a GitHub
 connection that allows the capabilities behind the tools named below (`issues.list`,
-`issues.get`, `issues.update`, `pulls.create`, `checks.list`, `repo.commit` and
-`repo.push`). To use it, import this file as a skill (`POST /api/v1/import`, or the
+`issues.get`, `issues.update`, `issues.comment`, `pulls.create`, `checks.list`,
+`repo.commit` and `repo.push`). To use it, import this file as a skill (`POST /api/v1/import`, or the
 **Import** button on Skills) and attach it to the team.
 
 ## Rules
@@ -38,7 +38,7 @@ connection that allows the capabilities behind the tools named below (`issues.li
     - the PR exists,
     - checks are green,
     - the reviewer subagent has reviewed the diff.
-13. Update the issue with `github_issues_update`: remove `agent-ready`, add `agent-done`, and comment with the PR URL.
+13. Update the labels with `github_issues_update`: remove `agent-ready`, add `agent-done`. The list you send replaces all labels of the issue, so keep its other labels in it. Then post the PR URL with `github_issues_comment`.
 
 ## Output contract
 

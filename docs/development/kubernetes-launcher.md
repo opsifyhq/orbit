@@ -116,24 +116,28 @@ An independent platform owner can render only `templates/launcher-admission.yaml
 using the exact release, namespace, chart, policy inputs and Kubernetes version.
 The owner manages those six resources separately and must verify the namespace
 selector, launcher identity and Deny action. Never give these rights to the
-namespace installer. With an enabled launcher the strict digest guard refuses
-to rely on external controls it cannot verify. Keep the launcher disabled for
-this restricted path.
+namespace installer. The chart supports this with
+`launcher.admissionPolicy.preinstalled=true`: the launcher checks the policies with server
+dry runs before it starts. Follow
+"Dynamic Jobs with platform-managed launcher safeguards" in `deploy/helm/orbit/README.md`.
 
 For the optional platform-managed path, check a compliant Job and require
 specific admission denials for an outside image, unexpected Secret and privileged
 container with authorized server-side dry runs under the actual launcher
 identity. A generic RBAC refusal does not establish policy enforcement. Recheck
 on every change. Stop launches if proof is unavailable. Preserve ownership on
-upgrade and uninstall. Long policy names previously truncated at 50 characters
-now include a hash of namespace and release name. Coordinate replacements with
+upgrade and uninstall. Long policy names
+include a hash of namespace and release name. Coordinate replacements with
 the platform owner before resuming launches.
 
 ## Image pull secrets
 
 If your registry requires authentication:
 
-```yaml
+With Helm set `launcher.imagePullSecret=registry-credentials`. Without it the launcher uses
+the first `imagePullSecrets` entry. Elsewhere set the variable on the launcher:
+
+```bash
 ORBIT_LAUNCHER_IMAGE_PULL_SECRET=registry-credentials
 ```
 
@@ -178,7 +182,7 @@ The launcher adds `imagePullSecrets` to every pod it creates.
   (`<workload>-env`, labelled `orbit.launch-id`) and referenced with `secretKeyRef`; they
   never appear as plain `value` in the Job/Deployment spec. The launcher sets the workload
   as the Secret's owner, so the Secret is garbage-collected when the workload is deleted
-  (stop, relaunch, Job TTL). It is immutable. The Secret is created right after the workload with the
+  (stop, Job TTL). A stop also deletes the Secret itself. It is immutable. The Secret is created right after the workload with the
   owner reference already set (pods wait for it), so the launcher needs only
   `create`/`delete` on `secrets`.
   Secrets are only as private as your cluster's etcd: enable encryption at rest.
@@ -359,7 +363,8 @@ Lifecycle:
 
 ### Stopping a polling launch
 
-Upgrade the launcher before the API. For a starting or running polling launch
+The launcher and the API need the same version for this
+([Upgrade](backup-and-upgrade.md#upgrade)). For a starting or running polling launch
 with a runtime ID, the API requests `POST /launches/{id}/drain` and waits
 up to 45 seconds. The launcher checks the launch label before stopping a
 named workload. Kubernetes uses foreground deletion with a 35-second wait.

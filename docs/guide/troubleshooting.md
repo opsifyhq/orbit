@@ -106,7 +106,7 @@ allowed by policy" and usually says so in its result.
 **Why.** ORBIT decides every outside action. The agent's instructions cannot change the
 decision. A write is denied for one of three reasons:
 
-- **Permission level.** At autonomy level 1 (Observe) and 2 (Recommend) every write and
+- **Autonomy level.** At level 1 (Observe) and 2 (Recommend) every write and
   every outside side effect is denied. No approval is asked and an approver cannot
   override it.
 - **The capability is not allowed.** The agent may use only the capabilities that the
@@ -124,9 +124,8 @@ decision. A write is denied for one of three reasons:
    capability is ticked under "Allowed capabilities". Check the connection's own
    **Capabilities** section too. See
    [Use a connection in an agent](connections.md#use-a-connection-in-an-agent).
-3. If both are right, a tool policy rule denies the call. Tool policies have no screen.
-   **API only:** list them with `GET /api/v1/tool-policies`; see
-   [Tool policies](tool-policies.md).
+3. If both are right, a tool policy rule denies the call. Look at **Settings → General →
+   Tool policies**; see [Tool policies](tool-policies.md).
 4. Save and run again. A running execution keeps the agent version it started with.
 
 An agent team can set one autonomy level for all its steps. See

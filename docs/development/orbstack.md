@@ -69,7 +69,9 @@ To give the workers model credentials:
 
 Configuration lives in `deploy/compose/compose.harnesses.yaml`. The Dockerfiles pick the
 amd64 or arm64 release of OpenCode, `gh` and `glab` from BuildKit's `TARGETARCH`. Every
-binary is checksum-pinned per architecture in `versions.json`.
+binary is checksum-pinned per architecture in `versions.json`. `make harnesses-up` issues
+the two worker tokens; `ORBIT_HARNESS_WORKER_CONCURRENCY` (default `2`) sets how many runs
+each worker takes at once.
 
 ## Fake services
 

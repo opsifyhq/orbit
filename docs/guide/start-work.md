@@ -17,6 +17,14 @@ example to create an agent or a notification, and find the task and your choices
 when you come back. The form is emptied once the work has started. **Guided setup**
 opens in a dialog: closing it after you typed something asks "Close guided setup?" first.
 
+## Check namespace access
+
+**Check namespace access** appears when there is a Kubernetes connection. It shows whether
+the saved settings of that connection allow reading one Deployment, before you plan an
+assessment. Nothing is sent to the cluster and no run starts. People with `audit:read` also
+find **Review incident reports of watched Deployments** there; see
+[Observe one Deployment](kubernetes-connector.md#observe-one-deployment).
+
 ## Read your first GitHub issue
 
 Choose **Read a GitHub issue** on Start work. The button is there once there is a GitHub

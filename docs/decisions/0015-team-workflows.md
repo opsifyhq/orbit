@@ -1,5 +1,6 @@
 # 0015 — Agent Team workflows: a graph run by the control plane, routed by declared outcomes
 
+Status: **Accepted** and implemented.
 Date: 2026-11-23
 
 ## Context

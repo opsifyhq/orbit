@@ -1,3 +1,16 @@
+//! Reads of Prometheus, Loki and log files. No setting or capability uses them yet
+//! (docs/architecture/runtime-contract.md, "Not connected yet").
+//!
+//! Rules a caller must keep:
+//! - Configure exact labels for namespace, pod UID and revision, and never fall back to a
+//!   broader selector. A response without one of them is refused.
+//! - The metric or stream selector comes from trusted configuration. No query, host path or
+//!   shell comes from an agent. Authorize every read again.
+//! - Messages and labels are untrusted and left out: only signals and times are returned.
+//! - A log window is half open. A metrics window has one sample per minute through its end,
+//!   for at most an hour.
+//! - Minimum (service health), maximum (pressure) and counter increase (restarts) are rules
+//!   of the operator. Empty, late, interrupted or reset data cannot show a recovery.
 use orbit_contracts::telemetry::{Logs, Metric, Rule, Window};
 use orbit_security::{
     check_outbound_url, client_builder_with_custom_ca, guard_client_builder, OutboundPolicy,

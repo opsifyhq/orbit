@@ -122,9 +122,9 @@ an existing file, so delete it as well before you run the recipe again.
 
 The object may contain multiple keys during rotation. An unknown `kid` is rejected.
 
-Public keys are embedded in the API by `kid`. Development builds include a documented dev
-key; production builds must add the vendor public key. `ORBIT_LICENSE_PUBLIC_KEYS` accepts
-a JSON object of `kid -> base64` for testing/custom builds.
+Public keys are embedded in the API by `kid`. A debug build also accepts the development key
+`orbit-dev-2026-01` and the keys in `ORBIT_LICENSE_PUBLIC_KEYS`, a JSON object of
+`kid -> base64`, for tests. A release build ignores both.
 
 The private signing key is vendor-side only (offline/HSM) and must never be committed.
 
@@ -140,7 +140,7 @@ but are not advertised as shipped product features.
 | `teams` | Access teams and their members (`/api/v1/teams`) and OIDC group-to-team sync | Yes |
 | `resource_permissions` | Changing a resource's visibility (`/api/v1/sharing/...`) and choosing it in a create request (`?visibility=...`) | Yes |
 | `shared_connections` | Not enforced yet | No |
-| `quotas` | Not enforced yet | No |
+| `quotas` | Quotas per organization or person: not enforced yet | No |
 | `marketplace` | Not enforced yet | No |
 
 `settings:write` custom role creation/update/deletion and custom-role assignment require

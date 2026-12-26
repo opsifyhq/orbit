@@ -221,6 +221,9 @@ how many minutes. It has no cadence, no escalation and no history setting.
 - **Only what this build runs is taken.** A request for anything but a report by
   one agent whose evidence is a delivered output is refused with 422, so nothing
   is stored that would never run.
+
+  Note, 2026-12-26: a report by one agent team is taken too. A report by one agent that
+  requires its stored artifact is taken only when an owner has turned that on.
 - `GET /api/v1/work` and `/api/v1/work/{id}` show work whatever started it, to the
   person who answers for it and to whoever may see all of the organization's.
   `POST /api/v1/work/{id}/cancel`, `/reconcile` and `/reopen` are the controls
@@ -415,6 +418,10 @@ the report: not its sections, not whether it is true.
 Of a responsibility's budgets, attempts for each occurrence and minutes for each
 attempt (as the execution's time limit, never above the agent's own) are applied.
 Occurrences for each day is not.
+
+Note, 2026-12-26: occurrences for each day is applied too. A tick above the limit is
+skipped with `daily_budget_exhausted`; see the table in
+[ADR 0025](0025-owned-responsibilities.md#what-is-stored-and-what-is-enforced).
 
 ### A team's run from a contract
 

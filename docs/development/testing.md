@@ -63,7 +63,7 @@ service.
 
 `crates/orbit-api/tests/api_integration.rs` is one test binary. Its tests are grouped
 in modules under `crates/orbit-api/tests/api_integration/`, so one area runs alone
-and a new test has an obvious home (#665):
+and a new test has an obvious home:
 
 | Area | File | Command |
 |---|---|---|
@@ -84,6 +84,7 @@ and a new test has an obvious home (#665):
 | The guided composer and self-learning | `api_integration/composer_self_learning.rs` | `cargo test -p orbit-api --test api_integration composer_self_learning::` |
 | Auto mode: its settings, the worker's decision call and its status page | `api_integration/auto_mode.rs` | `cargo test -p orbit-api --test api_integration auto_mode::` |
 | Demo data: what is seeded and what its removal takes away | `api_integration/demo_data.rs` | `cargo test -p orbit-api --test api_integration demo_data::` |
+| A2A protocol versions and streams | `api_integration/a2a_versions.rs` | `cargo test -p orbit-api --test api_integration a2a_versions::` |
 | Intake over the worker API, and the review of incidents | `api_integration/worker_intake.rs` | `cargo test -p orbit-api --test api_integration worker_intake::` |
 
 All run with `ORBIT_TEST_DATABASE_URL=… cargo test -p orbit-api --test
@@ -135,12 +136,8 @@ test binary of its own.
   or takes a lock where the thing itself spans the installation:
   `approvals_without_four_eyes` for a test that decides an approval while another
   turns four-eyes on, and the locks in `fixtures/app.rs` for runtime ticks and
-  installation-wide counts. The outcome pass had a lock until every caller was
-  scoped. The lock kept other passes away from two tests only; any other test
-  that replayed its own run could find the replay taken by the pass of a test
-  beside it. In the order the tests had before they were sorted that did not show
-  (12 of 12 runs on an empty database passed); in the new order two tests failed in
-  2 of 7 runs, and with the scoped pass 10 of 10 passed.
+  installation-wide counts. Prefer a
+  pass for one organization: a lock protects only the tests that take it.
 - **A reused database** is fine for a few dozen runs. Some tests assert that a
   bounded pass (200 rows) reaches their own row; after about 40 runs of the suite on
   one database, rows left by earlier runs fill that bound and those tests fail. Use
@@ -181,8 +178,9 @@ Never add `-- --include-ignored` to a general `cargo test` run.
 | Suite | Needs | Command |
 |---|---|---|
 | NATS event bus (`crates/orbit-events/tests/nats_integration.rs`) | NATS with JetStream. `ORBIT_TEST_NATS_URL` defaults to `nats://localhost:4222` | `cargo test -p orbit-events -- --ignored` |
-| OpenCode instances, real CLI with a scripted model (the tests in `crates/orbit-harness/tests/opencode_instance.rs`, and `opencode_turns_reach_the_broker_of_their_own_execution` in `services/worker/src/instances.rs`) | The OpenCode CLI pinned in `versions.json` (`ORBIT_OPENCODE_BINARY` overrides `opencode` on `PATH`) and a built `orbit-worker`. No credentials. Set `ORBIT_OPENCODE_SERVE_E2E=1`. CI runs these | `cargo build -p orbit-worker && ORBIT_OPENCODE_SERVE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker cargo test -p orbit-harness --test opencode_instance -- --ignored --nocapture` |
+| OpenCode instances, real CLI with a scripted model (the tests in `crates/orbit-harness/tests/opencode_instance.rs`, `opencode_turns_reach_the_broker_of_their_own_execution` in `services/worker/src/instances.rs`, and `opencode_code_fetch_obeys_this_broker` and `opencode_helpers_keep_their_own_level` in `services/worker/src/broker.rs`) | The OpenCode CLI pinned in `versions.json` (`ORBIT_OPENCODE_BINARY` overrides `opencode` on `PATH`) and a built `orbit-worker`. No credentials. Set `ORBIT_OPENCODE_SERVE_E2E=1`. CI runs these | `cargo build -p orbit-worker && ORBIT_OPENCODE_SERVE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker cargo test -p orbit-harness --test opencode_instance -- --ignored --nocapture` |
 | Real OpenCode (`crates/orbit-harness/tests/opencode_e2e.rs`) | OpenCode CLI and provider credentials. Set `ORBIT_OPENCODE_E2E=1`; `ORBIT_OPENCODE_TEST_MODEL` overrides the model | `cargo test -p orbit-harness --test opencode_e2e -- --ignored --nocapture` |
+| A step outcome reported by a real model in OpenCode (`opencode_reports_a_step_outcome_through_this_broker_with_a_real_model` in `services/worker/src/broker.rs`) | OpenCode CLI, provider credentials and a built `orbit-worker`. Set `ORBIT_OPENCODE_E2E=1`, `ORBIT_OPENCODE_TEST_MODEL` and `ORBIT_HOOK_BIN`. Spends model credits | `cargo build -p orbit-worker && ORBIT_OPENCODE_E2E=1 ORBIT_OPENCODE_TEST_MODEL=<provider/model> ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker cargo test -p orbit-worker opencode_reports_a_step_outcome -- --ignored --nocapture` |
 | Real Pi (`crates/orbit-harness/tests/pi_e2e.rs`) | Pi CLI and provider credentials. Set `ORBIT_PI_E2E=1`; `ORBIT_PI_TEST_MODEL` overrides the model | `cargo test -p orbit-harness --test pi_e2e -- --ignored --nocapture` |
 | Claude Code policy, real CLI with a scripted model (`crates/orbit-harness/tests/claude_code_cli.rs` and `claude_code_obeys_this_broker_at_every_autonomy_level` in `services/worker/src/broker.rs`) | Claude Code CLI (the version pinned in `versions.json`; `ORBIT_CLAUDE_BINARY` overrides `claude` on `PATH`) and a built `orbit-worker`. No credentials. Set `ORBIT_CLAUDE_CLI_E2E=1`. CI runs these | `cargo build -p orbit-worker && export ORBIT_CLAUDE_CLI_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker && cargo test -p orbit-harness --test claude_code_cli -- --ignored && cargo test -p orbit-worker claude_code_obeys_this_broker -- --ignored` |
 | Claude Code with a real model (`crates/orbit-harness/tests/claude_code_e2e.rs`) | Claude Code CLI (the version pinned in `versions.json`) and credentials (`ANTHROPIC_API_KEY` or the CLI's login). Set `ORBIT_CLAUDE_E2E=1`; the policy test also needs `ORBIT_HOOK_BIN` pointing at a built `orbit-worker`. `ORBIT_CLAUDE_TEST_MODEL` overrides the model | `cargo build -p orbit-worker && ORBIT_CLAUDE_E2E=1 ORBIT_HOOK_BIN=$PWD/target/debug/orbit-worker cargo test -p orbit-harness --test claude_code_e2e -- --ignored --nocapture` |
@@ -194,7 +192,7 @@ Never add `-- --include-ignored` to a general `cargo test` run.
 | Image inventory of a namespace (`crates/orbit-kubernetes/src/inventory.rs`) | A PodList on standard input and the number of its pods in `ORBIT_EXPECT_PODS` | `ORBIT_EXPECT_PODS=<n> cargo test -p orbit-kubernetes live_projection_counts -- --ignored < pods.json` |
 
 Set `CONTEXT` to an authorized context for the read-only example. The separate
-[namespace exercise](../guide/kubernetes-connector.md) creates a namespace and a
+[namespace exercise](#the-kubernetes-connector-on-a-real-cluster) creates a namespace and a
 failing Pod. Use a disposable cluster, check both inputs refer to the same
 cluster and verify cleanup, including after a failure.
 
@@ -221,9 +219,87 @@ The Claude Code policy hook itself (`orbit-worker claude-hook`) is also covered 
 the CLI by `services/worker/tests/claude_hook.rs`, which runs the binary against a
 stand-in broker: only a go from the broker lets a tool run, and every failure blocks it.
 
+## Checks by hand and on live services
+
+### Telegram
+
+No real bot token or chat id is needed for the automated tests. They use a mock server and
+cover success, 401, a chat that is not found, the splitting of long text and the outbound
+policy. A live check is done by hand, because it needs a real bot token and destination:
+
+1. Create a private group, add the bot, and read its numeric chat id.
+2. Create a Telegram notification with that token and chat id in a disposable ORBIT
+   organization.
+3. Choose **Send test** and confirm the group receives
+   `ORBIT test notification — your output is configured correctly.`
+4. Run a short agent execution that sends on `succeeded` and confirm that its summary, with
+   the note, arrives. Optionally force a `failed` run and a very long output, to check the
+   error description and the splitting.
+5. Delete the notification or turn it off afterwards. Never commit the token or chat id to a
+   workspace, fixture or issue.
+
+### X
+
+Unit and mock-server tests cover successful posts, both reply argument shapes, the 403
+error, tool selection, and absence of the credential from events, audit logs and the
+workspace. They run in CI with `cargo test -p orbit-worker` and need no X account.
+
+The live post in the table above publishes a real post that starts with
+`ORBIT X connector live check` to the token owner's account. Set up the app and token as in
+[X connector](../guide/x-connector.md#create-the-connection). Export the token in the shell
+only and never put it in a committed file.
+
+### The Kubernetes connector on a real cluster
+
+`crates/orbit-kubernetes/tests/live.rs` has opt-in tests for a real cluster. The first two
+need only a kubeconfig:
+
+- `client_certificate_kubeconfig_lists_namespaces` lists the namespaces.
+- `namespace_scan_finds_failed_pod_warning_event_and_logs` creates a namespace
+  `orbit-e2e-…` with a failing Pod, reads pods, warning events and pod logs through the
+  client the worker uses, and deletes the namespace when the test passes. Use a disposable
+  cluster and check it after a failure.
+
+```bash
+ORBIT_TEST_KUBECONFIG="$(kubectl config view --raw --flatten --minify --context kind-orbit)" \
+  ORBIT_TEST_KUBECTL_CONTEXT=kind-orbit \
+  cargo test -p orbit-kubernetes --test live -- --ignored \
+  client_certificate_kubeconfig_lists_namespaces \
+  namespace_scan_finds_failed_pod_warning_event_and_logs
+```
+
+Both were verified on kind with client-certificate authentication.
+
+The other two tests in the file, `observe_existing_namespace` and
+`observe_deployment_inventory`, only read. They run against a namespace you name, with the
+token of an observer account, and compare what they find with counts you give them. A test
+fails and names the variable when one is missing:
+
+| Variable | Holds | Needed by |
+|---|---|---|
+| `ORBIT_TEST_NAMESPACE` | the namespace to read | both |
+| `ORBIT_TEST_API` | the address of the API server | both |
+| `ORBIT_TEST_CA` | the certificate of its CA (PEM) | both |
+| `ORBIT_TEST_OBSERVER` | the observer account's token | both |
+| `ORBIT_EXPECT_PODS`, `ORBIT_TEST_POD` | the number of Pods, and the name of one of them | `observe_existing_namespace` |
+| `ORBIT_EXPECT_DEPLOYMENTS`, `ORBIT_EXPECT_TEMPLATES`, `ORBIT_EXPECT_ZERO_TEMPLATES` | the number of Deployments, of Pod templates, and of templates with 0 replicas | `observe_deployment_inventory` |
+
+### Recovery of a queue item
+
+`./scripts/review/test.sh` covers this after the
+[browser test setup](ui-test-plan.md#browser-approval-regression). The recovery pass starts
+queue items through the API with retry capacity, uses a local Git HTTP remote and counts pull
+requests. It drops a response after recording creation and ages the lost worker heartbeat to
+trigger normal reconciliation. The hold pass runs policy items in a checkout with a real
+required check, loses an answer or a request, and recovers in the browser and through the
+API. `scripts/review/gitlab-recovery.cjs` does the same against a GitLab stand-in: a lost
+merge request answer, a partly readable project, an API restart, two operators, a closure and
+a verified absence. What ran against a live GitHub is in
+[the recorded run](github-smoke.md#recorded-run-12-december-2026).
+
 ## Documentation consistency
 
-`pnpm docs:check` runs `scripts/check-docs.mjs` (Node 20+, no dependencies, no network).
+`pnpm docs:check` runs `scripts/check-docs.mjs` (Node 22.18 or newer, no dependencies, no network).
 It fails with a sorted list of problems when:
 
 - a relative Markdown link or image, including a reference definition, points to a missing
@@ -265,18 +341,28 @@ tags:
 
 | Job | Checks |
 |---|---|
-| Rust | `./scripts/check-versions.sh`, `python3 scripts/test-github-release.py`, the tag matches the chart `appVersion` (tags only), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo audit`, `cargo test --workspace` with PostgreSQL, and the NATS integration tests against a JetStream server |
+| Rust | `./scripts/check-versions.sh`, `python3 scripts/test-github-release.py`, the tag matches the chart `appVersion` (tags only), `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo audit`, `./scripts/check-test-inputs.sh`, `cargo test --workspace` with PostgreSQL, the same tests offline with only loopback, the NATS integration tests against a JetStream server, the Claude Code policy tests and the OpenCode instance and broker tests with the versions pinned in `versions.json`, and, except on a pull request, `./scripts/test-decision-restart.sh` |
 | Rust MSRV | `cargo check --workspace --all-targets --locked` on the `rust-version` declared in `Cargo.toml` (1.94) |
-| Web | `pnpm -r typecheck` (web app, API client and contracts), `pnpm docs:check`, the tests of `scripts/check-docs.mjs` and `scripts/cleanup-packages.sh`, `pnpm --filter @orbit/web test`, the API client check, `pnpm --filter @orbit/web build`, `pnpm audit --audit-level=high` |
+| Web | `pnpm -r typecheck` (web app, API client and contracts), `pnpm docs:check`, the tests of `scripts/check-docs.mjs` and `scripts/cleanup-packages.sh`, the delegation benchmark and the tests in `scripts/incident`, `pnpm --filter @orbit/web test`, the API client check, `pnpm --filter @orbit/web build`, `pnpm audit --audit-level=high` |
 | Secret scan | TruffleHog, failing on verified secrets only. On a `v*` tag it scans the whole history of the tag |
-| Helm | `helm lint`, and `helm template` for the default values, `values-prod.example.yaml`, a variant with the network policy and a fixed worker, and one with the ServiceMonitor; every render is validated with `kubeconform -strict` against Kubernetes 1.30 (and the default values without the launcher admission policies against 1.27, the chart's floor). ServiceMonitor, a CRD, is skipped |
+| Helm values | `helm lint` and the tests in `scripts/helm/`, with Helm 3.12.3, 3.16.3 and 4.3.3 |
+| Helm | `scripts/check-compose.sh`, `scripts/check-helm-profiles.mjs`, `helm lint`, and `helm template` for the default values, `values-prod.example.yaml`, a variant with the network policy and a fixed worker, and one with the ServiceMonitor; every render is validated with `kubeconform -strict` against Kubernetes 1.30 (and the default values without the launcher admission policies against 1.27, the chart's floor). ServiceMonitor, a CRD, is skipped |
 | Migrations | Pull requests and pushes to `main`: a migration that already exists may not be edited, renamed or deleted |
 | Image build check | Pull requests only: the api, worker, web and launcher Dockerfiles build, the OpenCode, Pi and Claude Code worker images build on that worker image through a local registry, and the worker tools image builds too (nothing is published) |
 | Image vulnerability scan | Pushes with `push_images` and release tags: Trivy blocks the release on fixable CRITICAL OS/library findings, reports HIGH findings without blocking, and uploads a CycloneDX SBOM per image. Exceptions in `.trivyignore` must name the upstream blocker and be removed after the upgrade |
 
-Container images, the Helm chart and the worker binary are published only from `v*`
-tags after the Rust, MSRV, web, Helm and secret scan jobs pass, and the chart and the GitHub release only after every image was pushed and passed the
+Images are published from `v*` tags, or by a manual run with `push_images=true`, after the
+Rust, MSRV, web, Helm (both jobs) and secret scan jobs pass. The chart, the worker binary and
+the GitHub release come only from tags, and only after every image was pushed and passed the
 Trivy scan; see [releasing.md](releasing.md).
+
+Three more workflows run on pull requests:
+
+| Workflow | Checks |
+|---|---|
+| `review.yml` | The browser journeys of `./scripts/review/test.sh`, in the groups `board`, `gitlab` and `conformance` |
+| `issue-guide.yml` | The guided read of an issue in a browser (`scripts/test-issue-guide.cjs`) |
+| `helm-lifecycle.yml` | Install, upgrade and removal of the packaged chart on a kind cluster. Only when the chart, `scripts/helm/` or the workflow changes |
 
 ## What to run for a change
 

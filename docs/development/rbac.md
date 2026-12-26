@@ -100,7 +100,8 @@ Nobody can give out more than they hold:
 - Adding a person (`POST /users`) applies the same role check to the role they get.
   Deactivating or reactivating someone (`POST /users/{id}/deactivate|reactivate`) is refused
   for yourself, for an Owner unless you are one, for the last active Owner, and when the
-  person's role holds permissions you lack. See [People](../guide/people.md).
+  person's role holds permissions you lack. A person whose custom role is gone or no longer
+  licensed can be deactivated; give them another role before you reactivate them. See [People](../guide/people.md).
 - Only an owner can assign the Owner role or change a user who is an owner. The last active
   Owner cannot be given another role (`409`), also when two owners change each other at once.
 - Assigning a role (or replacing one) is refused when either role contains permissions
@@ -115,7 +116,9 @@ Nobody can give out more than they hold:
 - Team isolation (`PUT /settings/access`) and four-eyes approvals
   (`PUT /settings/approvals`) affect the whole organization and need every permission (an
   Owner), not only `settings:write`.
-- Access teams are renamed or deleted only by Owners, Admins and the team's own Managers (`lead`). The
+- Renaming or deleting an access team needs `settings:write` (an Owner, or a custom role
+  that includes it) and also the right to manage that team: as an Owner, an Admin or the
+  team's Manager (`lead`). The built-in Admin role does not have `settings:write`. The
   Default team's slug cannot change, so it cannot be renamed and then deleted.
 
 ## API tokens

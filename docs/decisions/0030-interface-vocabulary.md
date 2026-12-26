@@ -17,7 +17,7 @@ Decided by the product owner on 2026-12-20, word by word:
 
 | Word | Decision |
 |---|---|
-| Execution | Stays. "Run" is the verb and the button; the record is an execution. |
+| Execution | Stays. "Run" is the verb and the button; the record is an execution. Note, 2026-12-26: a sentence may also say "this run"; titles, labels and the ID say execution. |
 | Harness | Stays. The glossary and a one-line explanation on first use carry the meaning. |
 | Worker profile | Becomes **worker setup** in the interface and the user handbook. |
 | Connector, connection | Stay. |

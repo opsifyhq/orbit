@@ -93,7 +93,7 @@ kept separate from instructions.
 
 ### Screens
 
-- **Skills** lists skills with search and an "In use" / "Unused" filter, selection with
+- **Skills** lists skills with search and an "In use" / "Not used" filter, selection with
   bulk **Delete** and a bulk access change, **Import** and **New skill**. Skills cannot be
   archived.
 - A skill page (`/skills/<id>`) shows Instructions as formatted Markdown, Bundled files,
@@ -101,7 +101,7 @@ kept separate from instructions.
   when the stored SKILL.md does not match the name, slug and description.
 - The skill form (`/skills/new`, `/skills/<id>/edit`) has the sections Identity (Name, Slug,
   Description), Instructions (with a Markdown preview and "Other frontmatter" for extra
-  YAML keys), Bundled files and Access control. Name, slug and description are written
+  YAML keys), Bundled files, Required tools and Access control. Name, slug and description are written
   into the SKILL.md frontmatter when you save. **Upload files** adds text files only. It
   asks before you leave with unsaved changes.
 

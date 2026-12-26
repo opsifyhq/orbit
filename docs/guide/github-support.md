@@ -33,12 +33,11 @@ Set `PREVIOUS_ORBIT_API` to that binary's absolute path and rerun the script.
 A disposable PostgreSQL instance starts with the old API, agent, encrypted
 connection and worker token. The candidate API migrates the same database.
 
-On 12 December 2026 both the clean and v0.41.1 upgrade rehearsals passed on
-a local merge of the milestone drafts. At 1280 and 360 pixels only approvals
-produced a PR request. Rejection, expiry and cancellation produced zero.
-Restart during approval and response loss each produced one PR per case.
-Worker loss after a push left one branch and zero PRs. These rehearsals
-exclude live label polling, model behaviour and external GitHub requests.
+The rehearsal passed on 12 December 2026 for a clean installation and for an upgrade from
+v0.41.1. Only an approval leads to a pull request; a rejection, an expiry or a cancellation leads to none. A
+restart during approval or a lost response leaves one pull request, and a worker lost after a
+push leaves one branch and no pull request. The rehearsal does not cover live label polling,
+the behaviour of a model or requests to the real GitHub.
 
 ## Release checklist
 

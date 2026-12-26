@@ -89,7 +89,10 @@ variable is missing.
   `platform.environment=development`, `auth.acknowledgeInsecureDev=true`,
   `postgresql.storageClassName=hostpath` and `nats.storageClassName=hostpath`. With any
   other values file these are left to that file, and the script never enables a fixed
-  worker that the file disables.
+  worker that the file disables. The two storage lines need a storage class named
+  `hostpath`. On a cluster without one, name yours at the end of the command
+  (`--set postgresql.storageClassName=… --set nats.storageClassName=…`); arguments you add
+  come last and win.
 - **Worker tokens:** fixed-worker tokens in the Secret that the same Helm release made are
   reused through an owner-only temporary values file, never on the command line. A Secret
   of your own (`secrets.existingSecret`) is left alone.
@@ -122,11 +125,12 @@ upgrades; set it explicitly for GitOps, or disable the launcher and use fixed wo
 profile bootstrap manifests instead.
 
 ```bash
-# explicit launcher token (GitOps-friendly)
-helm upgrade orbit deploy/helm/orbit -n orbit -f deploy/helm/orbit/values.yaml \
-  --set launcher.token="$LAUNCHER_TOKEN" \
-  --set auth.acknowledgeInsecureDev=true
+# explicit launcher token (for GitOps, put it in the values you keep outside Git)
+helm upgrade orbit deploy/helm/orbit -n orbit --reuse-values \
+  --set launcher.token="$LAUNCHER_TOKEN"
 ```
+
+With `secrets.existingSecret`, store it there under the key `launcher-token` instead.
 
 Launch images must be pullable by the cluster. Each launch sets `ORBIT_API_URL` and the
 profile's worker token. Long-lived profiles run as a Deployment (Kubernetes recreates
@@ -134,36 +138,33 @@ them after node maintenance or eviction); single-execution launches run as a Job
 TTL for cleanup. Harness auth is mounted from a Secret when configured, and the Secret's
 name must match the `launcher.authSecrets` allowlist.
 
-Ingress routes: `/a2a`, `/docs`, `/healthz`, `/readyz` → `orbit-api`; `/api` → `orbit-web`
-(the web container proxies `/api/*` to the API at runtime, injecting the dev token
-server-side when dev auth is enabled and forwarding OIDC/API bearer headers otherwise);
-`/mcp` → the control-plane MCP server when `mcp.enabled` and `mcp.ingress` are set;
-`/` → `orbit-web`.
-The chart sets SSE-friendly nginx annotations (`proxy-buffering: off`, long
-read/send timeouts). Point `orbit.example.com` at the ingress address (or add an
-`/etc/hosts`/split-DNS entry).
+Ingress routes:
+
+| Path | Goes to |
+|---|---|
+| `/a2a`, `/docs`, `/healthz`, `/readyz` | `orbit-api` |
+| `/mcp` | the control-plane MCP server, when `mcp.enabled` and `mcp.ingress` are set |
+| `/api` and `/` | `orbit-web` |
+
+`orbit-web` passes `/api/*` on to the API. With OIDC or an API token it forwards the
+caller's bearer token. With development sign-in it adds the development token itself, on
+the server. The chart sets the nginx annotations that live updates need
+(`proxy-buffering: off`, long timeouts). Point your host name at the ingress address in
+DNS or in `/etc/hosts`.
 
 The chart has been smoke-tested end-to-end on a single-node Kubernetes cluster
 (ingress → web proxy → API → PostgreSQL → worker → mock harness → SSE).
 
-### macOS "no route to host" while the cluster is up
+### Helm values
 
-If `curl https://KUBE_API_IP:16443/version` works but `kubectl` fails with
-`dial tcp KUBE_API_IP:16443: connect: no route to host`, macOS Local Network privacy is
-likely blocking the `kubectl` binary (unsigned/third-party binaries can be denied even
-when the terminal app is allowed). Fix it in **System Settings → Privacy & Security →
-Local Network** by enabling your terminal and `kubectl`, or run the deployment from an
-allowed terminal. As a temporary workaround, forward the API through a loopback relay
-started by an allowed interpreter (`127.0.0.1:16444` → `KUBE_API_IP:16443`) and use a
-kubeconfig whose server is `https://127.0.0.1:16444`; kubectl then only needs loopback.
-
-Key values (all in `deploy/helm/orbit/values.yaml`):
+The values you are most likely to set, all in `deploy/helm/orbit/values.yaml`. The full list
+is under "Values reference" in `deploy/helm/orbit/README.md`.
 
 | Value | Default | Meaning |
 |---|---|---|
 | `imageRegistry` | `ghcr.io/opsifyhq/orbit` | Prefix for every image, including the repository segment. Also passed to the API as `ORBIT_IMAGE_PREFIX` for worker profile defaults |
 | `<component>.tag` | empty (`appVersion`) | Image tag per component: `api`, `web`, `worker`, `opencodeWorker`, `piWorker`, `launcher` |
-| `imagePullSecrets` | `[]` | Pull secrets for the chart's own workloads |
+| `imagePullSecrets` | `[]` | Pull secrets for the chart's own workloads. Pods that the launcher starts use the first one, unless `launcher.imagePullSecret` is set |
 | `postgresql.enabled` | `true` | Bundled single-replica PostgreSQL for test clusters; use a managed database in production |
 | `externalDatabase.*` | disabled | `enabled`, `url`, or `existingSecret` with `hostKey`, `portKey`, `databaseKey`, `userKey`, `passwordKey` (a CNPG application Secret works as is). `urlKey=uri` reads a ready-made URL. `sslMode` defaults to `require` |
 | `nats.enabled` / `externalNats.*` | bundled NATS | JetStream is required. The API also starts without it and logs an error: check `checks.eventBus` in `/readyz` after you change the address or the credentials |
@@ -178,15 +179,18 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `launcher.authSecrets` | `orbit-opencode-auth*,orbit-pi-auth*` | Secret names (exact or `prefix*`) a worker profile may mount as `authSecretName`. Empty allows none. Sets `ORBIT_WORKER_AUTH_SECRETS` on the API and the launcher |
 | `launcher.tools.allowed` | `utility` | Catalog tools worker profiles may add (`utility`, `infrastructure`, slugs, `all`, `none`). Sets `ORBIT_WORKER_TOOLS` on the API and the launcher; see [worker profiles](../guide/worker-profiles.md#extra-command-line-tools) |
 | `launcher.tools.image`, `launcher.tools.tag` | `orbit-worker-tools`, chart version | Image the launcher copies tools from (`ORBIT_LAUNCHER_TOOLS_IMAGE`) |
-| `launcher.imagePullSecret` | empty | Pull secret added to every pod the launcher creates |
-| `launcher.admissionPolicy.enabled` | `true` | ValidatingAdmissionPolicies that limit what the launcher ServiceAccount may create (names, Secret types, mounted Secrets, host access). Kubernetes 1.30+; cluster-scoped, so disable it when the installer has only namespace rights. See [kubernetes-launcher.md](kubernetes-launcher.md) |
-| `networkPolicy.enabled` | `false` | NetworkPolicies: PostgreSQL, NATS and the launcher accept only the API; worker pods accept nothing and reach only DNS, the API and addresses outside `networkPolicy.worker.egressExcept`. Needs a CNI that enforces NetworkPolicy. On in `values-prod.example.yaml`. Requires `monitoring.port` or `monitoring.token` (or `monitoring.allowWorkersOnApiPort=true`), since workers reach the API port |
+| `launcher.imagePullSecret` | empty | Pull secret added to every pod the launcher creates. Empty: the first `imagePullSecrets` entry |
+| `launcher.admissionPolicy.enabled` | `true` | ValidatingAdmissionPolicies that limit what the launcher ServiceAccount may create (names, Secret types, mounted Secrets, host access). Kubernetes 1.30+; cluster-scoped, so disable it when the installer has only namespace rights. When a platform team installs the policies itself, set `launcher.admissionPolicy.preinstalled=true` as well; the launcher then checks them before it starts. See [kubernetes-launcher.md](kubernetes-launcher.md#namespace-only-installation) |
+| `networkPolicy.enabled` | `false` | Limits network traffic with NetworkPolicies. PostgreSQL, NATS and the launcher accept only the API. Worker pods accept nothing and reach only DNS, the API and the addresses that `networkPolicy.worker.*` allows. Needs a network plugin that enforces NetworkPolicy, and one of `monitoring.port`, `monitoring.token` or `monitoring.allowWorkersOnApiPort=true`, because workers can reach the API port. On in `values-prod.example.yaml` |
 | `networkPolicy.worker.egressCidrs`, `.egressExcept`, `.extraEgress` | `0.0.0.0/0`, `::/0` minus private, CGNAT and link-local ranges; none | Worker egress. Every `egressExcept` range must lie inside each `egressCidrs` range of the same IP version, or Kubernetes refuses the policy: change both together. Add private Git hosts or model servers as `extraEgress` rules |
 | `networkPolicy.api.extraEgress` | `[]` | API egress beyond DNS and the bundled database, NATS and launcher. Add an on-premises Exchange server used by the connection test, or another service the control plane must reach itself |
+| `api.trustedProxies` | private ranges | Proxies whose `X-Forwarded-For` the rate limit believes; sets [`ORBIT_TRUSTED_PROXIES`](#api-orbit-api). Set it to your Pod CIDR when clients also connect from private ranges |
+| `monitoring.port`, `.token`, `.annotations`, `.serviceMonitor`, `.allowWorkersOnApiPort` | `0`, none, `false`, off, `false` | How Prometheus reads `/metrics`. See [Observability](observability.md) |
 | `mcp.enabled`, `.mode`, `.ingress`, `.allowedOrigins` | `false`, `read-only`, `false`, empty | Optional control-plane MCP server (`orbit-mcp http` from the `orbit-api` image); `ingress` routes `/mcp` to it. It forwards each client's own bearer token. See [control-plane-mcp.md](../guide/control-plane-mcp.md) |
 | `api.autoMigrate` | `true` | Apply migrations on API start-up (`ORBIT_DB_AUTO_MIGRATE`); they take an advisory lock, so several replicas are safe |
 | `api.podDisruptionBudget.enabled`, `.minAvailable` | `false`, `1` | PodDisruptionBudget for the API; on in `values-prod.example.yaml` |
 | `nats.monitoring.enabled` | `false` | NATS HTTP monitoring on port 8222 (pod only, never on the Service) |
+| `outbound.mode` | `open` | `allowlist`: only `outbound.allowedHosts` pass, in the API and every worker. Needs `networkPolicy.enabled=true` and a list that is not empty. See [Network and trust](disconnected-kubernetes.md#network-and-trust) |
 | `outbound.allowPrivate` | `true` | Allow provider, output and work-source URLs that resolve to private ranges. Loopback and link-local addresses are blocked unless `outbound.allowedHosts` lists them. Cloud-metadata addresses are always blocked |
 | `outbound.allowedHosts` | empty | Comma-separated hostnames, IPs or CIDRs exempt from the block (never metadata addresses) |
 | `license.*` | empty | `existingSecret` and `key`, or an inline `value`. See [licensing.md](licensing.md) |
@@ -198,8 +202,10 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 | `platform.corsOrigins`, `platform.publicBaseUrl` | `http://orbit.example.com` | Use `https://` in production |
 | `platform.logFormat` | `json` | `json` or `text`, for the API, the launcher and the workers |
 | `platform.bodyLimitBytes` | `2097152` | Maximum request body size. A worker's intake batch may be 16 MiB whatever this is |
-| `platform.archiveAfterDays` | `30` | See below; `0` disables |
-| `platform.auditRetentionDays` | `0` | See below |
+| `platform.archiveAfterDays` | `30` | Archives older ended runs; `0` turns it off. See [What is archived and what is deleted](#what-is-archived-and-what-is-deleted) |
+| `platform.outputDeliveryRetentionDays` | `30` | Deletes older finished notification deliveries; `0` keeps them |
+| `platform.auditRetentionDays` | `0` | Deletes older audit entries; `0` keeps them |
+| `platform.artifactRetentionDays` | `0` | Removes the content of older stored artifacts; `0` keeps it |
 | `caCertificates.*` | disabled | Mount a private CA bundle into every workload and set `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` (git in the worker images does not read `SSL_CERT_FILE`) |
 | `extraEnv`, `launcher.extraEnv` | `[]` | Extra environment variables (a list of env objects) for the API and the fixed workers, and for the launcher |
 | `ingress.*` | enabled, `nginx`, host `orbit.example.com` | Annotations keep SSE buffering disabled. `ingress.tls.enabled` with `ingress.tls.secretName` turns on TLS |
@@ -208,6 +214,17 @@ Key values (all in `deploy/helm/orbit/values.yaml`):
 Apart from the launcher's admission policies, which are cluster-scoped, the chart creates
 namespaced resources only; see
 [namespace-only installation](kubernetes-launcher.md#namespace-only-installation).
+
+### macOS "no route to host" while the cluster is up
+
+If `curl https://KUBE_API_IP:16443/version` works but `kubectl` fails with
+`dial tcp KUBE_API_IP:16443: connect: no route to host`, macOS Local Network privacy is
+likely blocking the `kubectl` binary (unsigned/third-party binaries can be denied even
+when the terminal app is allowed). Fix it in **System Settings → Privacy & Security →
+Local Network** by enabling your terminal and `kubectl`, or run the deployment from an
+allowed terminal. As a temporary workaround, forward the API through a loopback relay
+started by an allowed interpreter (`127.0.0.1:16444` → `KUBE_API_IP:16443`) and use a
+kubeconfig whose server is `https://127.0.0.1:16444`; kubectl then only needs loopback.
 
 ## Harness workers (OpenCode and Pi)
 
@@ -300,9 +317,15 @@ For a cluster with no route to the internet, see
 such an install depends on, and `values-offline.example.yaml`. That profile is defined
 but has not been run on a disconnected cluster.
 
-`platform.archiveAfterDays` (default `30`, `0` disables) archives terminal executions,
-team runs and worker launches older than that window. Records are never deleted; the
-default list simply hides archived runs, and the UI can switch to Active/Archived/All.
+### What is archived and what is deleted
+
+`platform.archiveAfterDays` (default `30`, `0` disables) archives ended runs, team runs and
+worker launches older than that. Archived runs are never deleted; the lists hide them until
+you choose another filter. **Executions** offers Current, Archived, and Current and
+archived. **Team runs** offers Not archived, Archived and All.
+
+`platform.outputDeliveryRetentionDays` (`ORBIT_OUTPUT_DELIVERY_RETENTION_DAYS`, default
+`30`, `0` keeps them) deletes finished notification deliveries older than that.
 
 `platform.auditRetentionDays` (`ORBIT_AUDIT_RETENTION_DAYS`, default `0`, which keeps
 audit logs forever) deletes audit log entries older than that window once a day. Unlike
@@ -313,8 +336,10 @@ it) permanently removes the content of stored artifacts older than that window o
 The artifact's record, its origin and its digest stay. Harness event logs can still hold up
 to 8 KiB of the content.
 
-Image tags default to the chart `appVersion`, so `--version <version>` pulls `orbit-*:<version>`
-— the same tags CI publishes for that release. Override per component with
+### Image tags, service accounts and Vault
+
+Image tags default to the `appVersion` of the chart: chart X.Y.Z pulls `orbit-*:X.Y.Z`, the
+tags CI publishes for that release. Override per component with
 `--set api.tag=…`, `worker.tag`, `web.tag`, `launcher.tag`, `launcher.tools.tag`,
 `opencodeWorker.tag` or `piWorker.tag`.
 
@@ -325,8 +350,7 @@ ValidatingAdmissionPolicies and their bindings, which are cluster-scoped, so the
 needs cluster rights for them. Without cluster rights, apply
 `deploy/helm/orbit/values-namespace.yaml` last and use fixed workers (see
 [kubernetes-launcher.md](kubernetes-launcher.md#namespace-only-installation)).
-Vault integration is env wiring only (`VAULT_ADDR`); the Vault secret backend lands in a
-later phase.
+`vault.*` only sets `VAULT_ADDR`; ORBIT does not read Vault.
 
 ## Kubernetes workloads per launch
 
@@ -350,9 +374,8 @@ The base worker can also run the harness in a local Docker container per executi
 
 ## Building a custom worker image
 
-A worker image only needs the `orbit-worker` binary and a harness CLI. The
-`orbit-mcp-broker` binary is no longer required separately — it is now a
-subcommand of `orbit-worker` (`orbit-worker mcp-broker`).
+A worker image only needs the `orbit-worker` binary, which also contains the tool broker
+(`orbit-worker mcp-broker`), and a harness CLI.
 
 ### Minimal Dockerfile
 
@@ -388,7 +411,7 @@ ENTRYPOINT ["/usr/local/bin/orbit-worker"]
 | `ORBIT_WORKSPACE_ROOT` | no | Writable scratch dir (default `/tmp/orbit-workspaces`) |
 | `ORBIT_WORKER_POLL_MS` | no | Poll interval in ms (default `1000`) |
 | `ORBIT_WORKER_CONCURRENCY` | no | Max concurrent executions (default `4`) |
-| `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | no | Most time (seconds), in total, a run may spend paused waiting for approvals (default `3600`). Past it, further approvals are denied and the run ends as `timed_out`. Set the same value on the launcher: Job `activeDeadlineSeconds` and the Docker dispatch backstop are `timeout + this budget + grace`. |
+| `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | no | Most time (seconds), in total, a run may spend paused waiting for approvals (default `3600`). Past it, further actions that need approval are refused, and waiting counts toward the run's own timeout. Set the same value on the launcher: Job `activeDeadlineSeconds` and the Docker dispatch backstop are `timeout + this budget + grace`. |
 | `ORBIT_APPROVAL_WAIT_SECONDS` | no | How long (seconds) one approval request stays open before it expires (default `900`, at most 86400). `ORBIT_MAX_APPROVAL_WAIT_SECONDS` still caps the total per run, so raise both for a longer wait. Set the same value on the launcher. |
 | `ORBIT_WORKER_PROFILE_ID` | no | Set by the launcher and the profile bootstrap snippets. The worker does not load a profile from it: the API applies the profile its token belongs to |
 
@@ -463,7 +486,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_PUBLIC_BASE_URL` | `http://localhost:8080` | Externally visible URL |
 | `ORBIT_BODY_LIMIT_BYTES` | `2097152` | Maximum request body. A worker's intake batch may be 16 MiB whatever this is |
 | `ORBIT_ANON_RATE_LIMIT_PER_MINUTE` | `120` | Per-client budget per 60-second window on public/unauthenticated routes (health, metrics, meta, OIDC helpers, OpenAPI/Swagger). Excess requests get `429 rate_limited` with `Retry-After`; authenticated and worker routes are unaffected |
-| `ORBIT_TRUSTED_PROXIES` | empty (chart: private ranges; Compose: `172.16.0.0/12`) | Comma-separated CIDRs or addresses of proxies whose `X-Forwarded-For` the rate limit believes. For a request from one of them, the client is the right-most forwarded hop that is not itself a trusted proxy. Without it, all traffic through the web proxy shares one budget. Only list proxies that append the real client address |
+| `ORBIT_TRUSTED_PROXIES` | empty (chart: private ranges; Compose: `172.16.0.0/12`) | Addresses or CIDRs of your own proxies, separated by commas. The rate limit takes the client address from `X-Forwarded-For` only for requests from these proxies: the right-most address that is not a trusted proxy. Without it, everyone behind the web proxy shares one budget. List only proxies that append the real client address |
 | `ORBIT_METRICS_ADDR` | _(unset)_ | Dedicated listener for `/metrics` and `/healthz`, e.g. `0.0.0.0:9090`. When set, the API port stops serving `/metrics`. See [Observability](observability.md) |
 | `ORBIT_METRICS_TOKEN` | _(unset)_ | Bearer token a Prometheus scraper must send to read `/metrics`. Unset leaves the endpoint open; set but empty stops the API at startup |
 | `ORBIT_SEED_DEMO` | `true` | Seed demo data |
@@ -472,7 +495,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_WORKER_API_URL` | `http://orbit-api:8080` | API URL that launched workers use |
 | `ORBIT_LAUNCHER_URL`, `ORBIT_LAUNCHER_TOKEN` | unset | Launcher address and shared bearer token. Without a URL, launching is unavailable |
 | `ORBIT_LAUNCHER_TARGET` | unset | Where that launcher starts workers: `docker` or `kubernetes`. **Add a worker** and the seeded worker setup start from it. Compose and the chart set it |
-| `ORBIT_IMAGE_PREFIX`, `ORBIT_IMAGE_TAG` | `ghcr.io/opsifyhq/orbit`, the API's own version | Default image for worker profiles that name none. Before #706 the tag defaulted to `latest`; the chart and Compose always set it |
+| `ORBIT_IMAGE_PREFIX`, `ORBIT_IMAGE_TAG` | `ghcr.io/opsifyhq/orbit`, the API's own version | Default image for worker profiles that name none. The chart and Compose always set it |
 | `ORBIT_CA_SECRET_NAME`, `ORBIT_CA_SECRET_KEY` | unset, `ca-bundle.crt` | Custom CA Secret mounted into launched workers |
 | `ORBIT_WORKER_AUTH_SECRETS` | `orbit-opencode-auth*,orbit-pi-auth*` | Allowlist for a profile's `authSecretName` (also read by the launcher) |
 | `ORBIT_WORKER_TOOLS` | `utility` | Catalog tools a profile may add (also read by the launcher) |
@@ -484,14 +507,18 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_WORKER_STALE_RETENTION_HOURS` | `24` | Hours a worker heartbeat row is kept after the worker disappears (minimum 1) |
 | `ORBIT_MAX_APPROVAL_WAIT_SECONDS` | `3600` | Most time a run may wait for approvals |
 | `ORBIT_APPROVAL_WAIT_SECONDS` | `900` | How long one approval request stays open |
-| `ORBIT_OUTBOUND_ALLOW_PRIVATE` | `true` | Allow private address ranges in provider, connection, output and work-source URLs. Set this and the next two on the API, the workers and the launcher, which hands them to the workers it starts; Helm does so from `outbound.*` |
+| `ORBIT_OUTBOUND_ALLOW_PRIVATE` | `true` | Allow private address ranges in provider, connection, output and work-source URLs. A value that is not a boolean blocks them. Set this and the next two on the API, the workers and the launcher, which hands them to the workers it starts; Helm does so from `outbound.*` |
 | `ORBIT_OUTBOUND_ALLOWED_HOSTS` | empty | Hostnames, IPs or CIDRs exempt from the outbound block |
-| `ORBIT_OUTBOUND_MODE` | `open` | `allowlist`: only `ORBIT_OUTBOUND_ALLOWED_HOSTS` pass, and connections and providers that would use another host are refused when saved (#707) |
+| `ORBIT_OUTBOUND_MODE` | `open` | `allowlist`: only `ORBIT_OUTBOUND_ALLOWED_HOSTS` pass, and connections and providers that would use another host are refused when saved |
 | `ORBIT_LICENSE`, `ORBIT_LICENSE_FILE` | unset | Licence token inline or as a file (`/etc/orbit/license.jwt` is also checked). See [licensing.md](licensing.md) |
 | `ORBIT_LOG_FORMAT` | `text` (`json` in production) | Log format |
 | `RUST_LOG` | `info` | Log filter. At `info`, every 4xx (`info`) and 5xx (`warn`) request leaves one `request finished` line with status, route, latency and `request.id`; successful requests are logged at `debug` |
 | `ORBIT_ALLOW_API_TOKENS` | `true` | Set `false` to reject API tokens (`orbit_sk_…`) |
-| `ORBIT_AUTH_MODE` and `ORBIT_DEV_*` | `dev` | See [local.md](local.md). `ORBIT_DEV_USER_ROLE` (default `owner`) sets the dev user's role |
+| `ORBIT_AUTH_MODE` | `dev` | `dev` or `oidc`. `dev` is refused in production |
+| `ORBIT_DEV_AUTH_ALLOW_ANONYMOUS` | `true` | Development sign-in: a request without a token is the development user |
+| `ORBIT_DEV_TOKEN` | `orbit-dev-token` | Development sign-in: the bearer token of that user |
+| `ORBIT_DEV_USER_EMAIL`, `ORBIT_DEV_USER_NAME`, `ORBIT_DEV_USER_ROLE` | `dev@orbit.local`, `ORBIT Developer`, `owner` | Development sign-in: who that user is |
+| `ORBIT_WORKER_TOKEN_TTL_DAYS` | `90` | Days until a new worker token expires (1 to 3650). See [worker tokens](../guide/worker-profiles.md#tokens) |
 
 ### Worker (`orbit-worker`)
 
@@ -505,8 +532,6 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_WORKER_HEARTBEAT_SECONDS` | `10` | Heartbeat interval (minimum 2) |
 | `ORBIT_WORKER_DRAIN_SECONDS` | `8` | How long a stopping worker lets its runs finish before it interrupts them (`0` interrupts at once). A run that takes longer fails with `worker_shutdown`, for example at an upgrade; see [Terminating polling workers](kubernetes-launcher.md#terminating-polling-workers) |
 | `ORBIT_WORKER_SHUTDOWN_GRACE_SECONDS` | `15` | Time to report running work after SIGTERM |
-| `ORBIT_WORKER_TOKEN_TTL_DAYS` | `90` | On the API: days until a new worker token expires (1 to 3650). See [worker tokens](../guide/worker-profiles.md) |
-| `ORBIT_LAUNCHER_DOCKER_RETENTION` | `1h` | On the launcher: how long the container of a finished single run is kept for inspection, such as `90m` or `1h30m` |
 | `ORBIT_CURL_BIN` | `curl` | On the worker: the curl program the Exchange connector calls |
 | `ORBIT_WORKSPACE_ROOT` | `/tmp/orbit-workspaces` | Scratch directory. A worker that is alone in it removes the workspaces an earlier worker left when it was killed |
 | `ORBIT_EXECUTION_DRIVER` | `process` | `process` or `docker` (a container per execution) |
@@ -529,6 +554,7 @@ Defaults are those in the code. Variables of the form `ORBIT_OIDC_*` are explain
 | `ORBIT_LAUNCHER_ADDR` | `0.0.0.0:8090` | Listen address |
 | `ORBIT_LAUNCHER_NAMESPACE` | `orbit` | Namespace for workloads |
 | `ORBIT_LAUNCHER_KUBECTL`, `ORBIT_LAUNCHER_DOCKER` | `kubectl`, `docker` | CLI binaries |
+| `ORBIT_LAUNCHER_DOCKER_RETENTION` | `1h` | How long the container of a finished single run is kept for inspection, such as `90m` or `1h30m` |
 | The remaining launcher variables | | Listed in [kubernetes-launcher.md](kubernetes-launcher.md) and [local.md](local.md) |
 
 ### Web (`orbit-web`)
