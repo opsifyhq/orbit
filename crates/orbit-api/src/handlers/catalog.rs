@@ -141,7 +141,7 @@ pub async fn list_providers(
         .list_providers(auth.org_id, Some(&access.store_access()))
         .await?
         .into_iter()
-        .map(ProviderView::from_record)
+        .map(|provider| ProviderView::for_caller(provider, &access))
         .collect();
     Ok(Json(Page::from_vec(providers, &query, 100)?))
 }
@@ -162,7 +162,7 @@ pub async fn get_provider(
         provider.owner_team_id,
         &provider.visibility,
     )?;
-    Ok(Json(ProviderView::from_record(provider)))
+    Ok(Json(ProviderView::for_caller(provider, &access)))
 }
 
 /// The agents, agent teams and worker profiles that use the provider: what disabling it
@@ -270,9 +270,10 @@ pub async fn create_provider(
         new_access.audited(serde_json::json!({ "name": provider.name, "kind": provider.kind, "hasCredential": secret_ref.is_some() })),
     )
     .await;
+    let access = crate::access::AccessScope::load(&state, &auth).await?;
     Ok((
         StatusCode::CREATED,
-        Json(ProviderView::from_record(provider)),
+        Json(ProviderView::for_caller(provider, &access)),
     ))
 }
 
@@ -292,6 +293,7 @@ pub async fn update_provider(
         existing.owner_team_id,
         &existing.visibility,
     )?;
+    crate::patch::refuse_stale(body.expected_updated_at, existing.updated_at, "provider")?;
     let kind = ProviderKind::parse(&existing.kind)
         .ok_or_else(|| ApiError::internal("provider has an unknown kind"))?;
 
@@ -411,7 +413,7 @@ pub async fn update_provider(
         serde_json::json!({ "name": provider.name, "credentialRotated": secret_ref.is_some() }),
     )
     .await;
-    Ok(Json(ProviderView::from_record(provider)))
+    Ok(Json(ProviderView::for_caller(provider, &access)))
 }
 
 #[utoipa::path(delete, path = "/api/v1/providers/{provider_id}", tag = "providers", responses((status = 204), (status = 409, description = "Refused while agents, agent teams, environment mappings or worker setups use the provider; `details` lists them (path `usedBy`)", body = crate::error::ErrorEnvelope)))]
@@ -510,8 +512,7 @@ pub async fn probe_provider(
     if let Err(error) = state
         .store
         .record_provider_test(
-            auth.org_id,
-            provider_id,
+            &provider,
             result.ok,
             i64::try_from(result.latency_ms).unwrap_or(i64::MAX),
             i32::try_from(result.models.len()).unwrap_or(i32::MAX),
@@ -557,8 +558,12 @@ pub async fn probe_unsaved(
     crate::extract::ApiJson(body): crate::extract::ApiJson<ProbeProviderRequest>,
 ) -> Result<Json<ProviderProbeResponse>, ApiError> {
     auth.require(Permission::ProvidersWrite)?;
-    let kind = ProviderKind::parse(&body.kind)
-        .ok_or_else(|| ApiError::bad_request("unknown provider kind"))?;
+    let kind = ProviderKind::parse(&body.kind).ok_or_else(|| {
+        ApiError::validation(vec![orbit_domain::ValidationIssue::new(
+            "kind",
+            "unknown provider kind",
+        )])
+    })?;
     if kind == ProviderKind::HarnessManaged {
         return Err(ApiError::unsupported(
             "harness-managed providers are authenticated and probed by their harness",
@@ -697,7 +702,7 @@ async fn probe_endpoint(
     }
 }
 
-fn normalized_base_url(config: &serde_json::Value) -> String {
+pub(crate) fn normalized_base_url(config: &serde_json::Value) -> String {
     config
         .get("baseUrl")
         .and_then(|v| v.as_str())
@@ -816,6 +821,64 @@ const CONNECTION_LIMIT_FIELDS: [&str; 7] = [
     "allowedResources",
 ];
 
+/// What the connector itself would refuse at the start of every run of an agent with this
+/// connection, on the field that causes it.
+fn connector_issue(slug: &str, config: &serde_json::Value) -> Option<(&'static str, String)> {
+    let blank = |field: &str| {
+        config
+            .get(field)
+            .and_then(|value| value.as_str())
+            .is_none_or(|value| value.trim().is_empty())
+    };
+    match slug {
+        // No default: nothing says that the token is for gitlab.com (ADR 0020).
+        "gitlab" if blank("baseUrl") => Some((
+            "baseUrl",
+            "set baseUrl to the API address of your GitLab, for example \
+             https://gitlab.com/api/v4"
+                .into(),
+        )),
+        "s3" => orbit_s3::S3Config::parse(config).err().map(|message| {
+            let prefix = message.contains("keyPrefix");
+            (if prefix { "keyPrefix" } else { "endpoint" }, message)
+        }),
+        "exchange" if blank("ewsUrl") => Some(("ewsUrl", "ewsUrl is required".into())),
+        "exchange" if blank("mailbox") => Some(("mailbox", "mailbox is required".into())),
+        "exchange" => orbit_exchange::Config::parse(config).err().map(|message| {
+            let url = message.starts_with("ewsUrl");
+            (if url { "ewsUrl" } else { "config" }, message)
+        }),
+        "kubernetes" => orbit_kubernetes::endpoint_issue(config),
+        _ => None,
+    }
+}
+
+/// `scopes` limit what agents may use, so a name the connector does not have would leave
+/// them with nothing. Names that are `stored` already pass.
+pub(crate) fn unknown_scopes_issue(
+    capabilities: &serde_json::Value,
+    scopes: &[String],
+    stored: &[String],
+) -> Option<orbit_domain::ValidationIssue> {
+    let known = |scope: &String| {
+        capabilities.as_array().is_some_and(|all| {
+            all.iter()
+                .any(|capability| capability["id"].as_str() == Some(scope.as_str()))
+        })
+    };
+    let unknown: Vec<&str> = scopes
+        .iter()
+        .filter(|scope| !stored.contains(scope) && !known(scope))
+        .map(String::as_str)
+        .collect();
+    (!unknown.is_empty()).then(|| {
+        orbit_domain::ValidationIssue::new(
+            "scopes",
+            format!("not a capability of this connector: {}", unknown.join(", ")),
+        )
+    })
+}
+
 fn limit_issues(config: &serde_json::Value) -> Vec<orbit_domain::ValidationIssue> {
     let mut issues = Vec::new();
     for field in CONNECTION_LIMIT_FIELDS {
@@ -848,9 +911,11 @@ fn limit_issues(config: &serde_json::Value) -> Vec<orbit_domain::ValidationIssue
 /// `AppState::outbound`), the lists that limit a connection ([`limit_issues`]) and the
 /// Kubernetes namespace fields (`defaultNamespace`, `namespaces`), which are spliced into
 /// request paths (#391); errors are 422s on the offending field name. A kubeconfig credential's own `server` is checked when the
-/// Kubernetes client connects. `config_schema` is the connector's, for the allowlist-mode
-/// rule on defaults ([`implicit_endpoint_issues`]).
+/// Kubernetes client connects. `connector` is the slug, for what that connector needs to
+/// work at all ([`connector_issue`]); `None` leaves that out. `config_schema` is the
+/// connector's, for the allowlist-mode rule on defaults ([`implicit_endpoint_issues`]).
 pub(crate) async fn validate_connection_config(
+    connector: Option<&str>,
     config: &serde_json::Value,
     config_schema: Option<&serde_json::Value>,
     policy: &orbit_security::OutboundPolicy,
@@ -877,6 +942,11 @@ pub(crate) async fn validate_connection_config(
     issues.extend(limit_issues(config));
     for (field, message) in orbit_kubernetes::config_issues(config) {
         issues.push(orbit_domain::ValidationIssue::new(field, message));
+    }
+    if let Some((field, message)) = connector.and_then(|slug| connector_issue(slug, config)) {
+        if !issues.iter().any(|issue| issue.path == field) {
+            issues.push(orbit_domain::ValidationIssue::new(field, message));
+        }
     }
     if issues.is_empty() {
         Ok(())
@@ -998,11 +1068,15 @@ pub async fn create_connection(
         .await?
         .ok_or_else(|| ApiError::not_found(format!("connector '{}'", body.connector_slug)))?;
     validate_connection_config(
+        Some(&connector.slug),
         &body.config,
         Some(&connector.config_schema),
         &state.outbound,
     )
     .await?;
+    if let Some(issue) = unknown_scopes_issue(&connector.capabilities, &body.scopes, &[]) {
+        return Err(ApiError::validation(vec![issue]));
+    }
 
     let secret_ref = if let Some(credential) = &body.credential {
         if credential.trim().is_empty() {
@@ -1090,21 +1164,37 @@ pub async fn update_connection(
         existing.owner_team_id,
         &existing.visibility,
     )?;
+    crate::patch::refuse_stale(body.expected_updated_at, existing.updated_at, "connection")?;
+    let connector = if body.config.is_some() || body.scopes.is_some() {
+        let current = state
+            .store
+            .get_connection_with_connector(auth.org_id, connection_id)
+            .await?;
+        state
+            .store
+            .get_connector_by_slug(auth.org_id, &current.connector_slug)
+            .await?
+    } else {
+        None
+    };
+    if let (Some(connector), Some(scopes)) = (&connector, &body.scopes) {
+        if let Some(issue) = unknown_scopes_issue(&connector.capabilities, scopes, &existing.scopes)
+        {
+            return Err(ApiError::validation(vec![issue]));
+        }
+    }
     if let Some(config) = &body.config {
-        let schema = if state.outbound.is_allowlist_only() {
-            let current = state
-                .store
-                .get_connection_with_connector(auth.org_id, connection_id)
-                .await?;
-            state
-                .store
-                .get_connector_by_slug(auth.org_id, &current.connector_slug)
-                .await?
-                .map(|connector| connector.config_schema)
-        } else {
-            None
-        };
-        validate_connection_config(config, schema.as_ref(), &state.outbound).await?;
+        validate_connection_config(
+            // A stored config that never worked can still be sent back with a new name.
+            connector
+                .as_ref()
+                .filter(|_| *config != existing.config)
+                .map(|connector| connector.slug.as_str()),
+            config,
+            connector.as_ref().map(|connector| &connector.config_schema),
+            &state.outbound,
+        )
+        .await?;
         // A stored credential must never follow an edited endpoint (#321), the same rule
         // providers follow: changing a URL field requires the credential for it.
         if existing.credential_ref.is_some() && body.credential.is_none() {
@@ -1345,7 +1435,7 @@ async fn repoint_aliases_and_delete(
 
 /// The first endpoint field whose value differs between two connection configs, ignoring
 /// surrounding whitespace and trailing slashes.
-fn changed_url_field(
+pub(crate) fn changed_url_field(
     before: &serde_json::Value,
     after: &serde_json::Value,
 ) -> Option<&'static str> {
@@ -1524,7 +1614,7 @@ pub async fn test_connection(
     .await;
     if let Err(error) = state
         .store
-        .set_connection_check(auth.org_id, connection_id, ok, &message)
+        .set_connection_check(&row.connection, ok, &message)
         .await
     {
         tracing::warn!(%connection_id, %error, "could not record connection test result");
@@ -1643,16 +1733,20 @@ async fn probe_supported_connection(
             if base.is_empty() {
                 return (false, None, "connection config is missing baseUrl".into());
             }
+            // Public repositories can be read without a token, which `/user` always wants.
+            let path = match credential {
+                None if slug == "github" => "rate_limit",
+                _ => "user",
+            };
+            let url = format!("{base}/{path}");
             // GitHub requires a User-Agent header; the guarded client does not add one.
-            let request = client
-                .get(format!("{base}/user"))
-                .header("User-Agent", "ORBIT");
+            let request = client.get(&url).header("User-Agent", "ORBIT");
             let request = match credential {
                 Some(token) if slug == "gitlab" => request.header("PRIVATE-TOKEN", token),
                 Some(token) => request.bearer_auth(token),
                 None => request,
             };
-            (format!("{base}/user"), request)
+            (url, request)
         }
         "webhook" => {
             let url = config
@@ -1788,15 +1882,9 @@ pub async fn list_workers(
 ) -> Result<Json<Page<WorkerView>>, ApiError> {
     auth.require(Permission::HarnessesRead)?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
-    let visible_profiles: std::collections::HashSet<Uuid> = state
-        .store
-        .list_worker_profiles(auth.org_id, Some(&access.store_access()))
-        .await?
-        .into_iter()
-        .map(|profile| profile.id)
-        .collect();
-    // The claim rule of `worker_api::claim`, as one word per profile.
-    let scopes: std::collections::HashMap<Uuid, &'static str> = state
+    // Per profile whether the caller sees it, and the claim rule of `worker_api::claim`
+    // as one word.
+    let profiles: std::collections::HashMap<Uuid, (bool, &'static str)> = state
         .store
         .list_worker_profiles(auth.org_id, None)
         .await?
@@ -1809,7 +1897,12 @@ pub async fn list_workers(
             } else {
                 "all"
             };
-            (profile.id, scope)
+            let visible = access.can_view(
+                profile.owner_user_id,
+                profile.owner_team_id,
+                &profile.visibility,
+            );
+            (profile.id, (visible, scope))
         })
         .collect();
     let now = chrono::Utc::now();
@@ -1819,7 +1912,7 @@ pub async fn list_workers(
         .into_iter()
         .map(|worker| {
             let visible = match worker.profile_id {
-                Some(id) => visible_profiles.contains(&id),
+                Some(id) => profiles.get(&id).is_some_and(|(visible, _)| *visible),
                 None => access.is_privileged(),
             };
             (worker, visible)
@@ -1827,7 +1920,7 @@ pub async fn list_workers(
         .map(|(worker, visible)| WorkerView {
             agent_scope: match worker.profile_id {
                 // A profile that no longer exists hands out no session.
-                Some(id) => scopes.get(&id).copied().unwrap_or("none"),
+                Some(id) => profiles.get(&id).map_or("none", |(_, scope)| scope),
                 None => "all",
             }
             .into(),

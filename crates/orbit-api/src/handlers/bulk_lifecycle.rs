@@ -44,10 +44,10 @@ pub struct BulkLifecycleFailure {
 #[derive(Debug, Clone, Default, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BulkLifecycleResponse {
-    /// Ids archived by this request (empty for delete requests).
+    /// Ids archived or restored by this request (empty for delete requests).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub updated: Vec<Uuid>,
-    /// Ids deleted by this request (empty for archive requests).
+    /// Ids deleted by this request (empty for archive and restore requests).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deleted: Vec<Uuid>,
     /// Ids already in the requested state; no change was made.

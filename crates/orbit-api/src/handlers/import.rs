@@ -7,6 +7,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use orbit_contracts::portable::stored_skill_markdown;
 use orbit_domain::{AgentDefinition, ValidationIssue};
 use orbit_security::{AuthContext, Permission};
 
@@ -36,17 +37,22 @@ pub struct ImportResponse {
     pub warnings: Vec<String>,
 }
 
-fn split_frontmatter(content: &str) -> (serde_yaml::Value, String) {
+fn split_frontmatter(content: &str) -> Result<(serde_yaml::Value, String), ApiError> {
     let normalized = content.replace("\r\n", "\n");
     if let Some(rest) = normalized.strip_prefix("---\n") {
         if let Some(end) = rest.find("\n---") {
             let (yaml, body) = rest.split_at(end);
             let body = body.trim_start_matches("\n---").trim_start_matches('\n');
-            let value = orbit_domain::yaml::value_from_str(yaml).unwrap_or(serde_yaml::Value::Null);
-            return (value, body.trim().to_string());
+            let value = orbit_domain::yaml::value_from_str(yaml).map_err(|error| {
+                ApiError::validation(vec![ValidationIssue::new(
+                    "content",
+                    format!("invalid frontmatter: {error}"),
+                )])
+            })?;
+            return Ok((value, body.trim().to_string()));
         }
     }
-    (serde_yaml::Value::Null, normalized.trim().to_string())
+    Ok((serde_yaml::Value::Null, normalized.trim().to_string()))
 }
 
 fn field<'a>(yaml: &'a serde_yaml::Value, key: &str) -> Option<&'a str> {
@@ -91,7 +97,7 @@ pub async fn import_markdown(
     crate::extract::ApiJson(body): crate::extract::ApiJson<ImportRequest>,
 ) -> Result<(StatusCode, Json<ImportResponse>), ApiError> {
     auth.require(Permission::AgentsWrite)?;
-    let (frontmatter, instructions) = split_frontmatter(&body.content);
+    let (frontmatter, instructions) = split_frontmatter(&body.content)?;
     if instructions.trim().is_empty() {
         return Err(ApiError::validation(vec![ValidationIssue::new(
             "content",
@@ -127,7 +133,9 @@ pub async fn import_markdown(
                     "params": {}
                 })
             } else {
-                warnings.push("model has no provider/ prefix; using the harness default".into());
+                warnings.push(
+                    "model has no provider/ prefix; the harness has to know it by this name".into(),
+                );
                 serde_json::json!({ "management": "harness", "model": model, "params": {} })
             };
             for key in ["tools", "permission", "mode", "temperature"] {
@@ -213,12 +221,18 @@ pub async fn import_markdown(
             };
             let description = field(&frontmatter, "description").unwrap_or("");
             refuse_nul(&[("name", &name), ("description", description)])?;
+            let required_tools = orbit_contracts::portable::skill_required_tools(&frontmatter);
+            let content = if frontmatter.is_mapping() {
+                stored_skill_markdown(&frontmatter, &slug, &instructions)
+            } else {
+                instructions
+            };
             crate::handlers::skills::validate_skill(
                 &slug,
                 &name,
-                &instructions,
+                &content,
                 &serde_json::json!({}),
-                &[],
+                &required_tools,
             )?;
             let skill = state
                 .store
@@ -228,9 +242,9 @@ pub async fn import_markdown(
                     &slug,
                     &name,
                     description,
-                    &instructions,
+                    &content,
                     &serde_json::json!({}),
-                    &[],
+                    &required_tools,
                 )
                 .await?;
             audit::record(
@@ -266,9 +280,12 @@ mod tests {
     fn splits_frontmatter_and_body() {
         let (yaml, body) = split_frontmatter(
             "---\nname: Docs\ndescription: Writes docs\n---\nYou are a docs agent.",
-        );
+        )
+        .unwrap();
         assert_eq!(field(&yaml, "name"), Some("Docs"));
         assert_eq!(body, "You are a docs agent.");
+        let refused = split_frontmatter("---\nname: a: b\n---\nBody.").unwrap_err();
+        assert_eq!(refused.details[0].path, "content");
     }
 
     #[test]

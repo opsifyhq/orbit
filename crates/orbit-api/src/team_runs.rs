@@ -4,7 +4,7 @@
 //! handlers (the `teams` and `team_queue` handler modules) both drive runs through this module,
 //! so orchestration does not depend on the HTTP layer.
 
-use crate::error::ApiError;
+use crate::error::{ApiError, Found};
 use crate::state::AppState;
 use crate::work_sources::{RepositorySpec, WorkSourceDefinition};
 use orbit_domain::{
@@ -182,7 +182,7 @@ pub(crate) async fn native_connector_issues(
     enabled: bool,
     step_agent_ids: &[Uuid],
     connection_ids: &[Uuid],
-) -> Vec<ValidationIssue> {
+) -> Result<Vec<ValidationIssue>, ApiError> {
     let mut issues = Vec::new();
     if mode != "native" {
         if enabled {
@@ -191,14 +191,15 @@ pub(crate) async fn native_connector_issues(
                 "only applies to a native Agent Team",
             ));
         }
-        return issues;
+        return Ok(issues);
     }
     let mut loaded: Vec<(String, orbit_domain::AgentSpec)> = Vec::new();
     for agent_id in step_agent_ids {
-        let Ok(agent) = state.store.get_agent(org_id, *agent_id).await else {
+        let Some(agent) = state.store.get_agent(org_id, *agent_id).await.found()? else {
             continue;
         };
-        let Ok(version) = state.store.get_current_version(org_id, &agent).await else {
+        let version = state.store.get_current_version(org_id, &agent).await;
+        let Some(version) = version.found()? else {
             continue;
         };
         if let Ok(spec) = serde_json::from_value::<orbit_domain::AgentSpec>(version.spec) {
@@ -217,7 +218,7 @@ pub(crate) async fn native_connector_issues(
                 ));
             }
         }
-        return issues;
+        return Ok(issues);
     }
     let mut connector_counts: std::collections::BTreeMap<&str, usize> =
         std::collections::BTreeMap::new();
@@ -294,7 +295,36 @@ pub(crate) async fn native_connector_issues(
             ));
         }
     }
-    issues
+    Ok(issues)
+}
+
+impl TeamDefinition {
+    /// Lay the team's repository, base branch and repositories under a run payload that
+    /// does not name its own; the worker checks out what the payload says. The branch goes
+    /// with the team's repository: another one need not have it.
+    pub(crate) fn fill_repositories(&self, payload: &mut serde_json::Value) {
+        let text = |payload: &serde_json::Value, key: &str| {
+            payload
+                .get(key)
+                .and_then(|value| value.as_str())
+                .map(|value| value.trim().to_ascii_lowercase())
+                .filter(|value| !value.is_empty())
+        };
+        if let (None, Some(repository)) = (text(payload, "repository"), &self.repository) {
+            payload["repository"] = serde_json::json!(repository);
+        }
+        if let (None, Some(branch)) = (text(payload, "branch"), &self.branch) {
+            let own = self.repository.as_ref().is_none_or(|own| {
+                text(payload, "repository") == Some(own.trim().to_ascii_lowercase())
+            });
+            if own {
+                payload["branch"] = serde_json::json!(branch);
+            }
+        }
+        if !self.repositories.is_empty() && payload.get("repositories").is_none() {
+            payload["repositories"] = serde_json::json!(self.repositories);
+        }
+    }
 }
 
 /// A caller-supplied repository must be one of the team's configured repositories; the
@@ -732,7 +762,7 @@ pub async fn start_work_run(
     team: &AgentTeam,
     contract: &orbit_contracts::work_contract::WorkContract,
     task: &str,
-    payload: serde_json::Value,
+    mut payload: serde_json::Value,
     requested_by: Option<Uuid>,
     key: &str,
 ) -> Result<TeamRun, ApiError> {
@@ -758,6 +788,7 @@ pub async fn start_work_run(
             ));
         }
     }
+    definition.fill_repositories(&mut payload);
     let input = serde_json::json!({
         "task": task,
         "instructions": definition.instructions,
@@ -792,6 +823,8 @@ pub async fn start_work_run(
                             input.get(orbit_contracts::work_contract::RUN_INPUT_KEY),
                         ) =>
                 {
+                    // The team may have changed since: the run keeps its own definition.
+                    let definition = run_definition(&existing).unwrap_or(definition);
                     match start_missing_first_steps(state, &existing, &definition).await {
                         Ok(()) => Ok(existing),
                         Err(error) => Err(first_step_failed(state, &existing, error).await),
@@ -840,7 +873,7 @@ async fn first_step_failed(state: &AppState, run: &TeamRun, error: ApiError) -> 
     }
     let _ = state
         .store
-        .update_team_run(run.id, "failed", None, Some(&error.message))
+        .finish_team_run(run.id, "failed", None, Some(&error.message))
         .await;
     error
 }
@@ -1004,19 +1037,16 @@ pub(crate) async fn start_step_with(
         .and_then(|value| value.get("harnessOverride"))
         .and_then(|value| value.as_str())
         .or(definition.harness.as_deref());
-    let harness_kind = match requested_harness {
-        Some(value) => crate::preflight::parse_harness("harness", value)?,
-        None => match spec.harness.as_ref().map(|harness| harness.kind) {
-            Some(kind) => kind,
-            None => state.default_harness().await?.ok_or_else(|| {
-                ApiError::validation(vec![ValidationIssue::new(
-                    "harness",
-                    "no team harness, legacy agent harness or default harness is configured",
-                )])
-                .with_delay("no_harness")
-            })?,
-        },
-    };
+    let harness_kind = state
+        .resolve_harness(requested_harness, &spec)
+        .await?
+        .ok_or_else(|| {
+            ApiError::validation(vec![ValidationIssue::new(
+                "harness",
+                "no team harness, legacy agent harness or default harness is configured",
+            )])
+            .with_delay("no_harness")
+        })?;
     // Shared execution preflight (#140), re-evaluated for every step with the identity
     // that requested the run, falling back to the team owner and then the step agent's
     // owner: the identity the worker's context is later served for.
@@ -1064,7 +1094,7 @@ pub(crate) async fn start_step_with(
             &step_ids,
             &team_connection_ids(definition),
         )
-        .await;
+        .await?;
         if !issues.is_empty() {
             return Err(ApiError::validation(issues));
         }
@@ -1424,7 +1454,10 @@ pub(crate) async fn step_has_work(
     let Some(execution_id) = step.execution_id else {
         return Ok(false);
     };
-    let status = state.store.execution_status(None, execution_id).await?;
+    let status = match step.execution_status.as_deref() {
+        Some(listed) => orbit_domain::ExecutionStatus::parse(listed),
+        None => state.store.execution_status(None, execution_id).await?,
+    };
     Ok(status.is_some_and(|status| status.is_terminal())
         || (status == Some(orbit_domain::ExecutionStatus::Queued)
             && definition.is_some_and(|d| d.auto_launch && d.worker_profile_id.is_some())
@@ -1872,19 +1905,7 @@ pub(crate) async fn start_queue_item(
     if let Some(repository) = &item.repository {
         payload["repository"] = serde_json::json!(repository);
     }
-    if payload
-        .get("repository")
-        .and_then(|value| value.as_str())
-        .filter(|value| !value.trim().is_empty())
-        .is_none()
-    {
-        if let Some(repository) = &definition.repository {
-            payload["repository"] = serde_json::json!(repository);
-        }
-    }
-    if !definition.repositories.is_empty() && payload.get("repositories").is_none() {
-        payload["repositories"] = serde_json::json!(definition.repositories);
-    }
+    definition.fill_repositories(&mut payload);
     // Items stored before enqueue validated their repository (#384), or written by hand,
     // are checked again before the team's credentials are used for them.
     if let Err(error) = crate::team_runs::validate_queue_repositories(&definition, &payload, true) {

@@ -16,7 +16,6 @@ use orbit_domain::AgentDefinition;
 use crate::models::{AgentVersion, Skill};
 use crate::{Store, StoreError, StoreResult};
 
-/// Composed only from these constants, never from input (hence `AssertSqlSafe`).
 /// SQL that computes a skill version's checksum from a `skills` row aliased `s`. Used by
 /// the backfill migration and every insert, so the value is comparable across versions.
 /// A tool requirement is appended only when there is one, so every version saved before

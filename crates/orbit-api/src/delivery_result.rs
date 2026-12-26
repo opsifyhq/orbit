@@ -7,7 +7,7 @@
 //! reads agent output, and nothing here writes to GitHub.
 use chrono::Utc;
 use orbit_contracts::binding::{DeliveryBinding, RunContract};
-use orbit_contracts::checks::{CheckPlan, Phase, ResultKind};
+use orbit_contracts::checks::{newest_final, CheckPlan, CheckReport, ResultKind};
 use orbit_contracts::completion::GithubCompletionSnapshot;
 use orbit_contracts::delivery::{DeliveryResult, DeliveryVerification};
 use orbit_domain::completion::{
@@ -20,6 +20,15 @@ use orbit_store::TeamRun;
 use serde_json::{json, Value};
 
 use crate::state::AppState;
+
+/// Skipped, stale, timed out and the like prove nothing either way.
+fn check_receipt<'a>(report: &'a CheckReport, sha: &'a str) -> Option<CheckReceipt<'a>> {
+    matches!(report.result, ResultKind::Passed | ResultKind::Failed).then(|| CheckReceipt {
+        id: &report.check,
+        sha,
+        passed: report.result == ResultKind::Passed,
+    })
+}
 
 /// GitHub lists closing references a moment after a pull request is created. A
 /// mismatch this soon after the run finished is read again before it counts.
@@ -304,9 +313,6 @@ async fn decide_with(
     });
     if tested {
         facts.required_rejected = refused_write;
-        facts.optional_refused = standing.len() > usize::from(refused_write);
-    } else {
-        facts.optional_refused = !standing.is_empty();
     }
 
     // The authorized revision: the last push of this task's repository on the branch
@@ -353,30 +359,12 @@ async fn decide_with(
         evidence["approvalId"] = json!(push.intent.approval_id);
     }
     if let (Some(plan), Some(sha)) = (&plan, facts.approved_sha) {
-        // The newest final result of each check on the authorized commit counts,
-        // whichever step of the run reported it.
-        let mut seen: Vec<&str> = vec![];
+        // Whichever step of the run reported it.
         let mut listed = vec![];
-        for report in checks.iter().rev() {
-            let report = &report.0;
-            if report.phase != Phase::Final
-                || !report.valid_for(plan)
-                || report.commit.as_deref() != Some(sha)
-                || seen.contains(&report.check.as_str())
-            {
-                continue;
-            }
-            seen.push(&report.check);
+        let of_plan = checks.iter().map(|c| &c.0).filter(|c| c.valid_for(plan));
+        for report in newest_final(of_plan, sha) {
             listed.push(json!({"id": report.check, "commit": sha, "result": report.result}));
-            match report.result {
-                ResultKind::Passed | ResultKind::Failed => facts.checks.push(CheckReceipt {
-                    id: &report.check,
-                    sha,
-                    passed: report.result == ResultKind::Passed,
-                }),
-                // Skipped, stale, timed out and the like prove nothing either way.
-                _ => {}
-            }
+            facts.checks.extend(check_receipt(report, sha));
         }
         evidence["checks"] = json!(listed);
     }
@@ -433,10 +421,7 @@ async fn decide_with(
     }
     // Keep the run's own error, such as a launch or preflight message, in the reason.
     if let (ExecutionStatus::Failed, Some(error)) = (status, run.error.as_deref()) {
-        if matches!(
-            assessment.delivery,
-            Delivery::Incomplete | Delivery::Partial
-        ) {
+        if assessment.delivery.falls_short() {
             assessment.reason = format!("The run failed: {error}");
         }
     }
@@ -563,7 +548,6 @@ async fn decide_bound(
         write_observed: confirmed > 0 || open.len() > unconfirmed || unrecorded > 0,
         uncertain_write: unconfirmed > 0 || unrecorded > 0,
         required_rejected: tested && refused_write,
-        optional_refused: standing.len() > usize::from(tested && refused_write),
         ..Default::default()
     };
     let missing = negotiate(
@@ -625,29 +609,14 @@ async fn decide_bound(
     };
     let mut counted = vec![];
     if let (Some(plan), Some(sha)) = (&plan, facts.pushed_sha) {
-        // The newest final result of each check on the delivered commit counts,
-        // whichever step of the run reported it.
-        let mut seen: Vec<&str> = vec![];
-        for receipt in check_receipts.iter().rev() {
-            let report = &receipt.report;
-            if report.phase != Phase::Final
-                || !receipt.valid_for(plan)
-                || report.commit.as_deref() != Some(sha)
-                || seen.contains(&report.check.as_str())
-            {
-                continue;
-            }
-            seen.push(&report.check);
+        // Whichever step of the run reported it. One commit has one tree, so the commit decides.
+        let of_plan = check_receipts
+            .iter()
+            .filter(|receipt| receipt.valid_for(plan))
+            .map(|receipt| &receipt.report);
+        for report in newest_final(of_plan, sha) {
             counted.push(json!({"id": report.check, "commit": sha, "result": report.result}));
-            match report.result {
-                ResultKind::Passed | ResultKind::Failed => facts.checks.push(CheckReceipt {
-                    id: &report.check,
-                    sha,
-                    passed: report.result == ResultKind::Passed,
-                }),
-                // Skipped, stale, timed out and the like prove nothing either way.
-                _ => {}
-            }
+            facts.checks.extend(check_receipt(report, sha));
         }
     }
     let closes = format!(
@@ -718,7 +687,7 @@ async fn decide_bound(
         );
     }
     if let (ExecutionStatus::Failed, Some(error)) = (status, run.error.as_deref()) {
-        if assessment.delivery == Delivery::Incomplete {
+        if assessment.delivery.falls_short() {
             assessment.reason = format!("The run failed: {error}");
         }
     }

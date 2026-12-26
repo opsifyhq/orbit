@@ -179,6 +179,37 @@ async fn execution_sse_stream_ends_on_shutdown() {
     assert!(String::from_utf8_lossy(&bytes).contains("event: shutdown"));
 }
 
+/// A stream does not outlive the access it was opened with.
+#[tokio::test]
+async fn execution_sse_stream_ends_when_the_reader_loses_access() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let alice = operator(&app, &format!("alice-{}@test.local", Uuid::now_v7())).await;
+    let bob = operator(&app, &format!("bob-{}@test.local", Uuid::now_v7())).await;
+    let token = token_for(&app.store, app.org_id, bob.id, "bob").await;
+    let agent = create_demo_agent(&app.store, app.org_id, alice.id).await;
+    let execution = seed_execution(&app.store, app.org_id, agent).await;
+    let uri = format!("/api/v1/executions/{execution}/events/stream");
+    let response = app
+        .router
+        .clone()
+        .oneshot(auth_get(&uri, &token))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    make_private(&app.store, app.org_id, "agents", agent, alice.id).await;
+    let bytes = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        response.into_body().collect(),
+    )
+    .await
+    .expect("the stream ends once the agent is private")
+    .unwrap()
+    .to_bytes();
+    assert!(String::from_utf8_lossy(&bytes).contains("event: error"));
+}
+
 #[tokio::test]
 async fn unauthenticated_requests_are_rejected_when_anonymous_disabled() {
     let Some(app) = test_app(false).await else {

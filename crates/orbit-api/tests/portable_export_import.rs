@@ -126,6 +126,7 @@ async fn env() -> Option<Env> {
             token: None,
             file: None,
         }),
+        access_recheck: std::time::Duration::from_secs(1),
         shutdown: tokio_util::sync::CancellationToken::new(),
         outbound: orbit_security::OutboundPolicy::default(),
     };
@@ -290,7 +291,7 @@ async fn seed(env: &Env, org: &Org, suffix: &str) -> Seeded {
             "name": format!("gh-{suffix}"),
             "credential": SECRET_VALUES[1],
             "config": { "owner": "acme", "webhookSecret": SECRET_VALUES[3] },
-            "scopes": ["repo:read"],
+            "scopes": ["issues.list"],
         }),
     )
     .await;
@@ -581,7 +582,7 @@ async fn skill_markdown_export_and_import() {
             "name": "Release notes",
             "slug": "release-notes",
             "description": "Drafts release notes",
-            "content": "# Release notes\n\nSummarise merged PRs.\n",
+            "content": "---\nname: release-notes\nlicense: MIT\n---\n# Release notes\n\nSummarise merged PRs.\n",
             "files": { "references/tone.md": "Friendly." },
         }),
     )
@@ -621,7 +622,12 @@ async fn skill_markdown_export_and_import() {
         .unwrap();
     assert_eq!(stored.name, "Release notes");
     assert_eq!(stored.description, "Drafts release notes");
-    assert_eq!(stored.content, "# Release notes\n\nSummarise merged PRs.\n");
+    // One block, with the slug as its name and what ORBIT has no field for kept.
+    assert_eq!(
+        stored.content,
+        "---\nname: release-notes\ndescription: Drafts release notes\nlicense: MIT\n---\n\
+         # Release notes\n\nSummarise merged PRs.\n"
+    );
 }
 
 const SKILL_DOC: &str = "apiVersion: orbit.io/v1\nkind: Skill\nmetadata:\n  name: Triage\n  description: v1\nspec:\n  slug: triage\n  content: |\n    Triage issues.\n";
@@ -1519,9 +1525,10 @@ async fn export_does_not_name_resources_the_caller_cannot_view() {
             "{id} missing:\n{team_yaml}"
         );
     }
-    let trigger_yaml = export_yaml(&env, &operator, "triggers", &trigger).await;
-    assert!(!trigger_yaml.contains("Docs agent names"), "{trigger_yaml}");
-    assert!(trigger_yaml.contains(agent.as_str()), "{trigger_yaml}");
+    // A trigger is as hidden as its agent, whatever its own sharing says.
+    let path = format!("/api/v1/export/triggers/{trigger}?format=yaml");
+    let reply = call(&env, get(&operator, &path)).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND, "{}", reply.text);
 
     // The owner still gets names.
     let owner_yaml = export_yaml(&env, &owner, "agent_teams", &team).await;

@@ -24,26 +24,9 @@ pub struct LaunchLogs {
     pub logs: String,
 }
 
-/// A launch is exactly as visible as the worker profile it was launched from. Launches
-/// whose profile no longer exists (`None`) are visible to owners/admins only. The launch
-/// list applies the same rule in SQL (`list_visible_worker_launches`).
-fn launch_visible(
-    access: &crate::access::AccessScope,
-    profile: Option<&orbit_store::WorkerProfile>,
-) -> bool {
-    match profile {
-        Some(profile) => access.can_view(
-            profile.owner_user_id,
-            profile.owner_team_id,
-            &profile.visibility,
-        ),
-        None => access.is_privileged(),
-    }
-}
-
-/// The launch, if the caller sees it, with the caller's access and the launch's profile
-/// (`None` when the profile is gone). Reads the one profile, not every profile of the
-/// organization.
+/// The launch, if the caller sees it, with the caller's access and the launch's profile. A
+/// launch is exactly as visible as the profile it was launched from, and goes with it. The
+/// launch list applies the same rule in SQL (`list_visible_worker_launches`).
 async fn visible_launch(
     state: &AppState,
     auth: &AuthContext,
@@ -52,7 +35,7 @@ async fn visible_launch(
     (
         WorkerLaunch,
         crate::access::AccessScope,
-        Option<orbit_store::WorkerProfile>,
+        orbit_store::WorkerProfile,
     ),
     ApiError,
 > {
@@ -61,16 +44,15 @@ async fn visible_launch(
         .get_worker_launch(auth.org_id, launch_id)
         .await?;
     let access = crate::access::AccessScope::load(state, auth).await?;
-    let profile = match state
+    let profile = state
         .store
         .get_worker_profile(auth.org_id, launch.profile_id)
-        .await
-    {
-        Ok(profile) => Some(profile),
-        Err(orbit_store::StoreError::NotFound(_)) => None,
-        Err(error) => return Err(error.into()),
-    };
-    if !launch_visible(&access, profile.as_ref()) {
+        .await?;
+    if !access.can_view(
+        profile.owner_user_id,
+        profile.owner_team_id,
+        &profile.visibility,
+    ) {
         return Err(ApiError::not_found("worker launch"));
     }
     Ok((launch, access, profile))
@@ -92,13 +74,6 @@ async fn load_managed_launch(
     launch_id: Uuid,
 ) -> Result<WorkerLaunch, ApiError> {
     let (launch, access, profile) = visible_launch(state, auth, launch_id).await?;
-    if access.is_privileged() {
-        return Ok(launch);
-    }
-    // `visible_launch` hides launches whose profile is gone from non-privileged callers.
-    let Some(profile) = profile else {
-        return Err(ApiError::not_found("worker launch"));
-    };
     access.require_manage(
         "worker launch",
         profile.owner_user_id,
@@ -106,6 +81,20 @@ async fn load_managed_launch(
         &profile.visibility,
     )?;
     Ok(launch)
+}
+
+/// The audit entry of a worker somebody started, stopped or removed by hand. The workers
+/// ORBIT starts itself for a run go through the internal functions, without one.
+async fn record(state: &AppState, auth: &AuthContext, action: &str, launch: &WorkerLaunch) {
+    crate::audit::record(
+        state,
+        auth,
+        action,
+        Some("worker_launch"),
+        Some(launch.id),
+        serde_json::json!({ "profileId": launch.profile_id, "target": launch.target }),
+    )
+    .await;
 }
 
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
@@ -149,10 +138,19 @@ pub async fn list_launches(
             i64::try_from(offset).unwrap_or(i64::MAX),
         )
         .await?;
+    // The background pass, other tabs and other replicas read the same state: one that was
+    // written a moment ago is shown as it is.
+    let fresh = chrono::Utc::now() - chrono::Duration::seconds(10);
     // Each refresh is a launcher call with its own timeout; run them together so a slow or
     // unreachable launcher costs one timeout, not one per launch (#306).
-    let items =
-        futures::future::join_all(launches.into_iter().map(|launch| refresh(&state, launch))).await;
+    let items = futures::future::join_all(launches.into_iter().map(|launch| async {
+        if launch.updated_at > fresh {
+            launch
+        } else {
+            refresh(&state, launch).await
+        }
+    }))
+    .await;
     let next = offset + items.len();
     Ok(Json(Page {
         next_cursor: (i64::try_from(next).unwrap_or(i64::MAX) < total)
@@ -196,10 +194,9 @@ pub async fn launch_profile(
             profile.owner_team_id,
             &profile.visibility,
         )?;
-    Ok((
-        StatusCode::CREATED,
-        Json(launch_profile_internal(&state, &auth, profile_id, None).await?),
-    ))
+    let launch = launch_profile_internal(&state, &auth, profile_id, None).await?;
+    record(&state, &auth, "worker_launch.started", &launch).await;
+    Ok((StatusCode::CREATED, Json(launch)))
 }
 
 #[utoipa::path(post, path = "/api/v1/worker-launches/{launch_id}/stop", tag = "workers", responses((status = 200, body = WorkerLaunch)))]
@@ -210,7 +207,9 @@ pub async fn stop_launch(
 ) -> Result<Json<WorkerLaunch>, ApiError> {
     auth.require(Permission::SettingsWrite)?;
     let launch = load_managed_launch(&state, &auth, launch_id).await?;
-    Ok(Json(stop_launch_internal(&state, &auth, launch).await?))
+    let launch = stop_launch_internal(&state, &auth, launch).await?;
+    record(&state, &auth, "worker_launch.stopped", &launch).await;
+    Ok(Json(launch))
 }
 
 #[utoipa::path(get, path = "/api/v1/worker-launches/{launch_id}/logs", tag = "workers", responses((status = 200, body = LaunchLogs)))]
@@ -238,11 +237,12 @@ pub async fn delete_launch(
     Path(launch_id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     auth.require(Permission::SettingsWrite)?;
-    load_managed_launch(&state, &auth, launch_id).await?;
+    let launch = load_managed_launch(&state, &auth, launch_id).await?;
     state
         .store
         .delete_worker_launch(auth.org_id, launch_id)
         .await?;
+    record(&state, &auth, "worker_launch.deleted", &launch).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

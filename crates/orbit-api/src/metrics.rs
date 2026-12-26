@@ -34,6 +34,11 @@ const MAX_SERIES_PER_FAMILY: usize = 200;
 /// (5) must fit, so normal traffic (405s and CORS preflights included) never drops a
 /// series. `routes_fit_the_http_series_cap` keeps this in step with `routes.rs`.
 const MAX_HTTP_SERIES: usize = 12288;
+/// How long a scrape waits for the database, and how long a failed read is remembered.
+/// Longer than a scraper waits, the in-memory metrics would be lost as well.
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(2);
+const SNAPSHOT_RETRY: Duration = Duration::from_secs(10);
+
 /// How long a database snapshot is reused, so scraping cannot load the database.
 const SNAPSHOT_TTL: Duration = Duration::from_secs(10);
 
@@ -300,7 +305,7 @@ pub struct Metrics {
     dropped: AtomicU64,
     collect_errors: AtomicU64,
     rate_limited: AtomicU64,
-    snapshot: tokio::sync::Mutex<Option<(Instant, Arc<MetricsSnapshot>)>>,
+    snapshot: tokio::sync::Mutex<Option<(Instant, Option<Arc<MetricsSnapshot>>)>>,
 }
 
 impl Default for Metrics {
@@ -504,22 +509,29 @@ impl Metrics {
         // Held across the query on purpose: concurrent scrapes share one read.
         let mut cached = self.snapshot.lock().await;
         if let Some((at, snapshot)) = cached.as_ref() {
-            if at.elapsed() < SNAPSHOT_TTL {
-                return Some(snapshot.clone());
+            let reused_for = if snapshot.is_some() {
+                SNAPSHOT_TTL
+            } else {
+                SNAPSHOT_RETRY
+            };
+            if at.elapsed() < reused_for {
+                return snapshot.clone();
             }
         }
-        match store.metrics_snapshot(heartbeat_stale_seconds).await {
-            Ok(snapshot) => {
-                let snapshot = Arc::new(snapshot);
+        let read = store.metrics_snapshot(heartbeat_stale_seconds);
+        let failure = match tokio::time::timeout(SNAPSHOT_TIMEOUT, read).await {
+            Ok(Ok(snapshot)) => {
+                let snapshot = Some(Arc::new(snapshot));
                 *cached = Some((Instant::now(), snapshot.clone()));
-                Some(snapshot)
+                return snapshot;
             }
-            Err(error) => {
-                tracing::warn!(%error, "metrics: reading database gauges failed");
-                self.collect_errors.fetch_add(1, Ordering::Relaxed);
-                None
-            }
-        }
+            Ok(Err(error)) => error.to_string(),
+            Err(_) => "the database did not answer in time".into(),
+        };
+        tracing::warn!(error = %failure, "metrics: reading database gauges failed");
+        self.collect_errors.fetch_add(1, Ordering::Relaxed);
+        *cached = Some((Instant::now(), None));
+        None
     }
 
     // --------------------------------------------------------------- render
@@ -844,6 +856,24 @@ mod tests {
 
     fn line<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
         text.lines().find(|line| line.starts_with(prefix))
+    }
+
+    /// A scrape answers without the database, and remembers for a while that it is gone.
+    #[tokio::test]
+    async fn an_unreachable_database_is_remembered() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_secs(60))
+            .connect_lazy("postgres://orbit:orbit@127.0.0.1:1/none")
+            .unwrap();
+        let store = orbit_store::Store::new(pool, None);
+        let metrics = Metrics::new();
+        let started = Instant::now();
+        assert!(metrics.snapshot(&store, 60).await.is_none());
+        assert!(started.elapsed() < SNAPSHOT_TIMEOUT + std::time::Duration::from_secs(2));
+        let again = Instant::now();
+        assert!(metrics.snapshot(&store, 60).await.is_none());
+        assert!(again.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(metrics.collect_errors.load(Ordering::Relaxed), 1);
     }
 
     #[test]

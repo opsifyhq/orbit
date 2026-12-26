@@ -216,6 +216,9 @@ pub async fn get(
         .await?;
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     access.require_view(&resource, owner_user, owner_team, &visibility)?;
+    if resource == "triggers" {
+        super::triggers::require_target_view(&state, auth.org_id, &access, resource_id).await?;
+    }
     Ok(Json(ShareRequest {
         visibility,
         owner_team_id: owner_team,

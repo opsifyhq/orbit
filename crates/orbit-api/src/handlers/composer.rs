@@ -96,6 +96,7 @@ pub struct ComposeResponse {
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 struct StructuredDraft {
     #[serde(default)]
     role: String,
@@ -136,8 +137,9 @@ fn known_tool(slug: &str) -> bool {
     WORKER_TOOL_SLUGS.contains(&slug)
 }
 
+/// One rule per line, as the form says: a rule may hold commas.
 fn split_list(text: &str) -> Vec<String> {
-    text.split(['\n', ',', ';'])
+    text.lines()
         .map(|item| item.trim().trim_start_matches("- ").to_string())
         .filter(|item| !item.is_empty())
         .take(20)
@@ -207,11 +209,8 @@ fn sanitize_draft(mut draft: StructuredDraft, answers: &ComposeAnswers) -> Struc
     draft
 }
 
-fn render_agent(draft: &StructuredDraft, answers: &ComposeAnswers) -> (Value, Vec<String>) {
-    let mut warnings = Vec::new();
-    if !answers.capabilities.is_empty() {
-        warnings.push("Requested connector capabilities were not granted; choose connections and capabilities explicitly in Agent Studio.".into());
-    }
+/// The tools asked for that ORBIT knows, each once; a warning for any other.
+fn known_tools(answers: &ComposeAnswers, warnings: &mut Vec<String>) -> Vec<String> {
     let mut tools = Vec::new();
     for tool in &answers.required_tools {
         let slug = tool.trim();
@@ -223,6 +222,15 @@ fn render_agent(draft: &StructuredDraft, answers: &ComposeAnswers) -> (Value, Ve
             warnings.push(format!("Unknown required tool '{slug}' was left out."));
         }
     }
+    tools
+}
+
+fn render_agent(draft: &StructuredDraft, answers: &ComposeAnswers) -> (Value, Vec<String>) {
+    let mut warnings = Vec::new();
+    if !answers.capabilities.is_empty() {
+        warnings.push("Requested connector capabilities were not granted; choose connections and capabilities explicitly in Agent Studio.".into());
+    }
+    let tools = known_tools(answers, &mut warnings);
     let mut system = format!("# {}\n\n## Goal\n{}\n\n## Inputs\n{}\n\n## Expected outputs\n{}\n\n## Failure behavior\n{}", draft.role, draft.goal, draft.inputs, draft.outputs, draft.failure_behavior);
     if !answers.escalation.trim().is_empty() {
         system.push_str(&format!(
@@ -274,17 +282,7 @@ fn render_agent(draft: &StructuredDraft, answers: &ComposeAnswers) -> (Value, Ve
 
 fn render_skill(draft: &StructuredDraft, answers: &ComposeAnswers) -> (Value, Vec<String>) {
     let mut warnings = Vec::new();
-    let mut tools = Vec::new();
-    for tool in &answers.required_tools {
-        let slug = tool.trim();
-        if known_tool(slug) {
-            if !tools.iter().any(|existing| existing == slug) {
-                tools.push(slug.to_string());
-            }
-        } else if !slug.is_empty() {
-            warnings.push(format!("Unknown required tool '{slug}' was left out."));
-        }
-    }
+    let tools = known_tools(answers, &mut warnings);
     let name = draft.role.chars().take(80).collect::<String>();
     let description = draft.goal.chars().take(500).collect::<String>();
     let mut content = format!(
@@ -402,8 +400,7 @@ pub async fn compose(
     if state
         .store
         .count_audit_logs_for_actor_since(auth.org_id, "composer.draft", Some(auth.user_id), since)
-        .await
-        .unwrap_or(0)
+        .await?
         >= MAX_COMPOSER_DRAFTS_PER_HOUR
     {
         return Err(ApiError::new(
@@ -479,6 +476,7 @@ pub async fn compose(
                         }
                     }
                     Err(error) if error.status() == axum::http::StatusCode::FORBIDDEN => warnings.push("Your team role cannot use the selected provider; used the deterministic template.".into()),
+                    Err(error) if !error.status().is_client_error() => return Err(error),
                     Err(_) => warnings.push("Selected provider was not found; used the deterministic template.".into()),
                 }
             }
@@ -566,6 +564,30 @@ mod tests {
         assert_eq!(rendered["spec"]["requiredTools"], json!(["kubectl"]));
         assert!(warnings.iter().any(|w| w.contains("capabilities")));
         assert!(warnings.iter().any(|w| w.contains("made-up")));
+    }
+
+    #[test]
+    fn the_models_answer_and_the_rules_are_read_as_written() {
+        let reply = json!({
+            "role": "r", "goal": "g", "inputs": "i", "outputs": "o", "constraints": [],
+            "refusalRules": ["Refuse to delete"], "failureBehavior": "Stop",
+            "outputFormat": "A table", "procedure": [], "examples": [],
+        });
+        let answers = ComposeAnswers {
+            forbidden_actions: "- Close, relabel or reassign an issue.\nPush; then merge".into(),
+            ..Default::default()
+        };
+        let draft = sanitize_draft(serde_json::from_value(reply).unwrap(), &answers);
+        assert_eq!(draft.failure_behavior, "Stop");
+        assert_eq!(draft.output_format, "A table");
+        assert_eq!(
+            draft.refusal_rules,
+            [
+                "Refuse to delete",
+                "Close, relabel or reassign an issue.",
+                "Push; then merge"
+            ]
+        );
     }
 
     #[test]

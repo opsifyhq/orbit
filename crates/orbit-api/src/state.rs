@@ -76,6 +76,8 @@ pub struct AppState {
     pub license: LicenseHandle,
     /// Cancelled on SIGTERM/SIGINT: stops background loops and ends SSE streams.
     pub shutdown: tokio_util::sync::CancellationToken,
+    /// How often an open event stream checks that its reader still has access.
+    pub access_recheck: std::time::Duration,
     /// Outbound network policy for every request the API sends (work sources, outputs,
     /// provider and connection probes). Read once from `ORBIT_OUTBOUND_*` at startup so
     /// tests can inject a policy instead of changing the process environment (#445).
@@ -85,10 +87,6 @@ pub struct AppState {
 impl AppState {
     pub fn is_production(&self) -> bool {
         self.environment == "production"
-    }
-
-    pub fn auth_cors_origins(&self) -> &[String] {
-        &self.cors_origins
     }
 
     pub fn license_status(&self) -> LicenseStatus {
@@ -236,6 +234,22 @@ impl AppState {
                 .and_then(|default| default.as_str())
                 .and_then(|name| name.parse().ok())
         }))
+    }
+
+    /// The harness of a run: the one it names, else the agent's own, else the
+    /// organization's default. `None` when there is none; each caller says what to do.
+    pub async fn resolve_harness(
+        &self,
+        named: Option<&str>,
+        spec: &orbit_domain::AgentSpec,
+    ) -> Result<Option<orbit_domain::HarnessKind>, crate::error::ApiError> {
+        if let Some(name) = named {
+            return Ok(Some(crate::preflight::parse_harness("harness", name)?));
+        }
+        if let Some(harness) = &spec.harness {
+            return Ok(Some(harness.kind));
+        }
+        Ok(self.default_harness().await?)
     }
 
     /// Reject a premium action when the license does not grant the feature.

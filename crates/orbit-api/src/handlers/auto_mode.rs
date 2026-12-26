@@ -140,7 +140,11 @@ async fn merged_settings(
                 .collect(),
         ));
     }
-    if let Some(provider_id) = settings.provider_id {
+    // Off, with the provider it had: nothing calls it, and it may be gone by now.
+    let checked = settings
+        .provider_id
+        .filter(|id| settings.enabled || stored_provider != Some(*id));
+    if let Some(provider_id) = checked {
         let provider = super::settings_provider(state, auth, provider_id, stored_provider).await?;
         if ProviderKind::parse(&provider.kind) != Some(ProviderKind::OpenAiCompatible) {
             return Err(ApiError::validation(vec![ValidationIssue::new(

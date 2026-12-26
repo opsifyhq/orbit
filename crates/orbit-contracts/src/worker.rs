@@ -52,7 +52,8 @@ pub const MAX_ISOLATION_FINDINGS: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct IsolationFinding {
-    /// One of [`ISOLATION_FINDING_KINDS`].
+    /// `environment`, `netrc`, `git_credentials`, `ssh_key`, `gh_login`, `glab_login`,
+    /// `harness_instances` or `os_keychain`.
     pub kind: String,
     /// The code hosts it reaches (`github`, `gitlab`).
     pub code_hosts: Vec<String>,

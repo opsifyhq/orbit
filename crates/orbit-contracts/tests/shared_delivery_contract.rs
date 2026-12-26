@@ -340,7 +340,10 @@ fn the_binding_follows_the_repository_not_its_name_or_its_credential() {
         assert_eq!(moved.attempt_digest(), original.attempt_digest(), "{path}");
     }
     // Read through another connection after the first was replaced or deleted.
-    let other_credential = original.with_connection(Uuid::from_u128(0xc2));
+    let other_credential = DeliveryBinding {
+        connection_id: Uuid::from_u128(0xc2),
+        ..original.clone()
+    };
     assert_ne!(other_credential.connection_id, original.connection_id);
     assert_eq!(
         other_credential.resource_digest(),

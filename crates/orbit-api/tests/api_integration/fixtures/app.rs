@@ -51,6 +51,13 @@ pub(crate) async fn test_app(allow_anonymous: bool) -> Option<TestApp> {
 /// would replay the runs of the tests beside it, and they would find their own
 /// replay already taken.
 pub(crate) async fn reconcile_own_outcomes(app: &TestApp) -> anyhow::Result<()> {
+    // An outcome that failed is due again after a minute; a test does not wait for that.
+    sqlx::query(
+        "UPDATE team_runs SET outcome_due_at = now() WHERE org_id = $1 AND outcome_due_at > now()",
+    )
+    .bind(app.org_id)
+    .execute(app.store.pool())
+    .await?;
     orbit_api::team_runs::reconcile_team_outcomes_in(&app.state, Some(app.org_id)).await
 }
 
@@ -152,6 +159,7 @@ pub(crate) async fn test_app_with_license(
         ca_secret_key: "ca-bundle.crt".into(),
         archive_after_days: None,
         output_delivery_retention_days: None,
+        access_recheck: std::time::Duration::from_secs(1),
         shutdown: shutdown.clone(),
         // The default policy: loopback is refused. Tests that talk to a local mock opt in
         // with `test_app_allowing_loopback` instead of changing the process environment (#445).

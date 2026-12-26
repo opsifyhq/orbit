@@ -2443,6 +2443,27 @@ async fn a_failed_label_write_does_not_repeat_the_completion_comment() {
     reconcile_own_outcomes(&app).await.unwrap();
     assert_eq!(notes(), 1);
     assert_eq!(gitlab.labels(32), ["keep", "agent-done"]);
+
+    // Another team left its done label on the issue: this one still finishes its own work.
+    let key = format!("{project}#33");
+    let (status, body, _) = run_queue_item(&app, team, &key, json!({"task": "do it"})).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    gitlab.state.lock().unwrap().labels.insert(
+        (project.to_string(), 33),
+        vec!["agent-in-progress".into(), "agent-done".into()],
+    );
+    let second: Uuid = body["run"]["id"].as_str().unwrap().parse().unwrap();
+    app.store
+        .finish_team_run(second, "succeeded", Some(&json!({"summary": "done"})), None)
+        .await
+        .unwrap()
+        .unwrap();
+    reconcile_own_outcomes(&app).await.unwrap();
+    assert_eq!(gitlab.labels(33), ["agent-done"]);
+    assert!(gitlab
+        .writes()
+        .iter()
+        .any(|(method, path, _)| method == "POST" && path.ends_with("/issues/33/notes")));
     let closed = app
         .store
         .get_team_queue_item(app.org_id, item)
@@ -2763,7 +2784,7 @@ async fn github_completion_snapshot_survives_edits_and_rerun() {
     }
     let (id, frozen) = original.unwrap();
     store
-        .update_team_run(id, "failed", None, Some("fixture"))
+        .finish_team_run(id, "failed", None, Some("fixture"))
         .await
         .unwrap();
     let (status, body) = send(
@@ -2983,8 +3004,9 @@ async fn operator_cancel_removes_the_claim_label_from_the_source_issue() {
         return;
     };
     let (team, writes) = github_outcome_fixture(&app).await;
-    // A claimed item with a running run, cancelled through the run or through the item.
-    for (number, through_item) in [(1, false), (2, true)] {
+    // A claimed item with a running run, cancelled through the run or through the item, and
+    // one whose run ended a moment ago while its outcome is not written yet.
+    for (number, through_item, ended) in [(1, false, false), (2, true, false), (3, true, true)] {
         let key = format!("acme/app#{number}");
         let item = app
             .store
@@ -3007,6 +3029,24 @@ async fn operator_cancel_removes_the_claim_label_from_the_source_issue() {
             .attach_team_run_to_queue_item(app.org_id, item.id, run.id)
             .await
             .unwrap());
+        if ended {
+            sqlx::query(
+                "UPDATE team_queue_items SET claim_state = 'claimed', claim_held = false,
+                        source_connection_id = (SELECT (definition->'workSource'->>'connectionId')::uuid
+                                                  FROM agent_teams WHERE id = $2)
+                  WHERE id = $1",
+            )
+            .bind(item.id)
+            .bind(team)
+            .execute(&raw_pool().await)
+            .await
+            .unwrap();
+            app.store
+                .finish_team_run(run.id, "failed", None, Some("it failed"))
+                .await
+                .unwrap()
+                .unwrap();
+        }
         let path = if through_item {
             format!("/api/v1/agent-teams/{team}/queue/{}/cancel", item.id)
         } else {
@@ -3034,14 +3074,12 @@ async fn operator_cancel_removes_the_claim_label_from_the_source_issue() {
             .filter(|(path, _)| path.starts_with(&labels))
             .cloned()
             .collect();
-        assert_eq!(
-            about,
-            [
-                (labels.clone(), json!({"labels": ["agent-failed"]})),
-                (format!("{labels}/agent-in-progress"), Value::Null),
-            ],
-            "{writes:?}"
-        );
+        let failed = (labels.clone(), json!({"labels": ["agent-failed"]}));
+        let mut expected = vec![(format!("{labels}/agent-in-progress"), Value::Null)];
+        if !ended {
+            expected.insert(0, failed);
+        }
+        assert_eq!(about, expected, "{writes:?}");
     }
 }
 
@@ -7603,9 +7641,17 @@ async fn delivery_result_decides_labels_comments_history_and_retries() {
     let (status, body) = resolve(item_id, "reconciled", "it is fine").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     // A pull request someone closed without merging, its branch deleted: nothing is
-    // live, and the closed one is recorded with the resolution.
+    // live, and the closed one is recorded with the resolution. One that is open from a
+    // fork whose branch has the same name is somebody else's.
     let mut closed = listed(issue, "ok");
-    closed["data"]["repository"]["pullRequests"]["nodes"][0]["state"] = json!("CLOSED");
+    let foreign = listed(issue, "foreign");
+    let pulls = &mut closed["data"]["repository"]["pullRequests"];
+    pulls["nodes"][0]["state"] = json!("CLOSED");
+    pulls["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .push(foreign["data"]["repository"]["pullRequests"]["nodes"][0].clone());
+    pulls["totalCount"] = json!(2);
     *remote.lock().unwrap() = closed;
     let (status, body) = resolve(item_id, "absence", "the push never arrived").await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -15756,8 +15802,6 @@ async fn cli_profile(app: &TestApp, name: &str, glab: bool, gh: bool, mappings: 
             "test",
             "all",
             &[],
-            None,
-            None,
             None,
             &json!({}),
             &mappings,

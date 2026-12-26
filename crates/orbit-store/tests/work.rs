@@ -411,6 +411,39 @@ async fn work_has_one_holder_and_an_old_holder_writes_nothing() {
     }
     assert!(world.claim("late", 60).await.is_none());
 
+    // A pass that could not follow some work leaves what was started there alone, and
+    // takes back the rest.
+    let (stuck, idle) = (world.queued(3).await, world.queued(3).await);
+    let started = world.claim("gone", 0).await.unwrap();
+    world.claim("gone", 0).await.unwrap();
+    world
+        .store
+        .start_work_attempt(started.fence(), Started::default())
+        .await
+        .unwrap();
+    let known = [started.item.id];
+    let recover = |except| world.store.recover_lost_work(Some(world.org), except);
+    assert_eq!(recover(None).await.unwrap(), 1);
+    assert_eq!(recover(Some(&known[..])).await.unwrap(), 0);
+    let world_ref = &world;
+    let state_of = |id| async move { world_ref.get(id).await.state };
+    let other = if started.item.id == stuck.id {
+        idle.id
+    } else {
+        stuck.id
+    };
+    assert_eq!(state_of(started.item.id).await, "active");
+    assert_eq!(state_of(other).await, "queued");
+    assert_eq!(recover(Some(&[])).await.unwrap(), 1);
+    assert_ne!(state_of(started.item.id).await, "active");
+    let again = world.claim("again", 60).await.unwrap();
+    assert_eq!(again.item.id, other);
+    world
+        .store
+        .end_work_attempt(again.fence(), AttemptEnd::Succeeded, None, None)
+        .await
+        .unwrap();
+
     // A holder whose lease ran out before it started anything.
     let work = world.queued(3).await;
     let a = world.claim("a", 0).await.unwrap();

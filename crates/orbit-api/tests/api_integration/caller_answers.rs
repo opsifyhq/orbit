@@ -821,3 +821,166 @@ async fn incidents_are_for_owners_and_admins() {
     let (status, body) = send(&app.router, auth_get(&history, admin)).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
+
+/// Items that everybody may see say who may change them, as the save then does, and a save
+/// that started from an older state is refused instead of undoing another person's change.
+#[tokio::test]
+async fn items_say_who_may_change_them_and_refuse_a_stale_save() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let people = People::new(&app, "answers-items").await;
+    let name = format!("item-{}", Uuid::now_v7());
+    let owner = people.get("owner");
+    let agent = create_demo_agent(&app.store, app.org_id, owner.id).await;
+    people.give(&app, "agents", agent).await;
+    let created = [
+        (
+            "agent_teams",
+            "agent-teams",
+            json!({ "name": name, "mode": "pipeline", "steps": [{ "agentId": agent }] }),
+        ),
+        (
+            "providers",
+            "providers",
+            json!({ "name": name, "kind": "openai_compatible",
+                "config": { "baseUrl": "http://localhost:8000/v1", "model": "m" } }),
+        ),
+        (
+            "env_mappings",
+            "env-mappings",
+            json!({ "name": name, "mappings": [{ "envVar": "PLAIN", "value": "x" }] }),
+        ),
+        (
+            "worker_profiles",
+            "worker-profiles",
+            json!({ "name": name, "harnessKind": "mock" }),
+        ),
+        (
+            "connections",
+            "connections",
+            json!({ "name": name, "connectorSlug": "github", "config": {} }),
+        ),
+    ];
+    let mut items = vec![("agents", "agents", agent.to_string())];
+    for (table, path, body) in created {
+        let (status, body) = send(&app.router, post(&format!("/api/v1/{path}"), body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{path}: {body}");
+        let id: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+        people.give(&app, table, id).await;
+        items.push((table, path, id.to_string()));
+    }
+    for (_, path, id) in &items {
+        let url = format!("/api/v1/{path}/{id}");
+        // The list of agents does not say it; one agent does.
+        let read = |token: String| {
+            let one = *path == "agents";
+            let url = if one {
+                url.clone()
+            } else {
+                format!("/api/v1/{path}?limit=500")
+            };
+            let (router, id) = (&app.router, id.parse().unwrap());
+            async move {
+                let (status, body) = send(router, auth_get(&url, &token)).await;
+                assert_eq!(status, StatusCode::OK, "{path}: {body}");
+                if one {
+                    body.get("agent").unwrap_or(&body).clone()
+                } else {
+                    item(&body, id).clone()
+                }
+            }
+        };
+        for (who, expected) in [("lead", true), ("viewer", false), ("admin", true)] {
+            let token = &people.get(who).token;
+            let shown = read(token.clone()).await;
+            let can = shown["canManage"]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{path} does not say who may change it: {shown}"));
+            let (status, saved) = send(
+                &app.router,
+                auth_patch(&url, token, json!({ "name": format!("{name} by {who}") })),
+            )
+            .await;
+            assert_eq!(can, expected, "{who} {path}");
+            // The answer is about the item. The role must allow this kind of change as well.
+            let role_refuses = saved["error"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("permission"));
+            assert!(
+                role_refuses || (status == StatusCode::OK) == can,
+                "{who} {path}: {saved}"
+            );
+        }
+        let stored = read("orbit-dev-token".into()).await;
+        let save = |expected: Value| {
+            send(
+                &app.router,
+                auth_patch(
+                    &url,
+                    "orbit-dev-token",
+                    json!({ "name": format!("{name} again"), "expectedUpdatedAt": expected }),
+                ),
+            )
+        };
+        let (status, body) = save(json!("2026-01-01T00:00:00Z")).await;
+        assert_envelope(status, &body, StatusCode::CONFLICT, "conflict");
+        let (status, body) = save(stored["updatedAt"].clone()).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+    }
+}
+
+/// A notification refuses a stale save as the other items do.
+#[tokio::test]
+async fn a_stale_save_of_a_notification_is_refused() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let body = json!({ "name": "stale", "kind": "webhook", "webhookUrl": "http://10.0.0.5/hook" });
+    let (status, created) = send(&app.router, post("/api/v1/outputs", body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let url = format!("/api/v1/outputs/{}", created["id"].as_str().unwrap());
+    for (loaded, expected) in [
+        (created["updatedAt"].clone(), StatusCode::OK),
+        (created["updatedAt"].clone(), StatusCode::CONFLICT),
+    ] {
+        let (status, body) = send(
+            &app.router,
+            auth_patch(
+                &url,
+                "orbit-dev-token",
+                json!({ "name": "again", "expectedUpdatedAt": loaded }),
+            ),
+        )
+        .await;
+        assert_eq!(status, expected, "{body}");
+    }
+}
+
+/// A change of only the name, description or labels follows the rules of a full save.
+#[tokio::test]
+async fn an_agents_metadata_is_checked_like_its_definition() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let path = format!("/api/v1/agents/{}", app.agent_id);
+    for patch in [
+        json!({ "name": "x".repeat(5000) }),
+        json!({ "description": "x".repeat(2001) }),
+        json!({ "labels": "x" }),
+        json!({ "labels": [1] }),
+    ] {
+        let (status, body) = send(&app.router, auth_patch(&path, "orbit-dev-token", patch)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    }
+    let (status, body) = send(
+        &app.router,
+        auth_patch(
+            &path,
+            "orbit-dev-token",
+            json!({ "labels": { "tier": "gold" } }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

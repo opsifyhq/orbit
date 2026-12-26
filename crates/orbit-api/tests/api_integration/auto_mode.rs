@@ -148,6 +148,25 @@ async fn auto_mode_settings_and_worker_decision_endpoint() {
     assert_eq!(recent[0]["decision"], "allow");
     assert_eq!(recent[0]["model"], "reviewer");
     assert_eq!(recent[0]["tokens"], 9);
+
+    // The provider is gone: auto mode can still be switched off, but not be saved as on.
+    app.store
+        .delete_provider(app.org_id, provider.id)
+        .await
+        .unwrap();
+    for (enabled, expected) in [
+        (true, StatusCode::UNPROCESSABLE_ENTITY),
+        (false, StatusCode::OK),
+    ] {
+        let mut off = settings.clone();
+        off["settings"]["enabled"] = json!(enabled);
+        let (status, body) = send(
+            &app.router,
+            auth_json("PUT", "/api/v1/settings/auto-mode", "test-token", off),
+        )
+        .await;
+        assert_eq!(status, expected, "{body}");
+    }
     remove_auto_mode_settings(&app).await;
 }
 

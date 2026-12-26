@@ -90,12 +90,14 @@ pub struct ToolPolicyView {
     pub impact: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+    /// Whether the caller may change or delete this rule: whoever manages it and, for a
+    /// rule of one agent, the agent too. The role's permission (`settings:write`) is
+    /// checked apart from this.
+    pub can_manage: bool,
 }
 
-impl TryFrom<ToolPolicy> for ToolPolicyView {
-    type Error = ApiError;
-
-    fn try_from(value: ToolPolicy) -> Result<Self, Self::Error> {
+impl ToolPolicyView {
+    fn new(value: ToolPolicy, can_manage: bool) -> Result<Self, ApiError> {
         let matcher: ToolPolicyMatcher =
             serde_json::from_value(value.matcher).map_err(|error| {
                 ApiError::internal(format!("stored tool policy matcher is invalid: {error}"))
@@ -113,13 +115,18 @@ impl TryFrom<ToolPolicy> for ToolPolicyView {
             impact: value.impact,
             created_at: value.created_at,
             updated_at: value.updated_at,
+            can_manage,
         })
     }
 }
 
 fn validated(body: &ToolPolicyRequest) -> Result<ToolPolicyRule, ApiError> {
-    let action = ToolPolicyAction::parse(body.action.trim())
-        .ok_or_else(|| ApiError::bad_request("action must be allow, deny or require_approval"))?;
+    let action = ToolPolicyAction::parse(body.action.trim()).ok_or_else(|| {
+        ApiError::validation(vec![orbit_domain::ValidationIssue::new(
+            "action",
+            "action must be allow, deny or require_approval",
+        )])
+    })?;
     let rule = ToolPolicyRule {
         id: Uuid::nil(),
         name: body.name.trim().to_string(),
@@ -177,9 +184,15 @@ pub async fn list(
         .store
         .list_tool_policies(auth.org_id, query.agent_id, Some(&access.store_access()))
         .await?;
+    // The rules of one agent at most, next to those of the whole organization.
+    let manages_agent = require_agent_manage(&state, &auth, &access, query.agent_id)
+        .await
+        .is_ok();
     let mut views = Vec::with_capacity(rows.len());
     for row in rows {
-        views.push(ToolPolicyView::try_from(row)?);
+        let can_manage = access.can_manage(row.owner_user_id, row.owner_team_id)
+            && (row.agent_id.is_none() || manages_agent);
+        views.push(ToolPolicyView::new(row, can_manage)?);
     }
     Ok(Json(Page::from_vec(views, &query.page(), 100)?))
 }
@@ -224,7 +237,11 @@ pub async fn create(
         }),
     )
     .await;
-    Ok((StatusCode::CREATED, Json(ToolPolicyView::try_from(record)?)))
+    let can_manage = access.can_manage(record.owner_user_id, record.owner_team_id);
+    Ok((
+        StatusCode::CREATED,
+        Json(ToolPolicyView::new(record, can_manage)?),
+    ))
 }
 
 #[utoipa::path(patch, path = "/api/v1/tool-policies/{policy_id}", tag = "tool-policies", request_body(content = inline(UpdateToolPolicyRequest), description = "Any fields of the rule to change"), responses((status = 200, body = ToolPolicyView)))]
@@ -292,7 +309,8 @@ pub async fn update(
         }),
     )
     .await;
-    Ok(Json(ToolPolicyView::try_from(record)?))
+    // Checked above, for the agent it left and the one it is for now.
+    Ok(Json(ToolPolicyView::new(record, true)?))
 }
 
 #[utoipa::path(delete, path = "/api/v1/tool-policies/{policy_id}", tag = "tool-policies", responses((status = 204)))]

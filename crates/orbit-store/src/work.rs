@@ -942,21 +942,30 @@ impl Store {
     /// every replica.
     pub async fn recover_work(&self, org: Option<Uuid>) -> StoreResult<(u64, u64)> {
         Ok((
-            self.recover_lost_work(org).await?,
+            self.recover_lost_work(org, Some(&[])).await?,
             self.queue_due_work(org).await?,
         ))
     }
 
-    /// Take back work whose holder's lease ran out.
-    pub async fn recover_lost_work(&self, org: Option<Uuid>) -> StoreResult<u64> {
+    /// Take back work whose holder's lease ran out. Of the attempts that started a run,
+    /// not those in `except`, and none for `None`: the caller could not follow them.
+    pub async fn recover_lost_work(
+        &self,
+        org: Option<Uuid>,
+        except: Option<&[Uuid]>,
+    ) -> StoreResult<u64> {
         let mut tx = self.pool.begin().await?;
         let expired = sqlx::query_as::<_, WorkItem>(
             "SELECT * FROM work_items \
              WHERE state = 'active' AND lease_until < now() AND ($1::uuid IS NULL OR org_id = $1) \
                AND queue_item_id IS NULL \
+               AND (id <> ALL($2) OR NOT EXISTS (SELECT 1 FROM work_attempts a \
+                    WHERE a.work_id = work_items.id AND a.result IS NULL \
+                      AND a.started_at IS NOT NULL)) \
              ORDER BY lease_until LIMIT 200 FOR UPDATE SKIP LOCKED",
         )
         .bind(org)
+        .bind(except)
         .fetch_all(&mut *tx)
         .await?;
         let lost = expired.len() as u64;

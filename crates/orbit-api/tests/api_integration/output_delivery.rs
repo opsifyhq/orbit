@@ -171,14 +171,6 @@ async fn s3_output_uploads_one_signed_object() {
             None,
             None,
             true,
-            &serde_json::json!({}),
-        )
-        .await
-        .unwrap();
-    app.store
-        .set_output_config(
-            app.org_id,
-            output.id,
             &json!({
                 "provider": "rustfs",
                 "endpoint": hook.origin(),
@@ -808,7 +800,7 @@ async fn a_name_that_does_not_resolve_is_tried_again() {
         };
         let output = make_output(&app, &target, "webhook").await;
         finished_execution(&app).await;
-        deliver_pending(&app.state).await;
+        deliver_until(&app, output.id, 1).await;
         let row = &rows(&app, output.id).await[0];
         assert_eq!((row.0.as_str(), row.1), (status, 1), "{url}");
         sqlx::query("DELETE FROM output_deliveries WHERE output_id = $1")
@@ -882,6 +874,64 @@ async fn a_redirected_notification_is_delivered_or_fails() {
             assert!(error.message.contains(&code.to_string()), "{error:?}");
         }
     }
+}
+
+/// A run that reached its time limit failed: a message for failed runs is sent, one for
+/// succeeded runs is not.
+#[tokio::test]
+async fn a_run_that_timed_out_counts_as_failed() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    let failed = make_output(&app, &hook, "webhook").await;
+    let succeeded = make_output(&app, &hook, "webhook").await;
+    for (output, event) in [(failed.id, "failed"), (succeeded.id, "succeeded")] {
+        sqlx::query("UPDATE outputs SET events = ARRAY[$2] WHERE id = $1")
+            .bind(output)
+            .bind(event)
+            .execute(app.store.pool())
+            .await
+            .unwrap();
+    }
+    let run = finished_execution(&app).await;
+    sqlx::query("UPDATE executions SET status = 'timed_out' WHERE id = $1")
+        .bind(run)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    app.store.enqueue_output_deliveries().await.unwrap();
+    assert_eq!(rows(&app, failed.id).await.len(), 1);
+    assert!(rows(&app, succeeded.id).await.is_empty());
+    deliver_pending(&app.state).await;
+    assert_eq!(hook.count(), 1);
+}
+
+/// Two replicas that claim at the same time do not both take a message of one output.
+#[tokio::test]
+async fn claims_at_the_same_time_take_one_message_of_an_output() {
+    let Some(app) = delivery_app().await else {
+        return;
+    };
+    let _guard = guard().lock().await;
+    let hook = start_hook().await;
+    let output = make_output(&app, &hook, "slack").await;
+    for _ in 0..4 {
+        finished_execution(&app).await;
+    }
+    app.store.enqueue_output_deliveries().await.unwrap();
+    let claimed = futures::future::join_all((0..8).map(|_| {
+        app.store
+            .claim_output_deliveries(1, chrono::Duration::seconds(120))
+    }))
+    .await;
+    let ours = claimed
+        .into_iter()
+        .flat_map(|jobs| jobs.unwrap())
+        .filter(|job| job.output_id == output.id)
+        .count();
+    assert_eq!(ours, 1);
 }
 
 #[tokio::test]

@@ -63,7 +63,10 @@ async fn visible(state: &AppState, auth: &AuthContext, id: Uuid) -> Result<Artif
         .ok_or_else(|| ApiError::not_found("artifact"))?;
     require_execution_view(state, auth, artifact.execution_id)
         .await
-        .map_err(|_| ApiError::not_found("artifact"))?;
+        .map_err(|error| match error.status() {
+            status if status.is_client_error() => ApiError::not_found("artifact"),
+            _ => error,
+        })?;
     Ok(artifact)
 }
 

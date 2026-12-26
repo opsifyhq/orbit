@@ -119,7 +119,7 @@ pub struct TeamResourceItem {
     pub id: Uuid,
     pub resource_type: String,
     pub name: String,
-    /// Display name of the owning user, or `None` when the resource has no user owner.
+    /// Display name of the owning user, or `null` when the resource has no user owner.
     pub owner_name: Option<String>,
     pub owner_team_id: Option<Uuid>,
     /// Whether this team is the resource's owning team.
@@ -183,12 +183,65 @@ pub struct AgentTeamView {
     /// the access team that owns it may only look. The role's permission is checked apart
     /// from this.
     pub can_use: bool,
+    /// Whether the caller may change or delete this team: its owner, a lead of the access
+    /// team that owns it, or an Owner or Admin. The role's permission (`settings:write`) is
+    /// checked apart from this.
+    pub can_manage: bool,
+}
+
+/// A worker setup, with what the caller may do with it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerProfileView {
+    #[serde(flatten)]
+    pub profile: orbit_store::WorkerProfile,
+    /// Whether the caller may change, delete, start or stop this setup: its owner, a lead of
+    /// the team that owns it, or an Owner or Admin. The role's permission (`settings:write`)
+    /// is checked apart from this.
+    pub can_manage: bool,
+}
+
+impl WorkerProfileView {
+    pub fn for_caller(
+        profile: orbit_store::WorkerProfile,
+        access: &crate::access::AccessScope,
+    ) -> Self {
+        Self {
+            can_manage: access.can_manage(profile.owner_user_id, profile.owner_team_id),
+            profile,
+        }
+    }
+}
+
+/// A variable set, with what the caller may do with it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvMappingView {
+    #[serde(flatten)]
+    pub mapping: orbit_store::EnvMapping,
+    /// Whether the caller may change or delete this set: its owner, a lead of the team that
+    /// owns it, or an Owner or Admin. The role's permission (`settings:write`) is checked
+    /// apart from this.
+    pub can_manage: bool,
+}
+
+impl EnvMappingView {
+    pub fn for_caller(
+        mapping: orbit_store::EnvMapping,
+        access: &crate::access::AccessScope,
+    ) -> Self {
+        Self {
+            can_manage: access.can_manage(mapping.owner_user_id, mapping.owner_team_id),
+            mapping,
+        }
+    }
 }
 
 impl AgentTeamView {
     pub fn for_caller(team: orbit_store::AgentTeam, access: &crate::access::AccessScope) -> Self {
         Self {
             can_use: access.can_use(team.owner_user_id, team.owner_team_id, &team.visibility),
+            can_manage: access.can_manage(team.owner_user_id, team.owner_team_id),
             team,
         }
     }
@@ -463,6 +516,10 @@ pub struct UpdateAgentRequest {
     /// version by now, the update is refused with 409 instead of overwriting it.
     #[serde(default)]
     pub expected_version: Option<i32>,
+    /// The agent's `updatedAt` as the client read it. A change of its
+    /// name, description or labels makes no version. When it changed since, the update is refused with 409 instead of overwriting the other change.
+    #[serde(default)]
+    pub expected_updated_at: Option<DateTime<Utc>>,
 }
 
 // ---------------------------------------------------------------- executions
@@ -583,6 +640,10 @@ pub struct UpdateProviderRequest {
     pub credential: Option<String>,
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// The provider's `updatedAt` as the client read it. When it changed since, the
+    /// update is refused with 409 instead of overwriting the other change.
+    #[serde(default)]
+    pub expected_updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -600,6 +661,10 @@ pub struct ProviderView {
     /// The last connection test, or `null` when the provider was never tested or its base
     /// URL or credential changed since.
     pub last_test: Option<ProviderLastTest>,
+    /// Whether the caller may change or delete this provider: its owner, a lead of the team
+    /// that owns it, or an Owner or Admin. The role's permission (`providers:write`) is
+    /// checked apart from this.
+    pub can_manage: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -637,7 +702,9 @@ pub struct ProviderTestQuery {
 }
 
 impl ProviderView {
-    pub fn from_record(provider: Provider) -> Self {
+    /// The view of a provider for one caller.
+    pub fn for_caller(provider: Provider, access: &crate::access::AccessScope) -> Self {
+        let can_manage = access.can_manage(provider.owner_user_id, provider.owner_team_id);
         let capabilities = provider
             .config
             .get("compat")
@@ -660,6 +727,7 @@ impl ProviderView {
                 model_count: provider.last_test_model_count.unwrap_or(0).max(0) as u32,
                 error: provider.last_test_error,
             }),
+            can_manage,
             created_at: provider.created_at,
             updated_at: provider.updated_at,
         }
@@ -752,6 +820,10 @@ pub struct UpdateConnectionRequest {
     /// Replacement credential. Omit to keep the current secret.
     #[serde(default)]
     pub credential: Option<String>,
+    /// The connection's `updatedAt` as the client read it. When it changed since, the
+    /// update is refused with 409 instead of overwriting the other change.
+    #[serde(default)]
+    pub expected_updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -936,20 +1008,20 @@ pub struct MetaResponse {
     /// Where the worker launcher starts workers, `docker` or `kubernetes`. Null without a
     /// launcher, or when the installation does not say (`ORBIT_LAUNCHER_TARGET`).
     pub launcher_target: Option<String>,
-    /// What an anonymous caller may know about the licence. Customer, licence id, limits
+    /// What an anonymous caller may know about the license. Customer, license id, limits
     /// and dates are only in the authenticated `GET /api/v1/license` (#449).
     pub license: PublicLicense,
     /// Route of the embedded documentation index (authenticated).
     pub docs_url: String,
 }
 
-/// The licence summary served without authentication by `GET /api/v1/meta`.
+/// The license summary served without authentication by `GET /api/v1/meta`.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct PublicLicense {
     /// `community`, `enterprise`, …
     pub tier: String,
-    /// False for community, invalid or fully expired licences.
+    /// False for community, invalid or fully expired licenses.
     pub valid: bool,
     /// Licensed features this release ships.
     pub available_features: Vec<String>,

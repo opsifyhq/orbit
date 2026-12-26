@@ -16,7 +16,7 @@ use orbit_store::github_delivery::GithubDeliveryVerification;
 use orbit_store::{AgentTeam, TeamRun};
 
 use crate::dto::{AgentTeamView, TeamRunListQuery, TeamRunPage, TeamScopedRunListQuery};
-use crate::error::ApiError;
+use crate::error::{ApiError, Found};
 use crate::paging::{Page, PageQuery};
 use crate::state::AppState;
 use crate::team_runs::{
@@ -34,8 +34,7 @@ pub struct TeamStepInput {
     pub model: Option<TeamModelOverride>,
 }
 
-/// Unknown fields are refused (#E14): a client that posted the GET shape (fields under
-/// `spec`) used to get a misleading "at least one step is required".
+/// Fields that are not listed are refused.
 #[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateTeamRequest {
@@ -212,21 +211,25 @@ async fn validate_work_source_connection(
     org_id: Uuid,
     access: &crate::access::AccessScope,
     source: &WorkSourceDefinition,
+    // The team already uses this connection for its work source: use was checked when it
+    // was attached, as for the other connections of a team.
+    attached: bool,
     issues: &mut Vec<ValidationIssue>,
-) {
+) -> Result<(), ApiError> {
     if !source.enabled {
-        return;
+        return Ok(());
     }
     let Some(connection_id) = source.connection_id else {
-        return;
+        return Ok(());
     };
     match state
         .store
         .get_connection_with_connector(org_id, connection_id)
         .await
+        .found()?
     {
         // A connection the caller cannot view is reported exactly like a missing one.
-        Ok(connection)
+        Some(connection)
             if !access.can_view(
                 connection.connection.owner_user_id,
                 connection.connection.owner_team_id,
@@ -239,12 +242,13 @@ async fn validate_work_source_connection(
             ))
         }
         // The dispatcher polls and writes outcomes with this credential (#322).
-        Ok(connection)
-            if !access.can_use(
-                connection.connection.owner_user_id,
-                connection.connection.owner_team_id,
-                &connection.connection.visibility,
-            ) =>
+        Some(connection)
+            if !attached
+                && !access.can_use(
+                    connection.connection.owner_user_id,
+                    connection.connection.owner_team_id,
+                    &connection.connection.visibility,
+                ) =>
         {
             issues.push(ValidationIssue::new(
                 "workSource.connectionId",
@@ -254,7 +258,7 @@ async fn validate_work_source_connection(
                 ),
             ))
         }
-        Ok(connection) => {
+        Some(connection) => {
             if connection.connector_slug != source.provider {
                 issues.push(ValidationIssue::new(
                     "workSource.connectionId",
@@ -294,19 +298,12 @@ async fn validate_work_source_connection(
                 ));
             }
         }
-        Err(_) => issues.push(ValidationIssue::new(
+        None => issues.push(ValidationIssue::new(
             "workSource.connectionId",
             format!("unknown connection '{connection_id}'"),
         )),
     }
-}
-
-fn work_source_to_json(source: &WorkSourceDefinition) -> serde_json::Value {
-    serde_json::to_value(source).unwrap_or(serde_json::Value::Null)
-}
-
-fn repositories_to_json(repositories: &[RepositorySpec]) -> serde_json::Value {
-    serde_json::json!(repositories)
+    Ok(())
 }
 
 async fn validate_native_primary(
@@ -316,9 +313,9 @@ async fn validate_native_primary(
     team_harness: Option<&str>,
     steps: &[TeamStepInput],
     issues: &mut Vec<ValidationIssue>,
-) {
+) -> Result<(), ApiError> {
     if mode != "native" {
-        return;
+        return Ok(());
     }
     // Agents no longer carry a harness (ADR 0012), so the team's own harness decides first.
     if let Some(harness) = team_harness
@@ -331,25 +328,40 @@ async fn validate_native_primary(
                 "native Agent Teams currently run on OpenCode; choose OpenCode or use pipeline mode",
             ));
         }
-        return;
+        return Ok(());
     }
     let Some(primary) = steps.first() else {
-        return;
+        return Ok(());
     };
-    let Ok(agent) = state.store.get_agent(org_id, primary.agent_id).await else {
-        return;
+    let Some(agent) = state
+        .store
+        .get_agent(org_id, primary.agent_id)
+        .await
+        .found()?
+    else {
+        return Ok(());
     };
-    let Ok(version) = state.store.get_current_version(org_id, &agent).await else {
-        return;
+    let version = state.store.get_current_version(org_id, &agent).await;
+    let Some(version) = version.found()? else {
+        return Ok(());
     };
     match serde_json::from_value::<orbit_domain::AgentSpec>(version.spec) {
+        Ok(spec) if spec.harness.is_none() => {
+            // The runs use the organization's default (checked again when one starts).
+            let default = state.default_harness().await?;
+            if default.is_some_and(|kind| kind != HarnessKind::OpenCode) {
+                issues.push(ValidationIssue::new(
+                    "harness",
+                    "native Agent Teams currently run on OpenCode, and the organization's default \
+                     harness is another one; choose OpenCode or use pipeline mode",
+                ));
+            }
+        }
         Ok(spec)
             if spec
                 .harness
                 .as_ref()
-                .map(|harness| harness.kind)
-                .unwrap_or(HarnessKind::OpenCode)
-                == HarnessKind::OpenCode => {}
+                .is_some_and(|harness| harness.kind == HarnessKind::OpenCode) => {}
         Ok(_) => issues.push(ValidationIssue::new(
             "mode",
             "native Agent Teams currently require an OpenCode primary agent; Pi and other harnesses can use pipeline mode",
@@ -359,6 +371,7 @@ async fn validate_native_primary(
             format!("primary agent spec is invalid: {error}"),
         )),
     }
+    Ok(())
 }
 
 /// A step agent a fixed team policy runs less strictly than the agent's own policy.
@@ -617,12 +630,10 @@ async fn validate_team_request(
             }
         }
         // An agent the caller cannot view is reported exactly like a missing one.
-        let viewable = match state.store.get_agent(auth.org_id, step.agent_id).await {
-            Ok(agent) => {
-                access.can_view(agent.owner_user_id, agent.owner_team_id, &agent.visibility)
-            }
-            Err(_) => false,
-        };
+        let agent = state.store.get_agent(auth.org_id, step.agent_id).await;
+        let viewable = agent.found()?.is_some_and(|agent| {
+            access.can_view(agent.owner_user_id, agent.owner_team_id, &agent.visibility)
+        });
         if !viewable {
             for path in step_agent_paths(body, index, step.agent_id) {
                 issues.push(ValidationIssue::new(
@@ -632,23 +643,45 @@ async fn validate_team_request(
             }
         }
     }
+    let stored = match editing {
+        Some(id) => Some(
+            state
+                .store
+                .get_agent_team(auth.org_id, id)
+                .await?
+                .definition,
+        ),
+        None => None,
+    };
     if let Some(source) = &body.work_source {
-        validate_work_source_connection(editing, state, auth.org_id, &access, source, &mut issues)
-            .await;
+        let attached = source.connection_id.is_some_and(|id| {
+            stored.as_ref().is_some_and(|definition| {
+                definition["workSource"]["connectionId"] == serde_json::json!(id)
+            })
+        });
+        validate_work_source_connection(
+            editing,
+            state,
+            auth.org_id,
+            &access,
+            source,
+            attached,
+            &mut issues,
+        )
+        .await?;
     }
     if let Some(profile_id) = body.worker_profile_id {
-        let viewable = match state
+        let profile = state
             .store
             .get_worker_profile(auth.org_id, profile_id)
-            .await
-        {
-            Ok(profile) => access.can_view(
+            .await;
+        let viewable = profile.found()?.is_some_and(|profile| {
+            access.can_view(
                 profile.owner_user_id,
                 profile.owner_team_id,
                 &profile.visibility,
-            ),
-            Err(_) => false,
-        };
+            )
+        });
         if !viewable {
             issues.push(ValidationIssue::new(
                 "workerProfileId",
@@ -667,16 +700,6 @@ async fn validate_team_request(
         )
         .await?,
     );
-    let stored = match editing {
-        Some(id) => Some(
-            state
-                .store
-                .get_agent_team(auth.org_id, id)
-                .await?
-                .definition,
-        ),
-        None => None,
-    };
     // A run uses these with the instructions of whoever saved the team, for a runner who
     // may use more than that person: attaching one takes use access, as a model provider
     // below does (#1024). What the team already has was allowed when it was attached.
@@ -691,8 +714,9 @@ async fn validate_team_request(
             .store
             .get_connection(auth.org_id, *connection_id)
             .await
+            .found()?
         {
-            Ok(connection)
+            Some(connection)
                 if access.can_view(
                     connection.owner_user_id,
                     connection.owner_team_id,
@@ -713,8 +737,9 @@ async fn validate_team_request(
         issues.extend(issue.map(|message| ValidationIssue::new("connectionIds", message)));
     }
     for mapping_id in &body.env_mapping_ids {
-        let issue = match state.store.get_env_mapping(auth.org_id, *mapping_id).await {
-            Ok(mapping)
+        let mapping = state.store.get_env_mapping(auth.org_id, *mapping_id).await;
+        let issue = match mapping.found()? {
+            Some(mapping)
                 if access.can_view(
                     mapping.owner_user_id,
                     mapping.owner_team_id,
@@ -770,7 +795,7 @@ async fn validate_team_request(
         &body.steps,
         &mut issues,
     )
-    .await;
+    .await?;
     let step_ids: Vec<Uuid> = body.steps.iter().map(|step| step.agent_id).collect();
     issues.extend(
         crate::team_runs::native_connector_issues(
@@ -781,7 +806,7 @@ async fn validate_team_request(
             &step_ids,
             &body.connection_ids,
         )
-        .await,
+        .await?,
     );
     let (elevations, autonomy) = validate_team_autonomy(
         state,
@@ -800,8 +825,8 @@ async fn validate_team_request(
         "instructions": body.instructions.trim(),
         "repository": body.repository.as_deref().map(str::trim).filter(|value| !value.is_empty()),
         "branch": body.branch.as_deref().map(str::trim).filter(|value| !value.is_empty()),
-        "workSource": body.work_source.as_ref().map(work_source_to_json),
-        "repositories": repositories_to_json(&body.repositories),
+        "workSource": body.work_source,
+        "repositories": body.repositories,
         "model": body.model,
         "workerProfileId": body.worker_profile_id,
         "autoLaunch": body.auto_launch,
@@ -840,26 +865,15 @@ pub async fn create_team(
         elevations,
         autonomy,
     } = validate_team_request(None, &state, &auth, &mut body).await?;
-    let triggers = body.triggers.clone();
     let team = new_access
         .store
-        .create_agent_team(
+        .create_agent_team_with_triggers(
             auth.org_id,
             body.name.trim(),
             body.description.trim(),
             &definition,
             Some(auth.user_id),
-        )
-        .await?;
-    state
-        .store
-        .sync_team_triggers(
-            auth.org_id,
-            team.id,
-            &triggers,
-            team.owner_user_id,
-            team.owner_team_id,
-            &team.visibility,
+            &body.triggers,
         )
         .await?;
     audit_team_autonomy_elevations(&state, &auth, team.id, &elevations, autonomy.as_ref()).await;
@@ -972,7 +986,6 @@ async fn replace_managed_team(
         elevations,
         autonomy,
     } = validate_team_request(Some(team_id), state, auth, &mut body).await?;
-    let triggers = body.triggers.clone();
     let team = state
         .store
         .update_agent_team(
@@ -982,17 +995,7 @@ async fn replace_managed_team(
             body.description.trim(),
             &definition,
             expected_updated_at,
-        )
-        .await?;
-    state
-        .store
-        .sync_team_triggers(
-            auth.org_id,
-            team.id,
-            &triggers,
-            team.owner_user_id,
-            team.owner_team_id,
-            &team.visibility,
+            Some(&body.triggers),
         )
         .await?;
     audit_team_autonomy_elevations(state, auth, team.id, &elevations, autonomy.as_ref()).await;
@@ -1242,7 +1245,8 @@ async fn advance_after_decision(state: &AppState, run: orbit_store::TeamRun) {
     }
 }
 
-/// #610: choose the outcome of a workflow step that finished without reporting one.
+/// Choose the outcome of a workflow step that finished without reporting one.
+///
 /// The label must be one the step declares in the run as it was frozen. The choice
 /// routes the workflow like a report does and is recorded as the caller's
 /// (`reportedVia: operator`, audit action `team_run.step.outcome_chosen`). It is not
@@ -1307,8 +1311,9 @@ pub async fn choose_step_outcome(
     Ok(Json(TeamRunDetail { run, steps }))
 }
 
-/// #610: run a workflow step that needs attention again. The parked step becomes
-/// history (`retried`) and the run starts the same workflow step once more through
+/// Run a workflow step that needs attention again.
+///
+/// The parked step becomes history (`retried`) and the run starts the same workflow step once more through
 /// its ordinary rules: permissions, autonomy and limits are checked as for any step,
 /// and the new run counts against the step's limit. The agent does its work again,
 /// so anything it already changed outside ORBIT may be changed twice: that is the
@@ -1656,7 +1661,7 @@ async fn rerun_checked(
         &step_agent_ids,
         &crate::team_runs::team_connection_ids(&definition),
     )
-    .await;
+    .await?;
     if !issues.is_empty() {
         return Err(ApiError::validation(issues));
     }
@@ -1736,7 +1741,7 @@ async fn rerun_checked(
             }
             let _ = state
                 .store
-                .update_team_run(run.id, "failed", None, Some(&error.message))
+                .finish_team_run(run.id, "failed", None, Some(&error.message))
                 .await;
             return Err(error);
         }
@@ -1811,7 +1816,7 @@ pub async fn create_run(
         &step_agent_ids,
         &team_connection_ids(&definition),
     )
-    .await;
+    .await?;
     if !issues.is_empty() {
         return Err(ApiError::validation(issues));
     }
@@ -1869,27 +1874,7 @@ pub async fn create_run(
     if !payload.is_object() {
         payload = serde_json::json!({});
     }
-    if payload
-        .get("repository")
-        .and_then(|value| value.as_str())
-        .is_none()
-    {
-        if let Some(repository) = &definition.repository {
-            payload["repository"] = serde_json::json!(repository);
-        }
-    }
-    if payload
-        .get("branch")
-        .and_then(|value| value.as_str())
-        .is_none()
-    {
-        if let Some(branch) = &definition.branch {
-            payload["branch"] = serde_json::json!(branch);
-        }
-    }
-    if !definition.repositories.is_empty() && payload.get("repositories").is_none() {
-        payload["repositories"] = serde_json::json!(definition.repositories);
-    }
+    definition.fill_repositories(&mut payload);
     // Stored under the run payload's historical `harnessOverride` key, where step
     // creation reads it.
     if let Some(harness) = body.harness.as_ref().or(body.harness_override.as_ref()) {
@@ -1963,7 +1948,7 @@ pub async fn create_run(
             }
             let _ = state
                 .store
-                .update_team_run(run.id, "failed", None, Some(&error.message))
+                .finish_team_run(run.id, "failed", None, Some(&error.message))
                 .await;
             return Err(error);
         }

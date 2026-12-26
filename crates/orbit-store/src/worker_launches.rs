@@ -222,46 +222,9 @@ impl Store {
         Ok(())
     }
 
-    /// Every live (pending/starting/running, not archived) launch of a profile, including
-    /// single-execution launches. Uncapped.
-    pub async fn active_launches_for_profile(
-        &self,
-        org_id: Uuid,
-        profile_id: Uuid,
-    ) -> StoreResult<Vec<WorkerLaunch>> {
-        Ok(sqlx::query_as::<_, WorkerLaunch>(
-            r#"
-            SELECT * FROM worker_launches
-            WHERE org_id = $1 AND profile_id = $2
-              AND archived_at IS NULL
-              AND status IN ('pending', 'starting', 'running')
-            ORDER BY created_at DESC
-            "#,
-        )
-        .bind(org_id)
-        .bind(profile_id)
-        .fetch_all(&self.pool)
-        .await?)
-    }
-
-    pub async fn list_worker_launches(
-        &self,
-        org_id: Uuid,
-        archived: Option<bool>,
-    ) -> StoreResult<Vec<WorkerLaunch>> {
-        Ok(sqlx::query_as::<_, WorkerLaunch>(
-            "SELECT * FROM worker_launches WHERE org_id = $1 AND ($2::boolean IS NULL OR ($2 = FALSE AND archived_at IS NULL) OR ($2 = TRUE AND archived_at IS NOT NULL)) ORDER BY created_at DESC LIMIT 100",
-        )
-        .bind(org_id)
-        .bind(archived)
-        .fetch_all(&self.pool)
-        .await?)
-    }
-
     /// One page of the launches `access` may see, newest first, and how many there are.
     /// A launch is as visible as its worker profile (the standard predicate of
-    /// [`crate::access::binds`]); a launch whose profile is gone only to privileged
-    /// callers. Without `include_inactive`, only live launches that are not archived.
+    /// [`crate::access::binds`]). Without `include_inactive`, only live launches that are not archived.
     pub async fn list_visible_worker_launches(
         &self,
         org_id: Uuid,
@@ -332,6 +295,7 @@ impl Store {
             UPDATE worker_launches
             SET archived_at = now(), updated_at = now()
             WHERE archived_at IS NULL
+              AND restored_at IS NULL
               AND stopped_at IS NOT NULL
               AND stopped_at < $1
               AND status IN ('stopped', 'failed')
@@ -516,7 +480,7 @@ impl Store {
         sqlx::query_as::<_, WorkerLaunch>(
             r#"
             UPDATE worker_launches
-            SET archived_at = NULL
+            SET archived_at = NULL, restored_at = now()
             WHERE org_id = $1 AND id = $2
             RETURNING *
             "#,

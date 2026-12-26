@@ -267,9 +267,16 @@ pub(crate) async fn read_branches(
                         "GitHub lists more pull requests for {branch} than can be read."
                     )));
                 }
+                // A pull request from a fork that uses the same branch name is not this
+                // attempt's.
                 let numbers = |live: bool| {
                     pulls
                         .iter()
+                        .filter(|pull| {
+                            pull.head_repository
+                                .as_deref()
+                                .is_some_and(|head| head.eq_ignore_ascii_case(&snapshot.repository))
+                        })
                         .filter(|pull| (pull.open || pull.merged) == live)
                         .map(|pull| pull.number)
                         .collect()

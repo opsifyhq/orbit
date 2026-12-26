@@ -105,8 +105,8 @@ pub struct ApprovalReview {
     pub approval_id: Uuid,
     pub execution_id: Uuid,
     pub status: String,
-    /// `repo.commit`, `repo.push`, and `pulls.create` on GitHub or
-    /// `merge_requests.create` on GitLab.
+    /// `repo.commit`, `repo.push`, `pulls.create` on GitHub, `merge_requests.create` on
+    /// GitLab, or `repo.deliver` for one review of all three.
     pub operation: String,
     /// The kind of code host the change is for: `github` or `gitlab`.
     pub code_host: String,
@@ -183,7 +183,7 @@ pub async fn list_approvals(
             approval.requested_by_email = None;
         }
     }
-    let page = Page::from_window(approvals, &query.page(), 100)?;
+    let page = Page::from_vec(approvals, &query.page(), 100)?;
     let agents: Vec<Uuid> = page.items.iter().map(|a| a.agent_id).collect();
     let owners = state
         .store
@@ -390,13 +390,14 @@ pub async fn review(
         None => None,
     };
     let requested_by = match execution.requested_by {
-        Some(user) => state
+        // As in the list and on the run itself.
+        Some(user) if auth.can(Permission::MembersRead) => state
             .store
             .get_user(auth.org_id, user)
             .await
             .ok()
             .map(|user| user.email),
-        None => None,
+        _ => None,
     };
     Ok(Json(ApprovalReview {
         approval_id: approval.id,
@@ -441,7 +442,9 @@ pub async fn review(
                 (None, false) => "unavailable",
             }
             .into(),
-            applicable: !commit,
+            // No required check vouches for a commit, or for a change that carries its own
+            // evidence and is pushed only with this approval.
+            applicable: !commit && p.operation != orbit_contracts::proposal::DELIVER,
             items,
         },
     }))

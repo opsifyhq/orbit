@@ -103,7 +103,7 @@ async fn agent_lifecycle_and_versions() {
 
     // Schedule trigger was materialized from the spec.
     let triggers = store
-        .list_triggers(org, Some(agent.id), None)
+        .list_triggers(org, Some(agent.id), None, None)
         .await
         .unwrap();
     assert_eq!(triggers.len(), 1);
@@ -653,6 +653,31 @@ async fn team_loop_queries_use_partial_indexes() {
     .await;
     assert!(plan.contains("team_runs_running_idx"), "{plan}");
 
+    // The lists of one team's runs and of decided approvals, and an A2A context.
+    for (query, index) in [
+        (
+            "EXPLAIN SELECT * FROM team_runs WHERE team_id = '01a2b448-c6e6-74a7-8782-b80cfae40c80' \
+             ORDER BY created_at DESC, id DESC LIMIT 50",
+            "team_runs_team_idx",
+        ),
+        (
+            "EXPLAIN SELECT * FROM approvals WHERE org_id = '01a2b448-c6e6-74a7-8782-b80cfae40c80' \
+             AND status <> 'pending' \
+             ORDER BY decided_at DESC NULLS LAST, created_at DESC, id DESC LIMIT 30",
+            "approvals_decided_idx",
+        ),
+        (
+            "EXPLAIN SELECT session_ref FROM executions WHERE agent_id = '01a2b448-c6e6-74a7-8782-b80cfae40c80' \
+             AND md5(input->'payload'->'a2a'->>'contextId') = md5('c') \
+             AND input->'payload'->'a2a'->>'contextId' = 'c' AND session_ref IS NOT NULL \
+             ORDER BY created_at DESC LIMIT 1",
+            "executions_a2a_context_idx",
+        ),
+    ] {
+        let plan = explain(&store, query).await;
+        assert!(plan.contains(index), "{plan}");
+    }
+
     // list_team_runs_pending_outcome (running queue items joined to terminal runs).
     let plan = explain(
         &store,
@@ -660,6 +685,7 @@ async fn team_loop_queries_use_partial_indexes() {
          JOIN team_queue_items q ON q.team_run_id = r.id \
          WHERE q.status = 'running' \
            AND r.status IN ('succeeded', 'failed', 'cancelled') \
+           AND (r.outcome_due_at IS NULL OR r.outcome_due_at <= now()) \
            AND (NULL::uuid IS NULL OR r.org_id = NULL::uuid) \
          ORDER BY COALESCE(r.outcome_due_at, r.updated_at) ASC LIMIT 50",
     )
@@ -921,7 +947,7 @@ async fn org_scoping_is_enforced() {
         Err(orbit_store::StoreError::NotFound(_))
     ));
     assert!(!store
-        .list_triggers(org_b, Some(agent.id), None)
+        .list_triggers(org_b, Some(agent.id), None, None)
         .await
         .unwrap()
         .iter()
@@ -1634,8 +1660,6 @@ async fn skills_profiles_and_agent_scoped_claims() {
             "0.3.0",
             "selected",
             &[agent_a.id],
-            Some("opencode-go"),
-            Some("deepseek-v4-pro"),
             Some("orbit-pi-auth"),
             &serde_json::json!({}),
             &serde_json::json!([]),
@@ -2753,7 +2777,7 @@ async fn agent_spec_triggers_are_reconciled() {
     }];
     let (agent, _) = store.create_agent(org, Some(user), &first).await.unwrap();
     let triggers = store
-        .list_triggers(org, Some(agent.id), None)
+        .list_triggers(org, Some(agent.id), None, None)
         .await
         .unwrap();
     assert_eq!(triggers.len(), 1);
@@ -2770,7 +2794,7 @@ async fn agent_spec_triggers_are_reconciled() {
         .await
         .unwrap();
     let triggers = store
-        .list_triggers(org, Some(agent.id), None)
+        .list_triggers(org, Some(agent.id), None, None)
         .await
         .unwrap();
     assert_eq!(triggers.len(), 1);
@@ -2784,7 +2808,7 @@ async fn agent_spec_triggers_are_reconciled() {
         .await
         .unwrap();
     assert!(store
-        .list_triggers(org, Some(agent.id), None)
+        .list_triggers(org, Some(agent.id), None, None)
         .await
         .unwrap()
         .is_empty());
@@ -2989,8 +3013,6 @@ async fn single_execution_launch_tokens_are_revoked_when_execution_is_terminal()
             "all",
             &[],
             None,
-            None,
-            None,
             &serde_json::json!({}),
             &serde_json::json!([]),
             &serde_json::json!({}),
@@ -3127,8 +3149,6 @@ async fn launch_profile_fixture(store: &Store, org: uuid::Uuid, name: &str) -> W
             "all",
             &[],
             None,
-            None,
-            None,
             &serde_json::json!({}),
             &serde_json::json!([]),
             &serde_json::json!({}),
@@ -3176,23 +3196,18 @@ async fn live_launch_lookup_is_exact_beyond_the_newest_hundred() {
     for _ in 0..150 {
         new_launch(&store, org, &other, true).await;
     }
-    assert!(!store
-        .list_worker_launches(org, None)
-        .await
-        .unwrap()
-        .iter()
-        .any(|l| l.id == live.id));
     let found = store
         .find_live_launch_for_profile(org, target.id)
         .await
         .unwrap()
         .expect("live launch found");
     assert_eq!(found.id, live.id);
-    let active = store
-        .active_launches_for_profile(org, other.id)
+    // Live launches of both profiles are listed, however many there are.
+    let (_, live) = store
+        .list_visible_worker_launches(org, None, false, 10, 0)
         .await
         .unwrap();
-    assert_eq!(active.len(), 150);
+    assert_eq!(live, 151);
 }
 
 #[tokio::test]
@@ -3270,11 +3285,11 @@ async fn aborted_unclaimed_launch_is_not_live_and_token_is_revoked() {
         .unwrap();
     assert_eq!(failed.status, "failed");
     assert!(failed.stopped_at.is_some());
-    assert!(store
-        .active_launches_for_profile(org, profile.id)
+    let (_, live) = store
+        .list_visible_worker_launches(org, None, false, 10, 0)
         .await
-        .unwrap()
-        .is_empty());
+        .unwrap();
+    assert_eq!(live, 0);
     // Revoking again reports NotFound: the token is already revoked.
     assert!(store.revoke_worker_token(org, token.id).await.is_err());
 }
@@ -4098,7 +4113,7 @@ async fn agent_version_sync_keeps_api_triggers_and_stable_ids() {
         .await
         .unwrap();
     let before = store
-        .list_triggers(org, Some(agent.id), None)
+        .list_triggers(org, Some(agent.id), None, None)
         .await
         .unwrap();
     let unchanged_id = before
@@ -4116,7 +4131,7 @@ async fn agent_version_sync_keeps_api_triggers_and_stable_ids() {
         .unwrap();
 
     let after = store
-        .list_triggers(org, Some(agent.id), None)
+        .list_triggers(org, Some(agent.id), None, None)
         .await
         .unwrap();
     assert_eq!(after.len(), 3);
@@ -4139,7 +4154,7 @@ async fn agent_version_sync_keeps_api_triggers_and_stable_ids() {
         .await
         .unwrap();
     let after = store
-        .list_triggers(org, Some(agent.id), None)
+        .list_triggers(org, Some(agent.id), None, None)
         .await
         .unwrap();
     assert_eq!(after.len(), 1);
@@ -4589,7 +4604,14 @@ async fn a_parked_step_is_decided_once_and_expires_only_after_its_wait() {
                 .unwrap();
             let (step, _) = insert_step(&store, org, user, &agent, version.id, run.id, key).await;
             let step = store
-                .park_team_step(step.id, None, "no outcome")
+                .finish_team_step_with_outcome(
+                    step.id,
+                    "needs_attention",
+                    None,
+                    Some("no outcome"),
+                    None,
+                    None,
+                )
                 .await
                 .unwrap()
                 .unwrap();
@@ -5226,7 +5248,7 @@ async fn terminal_team_run_cannot_be_overwritten_and_lease_release_needs_the_tok
         .await
         .unwrap());
 
-    // A run that ends closes its running steps (#431); a non-terminal update does not.
+    // A run that ends closes its running steps (#431).
     let (agent, version) = store
         .create_agent(org, Some(user), &definition("Guard Step Agent"))
         .await
@@ -5245,18 +5267,10 @@ async fn terminal_team_run_cannot_be_overwritten_and_lease_release_needs_the_tok
         )
         .await
         .unwrap();
-    store
-        .update_team_run(run.id, "running", None, None)
-        .await
-        .unwrap();
-    assert_eq!(
-        store.list_team_steps(run.id).await.unwrap()[0].status,
-        "running"
-    );
 
     // Terminal runs are never overwritten.
     store
-        .update_team_run(run.id, "failed", None, Some("boom"))
+        .finish_team_run(run.id, "failed", None, Some("boom"))
         .await
         .unwrap();
     let steps = store.list_team_steps(run.id).await.unwrap();
@@ -5266,16 +5280,11 @@ async fn terminal_team_run_cannot_be_overwritten_and_lease_release_needs_the_tok
         Some("stopped because the run ended")
     );
     assert!(steps[0].finished_at.is_some());
-    let err = store
-        .update_team_run(run.id, "running", None, None)
+    let again = store
+        .finish_team_run(run.id, "succeeded", None, None)
         .await
-        .expect_err("terminal run must not be revived");
-    assert!(matches!(err, orbit_store::StoreError::Conflict(_)));
-    let err = store
-        .update_team_run(run.id, "succeeded", None, None)
-        .await
-        .expect_err("terminal run must not change outcome");
-    assert!(matches!(err, orbit_store::StoreError::Conflict(_)));
+        .unwrap();
+    assert!(again.is_none(), "an ended run keeps its outcome");
     let stored = store.get_team_run(org, run.id).await.unwrap();
     assert_eq!(stored.status, "failed");
     assert_eq!(stored.error.as_deref(), Some("boom"));
@@ -5322,6 +5331,28 @@ async fn live_worker_launch_cannot_be_archived() {
         .await
         .expect_err("unknown launch");
     assert!(matches!(err, orbit_store::StoreError::NotFound(_)));
+
+    // Retention archives an old launch, but not one that a person took back out.
+    let old = new_launch(&store, org, &profile, false).await;
+    store
+        .update_worker_launch(org, old.id, "stopped", None, None, None, false, true)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE worker_launches SET stopped_at = now() - interval '900 days' WHERE org_id = $1",
+    )
+    .bind(org)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    store
+        .archive_worker_launches_before(chrono::Utc::now() - chrono::Duration::days(800))
+        .await
+        .unwrap();
+    for (id, archived) in [(launch.id, false), (old.id, true)] {
+        let launch = store.get_worker_launch(org, id).await.unwrap();
+        assert_eq!(launch.archived_at.is_some(), archived);
+    }
 }
 
 #[tokio::test]
@@ -7254,7 +7285,7 @@ async fn provider_rename_updates_current_agent_and_team_references() {
         .create_provider(
             org,
             None,
-            "Rename Gateway",
+            r#"Rename "EU" \ Gateway"#,
             "openai_compatible",
             &serde_json::json!({ "baseUrl": "http://localhost:8000/v1", "model": "qwen" }),
             None,
@@ -7332,6 +7363,112 @@ async fn provider_rename_updates_current_agent_and_team_references() {
     assert_eq!(nodes[1]["model"]["provider"], "Other");
 }
 
+/// An archived agent cannot run, so it does not hold back the delete of its provider. As
+/// for connections.
+#[tokio::test]
+async fn an_archived_agent_does_not_keep_its_provider() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let config = serde_json::json!({ "baseUrl": "http://localhost:8000/v1", "model": "qwen" });
+    let provider = store
+        .create_provider(
+            org,
+            None,
+            "Old Gateway",
+            "openai_compatible",
+            &config,
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let mut def = definition("Uses it");
+    def.spec.model.management = orbit_domain::ModelManagement::Platform;
+    def.spec.model.provider = Some(provider.name.clone());
+    let (agent, _) = store.create_agent(org, Some(user), &def).await.unwrap();
+    let used = store.provider_used_by(org, provider.id).await.unwrap();
+    assert_eq!(used, ["agent Uses it"]);
+    assert!(store.delete_provider(org, provider.id).await.is_err());
+    store
+        .set_agent_status(org, agent.id, orbit_domain::AgentStatus::Archived)
+        .await
+        .unwrap();
+    store.delete_provider(org, provider.id).await.unwrap();
+}
+
+/// A worker setup with a worker that runs, or one whose removal is still to do, stays: the
+/// launch goes with it, and nothing else knows the workload.
+#[tokio::test]
+async fn a_worker_setup_with_a_live_launch_is_not_deleted() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, _) = seed_org(&store).await;
+    let profile = launch_profile_fixture(&store, org, "Delete Guard").await;
+    let launch = new_launch(&store, org, &profile, false).await;
+    let refused = store.delete_worker_profile(org, profile.id).await;
+    assert!(matches!(refused, Err(orbit_store::StoreError::Conflict(_))));
+    store
+        .update_worker_launch(org, launch.id, "failed", None, None, None, false, true)
+        .await
+        .unwrap();
+    store
+        .record_worker_launch_removal(launch.id, false)
+        .await
+        .unwrap();
+    let refused = store.delete_worker_profile(org, profile.id).await;
+    assert!(matches!(refused, Err(orbit_store::StoreError::Conflict(_))));
+    store
+        .record_worker_launch_removal(launch.id, true)
+        .await
+        .unwrap();
+    store.delete_worker_profile(org, profile.id).await.unwrap();
+}
+
+/// Two agents of one name, created at the same time, get a slug each.
+#[tokio::test]
+async fn agents_created_at_the_same_time_get_their_own_slug() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let created = futures::future::join_all((0..8).map(|_| {
+        let store = store.clone();
+        async move {
+            store
+                .create_agent(org, Some(user), &definition("Same Name"))
+                .await
+        }
+    }))
+    .await;
+    let slugs: std::collections::BTreeSet<String> = created
+        .into_iter()
+        .map(|agent| agent.unwrap().0.slug)
+        .collect();
+    assert_eq!(slugs.len(), 8, "{slugs:?}");
+}
+
+/// Labels that change together with the configuration are stored with it.
+#[tokio::test]
+async fn a_new_agent_version_stores_the_labels_too() {
+    let Some(store) = test_store().await else {
+        return;
+    };
+    let (org, user) = seed_org(&store).await;
+    let mut def = definition("Labelled");
+    let (agent, _) = store.create_agent(org, Some(user), &def).await.unwrap();
+    def.metadata.labels = [("tier".to_string(), "gold".to_string())].into();
+    def.spec.resources.timeout_seconds += 1;
+    let (agent, version) = store
+        .add_agent_version(org, agent.id, Some(user), &def)
+        .await
+        .unwrap();
+    assert_eq!(version.version, 2);
+    assert_eq!(agent.labels, serde_json::json!({ "tier": "gold" }));
+}
+
 /// An environment mapping, or a worker profile's own env mappings, can name a provider's
 /// stored credential directly; deleting the provider deletes that credential.
 #[tokio::test]
@@ -7375,8 +7512,6 @@ async fn provider_delete_refuses_while_env_mappings_alias_its_credential() {
             "test",
             "all",
             &[],
-            None,
-            None,
             None,
             &serde_json::json!({}),
             &serde_json::json!([{ "envVar": "GATEWAY_KEY", "secretKey": reference }]),
@@ -7457,7 +7592,25 @@ async fn agent_delete_refuses_while_an_execution_is_active() {
         .execute(store.pool())
         .await
         .unwrap();
+    // What ORBIT proposed for the agent goes with it.
+    sqlx::query(
+        "INSERT INTO self_learning_proposals (id, org_id, source_execution_id, resource_type, resource_id, base_version) \
+         VALUES (gen_random_uuid(), $1, $2, 'agent', $3, 1)",
+    )
+    .bind(org)
+    .bind(execution.id)
+    .bind(agent.id)
+    .execute(store.pool())
+    .await
+    .unwrap();
     store.delete_agent(org, agent.id).await.unwrap();
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM self_learning_proposals WHERE resource_id = $1")
+            .bind(agent.id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(left, 0);
 }
 
 /// An organization keeps an active owner: the last one can be neither demoted nor
@@ -8048,7 +8201,10 @@ async fn team_schedule_triggers_are_synced_with_the_team() {
         .await
         .unwrap();
 
-    let triggers = store.list_team_triggers(org, team.id, None).await.unwrap();
+    let triggers = store
+        .list_triggers(org, None, Some(team.id), None)
+        .await
+        .unwrap();
     assert_eq!(triggers.len(), 1);
     assert_eq!(triggers[0].agent_id, None);
     assert_eq!(triggers[0].agent_team_id, Some(team.id));
@@ -8061,7 +8217,7 @@ async fn team_schedule_triggers_are_synced_with_the_team() {
         .await
         .unwrap();
     assert!(store
-        .list_team_triggers(org, team.id, None)
+        .list_triggers(org, None, Some(team.id), None)
         .await
         .unwrap()
         .is_empty());
@@ -8092,7 +8248,7 @@ async fn provider_test_result_is_kept_until_the_tested_target_changes() {
 
     // Recording does not count as an edit of the provider.
     store
-        .record_provider_test(org, provider.id, true, 12, 3, None)
+        .record_provider_test(&provider, true, 12, 3, None)
         .await
         .unwrap();
     let tested = store.get_provider(org, provider.id).await.unwrap();
@@ -8129,9 +8285,17 @@ async fn provider_test_result_is_kept_until_the_tested_target_changes() {
     assert!(rekeyed.last_test_at.is_none());
     assert!(rekeyed.last_test_ok.is_none());
 
+    // A test of the old credential that ends now says nothing about the new one.
+    store
+        .record_provider_test(&provider, true, 12, 3, None)
+        .await
+        .unwrap();
+    let rekeyed = store.get_provider(org, provider.id).await.unwrap();
+    assert!(rekeyed.last_test_at.is_none());
+
     // A long failure is stored bounded, and a new base URL forgets it.
     store
-        .record_provider_test(org, provider.id, false, 0, 0, Some(&"x".repeat(1000)))
+        .record_provider_test(&rekeyed, false, 0, 0, Some(&"x".repeat(1000)))
         .await
         .unwrap();
     let failed = store.get_provider(org, provider.id).await.unwrap();
@@ -8662,6 +8826,33 @@ async fn github_write_receipts_and_delivery_verifications_are_durable_and_bounde
     let mut changed = push.clone();
     changed.sha = Some("b".repeat(40));
     assert!(record(worker, intent(changed)).await.is_err());
+    // While the first write is on its way another one is refused, and leaves no receipt.
+    let mut beside = push.clone();
+    beside.write_id = uuid::Uuid::now_v7();
+    let marker = |message: &'static str| {
+        let (store, running) = (&store, &running);
+        async move {
+            let data = serde_json::json!({ "writeId": push.write_id });
+            store
+                .append_execution_event(
+                    org,
+                    running.id,
+                    "tool_call",
+                    LogLevel::Info,
+                    message,
+                    &data,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    marker(orbit_contracts::GITHUB_WRITE_START).await;
+    assert!(matches!(
+        record(worker, intent(beside)).await,
+        Err(orbit_store::StoreError::Conflict(_))
+    ));
+    marker(orbit_contracts::GITHUB_WRITE_OK).await;
+    assert_eq!(store.github_write_receipts(run.id).await.unwrap().len(), 1);
     assert!(record(other, confirmation(pushed.clone())).await.is_err());
     let mut moved = pushed.clone();
     moved.sha = "b".repeat(40);
@@ -9430,6 +9621,7 @@ async fn a_poll_does_not_make_an_open_team_form_stale() {
             "",
             &serde_json::json!({}),
             Some(opened.updated_at),
+            None,
         )
         .await
         .expect("the poll is not an edit");
@@ -9446,6 +9638,7 @@ async fn a_poll_does_not_make_an_open_team_form_stale() {
             "",
             &serde_json::json!({}),
             Some(opened.updated_at),
+            None,
         )
         .await
         .unwrap_err()
@@ -11433,10 +11626,11 @@ async fn gitlab_and_github_proposals_are_superseded_and_spent_separately() {
     assert!(store.delivery_binding(&execution).await.unwrap().is_none());
 
     let args = json!({"branch": "orbit/12"});
+    let connections = [Uuid::now_v7(), Uuid::now_v7()];
     let change = |version: u8, repository: &str, head: &str| GitProposal {
         version,
         operation: "repo.push".into(),
-        connection_id: Uuid::now_v7(),
+        connection_id: connections[usize::from(version) - 1],
         repository: repository.into(),
         base: "main".into(),
         branch: "orbit/12".into(),
@@ -11507,6 +11701,27 @@ async fn gitlab_and_github_proposals_are_superseded_and_spent_separately() {
             status(moved.id).await
         ),
         ("expired".into(), "pending".into(), "pending".into())
+    );
+    let replaced = store.get_approval(org, on_github.id).await.unwrap();
+    assert_eq!(
+        store.approval_superseded_by(&replaced).await.unwrap(),
+        Some(moved.id)
+    );
+    // A second repository on the same host and connection waits beside the first. A new
+    // proposal for the first replaces the request for the first.
+    let other = ask(Proposal::V1(change(1, "acme/docs", "5")))
+        .await
+        .unwrap();
+    assert_eq!(status(moved.id).await, "pending");
+    let third = ask(github("6")).await.unwrap();
+    assert_eq!(
+        (status(moved.id).await, status(other.id).await),
+        ("expired".into(), "pending".into())
+    );
+    let replaced = store.get_approval(org, moved.id).await.unwrap();
+    assert_eq!(
+        store.approval_superseded_by(&replaced).await.unwrap(),
+        Some(third.id)
     );
 
     // A GitLab request without a proposal is kept as a record that nobody can approve.
@@ -11610,7 +11825,7 @@ async fn gitlab_and_github_proposals_are_superseded_and_spent_separately() {
         .await
         .is_err());
     // The GitHub request of the same execution is untouched by all of it.
-    assert_eq!(status(moved.id).await, "pending");
+    assert_eq!(status(third.id).await, "pending");
 }
 
 /// #698: a version 2 write receipt names the project by instance and id and the
@@ -13770,10 +13985,27 @@ async fn a_tried_outcome_goes_behind_the_ones_that_wait() {
                 .unwrap());
         }
     };
+    // One that failed waits a minute, then it is due behind the others.
+    let after_a_minute = || async {
+        sqlx::query(
+            "UPDATE team_runs SET outcome_due_at = outcome_due_at - interval '1 minute' \
+             WHERE org_id = $1 AND outcome_due_at > now()",
+        )
+        .bind(org)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    };
     try_once(queued[0], false).await;
+    let left = store.list_team_runs_pending_outcome(9, Some(org)).await;
+    assert_eq!(ids(left.unwrap()), [queued[1]]);
+    after_a_minute().await;
     let left = store.list_team_runs_pending_outcome(9, Some(org)).await;
     assert_eq!(ids(left.unwrap()), [queued[1], queued[0]]);
     try_once(direct[0], false).await;
+    let left = store.list_team_runs_pending_delivery(9, Some(org)).await;
+    assert_eq!(ids(left.unwrap()), [direct[1]]);
+    after_a_minute().await;
     let left = store.list_team_runs_pending_delivery(9, Some(org)).await;
     assert_eq!(ids(left.unwrap()), [direct[1], direct[0]]);
     // Settled leaves the list; a delivery that is still pending does not.
@@ -13933,7 +14165,7 @@ async fn old_settled_schedule_occurrences_are_pruned() {
     let pruned = store.prune_schedule_occurrences_before(cutoff, 10).await;
     assert_eq!(pruned.unwrap(), 2);
     let listed = store
-        .list_triggers(org, Some(agent.id), None)
+        .list_triggers(org, Some(agent.id), None, None)
         .await
         .unwrap();
     assert_eq!(listed[0].last_run_at, Some(at("2000-01-05T00:00:00Z")));
@@ -14110,7 +14342,7 @@ async fn a_schedule_a_person_paused_survives_a_save() {
         }
     };
     save("first").await;
-    let triggers = store.list_triggers(org, None, None).await.unwrap();
+    let triggers = store.list_triggers(org, None, None, None).await.unwrap();
     assert_eq!(triggers.len(), 2);
     for trigger in &triggers {
         store
@@ -14119,8 +14351,46 @@ async fn a_schedule_a_person_paused_survives_a_save() {
             .unwrap();
     }
     save("second").await;
-    let after = store.list_triggers(org, None, None).await.unwrap();
+    let after = store.list_triggers(org, None, None, None).await.unwrap();
     assert!(after.iter().all(|trigger| !trigger.enabled), "{after:?}");
+
+    // Another time is still the same schedule: it keeps its row and the pause.
+    let moved = orbit_domain::TriggerSpec::Schedule {
+        cron: "30 6 * * 2".into(),
+        timezone: None,
+        task: None,
+    };
+    store
+        .sync_team_triggers(
+            org,
+            team.id,
+            std::slice::from_ref(&moved),
+            Some(user),
+            None,
+            "org",
+        )
+        .await
+        .unwrap();
+    let mut next = spec.clone();
+    next.spec.triggers = vec![moved.clone()];
+    store
+        .add_agent_version(org, agent.id, Some(user), &next)
+        .await
+        .unwrap();
+    let edited = store.list_triggers(org, None, None, None).await.unwrap();
+    let ids = |list: &[orbit_store::Trigger]| {
+        let mut ids: Vec<_> = list.iter().map(|trigger| trigger.id).collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(ids(&edited), ids(&after));
+    assert!(
+        edited
+            .iter()
+            .all(|trigger| !trigger.enabled && trigger.config["cron"] == "30 6 * * 2"),
+        "{edited:?}"
+    );
+    save("back").await;
 
     // Switched off by failures days ago: the save brings it back for its next time, not
     // for the one it missed (#997).
@@ -14133,7 +14403,7 @@ async fn a_schedule_a_person_paused_survives_a_save() {
     .await
     .unwrap();
     save("third").await;
-    let after = store.list_triggers(org, None, None).await.unwrap();
+    let after = store.list_triggers(org, None, None, None).await.unwrap();
     assert!(after.iter().all(|trigger| trigger.enabled), "{after:?}");
     let now = chrono::Utc::now();
     assert!(

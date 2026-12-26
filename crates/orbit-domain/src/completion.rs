@@ -1,4 +1,4 @@
-//! Intended GitHub delivery, independent of harness state and issue synchronization.
+//! Intended delivery on a code host, independent of harness state and issue synchronization.
 use crate::work::CodeHostKind;
 use crate::ExecutionStatus;
 use serde::{Deserialize, Serialize};
@@ -25,9 +25,12 @@ pub enum GithubGoal {
     },
 }
 
-fn valid_branch(name: &str) -> bool {
-    name.len() <= 255
+/// A branch name ORBIT writes to or compares with, without a `refs/` prefix. A policy, a
+/// proposal and a receipt follow this one rule, so a saved policy can be completed.
+pub fn branch_name(name: &str) -> bool {
+    name.len() <= 200
         && !name.starts_with('-')
+        && !name.starts_with("refs/")
         && name != "HEAD"
         && !name.contains("..")
         && name.split('/').all(|s| {
@@ -93,9 +96,8 @@ impl GoalRef<'_> {
         else {
             return Ok(());
         };
-        if !valid_branch(base_branch)
-            || head_prefix.len() >= 255
-            || !head_prefix.strip_suffix('/').is_some_and(valid_branch)
+        if !branch_name(base_branch)
+            || !head_prefix.strip_suffix('/').is_some_and(branch_name)
             || base_branch.starts_with(head_prefix)
         {
             return Err("use a valid base branch and a disjoint head namespace ending in /");
@@ -144,7 +146,6 @@ pub struct DeliveryEvidence<'a> {
     pub write_observed: bool,
     pub uncertain_write: bool,
     pub required_rejected: bool,
-    pub optional_refused: bool,
     pub approved_head: Option<&'a str>,
     pub approved_sha: Option<&'a str>,
     pub pushed_sha: Option<&'a str>,
@@ -192,6 +193,11 @@ impl Delivery {
 
     pub fn parse(value: &str) -> Option<Self> {
         serde_json::from_value(serde_json::Value::String(value.to_owned())).ok()
+    }
+
+    /// The run did not deliver what it had to, or only a part.
+    pub fn falls_short(self) -> bool {
+        matches!(self, Self::Incomplete | Self::Partial)
     }
 
     /// The same work may be started again automatically only when nothing was delivered
@@ -552,7 +558,7 @@ pub fn evaluate_goal(
                         ),
                         (
                             "pull_request",
-                            valid_branch(pr.head) && pr.head.starts_with(head_prefix),
+                            branch_name(pr.head) && pr.head.starts_with(head_prefix),
                             format!("The {change} head is outside the allowed branch prefix."),
                         ),
                     ];
@@ -676,6 +682,8 @@ mod tests {
         for (field, invalid) in [
             ("baseBranch", json!("orbit/target")),
             ("baseBranch", json!("../main")),
+            ("baseBranch", json!("refs/heads/main")),
+            ("baseBranch", json!("b".repeat(201))),
             ("headPrefix", json!("orbit")),
             ("headPrefix", json!("*/")),
             ("requiredChecks", json!([])),
@@ -929,14 +937,6 @@ mod tests {
         );
         for (status, facts, expected) in [
             (Exit::Succeeded, proven(), Completed),
-            (
-                Exit::Succeeded,
-                DeliveryEvidence {
-                    optional_refused: true,
-                    ..proven()
-                },
-                Completed,
-            ),
             (
                 Exit::Succeeded,
                 DeliveryEvidence {

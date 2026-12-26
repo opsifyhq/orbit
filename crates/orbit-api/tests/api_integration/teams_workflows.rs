@@ -213,7 +213,15 @@ async fn team_schedule_trigger_is_created_and_listed_by_team() {
     let Some(app) = test_app(true).await else {
         return;
     };
-    let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
+    let team_id = make_team(
+        &app,
+        vec![app.agent_id],
+        json!({
+            "repository": "acme/app", "branch": "develop",
+            "repositories": [{ "repository": "acme/docs" }],
+        }),
+    )
+    .await;
 
     let (status, body) = send(
         &app.router,
@@ -263,6 +271,49 @@ async fn team_schedule_trigger_is_created_and_listed_by_team() {
         runs[0].input["payload"]["triggerId"],
         trigger_id.to_string()
     );
+    // It works on the team's repositories, as a run started by hand does.
+    let step = app
+        .store
+        .current_team_step(runs[0].id)
+        .await
+        .unwrap()
+        .unwrap();
+    let execution = app
+        .store
+        .get_execution(app.org_id, step.execution_id.unwrap())
+        .await
+        .unwrap();
+    let payload = &execution.input["payload"];
+    assert_eq!(payload["repository"], "acme/app", "{payload}");
+    assert_eq!(payload["branch"], "develop");
+    // The list of one team shows the last run, as the whole list does.
+    sqlx::query(
+        "INSERT INTO schedule_occurrences \
+             (org_id, trigger_id, scheduled_at, team_id, outcome, run_id, finished_at) \
+         VALUES ($1, $2, now(), $3, 'started', $4, now())",
+    )
+    .bind(app.org_id)
+    .bind(trigger_id)
+    .bind(team_id)
+    .bind(runs[0].id)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    for path in [
+        format!("/api/v1/triggers?teamId={team_id}"),
+        "/api/v1/triggers".into(),
+    ] {
+        let (_, listed) = send(&app.router, auth_get(&path, "test-token")).await;
+        let row = listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == trigger_id.to_string())
+            .unwrap();
+        assert_eq!(row["lastRunId"], runs[0].id.to_string(), "{path}: {row}");
+        assert_eq!(row["lastRunStatus"], "running", "{path}");
+    }
+    assert_eq!(payload["repositories"][0]["repository"], "acme/docs");
 
     let (status, body) = send(
         &app.router,
@@ -507,7 +558,7 @@ async fn terminal_team_run_can_be_rerun_with_its_original_input() {
     let team_id = make_team(&app, vec![app.agent_id], json!({})).await;
     let original_id = start_run(&app, team_id).await;
     app.store
-        .update_team_run(original_id, "failed", None, Some("boom"))
+        .finish_team_run(original_id, "failed", None, Some("boom"))
         .await
         .unwrap();
 
@@ -601,7 +652,7 @@ async fn a_work_contract_is_not_taken_from_a_caller_and_not_run_again() {
 
     // A stored run that carries one.
     app.store
-        .update_team_run(run, "failed", None, Some("boom"))
+        .finish_team_run(run, "failed", None, Some("boom"))
         .await
         .unwrap();
     sqlx::query(
@@ -2806,6 +2857,64 @@ async fn a_workflow_runs_branches_in_parallel_and_joins_them() {
     finish_workflow_step(&app, run_id, "review", Succeeded, "approved").await;
     let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
     assert_eq!(run.status, "succeeded");
+}
+
+/// Nothing runs after a step whose worker was lost, not even through the "failed" line of
+/// a workflow, also when the team poller sees the failed execution first.
+#[tokio::test]
+async fn a_workflow_does_not_go_on_after_a_lost_worker() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let graph = json!({
+        "nodes": [
+            workflow_node("a", app.agent_id, &[]),
+            workflow_node("b", app.agent_id, &[]),
+        ],
+        "edges": [
+            workflow_edge("start", "a", "always", None),
+            workflow_edge("a", "b", "failure", None),
+        ],
+    });
+    let (status, team) = make_workflow_team(&app, graph).await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let harness_error = json!({ "code": "harness_error", "message": "the agent failed" });
+    for (error, ended, trace) in [
+        (
+            orbit_store::workers::worker_lost_error(),
+            "failed",
+            vec!["a#1"],
+        ),
+        // Control: the agent failed, which is what the line is for.
+        (harness_error, "running", vec!["a#1", "b#1"]),
+    ] {
+        let run_id = start_run(&app, team["id"].as_str().unwrap().parse().unwrap()).await;
+        let step = app.store.current_team_step(run_id).await.unwrap().unwrap();
+        let execution = step.execution_id.unwrap();
+        app.store
+            .claim_execution(execution, "test-worker")
+            .await
+            .unwrap();
+        app.store
+            .finish_execution(
+                execution,
+                orbit_domain::ExecutionStatus::Failed,
+                None,
+                Some(&error),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+        orbit_api::team_runs::advance(&app.state, run)
+            .await
+            .unwrap();
+        let run = app.store.get_team_run(app.org_id, run_id).await.unwrap();
+        assert_eq!(run.status, ended, "{error}");
+        assert_eq!(workflow_trace(&app, run_id).await, trace, "{error}");
+    }
 }
 
 #[tokio::test]

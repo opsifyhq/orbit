@@ -96,8 +96,8 @@ pub struct TelegramTarget {
 }
 
 impl TelegramTarget {
-    /// Validate and normalize a Telegram destination. Chat ids must be numeric because
-    /// `@channel` usernames are not accepted by the Bot API `sendMessage` endpoint.
+    /// Validate and normalize a Telegram destination. ORBIT accepts only numeric
+    /// chat ids, not `@channel` usernames.
     pub fn parse(chat_id: &str, message_thread_id: Option<&str>) -> Result<Self, &'static str> {
         let chat_id = chat_id.trim();
         if !is_i64(chat_id) || chat_id.parse::<i64>().is_ok_and(|id| id == 0) {

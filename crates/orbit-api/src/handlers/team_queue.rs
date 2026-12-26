@@ -150,7 +150,7 @@ pub async fn list(
     // Store order is oldest-first. Page over newest-first so the first page is the
     // latest items, then restore chronological order inside the page.
     items.reverse();
-    let mut page = Page::from_window(items, &query, 100)?;
+    let mut page = Page::from_vec(items, &query, 100)?;
     page.items.reverse();
     Ok(Json(page))
 }

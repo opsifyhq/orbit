@@ -138,9 +138,20 @@ fn status_filter(raw: Option<&str>) -> Result<Option<String>, ApiError> {
                     .ok_or_else(|| ApiError::bad_request(format!("unknown status '{part}'")))?;
                 statuses.push(parsed.as_str());
             }
-            Ok(Some(statuses.join(",")))
+            Ok((!statuses.is_empty()).then(|| statuses.join(",")))
         }
     }
+}
+
+/// The `provenance` of a run that a person starts. Only the platform writes it: a worker
+/// tells from it which runs belong to a live instance.
+fn started_by(auth: &AuthContext) -> serde_json::Value {
+    serde_json::json!({
+        "source": format!("user:{}", auth.email),
+        "trusted": true,
+        "subject": null,
+        "receivedAt": chrono::Utc::now(),
+    })
 }
 
 /// A run names who started it only to someone who may see the organization's people: a
@@ -351,18 +362,15 @@ pub async fn execute_agent(
 
     // Harness resolution: explicit request -> legacy agent version -> org default.
     let requested_harness = body.harness.as_deref().or(body.harness_override.as_deref());
-    let harness_kind = match requested_harness {
-        Some(value) => crate::preflight::parse_harness("harness", value)?,
-        None => match spec.harness.as_ref().map(|harness| harness.kind) {
-            Some(kind) => kind,
-            None => state.default_harness().await?.ok_or_else(|| {
-                ApiError::validation(vec![orbit_domain::ValidationIssue::new(
-                    "harness",
-                    "agent has no legacy harness and no default harness is configured",
-                )])
-            })?,
-        },
-    };
+    let harness_kind = state
+        .resolve_harness(requested_harness, &spec)
+        .await?
+        .ok_or_else(|| {
+            ApiError::validation(vec![orbit_domain::ValidationIssue::new(
+                "harness",
+                "agent has no legacy harness and no default harness is configured",
+            )])
+        })?;
     // Shared preflight (#140): agent + connection/provider use and harness availability.
     // The per-hour quota is checked below, after the idempotent replay.
     let preflight = crate::preflight::Preflight {
@@ -438,12 +446,7 @@ pub async fn execute_agent(
         "task": task,
         "name": body.name,
         "payload": body.payload,
-        "provenance": {
-            "source": format!("user:{}", auth.email),
-            "trusted": true,
-            "subject": null,
-            "receivedAt": chrono::Utc::now(),
-        },
+        "provenance": started_by(&auth),
         "agentVersion": version.version,
     });
     if let Some(earlier) = body.continues {
@@ -613,6 +616,7 @@ pub async fn stream_execution_events(
     let org_id = auth.org_id;
     let store = state.store.clone();
     let shutdown = state.shutdown.clone();
+    let reader = auth.clone();
     let as_json = move |mut execution: ExecutionRecord| {
         hide_starter(&auth, std::slice::from_mut(&mut execution));
         serde_json::to_string(&execution).unwrap_or_default()
@@ -620,28 +624,45 @@ pub async fn stream_execution_events(
     let stream = async_stream::stream! {
         let mut last = after_seq;
         let mut snapshot_sent = false;
+        let mut checked = tokio::time::Instant::now();
         loop {
             if shutdown.is_cancelled() {
                 yield Ok(Event::default().event("shutdown").data("{}"));
                 break;
             }
+            // A stream can outlive the access it was opened with.
+            if checked.elapsed() >= state.access_recheck {
+                checked = tokio::time::Instant::now();
+                let held = match crate::access::require_sign_in(&state, &reader).await {
+                    Ok(()) => require_execution_view(&state, &reader, execution_id)
+                        .await
+                        .map(|_| ()),
+                    Err(err) => Err(err),
+                };
+                if let Err(err) = held {
+                    yield Ok(Event::default().event("error").data(
+                        serde_json::json!({ "message": err.message }).to_string(),
+                    ));
+                    break;
+                }
+            }
             // The status is read before the events, so a run that ends in between has its
             // last events sent by the next turn.
             let read = if snapshot_sent {
-                store.execution_status(Some(org_id), execution_id).await
+                store.execution_progress(org_id, execution_id).await
             } else {
                 match store.get_execution(org_id, execution_id).await {
                     Ok(execution) => {
                         let status = ExecutionStatus::parse(&execution.status);
                         yield Ok(Event::default().event("snapshot").data(as_json(execution)));
                         snapshot_sent = true;
-                        Ok(status)
+                        Ok((status, i64::MAX))
                     }
                     Err(err) => Err(err),
                 }
             };
-            let status = match read {
-                Ok(status) => status,
+            let (status, last_seq) = match read {
+                Ok(progress) => progress,
                 Err(err) => {
                     // The envelope's message: a storage error's own text is not sent.
                     yield Ok(Event::default().event("error").data(
@@ -651,10 +672,15 @@ pub async fn stream_execution_events(
                 }
             };
 
-            match store
-                .list_execution_events(org_id, execution_id, last, 100)
-                .await
-            {
+            // Most turns of a run at work find nothing new, and that takes no second read.
+            let events = if last_seq > last {
+                store
+                    .list_execution_events(org_id, execution_id, last, 100)
+                    .await
+            } else {
+                Ok(Vec::new())
+            };
+            match events {
                 Ok(events) if !events.is_empty() => {
                     for event in events {
                         last = event.seq;
@@ -780,6 +806,9 @@ pub async fn rerun_execution(
     }
     if let Some(object) = input.as_object_mut() {
         object.insert("rerunOf".into(), serde_json::json!(original.id));
+        // Started by this person, whatever started the original, and in a new conversation.
+        object.insert("provenance".into(), started_by(&auth));
+        object.remove("continues");
     }
     let mut execution = crate::preflight::create_execution_within_agent_limits(
         &state,
@@ -848,4 +877,20 @@ pub async fn rerun_execution(
     .await;
     hide_starter(&auth, std::slice::from_mut(&mut execution));
     Ok((StatusCode::ACCEPTED, Json(execution)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_filter_without_a_status_is_no_filter() {
+        for raw in [None, Some(""), Some(","), Some(" , ")] {
+            assert_eq!(status_filter(raw).unwrap(), None, "{raw:?}");
+        }
+        assert_eq!(
+            status_filter(Some("failed, ,running")).unwrap().as_deref(),
+            Some("failed,running")
+        );
+    }
 }

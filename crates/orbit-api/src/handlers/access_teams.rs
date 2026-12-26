@@ -107,7 +107,10 @@ pub async fn list(
     Extension(auth): Extension<AuthContext>,
     Query(query): Query<PageQuery>,
 ) -> Result<Json<Page<AccessTeam>>, ApiError> {
-    auth.require(Permission::SettingsRead)?;
+    // People names the teams of its memberships, which take `members:read`.
+    if !auth.can(Permission::MembersRead) {
+        auth.require(Permission::SettingsRead)?;
+    }
     let access = crate::access::AccessScope::load(&state, &auth).await?;
     let teams = state
         .store

@@ -57,24 +57,14 @@ impl AccessScope {
         user_id: Uuid,
         role: UserRole,
     ) -> Result<Self, ApiError> {
-        let teams = state
-            .store
-            .list_user_team_roles(org_id, user_id)
-            .await?
-            .into_iter()
-            .collect();
-        let team_isolation = state
-            .store
-            .get_platform_setting("team_isolation")
-            .await
-            .ok()
-            .flatten()
+        let (teams, isolation) = state.store.user_access(org_id, user_id).await?;
+        let team_isolation = isolation
             .and_then(|value| value.get("enabled").and_then(|enabled| enabled.as_bool()))
             .unwrap_or(true);
         Ok(Self {
             user_id,
             role,
-            teams,
+            teams: teams.into_iter().collect(),
             team_isolation,
         })
     }
@@ -206,6 +196,20 @@ impl AccessScope {
                 "you cannot manage this {resource}"
             )))
         }
+    }
+}
+
+/// Refused once the person was deactivated or the API token revoked, for a response that
+/// goes on after its request was let in.
+pub(crate) async fn require_sign_in(state: &AppState, auth: &AuthContext) -> Result<(), ApiError> {
+    let holds = state
+        .store
+        .sign_in_holds(auth.org_id, auth.user_id, auth.token_id)
+        .await?;
+    if holds {
+        Ok(())
+    } else {
+        Err(ApiError::unauthorized("the sign-in is no longer valid"))
     }
 }
 

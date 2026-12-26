@@ -131,24 +131,6 @@ impl Store {
         .ok_or_else(|| StoreError::NotFound("output".into()))
     }
 
-    /// Replace the non-secret S3/configuration object for an output.
-    pub async fn set_output_config(
-        &self,
-        org_id: Uuid,
-        id: Uuid,
-        config: &serde_json::Value,
-    ) -> StoreResult<Output> {
-        sqlx::query_as::<_, Output>(
-            "UPDATE outputs SET config = $3, updated_at = now() WHERE org_id = $1 AND id = $2 RETURNING *",
-        )
-        .bind(org_id)
-        .bind(id)
-        .bind(config)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| StoreError::NotFound("output".into()))
-    }
-
     pub async fn delete_output(&self, org_id: Uuid, id: Uuid) -> StoreResult<()> {
         let result = sqlx::query("DELETE FROM outputs WHERE org_id = $1 AND id = $2")
             .bind(org_id)
@@ -188,7 +170,9 @@ impl Store {
             JOIN executions e
               ON e.org_id = o.org_id
              AND (cardinality(o.agent_ids) = 0 OR e.agent_id = ANY(o.agent_ids))
-             AND e.status = ANY(o.events)
+             -- A run that ran out of time or was refused has failed as well.
+             AND CASE WHEN e.status IN ('timed_out', 'rejected') THEN 'failed'
+                      ELSE e.status END = ANY(o.events)
              AND e.updated_at >= GREATEST(o.enqueue_from, o.enqueue_cursor - interval '5 minutes')
              AND COALESCE(e.finished_at, e.updated_at) >= o.enqueue_from
              -- Archiving touches `updated_at`; an archived run was delivered before.
@@ -289,7 +273,13 @@ impl Store {
         .bind(MAX_DELIVERY_ATTEMPTS)
         .execute(&self.pool)
         .await?;
-        Ok(sqlx::query_as::<_, OutputDeliveryJob>(
+        // Claims take turns, on every replica: two at once would not see that the other took
+        // the same output.
+        let mut tx = self.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('output-claim', 0))")
+            .execute(&mut *tx)
+            .await?;
+        let jobs = sqlx::query_as::<_, OutputDeliveryJob>(
             r#"
             UPDATE output_deliveries
             SET status = 'sending', attempts = attempts + 1,
@@ -313,8 +303,10 @@ impl Store {
         )
         .bind(limit)
         .bind(lease.num_milliseconds() as f64 / 1000.0)
-        .fetch_all(&self.pool)
-        .await?)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(jobs)
     }
 
     /// Record one accepted message part of a multi-part delivery. Conditional on the caller
@@ -453,7 +445,6 @@ impl Store {
             r#"
             SELECT o.id
             FROM outputs o
-            LEFT JOIN agents a ON a.id = o.agent_id AND a.org_id = o.org_id
             LEFT JOIN agent_teams tm ON tm.id = o.team_id AND tm.org_id = o.org_id
             WHERE o.org_id = $1
               AND (

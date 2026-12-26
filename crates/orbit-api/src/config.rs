@@ -268,7 +268,7 @@ fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
-/// Retention days in days: unset/invalid falls back to `default`, `0` disables pruning.
+/// Retention in days: unset/invalid falls back to `default`, `0` disables pruning.
 fn parse_retention_days(key: &str, default: u32) -> Option<u32> {
     match env_opt(key).as_deref() {
         None => Some(default),

@@ -90,18 +90,15 @@ pub async fn start(
     if let Some(existing) = state.store.get_agent_runtime(auth.org_id, agent_id).await? {
         return Ok((StatusCode::OK, Json(shown(&state, existing).await)));
     }
-    let harness = match body.harness.as_deref() {
-        Some(value) => crate::preflight::parse_harness("harness", value)?,
-        None => match spec.harness.as_ref().map(|harness| harness.kind) {
-            Some(kind) => kind,
-            None => state.default_harness().await?.ok_or_else(|| {
-                ApiError::validation(vec![orbit_domain::ValidationIssue::new(
-                    "harness",
-                    "no harness and no organization default is configured",
-                )])
-            })?,
-        },
-    };
+    let harness = state
+        .resolve_harness(body.harness.as_deref(), &spec)
+        .await?
+        .ok_or_else(|| {
+            ApiError::validation(vec![orbit_domain::ValidationIssue::new(
+                "harness",
+                "no harness and no organization default is configured",
+            )])
+        })?;
     // Shared execution preflight (#140): the same checks every run of this runtime will
     // face, so a runtime that could never start is rejected up front.
     let access = crate::access::AccessScope::load(&state, &auth).await?;

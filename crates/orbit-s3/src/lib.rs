@@ -57,7 +57,7 @@ impl S3Error {
         Self {
             message: message.into(),
             status: Some(status),
-            retryable: status_is_retryable(status),
+            retryable: orbit_contracts::output::output_status_is_retryable(status),
             sent: true,
         }
     }
@@ -109,11 +109,6 @@ impl From<S3Error> for String {
     fn from(error: S3Error) -> Self {
         error.message
     }
-}
-
-/// Server errors, timeouts and rate limits are worth retrying; other 4xx answers are not.
-fn status_is_retryable(status: u16) -> bool {
-    status >= 500 || status == 408 || status == 429
 }
 
 fn outbound_refusal(error: &reqwest::Error) -> Option<&orbit_security::OutboundError> {

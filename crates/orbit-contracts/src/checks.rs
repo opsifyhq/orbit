@@ -246,27 +246,39 @@ impl BoundCheckPlan {
         head: &str,
         tree: &str,
     ) -> Vec<(String, bool)> {
-        let mut results: Vec<(String, bool)> = Vec::new();
-        let mut decided: Vec<&str> = Vec::new();
-        for receipt in receipts.iter().rev() {
-            let report = &receipt.report;
-            if !receipt.valid_for(self)
-                || report.phase != Phase::Final
-                || report.commit.as_deref() != Some(head)
-                || report.tree.as_deref() != Some(tree)
-                || decided.contains(&report.check.as_str())
-            {
-                continue;
-            }
-            decided.push(&report.check);
-            match report.result {
-                ResultKind::Passed => results.push((report.check.clone(), true)),
-                ResultKind::Failed => results.push((report.check.clone(), false)),
-                _ => {}
-            }
-        }
-        results
+        let of_tree = receipts
+            .iter()
+            .filter(|receipt| {
+                receipt.valid_for(self) && receipt.report.tree.as_deref() == Some(tree)
+            })
+            .map(|receipt| &receipt.report);
+        newest_final(of_tree, head)
+            .into_iter()
+            .filter_map(|report| match report.result {
+                ResultKind::Passed => Some((report.check.clone(), true)),
+                ResultKind::Failed => Some((report.check.clone(), false)),
+                _ => None,
+            })
+            .collect()
     }
+}
+
+/// The report that counts for each check on `commit`: the newest final one, whatever it
+/// says. `reports` are oldest first and already belong to the attempt.
+pub fn newest_final<'a>(
+    reports: impl DoubleEndedIterator<Item = &'a CheckReport>,
+    commit: &str,
+) -> Vec<&'a CheckReport> {
+    let mut counted: Vec<&CheckReport> = Vec::new();
+    for report in reports.rev() {
+        if report.phase == Phase::Final
+            && report.commit.as_deref() == Some(commit)
+            && !counted.iter().any(|seen| seen.check == report.check)
+        {
+            counted.push(report);
+        }
+    }
+    counted
 }
 
 /// A version 2 check receipt: the version 1 report, unchanged, with the digest of

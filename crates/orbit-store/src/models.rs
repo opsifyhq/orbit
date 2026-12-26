@@ -38,6 +38,9 @@ pub struct ApiTokenRecord {
     pub name: String,
     pub token_prefix: String,
     pub token_hash: String,
+    /// Read with the token where a view of it is made; empty otherwise.
+    #[sqlx(default)]
+    pub user_email: String,
     pub scopes: Vec<String>,
     pub expires_at: Option<DateTime<Utc>>,
     pub last_used_at: Option<DateTime<Utc>>,
@@ -45,10 +48,23 @@ pub struct ApiTokenRecord {
     pub created_at: DateTime<Utc>,
 }
 
+/// An API token with what a request needs to know of the person it acts as.
+#[derive(Debug, Clone, FromRow)]
+pub struct ApiTokenOwner {
+    #[sqlx(flatten)]
+    pub token: ApiTokenRecord,
+    pub user_role: String,
+    pub user_status: String,
+    pub user_display_name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiTokenView {
     pub id: Uuid,
+    /// Whose token it is: it acts as this person.
+    pub user_id: Uuid,
+    pub user_email: String,
     pub name: String,
     pub token_prefix: String,
     pub scopes: Vec<String>,
@@ -62,6 +78,8 @@ impl From<ApiTokenRecord> for ApiTokenView {
     fn from(record: ApiTokenRecord) -> Self {
         Self {
             id: record.id,
+            user_id: record.user_id,
+            user_email: record.user_email,
             name: record.name,
             token_prefix: record.token_prefix,
             scopes: record.scopes,
@@ -201,7 +219,7 @@ pub struct Provider {
     #[serde(skip_serializing)]
     pub secret_ref: Option<String>,
     pub enabled: bool,
-    /// When the provider was last tested; `None` when never, or since its base URL or
+    /// When the provider was last tested; `null` when never, or since its base URL or
     /// credential changed.
     #[sqlx(default)]
     #[serde(default)]
@@ -260,7 +278,7 @@ pub struct Connection {
     pub scopes: Vec<String>,
     pub created_by: Option<Uuid>,
     pub last_checked_at: Option<DateTime<Utc>>,
-    /// Why the last test failed; `None` after a passing test. Shown in the Connectors list.
+    /// Why the last test failed; `null` after a passing test. Shown in the Connectors list.
     #[sqlx(default)]
     #[serde(skip_serializing)]
     pub last_check_message: Option<String>,
@@ -295,6 +313,10 @@ pub struct Trigger {
     pub agent_id: Option<Uuid>,
     #[sqlx(default)]
     pub agent_team_id: Option<Uuid>,
+    /// Part of its agent's or team's definition, which creates and removes it.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub managed: bool,
     pub kind: String,
     #[sqlx(default)]
     pub harness_kind: Option<String>,
@@ -309,7 +331,7 @@ pub struct Trigger {
     #[sqlx(default)]
     #[serde(default)]
     pub last_run_id: Option<Uuid>,
-    /// The occurrence that started it. `last_fired_at` also moves when one is skipped.
+    /// The occurrence that started it. `lastFiredAt` also moves when one is skipped.
     #[sqlx(default)]
     #[serde(default)]
     pub last_run_at: Option<DateTime<Utc>>,
@@ -367,6 +389,8 @@ pub struct ResponsibilityOccurrence {
     /// `started`, `skipped` or `failed`; absent while it waits.
     pub outcome: Option<String>,
     pub reason: Option<String>,
+    /// Always absent. An occurrence admits work, which starts its run later: find the run
+    /// through the work items of the responsibility.
     pub run_id: Option<Uuid>,
     pub finished_at: Option<DateTime<Utc>>,
 }
@@ -562,7 +586,8 @@ pub struct ExecutionRecord {
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_version: Option<i32>,
-    /// Who started it, when a person or their API token did. Set as `agent_version`.
+    /// Who started it, when a person or their API token did. Set by the
+    /// executions list and one execution read.
     #[sqlx(default)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested_by_email: Option<String>,
@@ -719,7 +744,7 @@ pub struct DashboardSummary {
     pub pending_changes: i64,
 }
 
-/// The numbers of [`DashboardSummary`] that every page shows, without the rest.
+/// The numbers every page shows, without the rest of the dashboard.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardCounters {
@@ -896,6 +921,10 @@ pub struct TeamStep {
     #[sqlx(default)]
     #[serde(default)]
     pub execution_started_at: Option<DateTime<Utc>>,
+    /// The status of the step's execution when the steps were listed. Not in the API answer.
+    #[sqlx(default)]
+    #[serde(skip)]
+    pub execution_status: Option<String>,
     /// The object the step reported with that label, for a step that declares an
     /// `outputSchema`. Its shape was checked when it was stored; what it says is the
     /// agent's statement.
@@ -931,10 +960,15 @@ pub struct WorkerLaunch {
     pub error: Option<String>,
     #[sqlx(default)]
     pub relaunch_required: bool,
-    /// Set for launches that exist for exactly one execution; internal, not serialized.
+    /// Whether the launch exists for exactly one execution. It ends with that run, so it is
+    /// not one to start again.
     #[sqlx(default)]
-    #[serde(skip)]
-    #[schema(ignore)]
+    #[serde(
+        rename = "singleExecution",
+        serialize_with = "serialize_is_set",
+        skip_deserializing
+    )]
+    #[schema(value_type = bool)]
     pub single_execution_id: Option<Uuid>,
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
@@ -942,6 +976,13 @@ pub struct WorkerLaunch {
     pub started_at: Option<DateTime<Utc>>,
     pub stopped_at: Option<DateTime<Utc>>,
     pub archived_at: Option<DateTime<Utc>>,
+}
+
+fn serialize_is_set<S: serde::Serializer>(
+    value: &Option<Uuid>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_bool(value.is_some())
 }
 
 /// What a response says about a stored profile variable: never the value.
@@ -1053,9 +1094,10 @@ pub struct WorkerProfile {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub auth_secret_name: Option<String>,
-    /// Stored variable values. Never serialized: responses carry only names and a
-    /// `hasValue` flag (AGENTS.md rule 4). Read the field directly for the launcher
-    /// payload and for update merging.
+    /// Stored variable values are never returned: a response has the names and a `hasValue`
+    /// flag.
+    // AGENTS.md rule 4. Read the field directly for the launcher payload and for update
+    // merging.
     #[serde(
         serialize_with = "serialize_env_redacted",
         deserialize_with = "deserialize_env_ignored",

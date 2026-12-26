@@ -340,7 +340,10 @@ async fn allowlist_mode_refuses_implicit_and_unlisted_endpoints_at_save() {
     // Open mode (the connected default) saves the documents refused above.
     let (status, body) = send(
         &open,
-        post("/api/v1/connections", connection("gitlab", json!({}))),
+        post(
+            "/api/v1/connections",
+            connection("gitlab", json!({ "baseUrl": "https://gitlab.com/api/v4" })),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -754,8 +757,6 @@ async fn private_resources_are_hidden_from_other_users() {
             "all",
             &[],
             None,
-            None,
-            None,
             &json!({}),
             &json!({}),
             &json!({}),
@@ -780,8 +781,6 @@ async fn private_resources_are_hidden_from_other_users() {
             "test",
             "all",
             &[],
-            None,
-            None,
             None,
             &json!({}),
             &json!({}),
@@ -1399,6 +1398,77 @@ async fn oidc_role_sync_keeps_the_last_active_owner() {
     assert_eq!(status, StatusCode::OK, "{me}");
     let synced = app.store.get_user(app.org_id, owner.id).await.unwrap();
     assert_eq!(synced.role, "viewer");
+    // Once in the audit log, however many requests follow.
+    send(&app.router, auth_get("/api/v1/me", &token)).await;
+    let (rows, _) = app
+        .store
+        .list_audit_logs(app.org_id, 50, None, Some("user.role_changed"))
+        .await
+        .unwrap();
+    let logged: Vec<_> = rows
+        .iter()
+        .filter(|row| row.target_id == Some(owner.id))
+        .map(|row| {
+            (
+                &row.metadata["source"],
+                &row.metadata["previous"],
+                &row.metadata["role"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        logged,
+        [(&json!("oidc"), &json!("owner"), &json!("viewer"))]
+    );
+}
+
+/// Somebody an administrator added gets in while "Create users on first sign-in" is off;
+/// anybody else stays out and leaves no user behind.
+#[tokio::test]
+async fn an_added_person_signs_in_without_auto_provisioning() {
+    let Some(mut app) = test_app(true).await else {
+        return;
+    };
+    use_oidc(&mut app, |_| {}).await;
+    let subject = format!("added-{}", Uuid::now_v7().simple());
+    let added = app
+        .store
+        .ensure_user(
+            app.org_id,
+            &format!("{subject}@test.local"),
+            "Added",
+            UserRole::Operator,
+        )
+        .await
+        .unwrap();
+    let (status, me) = send(
+        &app.router,
+        auth_get("/api/v1/me", &oidc_token(&subject, &[])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let linked = app.store.get_user(app.org_id, added.id).await.unwrap();
+    assert_eq!(linked.role, "operator");
+    let (rows, _) = app
+        .store
+        .list_audit_logs(app.org_id, 50, None, Some("user.linked"))
+        .await
+        .unwrap();
+    assert!(rows.iter().any(|row| row.target_id == Some(added.id)));
+
+    let unknown = format!("unknown-{}", Uuid::now_v7().simple());
+    let (status, body) = send(
+        &app.router,
+        auth_get("/api/v1/me", &oidc_token(&unknown, &[])),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(app
+        .store
+        .get_user_by_email(app.org_id, &format!("{unknown}@test.local"))
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// Every request of an OIDC user runs the role sync. For the last active owner it is
@@ -4376,9 +4446,15 @@ async fn connection_limits_are_lists_of_entries_on_create_and_update() {
         ("github", json!({ "allowedRepositories": [] })),
         (
             "gitlab",
-            json!({ "allowedProjects": ["group/sub/project", "42"] }),
+            json!({
+                "baseUrl": "https://gitlab.com/api/v4",
+                "allowedProjects": ["group/sub/project", "42"],
+            }),
         ),
-        ("s3", json!({ "allowedBuckets": ["*"] })),
+        (
+            "s3",
+            json!({ "endpoint": "https://example.com", "allowedBuckets": ["*"] }),
+        ),
     ] {
         let (status, body) = send(&app.router, connection(slug, config.clone())).await;
         assert_eq!(status, StatusCode::CREATED, "{config}: {body}");
@@ -5192,6 +5268,7 @@ async fn fixed_team_autonomy_is_clamped_when_the_agent_becomes_stricter() {
             &team.description,
             &definition,
             None,
+            None,
         )
         .await
         .unwrap();
@@ -5624,6 +5701,7 @@ async fn user_list_hides_other_users_oidc_identity_from_non_privileged_callers()
             Some("Linked"),
             UserRole::Viewer,
             true,
+            true,
         )
         .await
         .unwrap();
@@ -5632,7 +5710,7 @@ async fn user_list_hides_other_users_oidc_identity_from_non_privileged_callers()
             .as_array()
             .unwrap()
             .iter()
-            .find(|u| u["id"] == json!(linked.id))
+            .find(|u| u["id"] == json!(linked.0.id))
             .cloned()
             .expect("user listed")
     };
@@ -6420,8 +6498,6 @@ async fn in_use_env_mappings_refuse_delete() {
             "all",
             &[],
             None,
-            None,
-            None,
             &json!({}),
             &json!({}),
             &json!({}),
@@ -6569,8 +6645,6 @@ async fn lists_and_gets_agree_on_a_leads_private_team_resources() {
             "dev",
             "all",
             &[],
-            None,
-            None,
             None,
             &json!({}),
             &json!([]),
@@ -7301,8 +7375,13 @@ async fn connection_usage_matches_the_delete_check() {
 
     // A failed test keeps its reason; a passing one clears it.
     let connection_uuid: Uuid = connection_id.parse().unwrap();
+    let stored = app
+        .store
+        .get_connection(app.org_id, connection_uuid)
+        .await
+        .unwrap();
     app.store
-        .set_connection_check(app.org_id, connection_uuid, false, "401 Unauthorized")
+        .set_connection_check(&stored, false, "401 Unauthorized")
         .await
         .unwrap();
     let find = |list: &Value| {
@@ -7577,6 +7656,23 @@ async fn team_memberships_are_limited_to_the_callers_teams() {
         .upsert_team_member(fx.team_a, bob.id, "member")
         .await
         .unwrap();
+    // Whoever may read the members gets the names of their teams.
+    let owner = app
+        .store
+        .get_user_by_email(app.org_id, "api@test.local")
+        .await
+        .unwrap()
+        .unwrap();
+    let reader = token_with_scopes(
+        &app.store,
+        app.org_id,
+        owner.id,
+        "members",
+        &["members:read"],
+    )
+    .await;
+    let (status, body) = send(&app.router, auth_get("/api/v1/teams", &reader)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     let sees_bob_in_team_a = |body: &serde_json::Value| {
         body.as_array().unwrap().iter().any(|m| {
             m["userId"] == bob.id.to_string().as_str()
@@ -7786,6 +7882,43 @@ async fn people_can_be_added_deactivated_and_reactivated() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["error"]["details"][0]["path"], "email");
+    let (status, body) = send(
+        &app.router,
+        auth_post(
+            "/api/v1/users",
+            owner,
+            json!({ "email": "role@example.test", "role": "nobody" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"]["details"][0]["path"], "role");
+
+    // A custom role without a licence, or one that is gone, keeps nobody signed in.
+    let role = format!("Gone {}", Uuid::now_v7());
+    let stored = app
+        .store
+        .create_custom_role(app.org_id, &role, &["agents:read".to_string()])
+        .await
+        .unwrap();
+    for name in ["licence", "deleted"] {
+        let person = operator(&app, &format!("{name}-{}@test.local", Uuid::now_v7())).await;
+        app.store
+            .set_user_role_name(app.org_id, person.id, &role)
+            .await
+            .unwrap();
+        if name == "deleted" {
+            sqlx::query("DELETE FROM custom_roles WHERE id = $1")
+                .bind(stored.id)
+                .execute(app.store.pool())
+                .await
+                .unwrap();
+        }
+        let path = format!("/api/v1/users/{}/deactivate", person.id);
+        let (status, body) = send(&app.router, auth_post(&path, owner, json!({}))).await;
+        assert_eq!(status, StatusCode::OK, "{name}: {body}");
+        assert_eq!(body["status"], "disabled");
+    }
 
     // A settings:write holder below Owner cannot add an Owner or an Admin.
     for role in ["owner", "admin"] {
@@ -8878,8 +9011,6 @@ async fn launching_a_worker_profile_needs_manage_on_it() {
             "all",
             &[],
             None,
-            None,
-            None,
             &json!({}),
             &json!([]),
             &json!({}),
@@ -9023,8 +9154,6 @@ async fn an_invalid_patch_to_a_hidden_worker_profile_is_not_found() {
             "0.1.0",
             "all",
             &[],
-            None,
-            None,
             None,
             &json!({}),
             &json!([]),
@@ -9362,6 +9491,36 @@ async fn deletes_name_what_they_removed_in_the_audit() {
             "{action} names {name}"
         );
     }
+
+    // A token is listed with its owner, and its removal names both.
+    let person = operator(&app, &format!("token-{suffix}@test.local")).await;
+    token_for(&app.store, app.org_id, person.id, "gone token").await;
+    let (_, tokens) = send(&app.router, get("/api/v1/api-tokens")).await;
+    let token = tokens["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|token| token["userId"] == json!(person.id))
+        .unwrap();
+    assert_eq!(token["userEmail"], person.email);
+    let request = Request::builder()
+        .method("DELETE")
+        .uri(format!(
+            "/api/v1/api-tokens/{}",
+            token["id"].as_str().unwrap()
+        ))
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = send(&app.router, request).await;
+    assert!(status.is_success(), "{body}");
+    let (rows, _) = app
+        .store
+        .list_audit_logs(app.org_id, 50, None, Some("api_token.revoked"))
+        .await
+        .unwrap();
+    assert!(rows.iter().any(|row| {
+        row.metadata["name"] == "gone token" && row.metadata["email"] == person.email.as_str()
+    }));
 }
 
 /// The OIDC settings are one row for the whole platform: tests that write them or read
@@ -9717,7 +9876,7 @@ async fn triggers_of_a_private_agent_or_team_are_hidden_from_other_users() {
         .unwrap();
     let managed = app
         .store
-        .list_triggers(app.org_id, Some(agent.id), None)
+        .list_triggers(app.org_id, Some(agent.id), None, None)
         .await
         .unwrap();
     assert_eq!(managed.len(), 1);
@@ -9785,6 +9944,21 @@ async fn triggers_of_a_private_agent_or_team_are_hidden_from_other_users() {
 
     make_private(&app.store, app.org_id, "agents", agent.id, alice.id).await;
     make_private(&app.store, app.org_id, "agent_teams", team, alice.id).await;
+    for id in [schedule, team_schedule] {
+        for path in ["export", "sharing"] {
+            let path = format!("/api/v1/{path}/triggers/{id}");
+            let (status, body) = send(&app.router, auth_get(&path, &bob_token)).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}: {body}");
+            let (status, body) = send(&app.router, auth_get(&path, &alice_token)).await;
+            // One that belongs to its agent's or team's definition is exported with that.
+            let expected = if path.contains("/export/") {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::OK
+            };
+            assert_eq!(status, expected, "{path}: {body}");
+        }
+    }
     for (query, triggers) in &views {
         let seen = listed(bob_token.clone(), query.clone()).await;
         assert!(

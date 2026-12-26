@@ -997,7 +997,8 @@ impl Store {
     /// lease expired and was taken over must not clear the new holder's lease.
     ///
     /// `applied`: the outcome was applied, so nothing is due any more unless the delivery
-    /// result is still pending.
+    /// result is still pending. One that failed is due again in a minute: a code host that
+    /// refuses is not asked every two seconds by every replica.
     pub async fn release_team_run_outcome(
         &self,
         run_id: Uuid,
@@ -1007,8 +1008,9 @@ impl Store {
         let released = sqlx::query(
             "UPDATE team_runs SET outcome_claimed_at = NULL, \
                  outcome_due_at = CASE \
-                     WHEN $3 AND delivery->>'result' IS DISTINCT FROM 'pending' THEN NULL \
-                     ELSE outcome_due_at END \
+                     WHEN delivery->>'result' = 'pending' THEN outcome_due_at \
+                     WHEN $3 THEN NULL \
+                     ELSE now() + interval '1 minute' END \
              WHERE id = $1 AND outcome_claimed_at = $2",
         )
         .bind(run_id)
@@ -1053,7 +1055,7 @@ impl Store {
     ) -> StoreResult<Vec<crate::TeamRun>> {
         Ok(sqlx::query_as::<_, crate::TeamRun>(
             r#"SELECT r.* FROM team_runs r
-               WHERE (r.outcome_due_at IS NOT NULL OR r.delivery->>'result' = 'pending')
+               WHERE (r.outcome_due_at <= now() OR r.delivery->>'result' = 'pending')
                  AND r.status IN ('succeeded', 'failed', 'cancelled')
                  AND NOT EXISTS (SELECT 1 FROM team_queue_items q
                                  WHERE q.team_run_id = r.id AND q.status = 'running')
@@ -1139,6 +1141,7 @@ impl Store {
             SELECT r.* FROM team_runs r
             JOIN team_queue_items q ON q.team_run_id = r.id
             WHERE q.status = 'running' AND r.status IN ('succeeded', 'failed', 'cancelled')
+              AND (r.outcome_due_at IS NULL OR r.outcome_due_at <= now())
               AND ($2::uuid IS NULL OR r.org_id = $2)
             ORDER BY COALESCE(r.outcome_due_at, r.updated_at) ASC
             LIMIT $1
@@ -1267,11 +1270,17 @@ impl Store {
             r#"
             UPDATE team_queue_items
             SET status = 'cancelled', error = $3, updated_at = now(),
+                claim_held = claim_held OR (
+                    status = 'running' AND recovery_hold IS NULL AND claim_state = 'claimed'
+                    AND EXISTS (SELECT 1 FROM team_runs r
+                                WHERE r.id = team_run_id AND r.finished_at IS NOT NULL)),
                 -- An item cancelled before it ran may have left its claim label at the
                 -- source. A running item's labels are written with its outcome, and a
                 -- failed item's were written when it failed. A confirmed claim whose
                 -- label was released or handed to a run before has nothing left to
-                -- give up: a claim label on the issue now is somebody else's.
+                -- give up: a claim label on the issue now is somebody else's. When the run
+                -- of a running item ended before its outcome was written, nobody writes
+                -- that outcome any more, so the label is the item's to give up again.
                 --
                 -- An item whose last attempt wrote to the code host and is not resolved
                 -- gives nothing up: the claim stays, with the reason, until the attempt
@@ -1280,13 +1289,17 @@ impl Store {
                     WHEN recovery_hold IS NOT NULL AND claim_state IS NOT NULL THEN 'kept'
                     WHEN status = 'pending' AND claim_state IS NOT NULL
                         AND (claim_held OR claim_state <> 'claimed')
+                    THEN 'pending'
+                    WHEN status = 'running' AND claim_state = 'claimed'
+                        AND EXISTS (SELECT 1 FROM team_runs r
+                                    WHERE r.id = team_run_id AND r.finished_at IS NOT NULL)
                     THEN 'pending' ELSE release_state END,
                 release_attempts = 0,
                 release_error = CASE WHEN recovery_hold IS NOT NULL AND claim_state IS NOT NULL
                     THEN $4 END,
-                release_next_at = CASE WHEN recovery_hold IS NULL AND status = 'pending'
-                        AND claim_state IS NOT NULL
-                        AND (claim_held OR claim_state <> 'claimed')
+                release_next_at = CASE WHEN recovery_hold IS NULL
+                        AND (status = 'running' OR status = 'pending' AND claim_state IS NOT NULL
+                             AND (claim_held OR claim_state <> 'claimed'))
                     THEN now() ELSE NULL END
             WHERE org_id = $1 AND id = $2 AND status IN ('pending', 'running', 'failed')
             RETURNING *

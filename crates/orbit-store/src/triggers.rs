@@ -50,88 +50,19 @@ fn stored_trigger(
 }
 
 /// Reconcile the spec-managed triggers for an agent with the ones declared in its spec.
-///
-/// Called inside the agent creation/version transaction. Only rows with `managed = true`
-/// are ever touched; triggers created through `POST /api/v1/triggers` are preserved.
-/// A spec trigger that is unchanged (same kind and config) keeps its row, id and firing
-/// history; it is re-enabled (an edit is a fresh start) and its failure counter resets.
-/// Changed or removed spec triggers are replaced or deleted. Manual executions are not
-/// triggers.
+/// Called inside the agent creation/version transaction. See [`sync_managed`].
 pub(crate) async fn sync_agent_triggers(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     agent_id: Uuid,
     triggers: &[TriggerSpec],
 ) -> StoreResult<()> {
-    let mut existing: Vec<(Uuid, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT id, kind, config FROM triggers \
-         WHERE org_id = $1 AND agent_id = $2 AND managed \
-         ORDER BY created_at, id FOR UPDATE",
-    )
-    .bind(org_id)
-    .bind(agent_id)
-    .fetch_all(&mut **tx)
-    .await?;
-
-    let now = Utc::now();
-    for spec in triggers {
-        let Some((kind, config, next_run_at)) = stored_trigger(spec, now) else {
-            continue;
-        };
-
-        if let Some(pos) = existing
-            .iter()
-            .position(|(_, k, c)| k == kind && *c == config)
-        {
-            let (id, _, _) = existing.remove(pos);
-            sqlx::query(
-                r#"
-                UPDATE triggers
-                SET enabled = NOT paused_by_person, consecutive_failures = 0,
-                    next_run_at = CASE WHEN kind = 'schedule' AND (next_run_at IS NULL OR NOT enabled)
-                                       THEN $2 ELSE next_run_at END,
-                    updated_at = now()
-                WHERE id = $1
-                "#,
-            )
-            .bind(id)
-            .bind(next_run_at)
-            .execute(&mut **tx)
-            .await?;
-            continue;
-        }
-
-        sqlx::query(
-            r#"
-            INSERT INTO triggers (id, org_id, agent_id, kind, enabled, config, next_run_at, managed)
-            VALUES ($1, $2, $3, $4, true, $5, $6, true)
-            "#,
-        )
-        .bind(new_id())
-        .bind(org_id)
-        .bind(agent_id)
-        .bind(kind)
-        .bind(config)
-        .bind(next_run_at)
-        .execute(&mut **tx)
-        .await?;
-    }
-
-    // Managed rows no longer declared by the spec.
-    let stale: Vec<Uuid> = existing.into_iter().map(|(id, _, _)| id).collect();
-    if !stale.is_empty() {
-        sqlx::query("DELETE FROM triggers WHERE org_id = $1 AND id = ANY($2) AND managed")
-            .bind(org_id)
-            .bind(&stale)
-            .execute(&mut **tx)
-            .await?;
-    }
-    Ok(())
+    sync_managed(tx, org_id, "agent_id", agent_id, triggers).await
 }
 
-/// Reconcile the spec-managed triggers for an agent team, mirroring agent spec sync.
-/// Every kind is stored, as for an agent, but only schedules fire. The row carries the
-/// team's access fields so trigger listings do not expose a private team's schedule.
+/// Reconcile the spec-managed triggers for an agent team, as for an agent. Every kind is
+/// stored, but only schedules fire. The row carries the team's access fields so trigger
+/// listings do not expose a private team's schedule.
 pub(crate) async fn sync_team_triggers_tx(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
@@ -141,63 +72,99 @@ pub(crate) async fn sync_team_triggers_tx(
     owner_team_id: Option<Uuid>,
     visibility: &str,
 ) -> StoreResult<()> {
-    let mut existing: Vec<(Uuid, String, serde_json::Value)> = sqlx::query_as(
-        "SELECT id, kind, config FROM triggers          WHERE org_id = $1 AND agent_team_id = $2 AND managed          ORDER BY created_at, id FOR UPDATE",
+    sync_managed(tx, org_id, "agent_team_id", team_id, triggers).await?;
+    sqlx::query(
+        "UPDATE triggers SET owner_user_id = $3, owner_team_id = $4, visibility = $5
+          WHERE org_id = $1 AND agent_team_id = $2 AND managed",
     )
     .bind(org_id)
     .bind(team_id)
-    .fetch_all(&mut **tx)
+    .bind(owner_user_id)
+    .bind(owner_team_id)
+    .bind(visibility)
+    .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+/// Bring the managed triggers of one agent or team (`column` names which) in line with its
+/// spec. Only rows with `managed = true` are ever touched; triggers created through
+/// `POST /api/v1/triggers` are preserved. Manual executions are not triggers.
+///
+/// A trigger that is unchanged (same kind and config) keeps its row, id and firing history,
+/// and so does one whose config was edited: what is left after the exact matches is paired
+/// by kind and order. Both are enabled again and start their failure count anew, unless a
+/// person paused them. Rows no trigger is left for are deleted.
+async fn sync_managed(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    column: &'static str,
+    target: Uuid,
+    triggers: &[TriggerSpec],
+) -> StoreResult<()> {
+    let mut existing: Vec<(Uuid, String, serde_json::Value)> =
+        sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT id, kind, config FROM triggers
+          WHERE org_id = $1 AND {column} = $2 AND managed
+          ORDER BY created_at, id FOR UPDATE"
+        )))
+        .bind(org_id)
+        .bind(target)
+        .fetch_all(&mut **tx)
+        .await?;
+    let mut take = |matches: &dyn Fn(&str, &serde_json::Value) -> bool| {
+        let position = existing.iter().position(|(_, k, c)| matches(k, c))?;
+        Some(existing.remove(position).0)
+    };
 
     let now = Utc::now();
-    for spec in triggers {
-        let Some((kind, config, next_run_at)) = stored_trigger(spec, now) else {
+    let mut changed = Vec::new();
+    for (kind, config, next_run_at) in triggers.iter().filter_map(|spec| stored_trigger(spec, now))
+    {
+        let Some(id) = take(&|k, c| k == kind && *c == config) else {
+            changed.push((kind, config, next_run_at));
             continue;
         };
-
-        if let Some(pos) = existing
-            .iter()
-            .position(|(_, k, c)| k == kind && *c == config)
-        {
-            let (id, _, _) = existing.remove(pos);
+        sqlx::query(
+            r#"
+            UPDATE triggers
+            SET enabled = NOT paused_by_person, consecutive_failures = 0,
+                next_run_at = CASE WHEN kind = 'schedule' AND (next_run_at IS NULL OR NOT enabled)
+                                   THEN $2 ELSE next_run_at END,
+                updated_at = now()
+            WHERE id = $1
+            "#,
+        )
+        .bind(id)
+        .bind(next_run_at)
+        .execute(&mut **tx)
+        .await?;
+    }
+    for (kind, config, next_run_at) in changed {
+        if let Some(id) = take(&|k, _| k == kind) {
             sqlx::query(
-                r#"
-                UPDATE triggers
-                SET enabled = NOT paused_by_person, consecutive_failures = 0,
-                    owner_user_id = $2, owner_team_id = $3, visibility = $4,
-                    next_run_at = CASE WHEN kind = 'schedule' AND (next_run_at IS NULL OR NOT enabled)
-                                       THEN $5 ELSE next_run_at END,
-                    updated_at = now()
-                WHERE id = $1
-                "#,
+                "UPDATE triggers
+                    SET config = $2, next_run_at = $3, enabled = NOT paused_by_person,
+                        consecutive_failures = 0, updated_at = now()
+                  WHERE id = $1",
             )
             .bind(id)
-            .bind(owner_user_id)
-            .bind(owner_team_id)
-            .bind(visibility)
+            .bind(config)
             .bind(next_run_at)
             .execute(&mut **tx)
             .await?;
             continue;
         }
-
-        sqlx::query(
-            r#"
-            INSERT INTO triggers
-                (id, org_id, agent_team_id, kind, enabled, config, next_run_at, managed,
-                 owner_user_id, owner_team_id, visibility)
-            VALUES ($1, $2, $3, $4, true, $5, $6, true, $7, $8, $9)
-            "#,
-        )
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "INSERT INTO triggers (id, org_id, {column}, kind, enabled, config, next_run_at, managed)
+             VALUES ($1, $2, $3, $4, true, $5, $6, true)"
+        )))
         .bind(new_id())
         .bind(org_id)
-        .bind(team_id)
+        .bind(target)
         .bind(kind)
         .bind(config)
         .bind(next_run_at)
-        .bind(owner_user_id)
-        .bind(owner_team_id)
-        .bind(visibility)
         .execute(&mut **tx)
         .await?;
     }
@@ -246,6 +213,7 @@ impl Store {
         &self,
         org_id: Uuid,
         agent_id: Option<Uuid>,
+        team_id: Option<Uuid>,
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<Trigger>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
@@ -266,6 +234,7 @@ impl Store {
             LEFT JOIN executions e ON e.org_id = t.org_id AND e.id = o.run_id
             LEFT JOIN team_runs r ON r.org_id = t.org_id AND r.id = o.run_id
             WHERE t.org_id = $1 AND ($2::uuid IS NULL OR t.agent_id = $2)
+              AND ($7::uuid IS NULL OR t.agent_team_id = $7)
               AND ($3::bool OR (
                    (t.owner_user_id = $4
                     OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
@@ -291,44 +260,7 @@ impl Store {
         .bind(user_id)
         .bind(&team_ids)
         .bind(isolation)
-        .fetch_all(&self.pool)
-        .await?)
-    }
-
-    /// A team's triggers the caller may see: like [`Self::list_triggers`], the caller
-    /// must be able to see the team as well as the trigger.
-    pub async fn list_team_triggers(
-        &self,
-        org_id: Uuid,
-        team_id: Uuid,
-        access: Option<&crate::access::ResourceAccess>,
-    ) -> StoreResult<Vec<Trigger>> {
-        let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, Trigger>(
-            r#"
-            SELECT t.* FROM triggers t
-            JOIN agent_teams g ON g.org_id = t.org_id AND g.id = t.agent_team_id
-            WHERE t.org_id = $1 AND t.agent_team_id = $2
-              AND ($3::bool OR (
-                   (t.owner_user_id = $4
-                    OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
-                         THEN t.owner_team_id = ANY($5)
-                         ELSE t.visibility = 'org'
-                              OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
-                   AND (g.owner_user_id = $4
-                    OR CASE WHEN $6::bool AND g.owner_team_id IS NOT NULL
-                         THEN g.owner_team_id = ANY($5)
-                         ELSE g.visibility = 'org'
-                              OR (g.visibility = 'team' AND g.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = g.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)))
-            ORDER BY t.created_at DESC
-            "#,
-        )
-        .bind(org_id)
         .bind(team_id)
-        .bind(privileged)
-        .bind(user_id)
-        .bind(&team_ids)
-        .bind(isolation)
         .fetch_all(&self.pool)
         .await?)
     }

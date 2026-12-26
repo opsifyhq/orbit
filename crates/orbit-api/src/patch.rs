@@ -38,6 +38,24 @@ pub fn merge_patch(stored: Value, patch: Value, extra_keys: &[&str]) -> Result<V
     Ok(Value::Object(merged))
 }
 
+/// Refuse a save that started from an older state of the item than the stored one, so that
+/// it does not put back what somebody else changed.
+///
+/// shortcut: compared before the write and not under its lock, so two saves in the same
+/// instant are not told apart; move it into the UPDATE when clients save without a person.
+pub fn refuse_stale(
+    expected: Option<chrono::DateTime<chrono::Utc>>,
+    stored: chrono::DateTime<chrono::Utc>,
+    what: &str,
+) -> Result<(), ApiError> {
+    if expected.is_some_and(|expected| expected != stored) {
+        return Err(ApiError::conflict(format!(
+            "the {what} was changed after you loaded it; reload it and save again"
+        )));
+    }
+    Ok(())
+}
+
 /// Deserialize a merged patch into a request DTO, with a readable field-level error.
 pub fn parse_patch<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, ApiError> {
     serde_json::from_value(value).map_err(|error| {

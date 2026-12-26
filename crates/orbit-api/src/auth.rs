@@ -5,6 +5,7 @@ use axum::response::Response;
 
 use orbit_domain::UserRole;
 use orbit_security::{bearer_token, hash_api_token, highest_mapped_role, AuthContext, AuthMethod};
+use orbit_store::identity::OidcWrite;
 
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -77,21 +78,21 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
 
 async fn resolve_api_token(state: &AppState, token: &str) -> Result<AuthContext, ApiError> {
     let hash = hash_api_token(token);
-    let record = state
+    let owner = state
         .store
         .find_api_token_by_hash(&hash)
         .await?
         .ok_or_else(|| ApiError::unauthorized("invalid API token"))?;
+    let record = owner.token;
     if let Some(expires_at) = record.expires_at {
         if expires_at < chrono::Utc::now() {
             return Err(ApiError::unauthorized("API token has expired"));
         }
     }
-    let user = state.store.get_user(record.org_id, record.user_id).await?;
-    if user.status != "active" {
+    if owner.user_status != "active" {
         return Err(ApiError::forbidden("user is disabled"));
     }
-    let (role, role_scopes) = resolve_role(state, user.org_id, &user.role).await?;
+    let (role, role_scopes) = resolve_role(state, record.org_id, &owner.user_role).await?;
     // Token scopes are bounded by the owner's CURRENT role so demotion takes effect
     // immediately. An empty stored list keeps meaning "whatever the role grants".
     let scopes = if record.scopes.is_empty() {
@@ -128,10 +129,10 @@ async fn resolve_api_token(state: &AppState, token: &str) -> Result<AuthContext,
         });
     }
     Ok(AuthContext {
-        user_id: user.id,
-        org_id: user.org_id,
-        email: user.email,
-        display_name: user.display_name,
+        user_id: record.user_id,
+        org_id: record.org_id,
+        email: record.user_email,
+        display_name: owner.user_display_name,
         role,
         method: AuthMethod::ApiToken,
         scopes,
@@ -208,7 +209,21 @@ async fn resolve_oidc(state: &AppState, token: Option<&str>) -> Result<AuthConte
                         .set_user_role(user.org_id, user.id, new_role)
                         .await
                     {
-                        Ok(updated) => updated,
+                        Ok(updated) => {
+                            record_sign_in_change(
+                                state,
+                                &updated,
+                                "user.role_changed",
+                                ("user", updated.id),
+                                serde_json::json!({
+                                    "role": updated.role,
+                                    "name": updated.display_name,
+                                    "previous": user.role,
+                                }),
+                            )
+                            .await;
+                            updated
+                        }
                         // Another owner left between the read and the lock (the store's
                         // only conflict here).
                         Err(orbit_store::StoreError::Conflict(_)) => {
@@ -223,10 +238,11 @@ async fn resolve_oidc(state: &AppState, token: Option<&str>) -> Result<AuthConte
             }
         }
         None => {
-            if !oidc.auto_provision {
-                return Err(ApiError::forbidden(
-                    "your identity is not provisioned in this ORBIT instance",
-                ));
+            // Somebody added by an administrator gets in without auto-provisioning too.
+            let links =
+                links_existing_user(state, &identity.subject, identity.email.as_deref()).await?;
+            if !oidc.auto_provision && !links {
+                return Err(not_provisioned());
             }
             // Auto-provisioning on first login (People → Add person, `POST /users`, is the
             // other path). Count all orgs and hold the lock until the insert so concurrent
@@ -234,6 +250,7 @@ async fn resolve_oidc(state: &AppState, token: Option<&str>) -> Result<AuthConte
             // user (same email, decided under the lock) adds no seat, so it is not refused
             // at the limit (#396).
             let seat_limit = state.license_limit_lock("seats").await?;
+            // Asked again under the lock.
             if seat_limit.is_some()
                 && !links_existing_user(state, &identity.subject, identity.email.as_deref()).await?
             {
@@ -251,10 +268,33 @@ async fn resolve_oidc(state: &AppState, token: Option<&str>) -> Result<AuthConte
                     identity.name.as_deref(),
                     target_role,
                     link_by_email,
+                    oidc.auto_provision,
                 )
                 .await
             {
-                Ok(user) => user,
+                Ok((user, write)) => {
+                    let action = match write {
+                        OidcWrite::None => None,
+                        OidcWrite::Linked => Some("user.linked"),
+                        OidcWrite::Created => Some("user.created"),
+                    };
+                    if let Some(action) = action {
+                        record_sign_in_change(
+                            state,
+                            &user,
+                            action,
+                            ("user", user.id),
+                            serde_json::json!({
+                                "name": user.display_name,
+                                "email": user.email,
+                                "role": user.role,
+                            }),
+                        )
+                        .await;
+                    }
+                    user
+                }
+                Err(orbit_store::StoreError::NotFound(_)) => return Err(not_provisioned()),
                 Err(orbit_store::StoreError::Conflict(message)) => {
                     tracing::warn!(
                         issuer = %identity.issuer,
@@ -271,7 +311,7 @@ async fn resolve_oidc(state: &AppState, token: Option<&str>) -> Result<AuthConte
         return Err(ApiError::forbidden("user is disabled"));
     }
     if !identity.groups.is_empty() && !oidc.team_groups.is_empty() {
-        if let Err(error) = sync_oidc_teams(state, user.id, user.org_id, &identity.groups).await {
+        if let Err(error) = sync_oidc_teams(state, &user, &identity.groups).await {
             tracing::warn!(%error, "OIDC access-team sync failed");
         }
     }
@@ -286,6 +326,41 @@ async fn resolve_oidc(state: &AppState, token: Option<&str>) -> Result<AuthConte
         scopes,
         token_id: None,
     })
+}
+
+fn not_provisioned() -> ApiError {
+    ApiError::forbidden("your identity is not provisioned in this ORBIT instance")
+}
+
+/// The audit entry of a change a sign-in made, the same one as for that change by hand,
+/// with the user who signed in as its actor.
+async fn record_sign_in_change(
+    state: &AppState,
+    user: &orbit_store::User,
+    action: &str,
+    (target_type, target_id): (&str, uuid::Uuid),
+    mut metadata: serde_json::Value,
+) {
+    metadata["source"] = "oidc".into();
+    let auth = AuthContext {
+        user_id: user.id,
+        org_id: user.org_id,
+        email: user.email.clone(),
+        display_name: user.display_name.clone(),
+        role: UserRole::Viewer,
+        method: AuthMethod::Oidc,
+        scopes: vec![],
+        token_id: None,
+    };
+    crate::audit::record(
+        state,
+        &auth,
+        action,
+        Some(target_type),
+        Some(target_id),
+        metadata,
+    )
+    .await;
 }
 
 /// Whether an OIDC first login would bind an existing user row instead of inserting
@@ -351,10 +426,10 @@ fn team_sync_needs_write(current: Option<&str>, target: &str) -> bool {
 /// nothing.
 async fn sync_oidc_teams(
     state: &AppState,
-    user_id: uuid::Uuid,
-    org_id: uuid::Uuid,
+    user: &orbit_store::User,
     groups: &[String],
 ) -> Result<(), ApiError> {
+    let (user_id, org_id) = (user.id, user.org_id);
     if !state
         .license_status()
         .has_feature(orbit_security::FEATURE_TEAMS)
@@ -368,11 +443,15 @@ async fn sync_oidc_teams(
     if mapped.is_empty() {
         return Ok(());
     }
-    let teams = state.store.list_access_teams(org_id).await?;
-    let current = state.store.list_user_team_roles(org_id, user_id).await?;
+    let slugs: Vec<&str> = mapped.keys().copied().collect();
+    let teams = state
+        .store
+        .teams_by_slug_with_role(org_id, user_id, &slugs)
+        .await?;
     for (team_slug, (group, team_role)) in mapped {
-        let team = match teams.iter().find(|team| team.slug == team_slug) {
-            Some(team) => team.clone(),
+        let known = teams.iter().find(|(_, slug, _)| slug == team_slug);
+        let team_id = match known {
+            Some((team_id, _, _)) => *team_id,
             None if oidc.auto_create_teams && orbit_domain::is_valid_slug(team_slug) => match state
                 .store
                 .create_access_team(org_id, group, team_slug, None)
@@ -380,7 +459,15 @@ async fn sync_oidc_teams(
             {
                 Ok(team) => {
                     tracing::info!(%group, team = %team_slug, "created access team from OIDC group");
-                    team
+                    record_sign_in_change(
+                        state,
+                        user,
+                        "access_team.created",
+                        ("team", team.id),
+                        serde_json::json!({ "name": team.name, "slug": team.slug, "group": group }),
+                    )
+                    .await;
+                    team.id
                 }
                 Err(error) => {
                     tracing::warn!(%error, %group, team = %team_slug, "could not create OIDC access team");
@@ -388,19 +475,35 @@ async fn sync_oidc_teams(
                 }
             },
             None => {
-                tracing::warn!(%group, team = %team_slug, "OIDC team mapping references a missing team");
+                // Every request gets here, so it is a warning once per team and process.
+                static NOTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+                    std::sync::Mutex::new(std::collections::BTreeSet::new());
+                if NOTED
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(team_slug.to_string())
+                {
+                    tracing::warn!(%group, team = %team_slug, "OIDC team mapping references a missing team");
+                }
                 continue;
             }
         };
-        let role_now = current
-            .iter()
-            .find(|(team_id, _)| *team_id == team.id)
-            .map(|(_, role)| role.as_str());
+        let role_now = known.and_then(|(_, _, role)| role.as_deref());
         if team_sync_needs_write(role_now, team_role) {
             state
                 .store
-                .upsert_team_member(team.id, user_id, team_role)
+                .upsert_team_member(team_id, user_id, team_role)
                 .await?;
+            record_sign_in_change(
+                state,
+                user,
+                "access_team.member_changed",
+                ("team", team_id),
+                serde_json::json!({
+                    "userId": user_id, "role": team_role, "previous": role_now, "group": group,
+                }),
+            )
+            .await;
         }
     }
     Ok(())

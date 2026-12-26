@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "ORBIT API",
-    "description": "Open Agent Platform control plane API.\n\nAuthentication is bearer-token based: an OIDC access token, an ORBIT API key (`orbit_sk_…`), or the development token depending on ORBIT_AUTH_MODE. The same API serves the web app and future native mobile clients.",
+    "description": "ORBIT control plane API.\n\nAuthentication is bearer-token based: an OIDC access token, an ORBIT API key (`orbit_sk_…`), or the development token depending on ORBIT_AUTH_MODE. The same API serves the web app and future native mobile clients.",
     "license": {
       "name": "Apache-2.0",
       "url": "https://www.apache.org/licenses/LICENSE-2.0"
@@ -809,7 +809,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "Unknown fields are refused (#E14): a client that posted the GET shape (fields under\n`spec`) used to get a misleading \"at least one step is required\".",
+                "description": "Fields that are not listed are refused.",
                 "properties": {
                   "autoLaunch": {
                     "type": "boolean"
@@ -1029,8 +1029,26 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/A2aPublishRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "200": {},
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/A2aPublication"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/ErrorResponse"
           },
@@ -2610,8 +2628,26 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/A2aPublishRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
-          "200": {},
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/A2aPublication"
+                }
+              }
+            }
+          },
           "400": {
             "$ref": "#/components/responses/ErrorResponse"
           },
@@ -5687,8 +5723,8 @@
         "tags": [
           "docs"
         ],
-        "summary": "One documentation page, or an embedded asset when the path starts with `assets/`.",
-        "description": "A single route serves both so that a page slug such as `assets/brand` and the\nasset tree cannot shadow each other: an exact asset match wins, otherwise the path\nis looked up as a page slug. The `{*path}` catch-all matches nested slugs; keep the\nannotation in sync with the route in `routes.rs`.",
+        "summary": "One documentation page, or an asset when the path starts with `assets/`.",
+        "description": "An exact asset wins over a page with the same name.",
         "operationId": "get_doc",
         "parameters": [
           {
@@ -5794,7 +5830,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_EnvMapping"
+                  "$ref": "#/components/schemas/Page_EnvMappingView"
                 }
               }
             }
@@ -5863,7 +5899,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/EnvMapping"
+                  "$ref": "#/components/schemas/EnvMappingView"
                 }
               }
             }
@@ -5958,10 +5994,28 @@
           }
         ],
         "requestBody": {
+          "description": "Any fields of the variable set to change",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EnvMappingRequest"
+                "type": "object",
+                "properties": {
+                  "description": {
+                    "type": "string"
+                  },
+                  "expectedUpdatedAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time",
+                    "description": "PATCH only: the item's `updatedAt` as the client read it. When it changed since, the\nupdate is refused with 409 instead of overwriting the other change."
+                  },
+                  "mappings": {},
+                  "name": {
+                    "type": "string"
+                  }
+                }
               }
             }
           },
@@ -5972,7 +6026,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/EnvMapping"
+                  "$ref": "#/components/schemas/EnvMappingView"
                 }
               }
             }
@@ -7612,10 +7666,109 @@
           }
         ],
         "requestBody": {
+          "description": "Any fields of the output to change",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/OutputRequest"
+                "type": "object",
+                "properties": {
+                  "agentId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  },
+                  "agentIds": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "description": "Multiple agent targets. Takes precedence over the legacy `agentId`. On update, `[]`\nremoves them; a null `agentId` does not."
+                  },
+                  "botToken": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Telegram bot token. Write-only; never returned, logged or published in events."
+                  },
+                  "chatId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Numeric Telegram user/group/channel id (for example `-100…`)."
+                  },
+                  "config": {
+                    "description": "Non-secret S3 settings: bucket, endpoint, region, keyPrefix, pathStyle, etc. On\nupdate, absent or `null` keeps the stored settings and an object replaces them."
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "events": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "expectedUpdatedAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time",
+                    "description": "PATCH only: the item's `updatedAt` as the client read it. When it changed since, the\nupdate is refused with 409 instead of overwriting the other change."
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "messageThreadId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Optional numeric Telegram forum topic id."
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "s3Credential": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "S3 credential as JSON: `{ accessKeyId, secretAccessKey, sessionToken? }`."
+                  },
+                  "smtpCredential": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "SMTP credential as JSON: `{ username, password }`. Write-only."
+                  },
+                  "teamId": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "uuid"
+                  },
+                  "template": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "webhookUrl": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "description": "Incoming webhook / target URL for webhook kinds. Write-only; never returned."
+                  }
+                }
               }
             }
           },
@@ -9400,10 +9553,22 @@
           }
         ],
         "requestBody": {
+          "description": "The name or permissions to change",
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RoleRequest"
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "permissions": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
               }
             }
           },
@@ -12314,7 +12479,8 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "#610: choose the outcome of a workflow step that finished without reporting one.\nThe label must be one the step declares in the run as it was frozen. The choice\nroutes the workflow like a report does and is recorded as the caller's\n(`reportedVia: operator`, audit action `team_run.step.outcome_chosen`). It is not\nevidence of anything outside the workflow. A step that hands on data cannot be\nsettled this way: a chosen outcome has no data, so such a step is retried.",
+        "summary": "Choose the outcome of a workflow step that finished without reporting one.",
+        "description": "The label must be one the step declares in the run as it was frozen. The choice\nroutes the workflow like a report does and is recorded as the caller's\n(`reportedVia: operator`, audit action `team_run.step.outcome_chosen`). It is not\nevidence of anything outside the workflow. A step that hands on data cannot be\nsettled this way: a chosen outcome has no data, so such a step is retried.",
         "operationId": "choose_step_outcome",
         "parameters": [
           {
@@ -12399,7 +12565,8 @@
         "tags": [
           "agent-teams"
         ],
-        "summary": "#610: run a workflow step that needs attention again. The parked step becomes\nhistory (`retried`) and the run starts the same workflow step once more through\nits ordinary rules: permissions, autonomy and limits are checked as for any step,\nand the new run counts against the step's limit. The agent does its work again,\nso anything it already changed outside ORBIT may be changed twice: that is the\ncaller's decision, recorded as `team_run.step.retried`.",
+        "summary": "Run a workflow step that needs attention again.",
+        "description": "The parked step becomes history (`retried`) and the run starts the same workflow step once more through\nits ordinary rules: permissions, autonomy and limits are checked as for any step,\nand the new run counts against the step's limit. The agent does its work again,\nso anything it already changed outside ORBIT may be changed twice: that is the\ncaller's decision, recorded as `team_run.step.retried`.",
         "operationId": "retry_step",
         "parameters": [
           {
@@ -13685,7 +13852,7 @@
         "tags": [
           "account"
         ],
-        "summary": "Reactivate a deactivated person. They take a seat again, so the licence limit applies.",
+        "summary": "Reactivate a deactivated person. They take a seat again, so the license limit applies.",
         "operationId": "reactivate_user",
         "parameters": [
           {
@@ -14533,7 +14700,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_WorkerProfile"
+                  "$ref": "#/components/schemas/Page_WorkerProfileView"
                 }
               }
             }
@@ -14602,7 +14769,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WorkerProfile"
+                  "$ref": "#/components/schemas/WorkerProfileView"
                 }
               }
             }
@@ -14693,7 +14860,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WorkerProfile"
+                  "$ref": "#/components/schemas/WorkerProfileView"
                 }
               }
             }
@@ -14888,7 +15055,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WorkerProfile"
+                  "$ref": "#/components/schemas/WorkerProfileView"
                 }
               }
             }
@@ -14992,7 +15159,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WorkerProfile"
+                  "$ref": "#/components/schemas/WorkerProfileView"
                 }
               }
             }
@@ -15043,7 +15210,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/WorkerProfile"
+                  "$ref": "#/components/schemas/WorkerProfileView"
                 }
               }
             }
@@ -15633,6 +15800,33 @@
   },
   "components": {
     "schemas": {
+      "A2aPublication": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "cardUrl"
+        ],
+        "properties": {
+          "cardUrl": {
+            "type": "string",
+            "description": "Where other systems read what the agent or team offers."
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "A2aPublishRequest": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
       "AcceptReport": {
         "type": "object",
         "description": "Only the authenticated recipient can acknowledge this exact report.",
@@ -16612,9 +16806,14 @@
           {
             "type": "object",
             "required": [
-              "canUse"
+              "canUse",
+              "canManage"
             ],
             "properties": {
+              "canManage": {
+                "type": "boolean",
+                "description": "Whether the caller may change or delete this team: its owner, a lead of the access\nteam that owns it, or an Owner or Admin. The role's permission (`settings:write`) is\nchecked apart from this."
+              },
               "canUse": {
                 "type": "boolean",
                 "description": "Whether the caller may run this team, and steer its runs and its queue. A viewer of\nthe access team that owns it may only look. The role's permission is checked apart\nfrom this."
@@ -16802,7 +17001,7 @@
               "null"
             ],
             "format": "double",
-            "description": "The median of decisions a person made per accepted task. `None` without one."
+            "description": "The median of decisions a person made per accepted task. `null` without one."
           },
           "mergedChanges": {
             "type": "integer",
@@ -16867,6 +17066,8 @@
         "type": "object",
         "required": [
           "id",
+          "userId",
+          "userEmail",
           "name",
           "tokenPrefix",
           "scopes",
@@ -16913,6 +17114,14 @@
           },
           "tokenPrefix": {
             "type": "string"
+          },
+          "userEmail": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Whose token it is: it acts as this person."
           }
         }
       },
@@ -17126,7 +17335,7 @@
           },
           "operation": {
             "type": "string",
-            "description": "`repo.commit`, `repo.push`, and `pulls.create` on GitHub or\n`merge_requests.create` on GitLab."
+            "description": "`repo.commit`, `repo.push`, `pulls.create` on GitHub, `merge_requests.create` on\nGitLab, or `repo.deliver` for one review of all three."
           },
           "repository": {
             "type": "string",
@@ -17879,7 +18088,7 @@
       },
       "AutonomyPolicy": {
         "type": "object",
-        "description": "The part of an autonomy spec that decides what may run without a human: the level and\nthe approval mode. Ordered by strictness through [`AutonomyPolicy::is_at_least_as_strict_as`].",
+        "description": "The part of an autonomy spec that decides what may run without a human: the level and\nthe approval mode.",
         "required": [
           "level"
         ],
@@ -17968,7 +18177,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Ids deleted by this request (empty for archive requests)."
+            "description": "Ids deleted by this request (empty for archive and restore requests)."
           },
           "failed": {
             "type": "array",
@@ -17990,7 +18199,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Ids archived by this request (empty for delete requests)."
+            "description": "Ids archived or restored by this request (empty for delete requests)."
           }
         }
       },
@@ -19290,7 +19499,7 @@
       },
       "CreateTeamRequest": {
         "type": "object",
-        "description": "Unknown fields are refused (#E14): a client that posted the GET shape (fields under\n`spec`) used to get a misleading \"at least one step is required\".",
+        "description": "Fields that are not listed are refused.",
         "required": [
           "name"
         ],
@@ -19777,7 +19986,7 @@
       },
       "DashboardCounters": {
         "type": "object",
-        "description": "The numbers of [`DashboardSummary`] that every page shows, without the rest.",
+        "description": "The numbers every page shows, without the rest of the dashboard.",
         "required": [
           "runningExecutions",
           "queuedExecutions",
@@ -20343,7 +20552,7 @@
       },
       "Disposition": {
         "type": "string",
-        "description": "Where a task stands. Exactly one per task, derived by [`disposition`].",
+        "description": "Where a task stands. Exactly one per task.",
         "enum": [
           "accepted_by_human",
           "merged",
@@ -20557,11 +20766,39 @@
           "description": {
             "type": "string"
           },
+          "expectedUpdatedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "PATCH only: the item's `updatedAt` as the client read it. When it changed since, the\nupdate is refused with 409 instead of overwriting the other change."
+          },
           "mappings": {},
           "name": {
             "type": "string"
           }
         }
+      },
+      "EnvMappingView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/EnvMapping"
+          },
+          {
+            "type": "object",
+            "required": [
+              "canManage"
+            ],
+            "properties": {
+              "canManage": {
+                "type": "boolean",
+                "description": "Whether the caller may change or delete this set: its owner, a lead of the team that\nowns it, or an Owner or Admin. The role's permission (`settings:write`) is checked\napart from this."
+              }
+            }
+          }
+        ],
+        "description": "A variable set, with what the caller may do with it."
       },
       "EnvVarState": {
         "type": "object",
@@ -20817,7 +21054,7 @@
               "string",
               "null"
             ],
-            "description": "Who started it, when a person or their API token did. Set as `agent_version`."
+            "description": "Who started it, when a person or their API token did. Set by the\nexecutions list and one execution read."
           },
           "requiredGuarantees": {
             "type": "array",
@@ -21725,7 +21962,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "One of [`ISOLATION_FINDING_KINDS`]."
+            "description": "`environment`, `netrc`, `git_credentials`, `ssh_key`, `gh_login`, `glab_login`,\n`harness_instances` or `os_keychain`."
           },
           "location": {
             "type": "string",
@@ -21982,7 +22219,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Raw signed flags. Reserved flags remain here because the verifier accepts them and\nexisting gates still read them; use `available_features` for display."
+            "description": "Raw signed flags. Reserved flags remain here because the verifier accepts them and\nexisting gates still read them; use `availableFeatures` for display."
           },
           "grace": {
             "type": "boolean",
@@ -22275,7 +22512,7 @@
           },
           "license": {
             "$ref": "#/components/schemas/PublicLicense",
-            "description": "What an anonymous caller may know about the licence. Customer, licence id, limits\nand dates are only in the authenticated `GET /api/v1/license` (#449)."
+            "description": "What an anonymous caller may know about the license. Customer, license id, limits\nand dates are only in the authenticated `GET /api/v1/license` (#449)."
           },
           "version": {
             "type": "string"
@@ -22868,6 +23105,14 @@
               "type": "string"
             }
           },
+          "expectedUpdatedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "PATCH only: the item's `updatedAt` as the client read it. When it changed since, the\nupdate is refused with 409 instead of overwriting the other change."
+          },
           "kind": {
             "type": "string"
           },
@@ -23104,9 +23349,14 @@
                 {
                   "type": "object",
                   "required": [
-                    "canUse"
+                    "canUse",
+                    "canManage"
                   ],
                   "properties": {
+                    "canManage": {
+                      "type": "boolean",
+                      "description": "Whether the caller may change or delete this team: its owner, a lead of the access\nteam that owns it, or an Owner or Admin. The role's permission (`settings:write`) is\nchecked apart from this."
+                    },
                     "canUse": {
                       "type": "boolean",
                       "description": "Whether the caller may run this team, and steer its runs and its queue. A viewer of\nthe access team that owns it may only look. The role's permission is checked apart\nfrom this."
@@ -23200,6 +23450,8 @@
               "type": "object",
               "required": [
                 "id",
+                "userId",
+                "userEmail",
                 "name",
                 "tokenPrefix",
                 "scopes",
@@ -23246,6 +23498,14 @@
                 },
                 "tokenPrefix": {
                   "type": "string"
+                },
+                "userEmail": {
+                  "type": "string"
+                },
+                "userId": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "Whose token it is: it acts as this person."
                 }
               }
             },
@@ -23652,6 +23912,52 @@
           }
         }
       },
+      "Page_EnvMappingView": {
+        "type": "object",
+        "description": "The shared list envelope. `total` counts the items available to this request after\naccess filtering; sources that cap their query report the size of that window.",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/EnvMapping"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "canManage"
+                  ],
+                  "properties": {
+                    "canManage": {
+                      "type": "boolean",
+                      "description": "Whether the caller may change or delete this set: its owner, a lead of the team that\nowns it, or an Owner or Admin. The role's permission (`settings:write`) is checked\napart from this."
+                    }
+                  }
+                }
+              ],
+              "description": "A variable set, with what the caller may do with it."
+            },
+            "description": "Items on this page, in the endpoint's documented order."
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `cursor` to fetch the next page; `null` at the end of the list."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of items available to this request after filtering."
+          }
+        }
+      },
       "Page_HarnessView": {
         "type": "object",
         "description": "The shared list envelope. `total` counts the items available to this request after\naccess filtering; sources that cap their query report the size of that window.",
@@ -23989,10 +24295,15 @@
                 "hasCredential",
                 "capabilities",
                 "visibility",
+                "canManage",
                 "createdAt",
                 "updatedAt"
               ],
               "properties": {
+                "canManage": {
+                  "type": "boolean",
+                  "description": "Whether the caller may change or delete this provider: its owner, a lead of the team\nthat owns it, or an Owner or Admin. The role's permission (`providers:write`) is\nchecked apart from this."
+                },
                 "capabilities": {},
                 "config": {},
                 "createdAt": {
@@ -24532,7 +24843,8 @@
                 "action",
                 "matcher",
                 "createdAt",
-                "updatedAt"
+                "updatedAt",
+                "canManage"
               ],
               "properties": {
                 "action": {
@@ -24544,6 +24856,10 @@
                     "null"
                   ],
                   "format": "uuid"
+                },
+                "canManage": {
+                  "type": "boolean",
+                  "description": "Whether the caller may change or delete this rule: whoever manages it and, for a\nrule of one agent, the agent too. The role's permission (`settings:write`) is\nchecked apart from this."
                 },
                 "createdAt": {
                   "type": "string",
@@ -24946,7 +25262,7 @@
                 },
                 "env": {
                   "type": "object",
-                  "description": "Stored variable values. Never serialized: responses carry only names and a\n`hasValue` flag (AGENTS.md rule 4). Read the field directly for the launcher\npayload and for update merging.",
+                  "description": "Stored variable values are never returned: a response has the names and a `hasValue`\nflag.",
                   "additionalProperties": {
                     "$ref": "#/components/schemas/EnvVarState"
                   },
@@ -25028,6 +25344,52 @@
                   "type": "string"
                 }
               }
+            },
+            "description": "Items on this page, in the endpoint's documented order."
+          },
+          "nextCursor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass back as `cursor` to fetch the next page; `null` at the end of the list."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of items available to this request after filtering."
+          }
+        }
+      },
+      "Page_WorkerProfileView": {
+        "type": "object",
+        "description": "The shared list envelope. `total` counts the items available to this request after\naccess filtering; sources that cap their query report the size of that window.",
+        "required": [
+          "items",
+          "total"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/WorkerProfile"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "canManage"
+                  ],
+                  "properties": {
+                    "canManage": {
+                      "type": "boolean",
+                      "description": "Whether the caller may change, delete, start or stop this setup: its owner, a lead of\nthe team that owns it, or an Owner or Admin. The role's permission (`settings:write`)\nis checked apart from this."
+                    }
+                  }
+                }
+              ],
+              "description": "A worker setup, with what the caller may do with it."
             },
             "description": "Items on this page, in the endpoint's documented order."
           },
@@ -25548,7 +25910,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "When the provider was last tested; `None` when never, or since its base URL or\ncredential changed."
+            "description": "When the provider was last tested; `null` when never, or since its base URL or\ncredential changed."
           },
           "lastTestError": {
             "type": [
@@ -25844,10 +26206,15 @@
           "hasCredential",
           "capabilities",
           "visibility",
+          "canManage",
           "createdAt",
           "updatedAt"
         ],
         "properties": {
+          "canManage": {
+            "type": "boolean",
+            "description": "Whether the caller may change or delete this provider: its owner, a lead of the team\nthat owns it, or an Owner or Admin. The role's permission (`providers:write`) is\nchecked apart from this."
+          },
           "capabilities": {},
           "config": {},
           "createdAt": {
@@ -25899,7 +26266,7 @@
       },
       "PublicLicense": {
         "type": "object",
-        "description": "The licence summary served without authentication by `GET /api/v1/meta`.",
+        "description": "The license summary served without authentication by `GET /api/v1/meta`.",
         "required": [
           "tier",
           "valid",
@@ -25919,7 +26286,7 @@
           },
           "valid": {
             "type": "boolean",
-            "description": "False for community, invalid or fully expired licences."
+            "description": "False for community, invalid or fully expired licenses."
           }
         }
       },
@@ -26624,7 +26991,8 @@
               "string",
               "null"
             ],
-            "format": "uuid"
+            "format": "uuid",
+            "description": "Always absent. An occurrence admits work, which starts its run later: find the run\nthrough the work items of the responsibility."
           },
           "scheduledAt": {
             "type": "string",
@@ -26803,7 +27171,7 @@
           "filesOmitted": {
             "type": "integer",
             "format": "int32",
-            "description": "Changed files beyond [`MAX_FILES`], not listed.",
+            "description": "Changed files beyond the first 300, not listed.",
             "minimum": 0
           },
           "target": {
@@ -27051,14 +27419,14 @@
               "string",
               "null"
             ],
-            "description": "`github`, `gitlab`, or `None` for tasks that name no code host."
+            "description": "`github`, `gitlab`, or `null` for tasks that name no code host."
           },
           "instance": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The instance's origin. `None` when the task's records do not name one."
+            "description": "The instance's origin. `null` when the task's records do not name one."
           }
         }
       },
@@ -27589,7 +27957,7 @@
         "properties": {
           "kind": {
             "type": "string",
-            "description": "One of [`ARTIFACT_KINDS`]."
+            "description": "`finding_set`, `inventory`, `report`, `plan` or `verification_result`."
           },
           "name": {
             "type": "string",
@@ -27675,7 +28043,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "Time a person spent on the task. Not observed by the platform, so always\n`None`; it is never derived from waiting."
+            "description": "Time a person spent on the task. Not observed by the platform, so always\n`null`; it is never derived from waiting."
           },
           "attempts": {
             "type": "integer",
@@ -27700,7 +28068,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Commits a person added to the change. Not read from the code host: `None`.",
+            "description": "Commits a person added to the change. Not read from the code host: `null`.",
             "minimum": 0
           },
           "cost": {
@@ -27761,7 +28129,7 @@
               "null"
             ],
             "format": "int64",
-            "description": "From the first start to the end of the first attempt that left a change\nrequest. `None`: no attempt has."
+            "description": "From the first start to the end of the first attempt that left a change\nrequest. `null`: no attempt has."
           },
           "inputTokens": {
             "type": "integer",
@@ -28362,7 +28730,7 @@
               "string",
               "null"
             ],
-            "description": "Display name of the owning user, or `None` when the resource has no user owner."
+            "description": "Display name of the owning user, or `null` when the resource has no user owner."
           },
           "ownerTeamId": {
             "type": [
@@ -28971,7 +29339,8 @@
           "action",
           "matcher",
           "createdAt",
-          "updatedAt"
+          "updatedAt",
+          "canManage"
         ],
         "properties": {
           "action": {
@@ -28983,6 +29352,10 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "canManage": {
+            "type": "boolean",
+            "description": "Whether the caller may change or delete this rule: whoever manages it and, for a\nrule of one agent, the agent too. The role's permission (`settings:write`) is\nchecked apart from this."
           },
           "createdAt": {
             "type": "string",
@@ -29088,7 +29461,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "The occurrence that started it. `last_fired_at` also moves when one is skipped."
+            "description": "The occurrence that started it. `lastFiredAt` also moves when one is skipped."
           },
           "lastRunId": {
             "type": [
@@ -29309,6 +29682,14 @@
               "null"
             ]
           },
+          "expectedUpdatedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The agent's `updatedAt` as the client read it. A change of its\nname, description or labels makes no version. When it changed since, the update is refused with 409 instead of overwriting the other change."
+          },
           "expectedVersion": {
             "type": [
               "integer",
@@ -29362,6 +29743,14 @@
               "null"
             ],
             "description": "Replacement credential. Omit to keep the current secret."
+          },
+          "expectedUpdatedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The connection's `updatedAt` as the client read it. When it changed since, the\nupdate is refused with 409 instead of overwriting the other change."
           },
           "name": {
             "type": [
@@ -29425,6 +29814,14 @@
               "boolean",
               "null"
             ]
+          },
+          "expectedUpdatedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The provider's `updatedAt` as the client read it. When it changed since, the\nupdate is refused with 409 instead of overwriting the other change."
           },
           "name": {
             "type": [
@@ -29738,7 +30135,7 @@
             "items": {
               "$ref": "#/components/schemas/WorkAttempt"
             },
-            "description": "Oldest first. Empty while nothing runs a work contract."
+            "description": "Oldest first. Empty until the first attempt starts."
           },
           "decisions": {
             "type": "array",
@@ -29968,7 +30365,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/GithubCompletionPolicy",
-                "description": "Expected result captured on GitHub queue starts. Declaration only. Does not gate success or labels yet."
+                "description": "What a run from this source has to deliver to count as done. Frozen into the run\nat its start, it decides the delivery result, the issue's labels and whether the\nitem is tried again."
               },
               {
                 "type": "null"
@@ -30311,7 +30708,7 @@
           },
           "env": {
             "type": "object",
-            "description": "Stored variable values. Never serialized: responses carry only names and a\n`hasValue` flag (AGENTS.md rule 4). Read the field directly for the launcher\npayload and for update merging.",
+            "description": "Stored variable values are never returned: a response has the names and a `hasValue`\nflag.",
             "additionalProperties": {
               "$ref": "#/components/schemas/EnvVarState"
             },
@@ -30393,6 +30790,26 @@
             "type": "string"
           }
         }
+      },
+      "WorkerProfileView": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/WorkerProfile"
+          },
+          {
+            "type": "object",
+            "required": [
+              "canManage"
+            ],
+            "properties": {
+              "canManage": {
+                "type": "boolean",
+                "description": "Whether the caller may change, delete, start or stop this setup: its owner, a lead of\nthe team that owns it, or an Owner or Admin. The role's permission (`settings:write`)\nis checked apart from this."
+              }
+            }
+          }
+        ],
+        "description": "A worker setup, with what the caller may do with it."
       },
       "WorkerReadiness": {
         "type": "object",
@@ -30886,7 +31303,7 @@
               "object",
               "null"
             ],
-            "description": "The shape of a small object this step hands to the steps after it, reported\nwith its outcome through the `report_outcome` tool (#610). A closed subset of\nJSON Schema: see [`crate::step_data`]. A step with a schema needs outcomes,\nand counts as failed when it succeeds without reporting the object."
+            "description": "The shape of a small object this step hands to the steps after it, reported\nwith its outcome through the `report_outcome` tool. A closed subset of\nJSON Schema. A step with a schema needs outcomes, and counts as failed when it succeeds without reporting the object."
           },
           "position": {
             "oneOf": [
@@ -30994,6 +31411,94 @@
     {
       "name": "docs",
       "description": "Embedded documentation (authenticated)"
+    },
+    {
+      "name": "a2a",
+      "description": "Agent cards and the A2A endpoint of an agent"
+    },
+    {
+      "name": "agent-teams",
+      "description": "Teams of agents, their queue and their runs"
+    },
+    {
+      "name": "approvals",
+      "description": "Actions that wait for a person, and their decision"
+    },
+    {
+      "name": "artifacts",
+      "description": "Results that a run kept: files, reports and findings"
+    },
+    {
+      "name": "changes",
+      "description": "Proposed changes to agents and skills, and their versions"
+    },
+    {
+      "name": "composer",
+      "description": "A draft of an agent from a description"
+    },
+    {
+      "name": "env-mappings",
+      "description": "Variable sets for workers"
+    },
+    {
+      "name": "export",
+      "description": "An item as a portable file"
+    },
+    {
+      "name": "import",
+      "description": "Items from a portable file or an OpenCode configuration"
+    },
+    {
+      "name": "incidents",
+      "description": "Incidents from a monitoring source, with their history"
+    },
+    {
+      "name": "license",
+      "description": "The installed license and what it allows"
+    },
+    {
+      "name": "outputs",
+      "description": "Notifications about runs and approvals, and their deliveries"
+    },
+    {
+      "name": "roles",
+      "description": "Built-in and custom roles"
+    },
+    {
+      "name": "runtime",
+      "description": "Agents that keep running: start, state, restart and stop"
+    },
+    {
+      "name": "self-learning",
+      "description": "Improvements that ORBIT proposes after a run"
+    },
+    {
+      "name": "settings",
+      "description": "Settings of the organization"
+    },
+    {
+      "name": "sharing",
+      "description": "Who can see and manage an item"
+    },
+    {
+      "name": "skills",
+      "description": "Instructions and files that agents can load"
+    },
+    {
+      "name": "teams",
+      "description": "Teams of people and their members"
+    },
+    {
+      "name": "tool-policies",
+      "description": "Rules that allow, ask for or deny a tool"
+    },
+    {
+      "name": "work",
+      "description": "Work from issues and other sources, with its attempts"
+    },
+    {
+      "name": "workers",
+      "description": "Workers, their setups and their launches"
     }
   ]
 }

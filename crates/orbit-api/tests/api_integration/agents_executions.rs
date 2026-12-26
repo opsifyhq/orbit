@@ -526,8 +526,30 @@ async fn a_run_without_a_worker_does_not_block_its_agent() {
         "{message}"
     );
 
-    // A worker comes online: what waits can be taken, so it counts again.
+    // A worker that was started for one other run never asks for these.
     let token = online_worker(&app, "late-worker").await;
+    sqlx::query(
+        "WITH setup AS (INSERT INTO worker_profiles (id, org_id, name, harness_kind) \
+             VALUES ($1, $2, 'single', 'mock') RETURNING id, org_id) \
+         INSERT INTO worker_launches (id, org_id, profile_id, name, target, image, status, \
+             single_execution, single_execution_id, worker_token_id) \
+         SELECT $1, org_id, id, 'single', 'local', 'x:1', 'running', true, $1, $3 FROM setup",
+    )
+    .bind(Uuid::now_v7())
+    .bind(app.org_id)
+    .bind(token)
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let load = app.store.agent_load(app.org_id, agent, 60).await.unwrap();
+    assert_eq!((load.active, load.without_worker), (0, 10));
+    sqlx::query("DELETE FROM worker_launches WHERE org_id = $1")
+        .bind(app.org_id)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+
+    // It can take any run: what waits counts again.
     let load = app.store.agent_load(app.org_id, agent, 60).await.unwrap();
     assert_eq!((load.active, load.without_worker), (10, 0));
     let (status, body) = start().await;
@@ -1055,6 +1077,35 @@ async fn a2a_publishes_cards_and_maps_tasks_to_executions() {
         .unwrap();
     assert_eq!(resumed.session_ref.as_deref(), Some("a2a-session-1"));
 
+    // Two reads of a finished task name the same artifact and message.
+    sqlx::query("UPDATE executions SET output = '{\"text\": \"done\"}' WHERE id = $1")
+        .bind(execution_id)
+        .execute(&raw_pool().await)
+        .await
+        .unwrap();
+    let mut reads = Vec::new();
+    for id in 0..2 {
+        let (status, read) = send(
+            &app.router,
+            post(
+                &format!("/a2a/agents/{agent_id}"),
+                json!({ "jsonrpc": "2.0", "id": id, "method": "tasks/get", "params": { "id": task_id } }),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{read}");
+        assert!(
+            read["result"]["artifacts"][0]["artifactId"].is_string(),
+            "{read}"
+        );
+        reads.push(read["result"].clone());
+    }
+    assert_eq!(reads[0]["artifacts"], reads[1]["artifacts"]);
+    assert_eq!(
+        reads[0]["status"]["message"]["messageId"],
+        reads[1]["status"]["message"]["messageId"]
+    );
+
     // Pre-0.3 A2A clients (including older LiteLLM discovery) use agent.json.
     for path in [
         format!("/a2a/agents/{agent_id}/.well-known/agent.json"),
@@ -1305,6 +1356,74 @@ async fn a_claude_code_agent_can_start_an_execution() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     assert_eq!(body["harnessKind"], "claude_code");
+}
+
+/// Run again is this person's own run in a new conversation: it does not claim to come
+/// from a 24/7 agent, does not continue another run and does not take over an A2A context.
+#[tokio::test]
+async fn a_rerun_is_started_by_the_caller_in_a_new_conversation() {
+    let Some(app) = test_app(true).await else {
+        return;
+    };
+    let (status, body) = send(
+        &app.router,
+        post(
+            &format!("/api/v1/agents/{}/executions", app.agent_id),
+            json!({ "task": "first" }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let original: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    sqlx::query(
+        "UPDATE executions SET status = 'succeeded', finished_at = now(), session_ref = 'theirs',
+                input = input || $2 WHERE id = $1",
+    )
+    .bind(original)
+    .bind(json!({
+        "provenance": { "source": "runtime", "subject": Uuid::now_v7() },
+        "continues": Uuid::now_v7(),
+        "payload": { "a2a": { "contextId": "context-1" } },
+    }))
+    .execute(app.store.pool())
+    .await
+    .unwrap();
+    let (status, body) = send(
+        &app.router,
+        post(&format!("/api/v1/executions/{original}/rerun"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let rerun: Uuid = body["id"].as_str().unwrap().parse().unwrap();
+    let input = app
+        .store
+        .get_execution(app.org_id, rerun)
+        .await
+        .unwrap()
+        .input;
+    assert!(
+        input["provenance"]["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("user:"),
+        "{input}"
+    );
+    assert!(input["provenance"]["subject"].is_null(), "{input}");
+    assert!(input.get("continues").is_none(), "{input}");
+    assert_eq!(input["payload"]["a2a"]["contextId"], "context-1");
+    sqlx::query("UPDATE executions SET session_ref = 'rerun' WHERE id = $1")
+        .bind(rerun)
+        .execute(app.store.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        app.store
+            .find_a2a_context_session(app.org_id, app.agent_id, "context-1")
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("theirs")
+    );
 }
 
 #[tokio::test]
@@ -1584,8 +1703,6 @@ async fn github_preview_distinguishes_broker_and_cli_for_agent_and_team() {
                 "dev",
                 "all",
                 &[],
-                None,
-                None,
                 None,
                 &json!({}),
                 &json!([]),
@@ -1987,6 +2104,13 @@ async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
     let mut broken = t.clone();
     broken.agent_id = None;
     assert!(fire_trigger(&app.state, broken).await.is_err());
+    // Saved by a newer ORBIT: not this trigger's failure, so it is not switched off for it.
+    let mut newer = t.clone();
+    newer.harness_kind = Some("not-known-here".into());
+    assert_eq!(
+        fire_trigger(&app.state, newer).await.unwrap(),
+        FireOutcome::Skipped("no_harness")
+    );
     store
         .set_agent_status(app.org_id, app.agent_id, orbit_domain::AgentStatus::Paused)
         .await
@@ -2064,7 +2188,7 @@ async fn schedule_outcomes_preserve_failures_and_report_team_contention() {
             .unwrap()
             .0
             .len(),
-        3
+        4
     );
 }
 
@@ -3102,7 +3226,7 @@ async fn spec_triggers_follow_the_access_of_the_agent_they_run() {
     let agent_id = create_demo_agent(&app.store, app.org_id, alice.id).await;
     let trigger = app
         .store
-        .list_triggers(app.org_id, Some(agent_id), None)
+        .list_triggers(app.org_id, Some(agent_id), None, None)
         .await
         .unwrap()
         .into_iter()
@@ -3601,13 +3725,14 @@ async fn counts_and_filters_of_runs_agree() {
         ("refused", true),
         ("unanswered", true),
         ("withdrawn", false),
+        ("refused, then the worker was lost", true),
     ] {
         let (status, body) = send(&app.router, post(&path, json!({ "task": case }))).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         let id = Uuid::parse_str(body["id"].as_str().unwrap()).unwrap();
         app.store.claim_execution(id, "test-worker").await.unwrap();
         app.store.mark_execution_running(id, None).await.unwrap();
-        if case == "refused" {
+        if case.starts_with("refused") {
             app.store
                 .append_execution_event(
                     app.org_id,
@@ -3631,17 +3756,33 @@ async fn counts_and_filters_of_runs_agree() {
                 .await
                 .unwrap();
         }
-        app.store
-            .finish_execution(
-                id,
-                orbit_domain::ExecutionStatus::Succeeded,
-                None,
-                None,
-                None,
-                None,
+        if case.ends_with("lost") {
+            sqlx::query(
+                "UPDATE executions SET started_at = now() - interval '1 hour' WHERE id = $1",
             )
+            .bind(id)
+            .execute(app.store.pool())
             .await
             .unwrap();
+            let ended = app
+                .store
+                .reap_orphaned_executions_for_org(app.org_id, 60)
+                .await
+                .unwrap();
+            assert!(ended.iter().any(|run| run.id == id), "{ended:?}");
+        } else {
+            app.store
+                .finish_execution(
+                    id,
+                    orbit_domain::ExecutionStatus::Succeeded,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+        }
         let (_, run) = send(&app.router, get(&format!("/api/v1/executions/{id}"))).await;
         assert_eq!(run["actionNotDone"], expected, "{case}: {run}");
         assert_eq!(run["actionUnknown"], false, "{case}: {run}");

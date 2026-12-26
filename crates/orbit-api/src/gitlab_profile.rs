@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 pub(crate) const PROFILE: &str = "gitlab-ce-19.6.4-project-v1";
 
 /// How long an observation of the instance and the project counts for a delivery
-/// decision. A pending decision is taken again on every pass of the team-run loop
+/// decision. A pending decision is taken again on every pass of the outcome loop
 /// (2 s); without this each pass read GitLab twice for every such run. The
 /// verification the decision rests on is read again at most every 15 s as well.
 const OBSERVATION_TTL: Duration = Duration::from_secs(15);
@@ -148,7 +148,7 @@ async fn qualify(
     };
     let target = id
         .map(|id| id.to_string())
-        .unwrap_or_else(|| crate::work_sources::encode_gitlab_segment(path));
+        .unwrap_or_else(|| crate::work_sources::encode_segment(path));
     let observe = async {
         let read = |url: String| async move {
             let response = connector

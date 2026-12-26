@@ -66,14 +66,6 @@ impl WorkerResources {
         self
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.requests.cpu.is_none()
-            && self.requests.memory.is_none()
-            && self.limits.cpu.is_none()
-            && self.limits.memory.is_none()
-            && self.workspace.size_limit.is_none()
-    }
-
     pub fn validate(&self) -> Vec<String> {
         let mut issues = Vec::new();
         for (field, value) in [

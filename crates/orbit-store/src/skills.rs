@@ -116,13 +116,16 @@ impl Store {
             return Err(StoreError::NotFound("skill".into()));
         }
         // Proposals have no foreign key (they cover agents and skills).
-        sqlx::query(
+        for sql in [
             "DELETE FROM change_proposals WHERE org_id = $1 AND resource_type = 'skill' AND resource_id = $2",
-        )
-        .bind(org_id)
-        .bind(skill_id)
-        .execute(&mut *tx)
-        .await?;
+            "DELETE FROM self_learning_proposals WHERE org_id = $1 AND resource_type = 'skill' AND resource_id = $2",
+        ] {
+            sqlx::query(sql)
+                .bind(org_id)
+                .bind(skill_id)
+                .execute(&mut *tx)
+                .await?;
+        }
         tx.commit().await?;
         Ok(())
     }

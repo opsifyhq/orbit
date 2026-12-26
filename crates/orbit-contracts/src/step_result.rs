@@ -145,17 +145,6 @@ impl ReportRefusal {
             Self::InvalidData { .. } => "invalid_step_data",
         }
     }
-
-    /// Whether the agent can still succeed by calling the tool again in this run.
-    pub fn correctable(&self) -> bool {
-        matches!(
-            self,
-            Self::UnknownOutcome { .. }
-                | Self::DataRequired
-                | Self::DataNotDeclared
-                | Self::InvalidData { .. }
-        )
-    }
 }
 
 impl std::fmt::Display for ReportRefusal {
@@ -357,20 +346,6 @@ mod tests {
                 reason: "data.issue is required".into(),
             },
         ];
-        let correctable: Vec<_> = refusals
-            .iter()
-            .filter(|refusal| refusal.correctable())
-            .map(ReportRefusal::code)
-            .collect();
-        assert_eq!(
-            correctable,
-            [
-                "unknown_outcome",
-                "step_data_required",
-                "step_data_not_declared",
-                "invalid_step_data"
-            ]
-        );
         let mut codes: Vec<_> = refusals.iter().map(ReportRefusal::code).collect();
         codes.dedup();
         assert_eq!(

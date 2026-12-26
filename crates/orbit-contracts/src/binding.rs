@@ -99,8 +99,8 @@ pub struct DeliveryBinding {
     /// The team run that is this attempt.
     pub attempt: Uuid,
     /// The connection whose credential reads and writes for this attempt. It names a
-    /// credential, not the work: `resource_digest` does not cover it, and
-    /// `with_connection` replaces it without making the work other work.
+    /// credential, not the work: `resource_digest` does not cover it, so another
+    /// connection does not make the work other work.
     pub connection_id: Uuid,
 }
 
@@ -171,15 +171,6 @@ impl DeliveryBinding {
     /// project, tenant or policy.
     pub fn attempt_digest(&self) -> String {
         canonical_checksum(&(self.resource_digest(), self.attempt))
-    }
-
-    /// The same binding read or written through another connection, for example after
-    /// the original one was replaced. The digests do not change.
-    pub fn with_connection(&self, connection_id: Uuid) -> Self {
-        Self {
-            connection_id,
-            ..self.clone()
-        }
     }
 
     /// Whether evidence that carries `digest` belongs to this attempt.

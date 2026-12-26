@@ -151,6 +151,10 @@ pub struct PortableDocument {
     /// Informational only: ignored on import. Credentials are set after import.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credentials: Option<CredentialsNotice>,
+    /// Read from a `SKILL.md`, which cannot carry bundled files.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub from_markdown: bool,
 }
 
 impl PortableDocument {
@@ -164,6 +168,7 @@ impl PortableDocument {
             },
             spec,
             credentials: None,
+            from_markdown: false,
         }
     }
 
@@ -579,11 +584,15 @@ pub fn secret_like_value(text: &str) -> bool {
         "https://hooks.slack.com/",
     ];
     if PREFIXES.iter().any(|prefix| trimmed.starts_with(prefix)) {
-        return true;
+        return !only_certificates(trimmed);
     }
     // Basic-auth credentials embedded in a URL: scheme://user:pass@host
     if let Some((_, rest)) = trimmed.split_once("://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        // White space ends a URL: text after it belongs to the sentence around it.
+        let authority = rest
+            .split(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .next()
+            .unwrap_or("");
         if let Some((userinfo, _)) = authority.rsplit_once('@') {
             if userinfo.contains(':') {
                 return true;
@@ -591,6 +600,20 @@ pub fn secret_like_value(text: &str) -> bool {
         }
     }
     false
+}
+
+/// PEM text that holds certificates and nothing else: public, unlike a key.
+fn only_certificates(text: &str) -> bool {
+    let mut blocks = 0;
+    let mut rest = text;
+    while let Some(start) = rest.strip_prefix("-----BEGIN CERTIFICATE-----") {
+        let Some((_, after)) = start.split_once("-----END CERTIFICATE-----") else {
+            return false;
+        };
+        blocks += 1;
+        rest = after.trim_start();
+    }
+    blocks > 0 && rest.is_empty()
 }
 
 /// True when `value` is text or contains text at any depth. A credential is text, so a
@@ -649,16 +672,37 @@ pub fn strip_secrets(value: &mut Value, path: &str, removed: &mut Vec<String>) {
             }
         }
         Value::String(text) if secret_like_value(text) => {
-            *text = "[redacted]".into();
+            *text = REDACTED.into();
             removed.push(path.to_string());
         }
         _ => {}
     }
 }
 
+/// What takes the place of a secret-looking value.
+pub const REDACTED: &str = "[redacted]";
+
 /// Recursively remove secrets and credential references.
 pub fn redact(value: &mut Value) {
     strip_secrets(value, "", &mut Vec::new());
+}
+
+/// Treat each [`REDACTED`] value of an imported config as left out: the stored value
+/// stays, and without one the key goes. The marker itself is never a setting.
+pub fn restore_redacted(incoming: &mut Value, stored: Option<&Value>) {
+    let Value::Object(map) = incoming else { return };
+    map.retain(|key, value| {
+        let stored = stored.and_then(|stored| stored.get(key));
+        if value.as_str() == Some(REDACTED) {
+            match stored {
+                Some(kept) => *value = kept.clone(),
+                None => return false,
+            }
+        } else {
+            restore_redacted(value, stored);
+        }
+        true
+    });
 }
 
 // ---------------------------------------------------------------------- parsing
@@ -691,7 +735,24 @@ pub fn split_frontmatter(content: &str) -> Option<(serde_yaml::Value, String)> {
     Some((frontmatter, body.to_string()))
 }
 
-/// Render a skill as `SKILL.md`. Tool requirements go under `metadata`.
+/// The `SKILL.md` text ORBIT stores for an uploaded one: its frontmatter with `name` set to
+/// the slug, as a harness expects, and without what ORBIT keeps in fields of its own.
+pub fn stored_skill_markdown(frontmatter: &serde_yaml::Value, slug: &str, body: &str) -> String {
+    let mut front = frontmatter.as_mapping().cloned().unwrap_or_default();
+    front.shift_remove("slug");
+    front.insert("name".into(), slug.into());
+    if let Some(metadata) = front.get_mut("metadata").and_then(|m| m.as_mapping_mut()) {
+        metadata.shift_remove(SKILL_REQUIRES_TOOLS_KEY);
+        if metadata.is_empty() {
+            front.shift_remove("metadata");
+        }
+    }
+    let yaml = serde_yaml::to_string(&front).unwrap_or_default();
+    format!("---\n{yaml}---\n{body}")
+}
+
+/// Render a skill as `SKILL.md`. Tool requirements go under `metadata`. Frontmatter that the
+/// stored content already has is merged into the one block a reader expects.
 pub fn skill_to_markdown(
     slug: &str,
     name: &str,
@@ -703,8 +764,21 @@ pub fn skill_to_markdown(
     front.insert("name".into(), name.into());
     front.insert("slug".into(), slug.into());
     front.insert("description".into(), description.into());
+    let (stored, content) = match split_frontmatter(content) {
+        Some((serde_yaml::Value::Mapping(stored), body)) => (stored, body),
+        _ => (serde_yaml::Mapping::new(), content.to_string()),
+    };
+    for (key, value) in stored {
+        if !front.contains_key(&key) {
+            front.insert(key, value);
+        }
+    }
     if !required_tools.is_empty() {
-        let mut metadata = serde_yaml::Mapping::new();
+        let mut metadata = front
+            .get("metadata")
+            .and_then(|metadata| metadata.as_mapping())
+            .cloned()
+            .unwrap_or_default();
         metadata.insert(
             SKILL_REQUIRES_TOOLS_KEY.into(),
             required_tools.join(" ").into(),
@@ -715,6 +789,16 @@ pub fn skill_to_markdown(
     format!("---\n{yaml}---\n{content}")
 }
 
+/// The tools a `SKILL.md` asks for in its `metadata`.
+pub fn skill_required_tools(frontmatter: &serde_yaml::Value) -> Vec<String> {
+    frontmatter
+        .get("metadata")
+        .and_then(|metadata| metadata.get(SKILL_REQUIRES_TOOLS_KEY))
+        .and_then(|value| value.as_str())
+        .map(parse_required_tools)
+        .unwrap_or_default()
+}
+
 fn markdown_to_document(frontmatter: &serde_yaml::Value, body: String) -> PortableDocument {
     let text = |key: &str| {
         frontmatter
@@ -723,18 +807,14 @@ fn markdown_to_document(frontmatter: &serde_yaml::Value, body: String) -> Portab
             .map(str::to_string)
     };
     let mut spec = serde_json::json!({ "slug": text("slug").unwrap_or_default(), "content": body });
-    let required_tools = frontmatter
-        .get("metadata")
-        .and_then(|metadata| metadata.get(SKILL_REQUIRES_TOOLS_KEY))
-        .and_then(|value| value.as_str())
-        .map(parse_required_tools)
-        .unwrap_or_default();
+    let required_tools = skill_required_tools(frontmatter);
     if !required_tools.is_empty() {
         spec["requiredTools"] = serde_json::json!(required_tools);
     }
     let mut doc =
         PortableDocument::new(PortableKind::Skill, text("name").unwrap_or_default(), spec);
     doc.metadata.description = text("description").unwrap_or_default();
+    doc.from_markdown = true;
     doc
 }
 
@@ -816,6 +896,13 @@ pub fn parse_upload(text: &str, filename: &str) -> Result<ParsedBundle, Vec<Vali
             if slug_missing {
                 document.spec["slug"] = Value::String(slugify(&document.metadata.name));
             }
+            let slug = document.spec["slug"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let body = document.spec["content"].as_str().unwrap_or_default();
+            document.spec["content"] =
+                Value::String(stored_skill_markdown(&frontmatter, &slug, body));
             return Ok(ParsedBundle {
                 documents: vec![document],
             });
@@ -1021,16 +1108,20 @@ mod tests {
             "docs",
             "Docs: writer",
             "Writes docs",
-            "# Steps\n\nDo it.\n",
+            "---\nname: docs\nlicense: MIT\n---\n# Steps\n\nDo it.\n",
             &[],
         );
+        assert_eq!(md.matches("---\n").count(), 2, "{md}");
         let parsed = parse_upload(&md, "SKILL.md").unwrap();
         let doc = &parsed.documents[0];
         assert_eq!(doc.kind, "Skill");
         assert_eq!(doc.metadata.name, "Docs: writer");
         assert_eq!(doc.metadata.description, "Writes docs");
         assert_eq!(doc.spec["slug"], "docs");
-        assert_eq!(doc.spec["content"], "# Steps\n\nDo it.\n");
+        assert_eq!(
+            doc.spec["content"],
+            "---\nname: docs\ndescription: Writes docs\nlicense: MIT\n---\n# Steps\n\nDo it.\n"
+        );
         assert!(doc.spec.get("requiredTools").is_none());
         assert!(!md.contains("metadata"));
     }

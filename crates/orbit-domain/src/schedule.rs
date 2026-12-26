@@ -17,6 +17,8 @@ use croner::parser::{CronParser, Seconds, Year};
 pub enum ScheduleError {
     #[error("invalid cron expression (standard 5-field cron)")]
     InvalidCron,
+    #[error("this schedule never runs: no such date exists")]
+    NeverOccurs,
     #[error("unknown timezone '{0}' (use an IANA name such as 'Europe/Amsterdam' or 'UTC')")]
     UnknownTimezone(String),
 }
@@ -35,17 +37,23 @@ impl ScheduleError {
     /// The schedule field the error is about: `cron` or `timezone`.
     pub fn field(&self) -> &'static str {
         match self {
-            Self::InvalidCron => "cron",
+            Self::InvalidCron | Self::NeverOccurs => "cron",
             Self::UnknownTimezone(_) => "timezone",
         }
     }
 }
 
-/// Validate a cron expression and timezone without computing an occurrence. Returns
+/// Validate a cron expression and timezone, and that the schedule ever fires. Returns
 /// every problem (cron and timezone are checked independently), so a form can mark both
 /// fields at once; use [`ScheduleError::field`] for the issue path.
 pub fn validate_schedule(cron: &str, timezone: Option<&str>) -> Result<(), Vec<ScheduleError>> {
-    check_schedule(cron, timezone, true)
+    check_schedule(cron, timezone, true)?;
+    // A date that does not exist, such as 30 February, parses but never comes.
+    match next_occurrence(cron, timezone, Utc::now()) {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(vec![ScheduleError::NeverOccurs]),
+        Err(error) => Err(vec![error]),
+    }
 }
 
 fn check_schedule(
@@ -202,6 +210,15 @@ mod tests {
             assert_eq!(validate_schedule(cron, None), Ok(()), "{cron}");
         }
         assert_eq!(stored_schedule_issues("nope", None, "x.").len(), 1);
+    }
+
+    #[test]
+    fn a_date_that_never_comes_is_refused() {
+        assert_eq!(
+            validate_schedule("0 0 30 2 *", None),
+            Err(vec![ScheduleError::NeverOccurs])
+        );
+        assert_eq!(validate_schedule("0 0 29 2 *", None), Ok(()));
     }
 
     #[test]

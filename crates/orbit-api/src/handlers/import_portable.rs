@@ -27,9 +27,10 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use orbit_contracts::portable::{
-    parse_upload, strip_secrets, AgentTeamSpec, ConnectionSpec, ImportAction, ImportItemReport,
-    ImportItemStatus, ImportMode, ImportReport, PortableDocument, PortableKind, ProviderSpec,
-    SkillSpec, ToolPolicySpec, TriggerPortableSpec, UnresolvedReference, WorkerProfileSpec,
+    parse_upload, restore_redacted, strip_secrets, AgentTeamSpec, ConnectionSpec, ImportAction,
+    ImportItemReport, ImportItemStatus, ImportMode, ImportReport, PortableDocument, PortableKind,
+    ProviderSpec, SkillSpec, ToolPolicySpec, TriggerPortableSpec, UnresolvedReference,
+    WorkerProfileSpec,
 };
 use orbit_contracts::validate_provider_config_update;
 use orbit_domain::{
@@ -44,8 +45,9 @@ use crate::dto::{
     parse_provider_kind, CreateConnectionRequest, CreateProviderRequest, CreateTriggerRequest,
     UpdateAgentRequest, UpdateConnectionRequest, UpdateProviderRequest, UpdateTriggerRequest,
 };
-use crate::error::ApiError;
+use crate::error::{ApiError, Found};
 use crate::extract::ApiJson;
+use crate::handlers::catalog::{changed_url_field, normalized_base_url, unknown_scopes_issue};
 use crate::handlers::skills::{CreateSkillRequest, UpdateSkillRequest};
 use crate::handlers::teams::{CreateTeamRequest, TeamStepInput};
 use crate::handlers::tool_policies::ToolPolicyRequest;
@@ -113,21 +115,24 @@ struct Resolver<'a> {
     provided: &'a HashSet<(Ref, String)>,
     /// Plan mode: provided references resolve to a nil id. Apply mode: they must exist.
     lenient: bool,
+    /// The first storage failure of a lookup. It ends the import: read as "not there" it
+    /// would report references as unresolved that are fine.
+    failed: std::sync::Mutex<Option<ApiError>>,
 }
 
 impl Resolver<'_> {
-    async fn visible(&self, resource: &str, id: Uuid) -> bool {
-        match self
-            .state
-            .store
-            .resource_ownership(self.org_id, resource, id)
-            .await
-        {
-            Ok((owner_user, owner_team, visibility)) => {
-                self.access.can_view(owner_user, owner_team, &visibility)
-            }
-            Err(_) => false,
-        }
+    fn or_failed<T: Default>(&self, found: Result<T, ApiError>) -> T {
+        found.unwrap_or_else(|error| {
+            let mut failed = self.failed.lock().unwrap_or_else(|held| held.into_inner());
+            failed.get_or_insert(error);
+            T::default()
+        })
+    }
+
+    /// The storage failure a lookup met, to call after the lookups.
+    fn check(&self) -> Result<(), ApiError> {
+        let mut failed = self.failed.lock().unwrap_or_else(|held| held.into_inner());
+        failed.take().map_or(Ok(()), Err)
     }
 
     /// What the reference can mean: only resources the caller may see.
@@ -155,8 +160,8 @@ impl Resolver<'_> {
                         .into_iter()
                         .collect()
                 }),
-        }
-        .unwrap_or_default();
+        };
+        let found = self.or_failed(found.map_err(ApiError::from));
         match reference.resource() {
             Some(resource) => self.only_visible(resource, found).await,
             None => found,
@@ -166,7 +171,9 @@ impl Resolver<'_> {
     async fn only_visible(&self, resource: &str, ids: Vec<Uuid>) -> Vec<Uuid> {
         let mut visible = Vec::new();
         for id in ids {
-            if self.visible(resource, id).await {
+            let seen =
+                super::export::visible(self.state, self.org_id, self.access, resource, id).await;
+            if self.or_failed(seen) {
                 visible.push(id);
             }
         }
@@ -207,7 +214,8 @@ impl Resolver<'_> {
 /// A document translated into the request the matching handler expects.
 enum Translated {
     Agent(Box<AgentDefinition>),
-    Skill(CreateSkillRequest),
+    /// With whether it came from a `SKILL.md`, which cannot carry the bundled files.
+    Skill(CreateSkillRequest, bool),
     Connection(CreateConnectionRequest),
     Provider(CreateProviderRequest),
     WorkerProfile(Box<CreateWorkerProfileRequest>),
@@ -244,6 +252,21 @@ impl Findings {
                 "ignored `{field}`: credentials are never imported from files; set them in ORBIT after import"
             ));
         }
+    }
+
+    /// `config` without the `[redacted]` marks an export leaves, for the checks. The write
+    /// keeps the stored value of each, or leaves it out ([`keep_stored`]).
+    fn without_markers(&mut self, config: &Value) -> Value {
+        let mut checked = config.clone();
+        restore_redacted(&mut checked, None);
+        if checked != *config {
+            self.warnings.push(
+                "values marked [redacted] were left out of the file: an update keeps the stored \
+                 ones, a new item needs them set after import"
+                    .into(),
+            );
+        }
+        checked
     }
 
     fn spec<T: serde::de::DeserializeOwned>(&mut self, doc: &PortableDocument) -> Option<T> {
@@ -395,25 +418,10 @@ async fn translate(
                             )
                             .await;
                         replace_connection_ref(object, id, found.unresolved.len() == before);
-                    } else if let Some(id) = object
-                        .get("connectionId")
-                        .and_then(Value::as_str)
-                        .and_then(|raw| raw.parse::<Uuid>().ok())
-                    {
-                        // Raw ids only make sense inside the installation that wrote them.
-                        if resolver
-                            .state
-                            .store
-                            .get_connection(resolver.org_id, id)
-                            .await
-                            .is_err()
-                        {
-                            found.unresolved.push(UnresolvedReference {
-                                kind: "connection".into(),
-                                reference: id.to_string(),
-                                path: format!("spec.connectors[{index}].connectionId"),
-                            });
-                        }
+                    } else {
+                        let path = format!("spec.connectors[{index}]");
+                        check_raw_connection_id(resolver, object, &path, &mut found.unresolved)
+                            .await;
                     }
                 }
             }
@@ -489,7 +497,7 @@ async fn translate(
             ) {
                 found.issues.extend(error.details);
             }
-            Some(Translated::Skill(request))
+            Some(Translated::Skill(request, doc.from_markdown))
         }
         PortableKind::Connection => {
             let spec: ConnectionSpec = found.spec(doc)?;
@@ -509,17 +517,18 @@ async fn translate(
             if config.is_null() {
                 config = json!({});
             }
-            let schema = resolver
+            let checked = found.without_markers(&config);
+            let connector = resolver
                 .state
                 .store
                 .get_connector_by_slug(resolver.org_id, &spec.connector)
                 .await
                 .ok()
-                .flatten()
-                .map(|connector| connector.config_schema);
+                .flatten();
             if let Err(error) = crate::handlers::catalog::validate_connection_config(
-                &config,
-                schema.as_ref(),
+                Some(&spec.connector),
+                &checked,
+                connector.as_ref().map(|connector| &connector.config_schema),
                 &resolver.state.outbound,
             )
             .await
@@ -548,8 +557,9 @@ async fn translate(
                     // An update may keep a credential-like header stored with the same
                     // value, as `update_provider` allows.
                     let stored = stored_provider_config(resolver, &name).await;
+                    let checked = found.without_markers(&config);
                     let report =
-                        validate_provider_config_update(provider_kind, &config, stored.as_ref());
+                        validate_provider_config_update(provider_kind, &checked, stored.as_ref());
                     for issue in report.issues {
                         found.issue(format!("spec.config.{}", issue.path), issue.message);
                     }
@@ -682,6 +692,7 @@ async fn translate(
                     allow_gh: spec.allow_gh,
                     native_tool_permissions: spec.native_tool_permissions,
                     tools: spec.tools,
+                    expected_updated_at: None,
                 },
             )))
         }
@@ -1007,7 +1018,6 @@ async fn translate(
     }
 }
 
-/// `connection: <connector>/<name>` -> `connectionId`.
 /// The stored config of the provider an import of `name` would update, when the caller
 /// can manage it. Otherwise `None`, so a plan never confirms a stored header value that
 /// the caller could not read.
@@ -1032,6 +1042,32 @@ async fn stored_provider_config(resolver: &Resolver<'_>, name: &str) -> Option<V
     Some(provider.config)
 }
 
+/// A `connectionId` that this installation does not have. Raw ids only make sense inside the
+/// installation that wrote them.
+async fn check_raw_connection_id(
+    resolver: &Resolver<'_>,
+    object: &serde_json::Map<String, Value>,
+    path: &str,
+    unresolved: &mut Vec<UnresolvedReference>,
+) {
+    let Some(id) = object
+        .get("connectionId")
+        .and_then(Value::as_str)
+        .and_then(|raw| raw.parse::<Uuid>().ok())
+    else {
+        return;
+    };
+    let store = &resolver.state.store;
+    let stored = store.get_connection(resolver.org_id, id).await.found();
+    if resolver.or_failed(stored).is_none() {
+        unresolved.push(UnresolvedReference {
+            kind: "connection".into(),
+            reference: id.to_string(),
+            path: format!("{path}.connectionId"),
+        });
+    }
+}
+
 async fn resolve_connection_field(
     resolver: &Resolver<'_>,
     value: &mut Value,
@@ -1046,6 +1082,7 @@ async fn resolve_connection_field(
         .and_then(Value::as_str)
         .map(str::to_string)
     else {
+        check_raw_connection_id(resolver, object, path, unresolved).await;
         return;
     };
     let before = unresolved.len();
@@ -1150,7 +1187,7 @@ async fn existing_ids(
                 .find_resource_ids_by_key(org_id, resource, doc.metadata.name.trim())
                 .await?)
         }
-        Translated::Skill(request) => {
+        Translated::Skill(request, _) => {
             return Ok(store
                 .find_resource_ids_by_key(org_id, resource, &request.slug)
                 .await?)
@@ -1174,7 +1211,7 @@ async fn existing_ids(
                 return Ok(Vec::new());
             };
             store
-                .list_triggers(org_id, Some(agent_id), None)
+                .list_triggers(org_id, Some(agent_id), None, None)
                 .await?
                 .into_iter()
                 .find(|trigger| trigger.kind == request.kind && trigger.config == request.config)
@@ -1210,9 +1247,11 @@ async fn plan_document(
         access,
         provided,
         lenient: true,
+        failed: Default::default(),
     };
     let mut found = Findings::default();
     let translated = translate(kind, &doc, &resolver, &mut found).await;
+    resolver.check()?;
     let credentials_required = doc.credentials.as_ref().is_some_and(|c| c.required);
     let mut report = ImportItemReport {
         kind: kind.as_str().into(),
@@ -1228,6 +1267,7 @@ async fn plan_document(
     let mut existing = None;
     if let (Some(translated), true) = (&translated, found.issues.is_empty()) {
         let matches = existing_ids(&resolver, kind, &doc, translated).await?;
+        resolver.check()?;
         existing = matches.first().copied();
         match (existing, mode) {
             (Some(_), ImportMode::Create) => {
@@ -1271,6 +1311,9 @@ async fn plan_document(
                 );
             }
             (None, ImportMode::Create | ImportMode::Upsert) => {
+                if let Translated::Connection(request) = translated {
+                    scope_checks(state, auth.org_id, request, &[], &mut found).await?;
+                }
                 report.action = Some(ImportAction::Create);
             }
         }
@@ -1322,14 +1365,74 @@ async fn update_checks(
                     "the connector of a connection cannot change",
                 );
             }
+            let stored = row.connection;
+            let mut config = request.config.clone();
+            keep_stored(&stored.config, &mut config);
+            if stored.credential_ref.is_some() {
+                if let Some(field) = changed_url_field(&stored.config, &config) {
+                    found.issue(
+                        format!("spec.config.{field}"),
+                        format!(
+                            "a stored credential does not follow a new {field}: change it in \
+                             ORBIT, where the credential can be entered again"
+                        ),
+                    );
+                }
+            }
+            if request.scopes.is_empty() && !stored.scopes.is_empty() {
+                found.issue("spec.scopes", "allow at least one capability");
+            }
+            scope_checks(state, org_id, request, &stored.scopes, found).await?;
         }
         Translated::Provider(request) => {
             let provider = state.store.get_provider(org_id, id).await?;
             if provider.kind != request.kind {
                 found.issue("spec.kind", "the kind of a provider cannot change");
             }
+            let mut config = request.config.clone();
+            keep_stored(&provider.config, &mut config);
+            if provider.secret_ref.is_some()
+                && normalized_base_url(&config) != normalized_base_url(&provider.config)
+            {
+                found.issue(
+                    "spec.config.baseUrl",
+                    "a stored credential does not follow a new baseUrl: change it in ORBIT, \
+                     where the credential can be entered again",
+                );
+            }
+        }
+        Translated::Skill(_, true) => {
+            let skill = state.store.get_skill(org_id, id).await?;
+            if skill
+                .files
+                .as_object()
+                .is_some_and(|files| !files.is_empty())
+            {
+                found.warnings.push(
+                    "a SKILL.md has no bundled files; the files stored with this skill stay".into(),
+                );
+            }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+/// The capabilities a connection document allows, against the ones its connector has.
+async fn scope_checks(
+    state: &AppState,
+    org_id: Uuid,
+    request: &CreateConnectionRequest,
+    stored: &[String],
+    found: &mut Findings,
+) -> Result<(), ApiError> {
+    let slug = &request.connector_slug;
+    // An unknown connector is reported as an unresolved reference.
+    if let Some(connector) = state.store.get_connector_by_slug(org_id, slug).await? {
+        if let Some(issue) = unknown_scopes_issue(&connector.capabilities, &request.scopes, stored)
+        {
+            found.issue("spec.scopes", issue.message);
+        }
     }
     Ok(())
 }
@@ -1350,6 +1453,13 @@ fn preserve_sensitive_keys(existing: &Value, incoming: &mut Value) {
             }
         }
     }
+}
+
+/// What a document could not say about a stored config: its credentials and the values
+/// marked `[redacted]`.
+fn keep_stored(existing: &Value, incoming: &mut Value) {
+    preserve_sensitive_keys(existing, incoming);
+    restore_redacted(incoming, Some(existing));
 }
 
 async fn apply_item(
@@ -1382,6 +1492,7 @@ async fn apply_item(
                 a,
                 Path(id),
                 ApiJson(UpdateAgentRequest {
+                    expected_updated_at: None,
                     name: None,
                     description: None,
                     labels: None,
@@ -1393,13 +1504,20 @@ async fn apply_item(
             .await?;
             id
         }
-        (Translated::Skill(request), None) => {
+        (Translated::Skill(request, _), None) => {
             let (_, Json(skill)) =
                 crate::handlers::skills::create_skill(s, a, Default::default(), ApiJson(request))
                     .await?;
             skill.id
         }
-        (Translated::Skill(request), Some(id)) => {
+        (Translated::Skill(request, from_markdown), Some(id)) => {
+            // What a `SKILL.md` does not say keeps what is stored.
+            let (files, required_tools) = if from_markdown {
+                let tools = request.required_tools;
+                (None, (!tools.is_empty()).then_some(tools))
+            } else {
+                (Some(request.files), Some(request.required_tools))
+            };
             let _ = crate::handlers::skills::update_skill(
                 s,
                 a,
@@ -1408,15 +1526,16 @@ async fn apply_item(
                     name: Some(request.name),
                     description: Some(request.description),
                     content: Some(request.content),
-                    files: Some(request.files),
-                    required_tools: Some(request.required_tools),
+                    files,
+                    required_tools,
                     expected_version: None,
                 }),
             )
             .await?;
             id
         }
-        (Translated::Connection(request), None) => {
+        (Translated::Connection(mut request), None) => {
+            restore_redacted(&mut request.config, None);
             let (_, Json(view)) = crate::handlers::catalog::create_connection(
                 s,
                 a,
@@ -1429,12 +1548,13 @@ async fn apply_item(
         (Translated::Connection(request), Some(id)) => {
             let current = state.store.get_connection(auth.org_id, id).await?;
             let mut config = request.config;
-            preserve_sensitive_keys(&current.config, &mut config);
+            keep_stored(&current.config, &mut config);
             let _ = crate::handlers::catalog::update_connection(
                 s,
                 a,
                 Path(id),
                 ApiJson(UpdateConnectionRequest {
+                    expected_updated_at: None,
                     name: None,
                     config: Some(config),
                     scopes: Some(request.scopes),
@@ -1444,7 +1564,8 @@ async fn apply_item(
             .await?;
             id
         }
-        (Translated::Provider(request), None) => {
+        (Translated::Provider(mut request), None) => {
+            restore_redacted(&mut request.config, None);
             let enabled = request.enabled.unwrap_or(true);
             let (_, Json(view)) = crate::handlers::catalog::create_provider(
                 s.clone(),
@@ -1459,6 +1580,7 @@ async fn apply_item(
                     a,
                     Path(view.id),
                     ApiJson(UpdateProviderRequest {
+                        expected_updated_at: None,
                         name: None,
                         config: None,
                         credential: None,
@@ -1472,12 +1594,13 @@ async fn apply_item(
         (Translated::Provider(request), Some(id)) => {
             let current = state.store.get_provider(auth.org_id, id).await?;
             let mut config = request.config;
-            preserve_sensitive_keys(&current.config, &mut config);
+            keep_stored(&current.config, &mut config);
             let _ = crate::handlers::catalog::update_provider(
                 s,
                 a,
                 Path(id),
                 ApiJson(UpdateProviderRequest {
+                    expected_updated_at: None,
                     name: None,
                     config: Some(config),
                     credential: None,
@@ -1495,7 +1618,7 @@ async fn apply_item(
                 ApiJson(*request),
             )
             .await?;
-            profile.id
+            profile.profile.id
         }
         (Translated::WorkerProfile(request), Some(id)) => {
             let current = state.store.get_worker_profile(auth.org_id, id).await?;
@@ -1759,10 +1882,14 @@ pub async fn import_portable(
             access: &access,
             provided: &no_provided,
             lenient: false,
+            failed: Default::default(),
         };
         let mut found = Findings::default();
-        let outcome = match translate(item.kind, &item.doc, &resolver, &mut found).await {
-            Some(translated) if found.issues.is_empty() && found.unresolved.is_empty() => {
+        let translated = translate(item.kind, &item.doc, &resolver, &mut found).await;
+        let failed = resolver.check().err();
+        let outcome = match (failed, translated) {
+            (Some(error), _) => Err(error),
+            (None, Some(translated)) if found.issues.is_empty() && found.unresolved.is_empty() => {
                 apply_item(&state, &auth, translated, item.existing).await
             }
             _ => Err(ApiError::validation(

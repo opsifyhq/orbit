@@ -411,13 +411,6 @@ pub enum Evaluator {
     ResourceRead,
 }
 
-/// Who produces the evidence an evaluator reads. Never the agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EvidenceParty {
-    ControlPlane,
-    Broker,
-}
-
 impl Evaluator {
     pub const ALL: [Self; 6] = [
         Self::CodeDelivery,
@@ -436,13 +429,6 @@ impl Evaluator {
             Self::ApprovalRecorded => "approval_recorded.v1",
             Self::EffectReceipt => "effect_receipt.v1",
             Self::ResourceRead => "resource_read.v1",
-        }
-    }
-
-    pub fn produced_by(self) -> EvidenceParty {
-        match self {
-            Self::EffectReceipt => EvidenceParty::Broker,
-            _ => EvidenceParty::ControlPlane,
         }
     }
 
