@@ -6489,7 +6489,7 @@ async fn unarchived_indexes_match_the_list_total_and_archive_queries() {
     }
     // The list total's default filter must reduce to the index predicate.
     assert!(
-        orbit_store::executions::LIST_EXECUTIONS_TOTAL_SQL
+        orbit_store::executions::list_executions_total_sql()
             .contains("($4 = FALSE AND e.archived_at IS NULL)"),
         "the default list filter must stay provable against WHERE archived_at IS NULL"
     );

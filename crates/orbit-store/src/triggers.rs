@@ -217,7 +217,7 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<Trigger>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, Trigger>(
+        Ok(sqlx::query_as::<_, Trigger>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT t.*, COALESCE(e.id, r.id) AS last_run_id, o.scheduled_at AS last_run_at,
                    COALESCE(e.status, r.status) AS last_run_status,
@@ -236,24 +236,15 @@ impl Store {
             WHERE t.org_id = $1 AND ($2::uuid IS NULL OR t.agent_id = $2)
               AND ($7::uuid IS NULL OR t.agent_team_id = $7)
               AND ($3::bool OR (
-                   (t.owner_user_id = $4
-                    OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
-                         THEN t.owner_team_id = ANY($5)
-                         ELSE t.visibility = 'org'
-                              OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
-                   AND (t.agent_id IS NULL OR a.owner_user_id = $4
-                    OR CASE WHEN $6::bool AND a.owner_team_id IS NOT NULL
-                         THEN a.owner_team_id = ANY($5)
-                         ELSE a.visibility = 'org'
-                              OR (a.visibility = 'team' AND a.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
-                   AND (t.agent_team_id IS NULL OR g.owner_user_id = $4
-                    OR CASE WHEN $6::bool AND g.owner_team_id IS NOT NULL
-                         THEN g.owner_team_id = ANY($5)
-                         ELSE g.visibility = 'org'
-                              OR (g.visibility = 'team' AND g.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = g.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)))
+                   {trigger_visible}
+                   AND (t.agent_id IS NULL OR {agent_visible})
+                   AND (t.agent_team_id IS NULL OR {team_visible})))
             ORDER BY t.created_at DESC
             "#,
-        )
+            trigger_visible = crate::access::visible("t", 3),
+            agent_visible = crate::access::visible("a", 3),
+            team_visible = crate::access::visible("g", 3)
+        )))
         .bind(org_id)
         .bind(agent_id)
         .bind(privileged)

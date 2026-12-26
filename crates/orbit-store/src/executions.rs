@@ -150,18 +150,16 @@ pub struct NewExecution<'a> {
 /// (`$4 = false`) the partial index `executions_unarchived_idx` (migration 0067) answers
 /// it with an index-only scan, so the cost follows the retention window rather than
 /// all history. `archived = true` or unset still counts every matching row (#209).
-pub const LIST_EXECUTIONS_TOTAL_SQL: &str = r#"
+pub fn list_executions_total_sql() -> String {
+    format!(
+        r#"
     SELECT COUNT(*) FROM executions e
     JOIN agents a ON a.id = e.agent_id
     WHERE e.org_id = $1
       AND ($2::text IS NULL OR e.status = ANY(string_to_array($2, ',')))
       AND ($3::uuid IS NULL OR e.agent_id = $3)
       AND ($4::boolean IS NULL OR ($4 = FALSE AND e.archived_at IS NULL) OR ($4 = TRUE AND e.archived_at IS NOT NULL))
-      AND ($5::bool OR a.owner_user_id = $6
-           OR CASE WHEN $8::bool AND a.owner_team_id IS NOT NULL
-                THEN a.owner_team_id = ANY($7)
-                ELSE a.visibility = 'org'
-                     OR (a.visibility = 'team' AND a.owner_team_id = ANY($7)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $6 AND lm.role = 'lead') END)
+      AND {visible}
       AND ($9::text IS NULL OR position(lower($9) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', '') || ' ' || array_to_string(e.action_targets, ' '))) > 0
            OR (length($9) >= 8 AND starts_with(e.id::text, lower($9))))
       AND ($10::timestamptz IS NULL OR e.created_at >= $10)
@@ -169,7 +167,10 @@ pub const LIST_EXECUTIONS_TOTAL_SQL: &str = r#"
       AND ($12::boolean IS NULL OR $12 = (e.status = 'awaiting_approval' OR (
            e.status IN ('dispatched', 'running') AND EXISTS (
                SELECT 1 FROM approvals p WHERE p.execution_id = e.id AND p.status = 'pending'))))
-"#;
+"#,
+        visible = crate::access::visible("a", 5)
+    )
+}
 
 /// The retention job's archive step (`$1` cutoff), across all organizations. The partial
 /// index `executions_archive_due_idx` (migration 0067) finds the due rows (#209).
@@ -462,7 +463,7 @@ impl Store {
         };
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
         let rows = sqlx::query_as::<_, ExecutionRecord>(
-            r#"
+            sqlx::AssertSqlSafe(format!(r#"
             SELECT e.*, EXISTS (SELECT 1 FROM approvals p WHERE p.execution_id = e.id
                                 AND p.status = 'pending') AS waiting_for_approval,
                    (SELECT v.version FROM agent_versions v WHERE v.id = e.agent_version_id) AS agent_version,
@@ -474,11 +475,7 @@ impl Store {
               AND ($3::uuid IS NULL OR e.agent_id = $3)
               AND ($4::timestamptz IS NULL OR (e.created_at, e.id) < ($4::timestamptz, $5::uuid))
               AND ($6::boolean IS NULL OR ($6 = FALSE AND e.archived_at IS NULL) OR ($6 = TRUE AND e.archived_at IS NOT NULL))
-              AND ($8::bool OR a.owner_user_id = $9
-                   OR CASE WHEN $11::bool AND a.owner_team_id IS NOT NULL
-                        THEN a.owner_team_id = ANY($10)
-                        ELSE a.visibility = 'org'
-                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $9 AND lm.role = 'lead') END)
+              AND {visible}
               AND ($12::text IS NULL OR position(lower($12) IN lower(e.agent_name || ' ' || COALESCE(e.input->>'name', '') || ' ' || COALESCE(e.input->>'task', '') || ' ' || array_to_string(e.action_targets, ' '))) > 0
                    OR (length($12) >= 8 AND starts_with(e.id::text, lower($12))))
               AND ($13::timestamptz IS NULL OR e.created_at >= $13)
@@ -488,7 +485,7 @@ impl Store {
                        SELECT 1 FROM approvals p WHERE p.execution_id = e.id AND p.status = 'pending'))))
             ORDER BY e.created_at DESC, e.id DESC
             LIMIT $7
-            "#,
+            "#, visible = crate::access::visible("a", 8))),
         )
         .bind(org_id)
         .bind(status)
@@ -508,7 +505,7 @@ impl Store {
         .fetch_all(&self.pool)
         .await?;
 
-        let total: i64 = sqlx::query_scalar(LIST_EXECUTIONS_TOTAL_SQL)
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(list_executions_total_sql()))
             .bind(org_id)
             .bind(status)
             .bind(agent_id)

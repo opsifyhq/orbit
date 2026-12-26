@@ -114,18 +114,15 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<AgentTeam>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, AgentTeam>(
+        Ok(sqlx::query_as::<_, AgentTeam>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT * FROM agent_teams
             WHERE org_id = $1
-              AND ($2::bool OR owner_user_id = $3
-                   OR CASE WHEN $5::bool AND owner_team_id IS NOT NULL
-                        THEN owner_team_id = ANY($4)
-                        ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY created_at DESC
             "#,
-        )
+            visible = crate::access::visible("agent_teams", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)
@@ -529,7 +526,7 @@ impl Store {
         };
         let query = query.map(like_literal);
         let rows = sqlx::query_as::<_, TeamRun>(
-            r#"
+            sqlx::AssertSqlSafe(format!(r#"
             SELECT r.*, EXISTS (SELECT 1 FROM approvals p JOIN executions e ON e.id = p.execution_id
                                 WHERE e.team_run_id = r.id AND p.status = 'pending') AS waiting_for_approval
             FROM team_runs r
@@ -545,14 +542,10 @@ impl Store {
                    OR t.name ILIKE '%' || $9 || '%'
                    OR r.status ILIKE '%' || $9 || '%')
               AND ($10::timestamptz IS NULL OR (r.created_at, r.id) < ($10::timestamptz, $11::uuid))
-              AND ($3::bool OR t.owner_user_id = $4
-                   OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
-                        THEN t.owner_team_id = ANY($5)
-                        ELSE t.visibility = 'org'
-                             OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY r.created_at DESC, r.id DESC
             LIMIT $8
-            "#,
+            "#, visible = crate::access::visible("t", 3))),
         )
         .bind(org_id)
         .bind(archived)
@@ -568,7 +561,7 @@ impl Store {
         .bind(ids)
         .fetch_all(&self.pool)
         .await?;
-        let total: i64 = sqlx::query_scalar(
+        let total: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT COUNT(*) FROM team_runs r
             JOIN agent_teams t ON t.id = r.team_id AND t.org_id = r.org_id
@@ -582,13 +575,10 @@ impl Store {
                    OR r.input ->> 'task' ILIKE '%' || $8 || '%'
                    OR t.name ILIKE '%' || $8 || '%'
                    OR r.status ILIKE '%' || $8 || '%')
-              AND ($3::bool OR t.owner_user_id = $4
-                   OR CASE WHEN $6::bool AND t.owner_team_id IS NOT NULL
-                        THEN t.owner_team_id = ANY($5)
-                        ELSE t.visibility = 'org'
-                             OR (t.visibility = 'team' AND t.owner_team_id = ANY($5)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $4 AND lm.role = 'lead') END)
+              AND {visible}
             "#,
-        )
+            visible = crate::access::visible("t", 3)
+        )))
         .bind(org_id)
         .bind(archived)
         .bind(privileged)

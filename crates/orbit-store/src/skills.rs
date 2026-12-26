@@ -10,18 +10,15 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<Skill>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, Skill>(
+        Ok(sqlx::query_as::<_, Skill>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT * FROM skills
             WHERE org_id = $1
-              AND ($2::bool OR owner_user_id = $3
-                   OR CASE WHEN $5::bool AND owner_team_id IS NOT NULL
-                        THEN owner_team_id = ANY($4)
-                        ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY lower(name), name, slug
             "#,
-        )
+            visible = crate::access::visible("skills", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)

@@ -366,8 +366,8 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<OutputDelivery>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        let agent_ok = crate::dashboard::visible("a");
-        let team_ok = crate::dashboard::visible("tm");
+        let agent_ok = crate::access::visible("a", 2);
+        let team_ok = crate::access::visible("tm", 2);
         Ok(
             sqlx::query_as::<_, OutputDelivery>(sqlx::AssertSqlSafe(format!(
                 r#"
@@ -441,7 +441,7 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<Uuid>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_scalar(
+        Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT o.id
             FROM outputs o
@@ -452,23 +452,17 @@ impl Store {
                   OR EXISTS (
                       SELECT 1 FROM unnest(o.agent_ids) AS target(agent_id)
                       JOIN agents a ON a.id = target.agent_id AND a.org_id = o.org_id
-                      WHERE $2::bool OR a.owner_user_id = $3
-                         OR CASE WHEN $5::bool AND a.owner_team_id IS NOT NULL
-                              THEN a.owner_team_id = ANY($4)
-                              ELSE a.visibility = 'org'
-                                   OR (a.visibility = 'team' AND a.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END
+                      WHERE {agent_visible}
                   )
                   OR (
                       o.team_id IS NOT NULL
-                      AND ($2::bool OR tm.owner_user_id = $3
-                           OR CASE WHEN $5::bool AND tm.owner_team_id IS NOT NULL
-                                THEN tm.owner_team_id = ANY($4)
-                                ELSE tm.visibility = 'org'
-                                     OR (tm.visibility = 'team' AND tm.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = tm.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+                      AND {team_visible}
                   )
               )
             "#,
-        )
+            agent_visible = crate::access::visible("a", 2),
+            team_visible = crate::access::visible("tm", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)

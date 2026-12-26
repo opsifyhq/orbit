@@ -187,18 +187,6 @@ fn team_resource_union() -> String {
         .join(" UNION ALL ")
 }
 
-/// The standard access predicate with placeholders starting at `offset` (ADR 0011).
-fn team_visibility_predicate(offset: usize) -> String {
-    let (p, u, t, i) = (offset, offset + 1, offset + 2, offset + 3);
-    format!(
-        "(${p}::bool OR r.owner_user_id = ${u} OR CASE WHEN ${i}::bool AND r.owner_team_id IS NOT NULL \
-         THEN r.owner_team_id = ANY(${t}) ELSE r.visibility = 'org' \
-         OR (r.visibility = 'team' AND r.owner_team_id = ANY(${t})) \
-         OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = r.owner_team_id \
-                    AND lm.user_id = ${u} AND lm.role = 'lead') END)"
-    )
-}
-
 impl Store {
     /// Page of resources relevant to an access team. The access predicate hides exactly
     /// what `AccessScope::can_view` hides for the calling principal.
@@ -231,7 +219,7 @@ impl Store {
              ORDER BY r.updated_at DESC, r.id DESC \
              LIMIT $6",
             team_resource_union(),
-            team_visibility_predicate(7)
+            crate::access::visible("r", 7)
         ));
         let rows = sqlx::query_as::<_, TeamResourceRow>(query)
             .bind(org_id)
@@ -251,7 +239,7 @@ impl Store {
             "SELECT COUNT(*) FROM ({}) r \
              WHERE ($3::text IS NULL OR r.resource_type = $3) AND {}",
             team_resource_union(),
-            team_visibility_predicate(4)
+            crate::access::visible("r", 4)
         ));
         let total = sqlx::query_scalar::<_, i64>(total_query)
             .bind(org_id)
@@ -295,7 +283,7 @@ impl Store {
             tool_policies = count("tool_policies"),
             env_mappings = count("env_mappings"),
             union = team_resource_union(),
-            visibility = team_visibility_predicate(3),
+            visibility = crate::access::visible("r", 3),
         ));
         let row: (i64, i64, i64, i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(query)
             .bind(org_id)

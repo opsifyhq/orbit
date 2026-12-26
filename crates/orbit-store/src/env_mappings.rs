@@ -47,19 +47,15 @@ impl Store {
         access: Option<&ResourceAccess>,
     ) -> StoreResult<Vec<EnvMapping>> {
         let (privileged, user_id, team_ids, isolation) = binds(access);
-        Ok(sqlx::query_as::<_, EnvMapping>(
+        Ok(sqlx::query_as::<_, EnvMapping>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT * FROM env_mappings m
             WHERE m.org_id = $1
-              AND ($2::bool
-                   OR m.owner_user_id = $3
-                   OR CASE WHEN $5::bool AND m.owner_team_id IS NOT NULL
-                           THEN m.owner_team_id = ANY($4)
-                           ELSE m.visibility = 'org'
-                                OR (m.visibility = 'team' AND m.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = m.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY m.name ASC
             "#,
-        )
+            visible = crate::access::visible("m", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)

@@ -767,11 +767,8 @@ fn agent_filter_sql() -> String {
   AND ($5::uuid IS NULL OR a.owner_team_id = $5)
   AND ($6::text IS NULL OR a.visibility = $6)
   AND (NOT $7::bool OR (a.status <> 'archived' AND {needs_attention}))
-  AND ($8::bool OR a.owner_user_id = $9
-       OR CASE WHEN $11::bool AND a.owner_team_id IS NOT NULL
-            THEN a.owner_team_id = ANY($10)
-            ELSE a.visibility = 'org'
-                 OR (a.visibility = 'team' AND a.owner_team_id = ANY($10)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $9 AND lm.role = 'lead') END)"#
+  AND {visible}"#,
+        visible = crate::access::visible("a", 8)
     )
 }
 

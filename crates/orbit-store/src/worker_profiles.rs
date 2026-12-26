@@ -54,27 +54,26 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<Vec<WorkerProfile>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, WorkerProfile>(
-            r#"
+        Ok(
+            sqlx::query_as::<_, WorkerProfile>(sqlx::AssertSqlSafe(format!(
+                r#"
             SELECT p.*, ARRAY(SELECT j.env_mapping_id FROM worker_profile_env_mappings j
                               WHERE j.profile_id = p.id) AS env_mapping_ids
             FROM worker_profiles p
             WHERE org_id = $1
-              AND ($2::bool OR owner_user_id = $3
-                   OR CASE WHEN $5::bool AND owner_team_id IS NOT NULL
-                        THEN owner_team_id = ANY($4)
-                        ELSE visibility = 'org'
-                             OR (visibility = 'team' AND owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY name ASC
             "#,
+                visible = crate::access::visible("p", 2)
+            )))
+            .bind(org_id)
+            .bind(privileged)
+            .bind(user_id)
+            .bind(&team_ids)
+            .bind(isolation)
+            .fetch_all(&self.pool)
+            .await?,
         )
-        .bind(org_id)
-        .bind(privileged)
-        .bind(user_id)
-        .bind(&team_ids)
-        .bind(isolation)
-        .fetch_all(&self.pool)
-        .await?)
     }
 
     pub async fn get_worker_profile(

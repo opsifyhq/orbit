@@ -420,7 +420,7 @@ impl Store {
         limit: i64,
     ) -> StoreResult<Vec<WorkItem>> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
-        Ok(sqlx::query_as::<_, WorkItem>(
+        Ok(sqlx::query_as::<_, WorkItem>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT w.* FROM work_items w
             LEFT JOIN responsibilities d ON d.org_id = w.org_id AND d.id = w.responsibility_id
@@ -433,16 +433,13 @@ impl Store {
                    OR (o.answers AND t.id IS NULL)
                    OR ((o.answers OR NOT $5::bool)
                        AND (w.queue_item_id IS NULL
-                            OR t.owner_user_id = $3
-                            OR CASE WHEN $5::bool AND t.owner_team_id IS NOT NULL
-                                 THEN t.owner_team_id = ANY($4)
-                                 ELSE t.visibility = 'org'
-                                      OR (t.visibility = 'team' AND t.owner_team_id = ANY($4)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = t.owner_team_id AND lm.user_id = $3 AND lm.role = 'lead') END)))
+                            OR {visible})))
               AND ($6::text IS NULL OR w.state = $6)
               AND ($7::uuid IS NULL OR w.responsibility_id = $7)
             ORDER BY w.created_at DESC, w.id DESC LIMIT $8
             "#,
-        )
+            visible = crate::access::visible("t", 2)
+        )))
         .bind(org_id)
         .bind(privileged)
         .bind(user_id)

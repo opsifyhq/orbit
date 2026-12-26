@@ -1150,6 +1150,22 @@ mod tests {
     }
 
     #[test]
+    fn a_result_that_falls_short_shows_the_error_of_the_run() {
+        use Delivery::*;
+        for (result, short) in [
+            (Incomplete, true),
+            (Partial, true),
+            (Completed, false),
+            (Uncertain, false),
+            (ValidationFailed, false),
+            (Rejected, false),
+            (Cancelled, false),
+        ] {
+            assert_eq!(result.falls_short(), short, "{result:?}");
+        }
+    }
+
+    #[test]
     fn only_work_that_never_wrote_is_retried_and_every_result_has_a_next_step() {
         use Delivery::*;
         for d in [

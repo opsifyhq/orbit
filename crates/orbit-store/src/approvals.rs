@@ -187,14 +187,10 @@ impl Store {
             WHERE ap.org_id = $1
               AND {with_status}
               AND ($8::uuid IS NULL OR ap.execution_id = $8)
-              AND ($4::bool OR a.owner_user_id = $5
-                   OR CASE WHEN $7::bool AND a.owner_team_id IS NOT NULL
-                        THEN a.owner_team_id = ANY($6)
-                        ELSE a.visibility = 'org'
-                             OR (a.visibility = 'team' AND a.owner_team_id = ANY($6)) OR EXISTS (SELECT 1 FROM team_members lm WHERE lm.team_id = a.owner_team_id AND lm.user_id = $5 AND lm.role = 'lead') END)
+              AND {visible}
             ORDER BY {order}ap.created_at DESC, ap.id DESC
             LIMIT $3
-            "#,
+            "#, visible = crate::access::visible("a", 4),
         )))
         .bind(org_id)
         .bind(status)

@@ -332,6 +332,7 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<(Vec<ChangeProposal>, Option<String>, i64)> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
+        let resource_visible = resource_visible();
         let rows = sqlx::query_as::<_, ChangeProposal>(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT p.*, COALESCE(a.name, s.name) AS resource_name FROM change_proposals p
@@ -341,7 +342,7 @@ impl Store {
               AND ($7::text IS NULL OR p.resource_type = $7)
               AND ($8::uuid IS NULL OR p.resource_id = $8)
               AND ($9::uuid IS NULL OR p.id < $9)
-              AND {VISIBLE_RESOURCE_PREDICATE}
+              AND {resource_visible}
             ORDER BY p.id DESC
             LIMIT $10
             "#
@@ -366,7 +367,7 @@ impl Store {
               AND ($6::text IS NULL OR p.status = $6)
               AND ($7::text IS NULL OR p.resource_type = $7)
               AND ($8::uuid IS NULL OR p.resource_id = $8)
-              AND {VISIBLE_RESOURCE_PREDICATE}
+              AND {resource_visible}
             "#
         )))
         .bind(org_id)
@@ -397,11 +398,12 @@ impl Store {
         access: Option<&crate::access::ResourceAccess>,
     ) -> StoreResult<i64> {
         let (privileged, user_id, team_ids, isolation) = crate::access::binds(access);
+        let resource_visible = resource_visible();
         Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             r#"
             SELECT count(*) FROM change_proposals p
             {VISIBLE_RESOURCE_JOIN}
-            WHERE p.org_id = $1 AND p.status = 'pending' AND {VISIBLE_RESOURCE_PREDICATE}
+            WHERE p.org_id = $1 AND p.status = 'pending' AND {resource_visible}
               AND NOT (p.author_user_id IS NOT DISTINCT FROM $3 AND COALESCE(
                   (SELECT r.require_different_reviewer FROM change_review_policies r
                    WHERE r.org_id = $1), true))
@@ -578,21 +580,14 @@ const VISIBLE_RESOURCE_JOIN: &str = r#"
     LEFT JOIN skills s ON p.resource_type = 'skill' AND s.id = p.resource_id AND s.org_id = p.org_id
 "#;
 
-/// View access on the joined resource, with `$2..$5` = privileged, user id, team ids,
-/// team isolation (see `crate::access::binds`).
-const VISIBLE_RESOURCE_PREDICATE: &str = r#"
-    (a.id IS NOT NULL OR s.id IS NOT NULL)
-    AND ($2::bool
-         OR COALESCE(a.owner_user_id, s.owner_user_id) = $3
-         OR CASE WHEN $5::bool AND COALESCE(a.owner_team_id, s.owner_team_id) IS NOT NULL
-              THEN COALESCE(a.owner_team_id, s.owner_team_id) = ANY($4)
-              ELSE COALESCE(a.visibility, s.visibility) = 'org'
-                   OR (COALESCE(a.visibility, s.visibility) = 'team'
-                       AND COALESCE(a.owner_team_id, s.owner_team_id) = ANY($4))
-                   OR EXISTS (SELECT 1 FROM team_members lm
-                              WHERE lm.team_id = COALESCE(a.owner_team_id, s.owner_team_id)
-                                AND lm.user_id = $3 AND lm.role = 'lead') END)
-"#;
+/// View access on the joined resource. Expects the binds of `crate::access::binds` at `$2`.
+fn resource_visible() -> String {
+    format!(
+        "((a.id IS NOT NULL AND {}) OR (s.id IS NOT NULL AND {}))",
+        crate::access::visible("a", 2),
+        crate::access::visible("s", 2)
+    )
+}
 
 async fn insert_skill_version(
     tx: &mut Transaction<'_, Postgres>,
