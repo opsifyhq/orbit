@@ -83,6 +83,7 @@ objects, and a restore into a separate namespace.
 
 The chart has scripted drills for an upgrade and a restore (`scripts/helm/upgrade.py`,
 `scripts/helm/restore.py`). The upgrade drill is written for 0.42.0 to 0.43.0 and
-refuses a newer version. No drill has run on a disconnected site (#711). The commands on
-this page are the standard PostgreSQL tools; they were not run against a production
-installation for this page.
+refuses a newer version. No drill has run on a disconnected site (#711). The dump and
+restore commands on this page ran once against a local test database, and the restored
+database had the same tables and rows. Starting ORBIT on a restored database and an
+upgrade between two releases were not tried for this page.
